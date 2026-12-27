@@ -496,6 +496,7 @@ mod tests {
                         depth_stencil_view: 0x88,
                         color_format: 87,
                         depth_stencil_format: 45,
+                        sample_count: 4,
                     }),
                 },
             },

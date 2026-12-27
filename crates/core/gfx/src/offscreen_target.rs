@@ -59,7 +59,7 @@ impl<G: Gpu + ?Sized> OffscreenTarget<G> {
     fn make_image(gpu: &mut G, size: Size) -> Result<Image, GpuError> {
         let mut texture = |label, format, copy_src| {
             let usage = TextureUsage { render_target: true, copy_src, ..TextureUsage::default() };
-            gpu.create_texture(&TextureDesc { label, size, format, usage, mipmapped: false })
+            gpu.create_texture(&TextureDesc { label, size, format, usage, mipmapped: false, sample_count: 1 })
         };
         let color = texture("offscreen color", COLOR, true)?;
         match texture("offscreen depth and stencil", DEPTH_STENCIL, false) {
@@ -103,7 +103,7 @@ impl<G: Gpu + ?Sized> FrameTarget for OffscreenTarget<G> {
             depth_stencil: Some(image.depth_stencil),
             keeps_depth: false,
             depth_attachable_to_any_color: true,
-            targets: TargetFormats { color: Some(COLOR), depth_stencil: Some(DEPTH_STENCIL) },
+            targets: TargetFormats::single(Some(COLOR), Some(DEPTH_STENCIL)),
         })
     }
 

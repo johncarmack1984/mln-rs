@@ -178,7 +178,7 @@ impl RingBackend for WebGpuRing {
                 TextureFormat::Depth24PlusStencil8
             }),
         };
-        Ok(TargetFormats { color: Some(color), depth_stencil })
+        Ok(TargetFormats::single(Some(color), depth_stencil))
     }
 
     fn import(gpu: &mut WebGpu, textures: &BorrowedTextures, slot: usize, depth: bool) -> Result<TextureId, GpuError> {

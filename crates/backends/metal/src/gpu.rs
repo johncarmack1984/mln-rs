@@ -18,9 +18,9 @@ use mln_gfx::gpu::validation::{
 use mln_gfx::gpu::{
     BindingsDesc, BindingsId, BufferDesc, BufferId, BufferRange, BufferUsage, BufferWindows, Caps, ClipDepthRange,
     CompileJob, DepthState, Draw, DrawOffsets, FramebufferOrigin, GeometryDesc, GeometryId, Gpu, GpuError, LoadOp,
-    PageSlot, Pages, PassDesc, PassState, PipelineDesc, PipelineId, ReadbackId, ResourceId, SamplerId, ShaderId,
-    ShaderKey, SlotMap, StagingPages, StencilClearMethod, StencilState, TextureDesc, TextureFormat, TextureId,
-    TextureRegion, TextureUsage, VertexStep, Wait, WindowRing,
+    PageSlot, Pages, PassDesc, PassState, PipelineDesc, PipelineId, ReadbackId, ResourceId, SampleCounts, SamplerId,
+    ShaderId, ShaderKey, SlotMap, StagingPages, StencilClearMethod, StencilState, TextureDesc, TextureFormat,
+    TextureId, TextureRegion, TextureUsage, VertexStep, Wait, WindowRing,
 };
 use mln_gfx::prepared::Prepared;
 use mln_gfx::shaders::bindings::{BufferBinding, TextureSlot};
@@ -40,12 +40,12 @@ use objc2_metal::{
     MTLIndexType, MTLLoadAction, MTLOrigin, MTLPixelFormat, MTLPrimitiveType, MTLRenderCommandEncoder,
     MTLRenderPassDescriptor, MTLRenderPipelineDescriptor, MTLRenderPipelineState, MTLResource, MTLResourceOptions,
     MTLSamplerAddressMode, MTLSamplerDescriptor, MTLSamplerMinMagFilter, MTLSamplerMipFilter, MTLSamplerState,
-    MTLScissorRect, MTLSize, MTLStencilDescriptor, MTLStorageMode, MTLStoreAction, MTLTexture, MTLTextureUsage,
+    MTLScissorRect, MTLSize, MTLStencilDescriptor, MTLStorageMode, MTLTexture, MTLTextureType, MTLTextureUsage,
     MTLViewport, MTLWinding,
 };
 use parking_lot::{Condvar, Mutex};
 
-use self::conv::{has_stencil, pixel_format, store_action};
+use self::conv::{color_store_action, has_stencil, pixel_format, store_action};
 pub(crate) use self::conv::{
     map_compare_func, map_cull_mode, map_operation, map_winding_mode, primitive_type, set_color_target,
     texture_descriptor, texture_format,
@@ -111,6 +111,7 @@ struct Texture {
     format: TextureFormat,
     copy_src: bool,
     mipmapped: bool,
+    transient: bool,
     /// The events that the next flush whose passes draw into it, or that
     /// reads it back, waits for: of
     /// [`wait_before_using`](MetalGpu::wait_before_using).
@@ -238,6 +239,7 @@ struct OpenPass {
     state: PassState<(GeometryId, DrawOffsets)>,
     bound: Bound,
     formats: AttachmentFormats,
+    sample_count: usize,
 }
 
 /// What the encoder holds of what the pass's draws set, so a draw sets only
@@ -468,6 +470,9 @@ pub struct MetalGpu {
     /// Whether draws may offset their base vertex and instance, by the
     /// device's GPU family.
     base_vertex_instance: bool,
+    /// Whether the device supports `MTLStorageMode::Memoryless` for transient
+    /// TBDR render targets.
+    supports_memoryless: bool,
     buffers: SlotMap<BufferId, Buffer>,
     textures: SlotMap<TextureId, Texture>,
     samplers: SlotMap<SamplerId, (Id<dyn MTLSamplerState>, bool)>,
@@ -534,6 +539,13 @@ impl MetalGpu {
     pub fn new(device: &Device) -> MetalGpu {
         let mtl_device = device.device();
         let modern = mtl_device.supportsFamily(MTLGPUFamily::Apple3) || mtl_device.supportsFamily(MTLGPUFamily::Mac2);
+        let supports_memoryless = mtl_device.supportsFamily(MTLGPUFamily::Apple1);
+        let mut sample_counts = SampleCounts::ONE;
+        for count in [2u8, 4, 8] {
+            if mtl_device.supportsTextureSampleCount(usize::from(count)) {
+                sample_counts = sample_counts.with(count);
+            }
+        }
         let caps = Caps {
             buffer_offset_alignment: BUFFER_OFFSET_ALIGNMENT,
             max_texture_size: if modern { 16384 } else { 8192 },
@@ -547,11 +559,13 @@ impl MetalGpu {
             // the first from a first instance, which older GPUs don't take.
             binds_vertex_buffers: modern,
             shader_tile_clip: false,
+            sample_counts,
         };
         MetalGpu {
             device: device.clone(),
             caps,
             base_vertex_instance: modern,
+            supports_memoryless,
             buffers: SlotMap::with_key(),
             textures: SlotMap::with_key(),
             samplers: SlotMap::with_key(),
@@ -607,6 +621,7 @@ impl MetalGpu {
             format,
             copy_src: true,
             mipmapped: false,
+            transient: false,
             waits: Vec::new(),
             keep_alive: None,
         }))
@@ -925,6 +940,11 @@ impl MetalGpu {
         descriptor.setVertexFunction(Some(&shader.vertex));
         descriptor.setFragmentFunction(shader.fragment.as_deref());
         descriptor.setVertexDescriptor(Some(&vertex_descriptor));
+        let sample_count = desc.targets.sample_count.max(1);
+        if !self.caps.sample_counts.contains(sample_count) {
+            return Err(GpuError::Unsupported(format!("{name}: sample count {sample_count} not supported")));
+        }
+        descriptor.setRasterSampleCount(usize::from(sample_count));
         // A pipeline without a color target leaves the attachment's format
         // invalid, and Metal discards what the fragment function writes.
         if let Some(format) = desc.targets.color {
@@ -982,7 +1002,11 @@ impl MetalGpu {
                     });
                 }
             }
-            color.setStoreAction(MTLStoreAction::Store);
+            if let Some(resolve_id) = attachment.resolve_target {
+                let resolve_texture = &self.texture(resolve_id)?.texture;
+                color.setResolveTexture(Some(resolve_texture));
+            }
+            color.setStoreAction(color_store_action(attachment.store, attachment.resolve_target.is_some()));
         }
         if let Some(attachment) = pass.depth_stencil {
             let texture = &self.texture(attachment.texture)?.texture;
@@ -1141,8 +1165,15 @@ impl Gpu for MetalGpu {
         if !(1..=max).contains(&width) || !(1..=max).contains(&height) {
             return Err(GpuError::Unsupported(format!("{}: a {width}x{height} texture", desc.label)));
         }
+        let sample_count = validation::check_samples(desc, self.caps.sample_counts)?;
         let mip_levels = validation::check_mips(desc)?;
         let descriptor = texture_descriptor(pixel_format(desc.format), desc.size);
+        if sample_count > 1 {
+            descriptor.setTextureType(MTLTextureType::Type2DMultisample);
+            // SAFETY: `check_samples` validated `sample_count` against the
+            // device's supported sample counts.
+            unsafe { descriptor.setSampleCount(usize::from(sample_count)) };
+        }
         // SAFETY: the count is the full chain's for the size, or 1.
         unsafe { descriptor.setMipmapLevelCount(mip_levels as usize) };
         let mut usage = MTLTextureUsage::empty();
@@ -1153,7 +1184,8 @@ impl Gpu for MetalGpu {
             usage |= MTLTextureUsage::RenderTarget;
         }
         descriptor.setUsage(usage);
-        descriptor.setStorageMode(MTLStorageMode::Private);
+        let memoryless = self.supports_memoryless && desc.usage.transient;
+        descriptor.setStorageMode(if memoryless { MTLStorageMode::Memoryless } else { MTLStorageMode::Private });
         let texture = self
             .device
             .device()
@@ -1165,6 +1197,7 @@ impl Gpu for MetalGpu {
             format: desc.format,
             copy_src: desc.usage.copy_src,
             mipmapped: desc.mipmapped,
+            transient: desc.usage.transient,
             waits: Vec::new(),
             keep_alive: None,
         }))
@@ -1494,7 +1527,12 @@ impl Gpu for MetalGpu {
             let texture = |id| self.textures.get(id).map(texture_info);
             validation::check_pass(desc, &texture)?
         };
-        let attachments = [desc.color.map(|color| color.texture), desc.depth_stencil.map(|depth| depth.texture)];
+        let attachments = [
+            desc.color.map(|color| color.texture),
+            desc.color.and_then(|color| color.resolve_target),
+            desc.depth_stencil.map(|depth| depth.texture),
+        ];
+        let sample_count = target.targets.map_or(1, |targets| usize::from(targets.sample_count));
         self.open_window();
         autoreleasepool(|_| {
             let frame = self.frame()?;
@@ -1509,7 +1547,13 @@ impl Gpu for MetalGpu {
                 depth,
                 stencil: depth.filter(|&format| has_stencil(format)),
             };
-            self.pass = Some(OpenPass { encoder, state: PassState::new(target), bound: Bound::default(), formats });
+            self.pass = Some(OpenPass {
+                encoder,
+                state: PassState::new(target),
+                bound: Bound::default(),
+                formats,
+                sample_count,
+            });
             Ok(())
         })
     }
@@ -1704,7 +1748,7 @@ impl Gpu for MetalGpu {
                 encoder: open.encoder.clone(),
                 command_buffer,
                 formats: open.formats,
-                sample_count: 1,
+                sample_count: open.sample_count,
             });
             Ok(())
         })
@@ -1781,7 +1825,9 @@ fn texture_info(texture: &Texture) -> TextureInfo {
             sampled: usage.contains(MTLTextureUsage::ShaderRead),
             render_target: usage.contains(MTLTextureUsage::RenderTarget),
             copy_src: texture.copy_src,
+            transient: texture.transient,
         },
+        sample_count: texture.texture.sampleCount() as u8,
     }
 }
 

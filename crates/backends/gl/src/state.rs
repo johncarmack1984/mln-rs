@@ -128,6 +128,12 @@ impl State {
         }
     }
 
+    /// Marks the cached framebuffer binding dirty after calls that bind
+    /// `GL_READ_FRAMEBUFFER` and `GL_DRAW_FRAMEBUFFER` separately.
+    pub(crate) fn dirty_framebuffer(&mut self) {
+        self.framebuffer = Cached::Dirty;
+    }
+
     /// Binds `texture` to `unit`, which becomes the active one if GL has to
     /// be told.
     pub(crate) fn bind_texture(&mut self, gl: &Gl, unit: u32, texture: Option<TextureID>) {

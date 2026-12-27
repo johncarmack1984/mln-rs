@@ -136,10 +136,10 @@ impl D3d12Gpu {
         // SAFETY: the view is of the resource, into a descriptor no work
         // reads.
         unsafe { device.CreateShaderResourceView(&memory.resource, Some(&raw const view), slot.handle) };
-        let usage = TextureUsage { sampled: true, render_target: false, copy_src: false };
+        let usage = TextureUsage { sampled: true, render_target: false, copy_src: false, transient: false };
         Ok(self.textures.insert(Texture {
             memory,
-            info: TextureInfo { format: Some(plane.format), size: plane.size, usage },
+            info: TextureInfo { format: Some(plane.format), size: plane.size, usage, sample_count: 1 },
             format,
             rest: D3D12_RESOURCE_STATE_COMMON,
             srv: Some(slot),

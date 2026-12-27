@@ -735,7 +735,8 @@ unsafe extern "C" fn d3d12_pass_invoke(
                         && pass.render_target_view != 0
                         && pass.color_format == DXGI_FORMAT_R8G8B8A8_UNORM.0 as u32
                         && (pass.depth_stencil_view == 0)
-                            == (pass.depth_stencil_format == DXGI_FORMAT_UNKNOWN.0 as u32);
+                            == (pass.depth_stencil_format == DXGI_FORMAT_UNKNOWN.0 as u32)
+                        && pass.sample_count >= 1;
                     (MLN_RENDER_BACKEND_D3D12, named)
                 }
                 LendStagePod::Pass { pass, .. } => (pass.backend() as u32, false),

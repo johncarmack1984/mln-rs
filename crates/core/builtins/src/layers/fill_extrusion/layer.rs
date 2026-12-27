@@ -172,6 +172,9 @@ pub(crate) struct ExtrusionTile {
     /// only, straight onto the frame. They draw in the opaque pass while the
     /// layer stays opaque, and blend otherwise.
     opaque: bool,
+    /// Whether the draws were built for a frame-depth composite pass (unblended
+    /// color writes with no depth prepass).
+    composites: bool,
     /// How the tile's walls draw.
     walls: Walls,
     /// Shared by the roof, walls, shadows and both ground occlusion passes.
@@ -728,9 +731,18 @@ impl Layer for RenderFillExtrusionLayer {
     }
 
     /// A tile's draws are built for what the layer's ambient occlusion
-    /// darkens.
+    /// darkens and whether translucent extrusions draw via a frame-depth
+    /// composite.
     fn keeps(&self, cx: &TileCx<'_, '_, Self>, tile: &ExtrusionTile) -> bool {
-        tile.occludes == Occludes::of(&cx.values.evaluated, tile.stands)
+        let occludes = Occludes::of(&cx.values.evaluated, tile.stands);
+        if tile.occludes != occludes {
+            return false;
+        }
+        if cx.frame.is_drape() {
+            return true;
+        }
+        let has_pattern = !cx.values.transitioning.fill_extrusion_pattern.is_undefined();
+        tile.composites == composite(&cx.values.evaluated, has_pattern, cx.frame, occludes).is_some()
     }
 
     /// The layer may draw in the opaque pass where it is opaque
@@ -1162,6 +1174,7 @@ impl TileBuilder<'_> {
                 has_shadows: self.shadow_map.is_some(),
                 shadow_map_id: self.shadow_map.map(Texture::id),
                 opaque: self.opaque,
+                composites: self.composites,
                 walls: self.walls,
                 rows: None,
                 row_layout: 0,
@@ -1371,6 +1384,7 @@ impl TileBuilder<'_> {
             has_shadows,
             shadow_map_id: self.shadow_map.map(Texture::id),
             opaque: self.opaque,
+            composites: self.composites,
             walls: self.walls,
             rows,
             row_layout,

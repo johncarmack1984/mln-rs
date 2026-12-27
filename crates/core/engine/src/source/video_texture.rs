@@ -467,12 +467,12 @@ impl VideoConverter {
                     depth: DepthState::from(&DepthMode::disabled()),
                     stencil: StencilState::from(&StencilMode::disabled()),
                 },
-                targets: TargetFormats { color: Some(TextureFormat::Rgba8Unorm), depth_stencil: None },
+                targets: TargetFormats::single(Some(TextureFormat::Rgba8Unorm), None),
             },
         )?;
         gpu.begin_pass(&PassDesc {
             label: "video frame",
-            color: Some(ColorAttachment { texture: target, load: LoadOp::Clear(Rgba::new(0.0, 0.0, 0.0, 1.0)) }),
+            color: Some(ColorAttachment::stored(target, LoadOp::Clear(Rgba::new(0.0, 0.0, 0.0, 1.0)))),
             depth_stencil: None,
         })?;
         let drawn = gpu.draw(&Draw {

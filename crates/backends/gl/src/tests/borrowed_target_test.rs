@@ -33,7 +33,7 @@ fn draw(backend: &mut RendererBackend, target: &mut BorrowedTarget, slot: usize)
     let image = target.begin_frame(&mut gpu).expect("a frame");
     gpu.begin_pass(&PassDesc {
         label: "ring",
-        color: Some(ColorAttachment { texture: image.color, load: LoadOp::Clear(Rgba::new(1.0, 0.0, 0.0, 1.0)) }),
+        color: Some(ColorAttachment::stored(image.color, LoadOp::Clear(Rgba::new(1.0, 0.0, 0.0, 1.0)))),
         depth_stencil: image.depth_stencil.map(|texture| DepthStencilAttachment::cleared(texture, StoreOp::Discard)),
     })
     .expect("the frame");

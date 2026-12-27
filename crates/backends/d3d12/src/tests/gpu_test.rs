@@ -33,6 +33,7 @@ fn custom_layers_get_the_backends_encoder_and_pass() {
             let lent = lent.downcast_mut::<crate::CustomLayerPass>().expect("a D3D12 pass");
             assert_eq!(lent.color_format, DXGI_FORMAT_R8G8B8A8_UNORM);
             assert_eq!(lent.depth_stencil_format, DXGI_FORMAT_UNKNOWN);
+            assert_eq!(lent.sample_count, 1);
         },
     )
     .expect("the frames");
@@ -114,9 +115,10 @@ fn a_uniform_buffer_in_reused_memory_starts_zeroed() {
             format: TextureFormat::Rgba8Unorm,
             usage,
             mipmapped: false,
+            sample_count: 1,
         })
         .expect("a texture");
-    let color = Some(ColorAttachment { texture: target, load: LoadOp::Load });
+    let color = Some(ColorAttachment::stored(target, LoadOp::Load));
     gpu.begin_pass(&PassDesc { label: "pass", color, depth_stencil: None }).expect("the pass");
     gpu.end_pass().expect("the pass's end");
     gpu.flush(Wait::UntilDone).expect("the flush");
@@ -149,6 +151,7 @@ fn small_readbacks_waiting_at_once_read_their_rows() {
             format: TextureFormat::Rgba8Unorm,
             usage,
             mipmapped: false,
+            sample_count: 1,
         })
         .expect("a texture");
     let texels: Vec<u8> = (0..64).collect();
@@ -180,6 +183,7 @@ fn a_textures_wait_holds_back_only_its_passes() {
             format: TextureFormat::Rgba8Unorm,
             usage,
             mipmapped: false,
+            sample_count: 1,
         };
         gpu.create_texture(&desc).expect("a texture")
     };
@@ -188,7 +192,7 @@ fn a_textures_wait_holds_back_only_its_passes() {
     let host: ID3D12Fence = unsafe { gpu.device().device().CreateFence(0, D3D12_FENCE_FLAG_NONE) }.unwrap();
     gpu.wait_before_using(held, host.clone(), 1);
     let clear = |gpu: &mut D3d12Gpu, texture| {
-        let color = Some(ColorAttachment { texture, load: LoadOp::Clear(mln_gfx::Rgba::new(1.0, 0.0, 0.0, 1.0)) });
+        let color = Some(ColorAttachment::stored(texture, LoadOp::Clear(mln_gfx::Rgba::new(1.0, 0.0, 0.0, 1.0))));
         gpu.begin_pass(&PassDesc { label: "clear", color, depth_stencil: None }).unwrap();
         gpu.end_pass().unwrap();
         gpu.flush(Wait::No).unwrap();

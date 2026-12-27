@@ -12,8 +12,8 @@ use mln_gfx::prepared::Prepared;
 use mln_gfx::shaders::layout::{self, DescriptorSetType};
 use mln_gfx::types::CompareFunction;
 
-use super::helpers::{clear_color, vk_error};
-use super::{AttachmentKey, FramebufferKey, RenderPassKey, Shader, VulkanGpu};
+use super::helpers::{clear_color, vk_error, vk_sample_count};
+use super::{AttachmentKey, FramebufferKey, RenderPassKey, ResolveKey, Shader, VulkanGpu};
 use crate::{offline, vk_state};
 
 impl VulkanGpu {
@@ -96,10 +96,12 @@ impl VulkanGpu {
         if let Some(&render_pass) = self.render_passes.get(&key) {
             return Ok(render_pass);
         }
+        let samples = vk_sample_count(key.sample_count);
         let load_op = |load| if load { vk::AttachmentLoadOp::LOAD } else { vk::AttachmentLoadOp::CLEAR };
         let store_op = |store| if store { vk::AttachmentStoreOp::STORE } else { vk::AttachmentStoreOp::DONT_CARE };
-        let mut attachments = Vec::with_capacity(2);
+        let mut attachments = Vec::with_capacity(3);
         let mut color_ref = Vec::with_capacity(1);
+        let mut resolve_ref = Vec::with_capacity(1);
         let mut depth_ref = None;
         if let Some(color) = key.color {
             color_ref.push(
@@ -110,7 +112,7 @@ impl VulkanGpu {
             attachments.push(
                 vk::AttachmentDescription::default()
                     .format(color.format)
-                    .samples(vk::SampleCountFlags::TYPE_1)
+                    .samples(samples)
                     .load_op(load_op(color.load))
                     .store_op(store_op(color.store))
                     .stencil_load_op(vk::AttachmentLoadOp::DONT_CARE)
@@ -129,7 +131,7 @@ impl VulkanGpu {
             attachments.push(
                 vk::AttachmentDescription::default()
                     .format(depth.format)
-                    .samples(vk::SampleCountFlags::TYPE_1)
+                    .samples(samples)
                     .load_op(load_op(depth.load))
                     .store_op(store_op(depth.store))
                     .stencil_load_op(load_op(depth.stencil_load))
@@ -138,9 +140,32 @@ impl VulkanGpu {
                     .final_layout(depth.layout),
             );
         }
+        if key.color.is_some()
+            && let Some(resolve) = key.resolve
+        {
+            resolve_ref.push(
+                vk::AttachmentReference::default()
+                    .attachment(attachments.len() as u32)
+                    .layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL),
+            );
+            attachments.push(
+                vk::AttachmentDescription::default()
+                    .format(resolve.format)
+                    .samples(vk::SampleCountFlags::TYPE_1)
+                    .load_op(vk::AttachmentLoadOp::DONT_CARE)
+                    .store_op(vk::AttachmentStoreOp::STORE)
+                    .stencil_load_op(vk::AttachmentLoadOp::DONT_CARE)
+                    .stencil_store_op(vk::AttachmentStoreOp::DONT_CARE)
+                    .initial_layout(vk::ImageLayout::UNDEFINED)
+                    .final_layout(resolve.layout),
+            );
+        }
         let mut subpass = vk::SubpassDescription::default()
             .pipeline_bind_point(vk::PipelineBindPoint::GRAPHICS)
             .color_attachments(&color_ref);
+        if !resolve_ref.is_empty() {
+            subpass = subpass.resolve_attachments(&resolve_ref);
+        }
         if let Some(depth_ref) = &depth_ref {
             subpass = subpass.depth_stencil_attachment(depth_ref);
         }
@@ -206,7 +231,7 @@ impl VulkanGpu {
             store: true,
             stencil_store: true,
         });
-        self.render_pass(RenderPassKey { color, depth_stencil })
+        self.render_pass(RenderPassKey { sample_count: targets.sample_count, color, resolve: None, depth_stencil })
     }
 
     pub(super) fn create_vk_pipeline(&mut self, desc: &PipelineDesc<'_>) -> Result<vk::Pipeline, GpuError> {
@@ -233,6 +258,12 @@ impl VulkanGpu {
         // Vulkan has no line loops; a strip would leave the loop open.
         if desc.state.primitive == DrawModeType::LineLoop {
             return Err(GpuError::Unsupported(format!("{:?} primitives", desc.state.primitive)));
+        }
+        if !matches!(desc.targets.sample_count, 1 | 2 | 4 | 8 | 16) {
+            return Err(GpuError::Invalid(format!("invalid sample count {}", desc.targets.sample_count)));
+        }
+        if !self.caps.sample_counts.contains(desc.targets.sample_count) {
+            return Err(GpuError::Unsupported(format!("sample count {} not supported", desc.targets.sample_count)));
         }
         let shader = self.shaders.get(desc.shader).ok_or(GpuError::UnknownId("shader"))?;
         let mut input_bindings = Vec::with_capacity(desc.vertex_buffers.len());
@@ -277,6 +308,7 @@ impl VulkanGpu {
             input_bindings,
             input_attributes,
             state: desc.state,
+            samples: vk_sample_count(desc.targets.sample_count),
             has_color: desc.targets.color.is_some(),
             has_depth_stencil: desc.targets.depth_stencil.is_some(),
             dynamic_line_width: self.line_widths.is_some(),
@@ -293,14 +325,15 @@ impl VulkanGpu {
         &mut self,
         render_pass: vk::RenderPass,
         color: Option<TextureId>,
+        resolve: Option<TextureId>,
         depth_stencil: Option<TextureId>,
         size: Size,
     ) -> Result<vk::Framebuffer, GpuError> {
-        let key = FramebufferKey { render_pass, color, depth_stencil };
+        let key = FramebufferKey { render_pass, color, resolve, depth_stencil };
         if let Some(&framebuffer) = self.framebuffers.get(&key) {
             return Ok(framebuffer);
         }
-        let views: Vec<vk::ImageView> = [color, depth_stencil]
+        let views: Vec<vk::ImageView> = [color, depth_stencil, resolve]
             .into_iter()
             .flatten()
             .map(|id| self.textures.get(id).map(|texture| texture.image.level_view()))
@@ -330,27 +363,34 @@ impl VulkanGpu {
     ) -> Result<(vk::RenderPass, vk::Extent2D), GpuError> {
         let lookup = |id| self.textures.get(id).ok_or(GpuError::UnknownId("texture"));
         let mut size = None;
-        let mut key = RenderPassKey { color: None, depth_stencil: None };
+        let mut sample_count = 1;
+        let mut key = RenderPassKey { sample_count: 1, color: None, resolve: None, depth_stencil: None };
         let mut clear_values = Vec::with_capacity(2);
         if let Some(attachment) = pass.color {
             let texture = lookup(attachment.texture)?;
             size = Some(texture.size);
+            sample_count = texture.sample_count;
             key.color = Some(AttachmentKey {
                 format: texture.vk_format,
                 layout: texture.layout,
                 load: attachment.load == LoadOp::Load,
                 stencil_load: false,
-                store: true,
+                store: attachment.store == StoreOp::Store,
                 stencil_store: false,
             });
             clear_values.push(match attachment.load {
                 LoadOp::Clear(color) => clear_color(color),
                 LoadOp::Load => vk::ClearValue::default(),
             });
+            if let Some(resolve_id) = attachment.resolve_target {
+                let resolve = lookup(resolve_id)?;
+                key.resolve = Some(ResolveKey { format: resolve.vk_format, layout: resolve.layout });
+            }
         }
         if let Some(attachment) = pass.depth_stencil {
             let texture = lookup(attachment.texture)?;
             size = Some(texture.size);
+            sample_count = texture.sample_count;
             key.depth_stencil = Some(AttachmentKey {
                 format: texture.vk_format,
                 layout: texture.layout,
@@ -369,11 +409,13 @@ impl VulkanGpu {
             };
             clear_values.push(vk::ClearValue { depth_stencil: vk::ClearDepthStencilValue { depth, stencil } });
         }
+        key.sample_count = sample_count;
         let size = size.ok_or_else(|| GpuError::Invalid(format!("{}: a pass without attachments", pass.label)))?;
         let render_pass = self.render_pass(key)?;
         let framebuffer = self.framebuffer(
             render_pass,
             pass.color.map(|attachment| attachment.texture),
+            pass.color.and_then(|attachment| attachment.resolve_target),
             pass.depth_stencil.map(|attachment| attachment.texture),
             size,
         )?;
@@ -405,6 +447,7 @@ pub(super) struct PipelineInputs {
     input_bindings: Vec<vk::VertexInputBindingDescription>,
     input_attributes: Vec<vk::VertexInputAttributeDescription>,
     state: FixedState,
+    samples: vk::SampleCountFlags,
     has_color: bool,
     has_depth_stencil: bool,
     /// Whether draws set the line width.
@@ -437,8 +480,7 @@ pub(super) fn build_pipeline(
         .front_face(vk_state::front_face(state.cull.winding))
         .polygon_mode(vk::PolygonMode::FILL)
         .line_width(1.0);
-    let multisample_state =
-        vk::PipelineMultisampleStateCreateInfo::default().rasterization_samples(vk::SampleCountFlags::TYPE_1);
+    let multisample_state = vk::PipelineMultisampleStateCreateInfo::default().rasterization_samples(inputs.samples);
 
     let has_depth_stencil = inputs.has_depth_stencil;
     let stencil = &state.stencil;

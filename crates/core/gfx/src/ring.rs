@@ -226,8 +226,9 @@ impl Imports {
                 label: "BorrowedDepthStencil",
                 size: self.size,
                 format,
-                usage: TextureUsage { sampled: false, render_target: true, copy_src: false },
+                usage: TextureUsage { sampled: false, render_target: true, copy_src: false, transient: false },
                 mipmapped: false,
+                sample_count: 1,
             };
             let texture = gpu
                 .create_texture(&desc)

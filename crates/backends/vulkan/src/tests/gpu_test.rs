@@ -157,6 +157,7 @@ fn imported_images_go_to_their_queue_family_and_signal() {
             format: TextureFormat::Rgba8Unorm,
             usage: TextureUsage { render_target: true, copy_src: true, ..TextureUsage::default() },
             mipmapped: false,
+            sample_count: 1,
         })
         .unwrap();
     let imported = gpu.as_imported(owned).unwrap();
@@ -166,7 +167,7 @@ fn imported_images_go_to_their_queue_family_and_signal() {
     let external = gpu.import_image(&external).unwrap();
     let passes = |gpu: &mut VulkanGpu, loads: &[LoadOp<Rgba>]| {
         for &load in loads {
-            let color = Some(ColorAttachment { texture: external, load });
+            let color = Some(ColorAttachment::stored(external, load));
             gpu.begin_pass(&PassDesc { label: "external", color, depth_stencil: None })?;
             gpu.end_pass()?;
         }
@@ -209,6 +210,7 @@ fn dynamic_images_copy_the_producers_rows_in_order() {
         format: TextureFormat::Rgba8Unorm,
         usage: TextureUsage { sampled: true, copy_src: true, ..Default::default() },
         mipmapped: false,
+        sample_count: 1,
     };
     let src = gpu.create_texture(&desc).unwrap();
     gpu.write_texture(src, TextureRegion::whole(size), &bytes).unwrap();
@@ -269,6 +271,7 @@ fn allocated_vulkan_image_with_layout_and_timeline_sync_copies_and_signals_relea
         format: TextureFormat::Rgba8Unorm,
         usage: TextureUsage { sampled: true, copy_src: true, ..Default::default() },
         mipmapped: false,
+        sample_count: 1,
     };
     let seed = gpu.create_texture(&desc).unwrap();
     gpu.write_texture(seed, TextureRegion::whole(size), &bytes).unwrap();
@@ -395,16 +398,18 @@ fn vertex_sampled_render_target_synchronizes_raw_and_war_across_passes() {
             label: "source",
             size,
             format: TextureFormat::Rgba8Unorm,
-            usage: TextureUsage { sampled: true, render_target: true, copy_src: false },
+            usage: TextureUsage { sampled: true, render_target: true, copy_src: false, transient: false },
             mipmapped: false,
+            sample_count: 1,
         })
         .unwrap();
     let out_desc = TextureDesc {
         label: "out",
         size,
         format: TextureFormat::Rgba8Unorm,
-        usage: TextureUsage { sampled: false, render_target: true, copy_src: true },
+        usage: TextureUsage { sampled: false, render_target: true, copy_src: true, transient: false },
         mipmapped: false,
+        sample_count: 1,
     };
     let first_out = gpu.create_texture(&out_desc).unwrap();
     let second_out = gpu.create_texture(&out_desc).unwrap();
@@ -465,7 +470,7 @@ fn vertex_sampled_render_target_synchronizes_raw_and_war_across_passes() {
         .create_pipeline(&PipelineDesc {
             shader,
             vertex_buffers: &layout,
-            targets: TargetFormats { color: Some(TextureFormat::Rgba8Unorm), depth_stencil: None },
+            targets: TargetFormats::single(Some(TextureFormat::Rgba8Unorm), None),
             state: FixedState {
                 primitive: DrawModeType::Triangles,
                 cull: CullFaceMode::disabled(),
@@ -499,7 +504,7 @@ fn vertex_sampled_render_target_synchronizes_raw_and_war_across_passes() {
     for (clear, out) in [(Rgba::new(1.0, 0.0, 0.0, 1.0), first_out), (Rgba::new(0.0, 1.0, 0.0, 1.0), second_out)] {
         gpu.begin_pass(&PassDesc {
             label: "write source",
-            color: Some(ColorAttachment { texture: source, load: LoadOp::Clear(clear) }),
+            color: Some(ColorAttachment::stored(source, LoadOp::Clear(clear))),
             depth_stencil: None,
         })
         .unwrap();
@@ -507,7 +512,7 @@ fn vertex_sampled_render_target_synchronizes_raw_and_war_across_passes() {
 
         gpu.begin_pass(&PassDesc {
             label: "read source in vertex",
-            color: Some(ColorAttachment { texture: out, load: LoadOp::Clear(Rgba::new(0.0, 0.0, 0.0, 1.0)) }),
+            color: Some(ColorAttachment::stored(out, LoadOp::Clear(Rgba::new(0.0, 0.0, 0.0, 1.0)))),
             depth_stencil: None,
         })
         .unwrap();
@@ -549,8 +554,9 @@ fn vertex_bindings_created_during_pass_after_fragment_bind_synchronize_raw() {
             label: "source",
             size,
             format: TextureFormat::Rgba8Unorm,
-            usage: TextureUsage { sampled: true, render_target: true, copy_src: false },
+            usage: TextureUsage { sampled: true, render_target: true, copy_src: false, transient: false },
             mipmapped: false,
+            sample_count: 1,
         })
         .unwrap();
     let out = gpu
@@ -558,8 +564,9 @@ fn vertex_bindings_created_during_pass_after_fragment_bind_synchronize_raw() {
             label: "out",
             size,
             format: TextureFormat::Rgba8Unorm,
-            usage: TextureUsage { sampled: false, render_target: true, copy_src: true },
+            usage: TextureUsage { sampled: false, render_target: true, copy_src: true, transient: false },
             mipmapped: false,
+            sample_count: 1,
         })
         .unwrap();
 
@@ -639,7 +646,7 @@ fn vertex_bindings_created_during_pass_after_fragment_bind_synchronize_raw() {
         .create_pipeline(&PipelineDesc {
             shader: vertex_shader,
             vertex_buffers: &layout,
-            targets: TargetFormats { color: Some(TextureFormat::Rgba8Unorm), depth_stencil: None },
+            targets: TargetFormats::single(Some(TextureFormat::Rgba8Unorm), None),
             state: FixedState {
                 primitive: DrawModeType::Triangles,
                 cull: CullFaceMode::disabled(),
@@ -655,7 +662,7 @@ fn vertex_bindings_created_during_pass_after_fragment_bind_synchronize_raw() {
     // vertex-stage bindings that sample `source`.
     gpu.begin_pass(&PassDesc {
         label: "write source",
-        color: Some(ColorAttachment { texture: source, load: LoadOp::Clear(Rgba::new(1.0, 0.0, 0.0, 1.0)) }),
+        color: Some(ColorAttachment::stored(source, LoadOp::Clear(Rgba::new(1.0, 0.0, 0.0, 1.0)))),
         depth_stencil: None,
     })
     .unwrap();
@@ -663,7 +670,7 @@ fn vertex_bindings_created_during_pass_after_fragment_bind_synchronize_raw() {
 
     gpu.begin_pass(&PassDesc {
         label: "read source in vertex after lazy bind",
-        color: Some(ColorAttachment { texture: out, load: LoadOp::Clear(Rgba::new(0.0, 0.0, 0.0, 1.0)) }),
+        color: Some(ColorAttachment::stored(out, LoadOp::Clear(Rgba::new(0.0, 0.0, 0.0, 1.0)))),
         depth_stencil: None,
     })
     .unwrap();

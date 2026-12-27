@@ -269,10 +269,7 @@ fn clear_frame<B: mln_gfx::RendererBackend>(
     let image = target.begin_frame(&mut gpu)?;
     let pass = PassDesc {
         label: "frame",
-        color: Some(ColorAttachment {
-            texture: image.color,
-            load: LoadOp::Clear(mln_gfx::Rgba::new(1.0, 0.0, 0.0, 1.0)),
-        }),
+        color: Some(ColorAttachment::stored(image.color, LoadOp::Clear(mln_gfx::Rgba::new(1.0, 0.0, 0.0, 1.0)))),
         depth_stencil: image.depth_stencil.map(|texture| DepthStencilAttachment::cleared(texture, StoreOp::Discard)),
     };
     gpu.begin_pass(&pass).ok()?;

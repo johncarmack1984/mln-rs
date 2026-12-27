@@ -125,6 +125,8 @@ pub struct UpdateParameters {
     pub host_expression_epochs: Arc<HostExpressionEpochs>,
     /// The color the main render pass clears to before drawing sky and layers.
     pub clear_color: Color,
+    /// Requested MSAA sample count for the main render pass (`1` disables MSAA).
+    pub antialiasing_sample_count: u32,
 }
 
 // The map and a renderer on another thread share an update.

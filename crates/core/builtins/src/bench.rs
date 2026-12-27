@@ -214,6 +214,7 @@ mod tests {
             image_source_frames: Arc::default(),
             host_expression_epochs: Arc::default(),
             clear_color: mln_style::color::Color::default(),
+            antialiasing_sample_count: 1,
         }
     }
 

@@ -49,6 +49,7 @@ const CAPS: Caps = Caps {
     max_line_width: 1.0,
     binds_vertex_buffers: false,
     shader_tile_clip: false,
+    sample_counts: mln_gfx::gpu::SampleCounts::ONE.with(2).with(4),
 };
 
 /// What a [`FakeGpu`] can fail to build.
@@ -147,6 +148,11 @@ impl FakeGpu {
     /// of the pass it drew in.
     pub(crate) fn scissors(&self) -> &[(usize, Scissor)] {
         &self.scissors
+    }
+
+    /// Each live texture's info.
+    pub(crate) fn textures(&self) -> impl Iterator<Item = &TextureInfo> {
+        self.textures.values()
     }
 
     /// How many resources are live: made and not destroyed, readbacks
@@ -274,8 +280,13 @@ impl Gpu for FakeGpu {
             return Err(error);
         }
         validation::check_mips(desc)?;
-        let texture =
-            self.textures.insert(TextureInfo { format: Some(desc.format), size: desc.size, usage: desc.usage });
+        let sample_count = validation::check_samples(desc, self.caps().sample_counts)?;
+        let texture = self.textures.insert(TextureInfo {
+            format: Some(desc.format),
+            size: desc.size,
+            usage: desc.usage,
+            sample_count,
+        });
         if desc.mipmapped {
             self.mip_generations.insert(texture, 0);
         }
@@ -417,6 +428,10 @@ impl Gpu for FakeGpu {
         let depth = desc.depth_stencil.map(|depth| self.texture(depth.texture)).transpose()?;
         if color.is_none() && depth.is_none() {
             return Err(GpuError::Invalid("a pass without attachments".to_owned()));
+        }
+        {
+            let texture = |id| self.textures.get(id).copied();
+            validation::check_pass(desc, &texture)?;
         }
         if let Some(attachment) = desc.depth_stencil
             && let Some(&paired) = self.paired.get(&attachment.texture)

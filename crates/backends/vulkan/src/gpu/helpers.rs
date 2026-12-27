@@ -80,12 +80,22 @@ pub(super) fn levels(aspect: vk::ImageAspectFlags, base_mip_level: u32, level_co
     vk::ImageSubresourceRange { aspect_mask: aspect, base_mip_level, level_count, base_array_layer: 0, layer_count: 1 }
 }
 
+pub(super) fn vk_sample_count(sample_count: u8) -> vk::SampleCountFlags {
+    match sample_count {
+        2 => vk::SampleCountFlags::TYPE_2,
+        4 => vk::SampleCountFlags::TYPE_4,
+        8 => vk::SampleCountFlags::TYPE_8,
+        16 => vk::SampleCountFlags::TYPE_16,
+        _ => vk::SampleCountFlags::TYPE_1,
+    }
+}
+
 pub(super) fn clear_color(color: mln_gfx::Rgba) -> vk::ClearValue {
     vk::ClearValue { color: vk::ClearColorValue { float32: [color.r, color.g, color.b, color.a] } }
 }
 
 pub(super) fn texture_info(texture: &Texture) -> Info {
-    Info { format: Some(texture.format), size: texture.size, usage: texture.usage }
+    Info { format: Some(texture.format), size: texture.size, usage: texture.usage, sample_count: texture.sample_count }
 }
 
 /// A barrier that moves `texture` between queue families, in its resting

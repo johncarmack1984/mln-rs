@@ -113,11 +113,27 @@ impl BufferAllocation {
     }
 }
 
+enum ImageMemory {
+    None,
+    Managed(Allocation),
+    Dedicated(vk::DeviceMemory),
+}
+
+impl ImageMemory {
+    fn is_none(&self) -> bool {
+        match self {
+            ImageMemory::None => true,
+            ImageMemory::Managed(allocation) => allocation.is_null(),
+            ImageMemory::Dedicated(memory) => *memory == vk::DeviceMemory::null(),
+        }
+    }
+}
+
 /// An image, its memory and its views, which [`destroy`](Self::destroy)
 /// frees: in debug builds, dropping one that isn't destroyed panics.
 pub(crate) struct ImageAllocation {
     image: vk::Image,
-    allocation: Allocation,
+    memory: ImageMemory,
     image_view: vk::ImageView,
     /// Of an image with mips, a view of level 0, which framebuffers take.
     level_view: vk::ImageView,
@@ -163,7 +179,60 @@ impl ImageAllocation {
         };
         Some(ImageAllocation {
             image,
-            allocation,
+            memory: ImageMemory::Managed(allocation),
+            image_view: vk::ImageView::null(),
+            level_view: vk::ImageView::null(),
+        })
+    }
+
+    /// Creates a transient attachment image backed by `LAZILY_ALLOCATED`
+    /// memory, returning `None` if no matching lazily-allocated memory type is
+    /// available or allocation fails.
+    pub(crate) fn create_lazily_allocated(
+        device: &ash::Device,
+        memory_properties: &vk::PhysicalDeviceMemoryProperties,
+        image_info: &vk::ImageCreateInfo<'_>,
+    ) -> Option<ImageAllocation> {
+        // SAFETY: the create info is valid for the device.
+        let image = unsafe { device.create_image(image_info, None) }.ok()?;
+        // SAFETY: `image` is an image of the device.
+        let requirements = unsafe { device.get_image_memory_requirements(image) };
+        let count = (memory_properties.memory_type_count as usize).min(memory_properties.memory_types.len());
+        let types = &memory_properties.memory_types[..count];
+        let find = |required: vk::MemoryPropertyFlags| {
+            types.iter().enumerate().position(|(i, ty)| {
+                (requirements.memory_type_bits & (1u32 << i)) != 0 && ty.property_flags.contains(required)
+            })
+        };
+        let Some(memory_type_index) =
+            find(vk::MemoryPropertyFlags::DEVICE_LOCAL | vk::MemoryPropertyFlags::LAZILY_ALLOCATED)
+                .or_else(|| find(vk::MemoryPropertyFlags::LAZILY_ALLOCATED))
+        else {
+            // SAFETY: nothing uses the image yet.
+            unsafe { device.destroy_image(image, None) };
+            return None;
+        };
+        let alloc_info = vk::MemoryAllocateInfo::default()
+            .allocation_size(requirements.size.max(1))
+            .memory_type_index(memory_type_index as u32);
+        // SAFETY: `alloc_info` matches `image`'s requirements and a valid memory type.
+        let Ok(memory) = (unsafe { device.allocate_memory(&alloc_info, None) }) else {
+            // SAFETY: nothing uses the image yet.
+            unsafe { device.destroy_image(image, None) };
+            return None;
+        };
+        // SAFETY: `memory` satisfies `image`'s requirements and neither is bound yet.
+        if unsafe { device.bind_image_memory(image, memory, 0) }.is_err() {
+            // SAFETY: neither handle is bound or in use.
+            unsafe {
+                device.free_memory(memory, None);
+                device.destroy_image(image, None);
+            }
+            return None;
+        }
+        Some(ImageAllocation {
+            image,
+            memory: ImageMemory::Dedicated(memory),
             image_view: vk::ImageView::null(),
             level_view: vk::ImageView::null(),
         })
@@ -232,8 +301,16 @@ impl ImageAllocation {
             }
             device.destroy_image(self.image, None);
         }
-        let allocation = std::mem::take(&mut self.allocation);
-        let _ = allocator.free(allocation);
+        match std::mem::replace(&mut self.memory, ImageMemory::None) {
+            ImageMemory::None => {}
+            ImageMemory::Managed(allocation) => {
+                let _ = allocator.free(allocation);
+            }
+            ImageMemory::Dedicated(memory) => {
+                // SAFETY: the image bound to `memory` was just destroyed and no commands use it.
+                unsafe { device.free_memory(memory, None) };
+            }
+        }
     }
 }
 
@@ -249,7 +326,7 @@ impl Drop for BufferAllocation {
 impl Drop for ImageAllocation {
     fn drop(&mut self) {
         debug_assert!(
-            self.allocation.is_null() || std::thread::panicking(),
+            self.memory.is_none() || std::thread::panicking(),
             "a Vulkan image was dropped without being destroyed"
         );
     }

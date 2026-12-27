@@ -13,8 +13,8 @@
 
 use super::{
     BindGroupEntry, BindingsDesc, BindingsId, BufferId, BufferUsage, Draw, GeometryDesc, GeometryId, GpuError,
-    PassDesc, PipelineId, ResourceId, SamplerId, ShaderId, SlotMap, TargetFormats, TextureDesc, TextureFormat,
-    TextureId, TextureRegion, TextureUsage, VertexBufferLayout, VertexStep,
+    PassDesc, PipelineId, ResourceId, SampleCounts, SamplerId, ShaderId, SlotMap, TargetFormats, TextureDesc,
+    TextureFormat, TextureId, TextureRegion, TextureUsage, VertexBufferLayout, VertexStep,
 };
 use crate::shaders::bindings::{BufferBinding, TextureSlot};
 use crate::size::Size;
@@ -38,6 +38,7 @@ pub struct TextureInfo {
     pub format: Option<TextureFormat>,
     pub size: Size,
     pub usage: TextureUsage,
+    pub sample_count: u8,
 }
 
 /// What the checks read of a sampler.
@@ -544,25 +545,57 @@ pub struct PassTarget {
     pub targets: Option<TargetFormats>,
 }
 
-/// Checks `desc`: its attachments are render targets of one size, a color
-/// texture and a depth one, and at least one is given.
+/// Checks `desc`: its attachments are render targets of one size and sample
+/// count, a color texture and a depth one, at least one is given, and any
+/// color resolve target is a single-sampled color render target of the same
+/// size and format as a multisampled color attachment.
 pub fn check_pass(
     desc: &PassDesc<'_>,
     texture: &dyn Fn(TextureId) -> Option<TextureInfo>,
 ) -> Result<PassTarget, GpuError> {
     let label = desc.label;
     let mut size = None;
+    let mut sample_count = None;
     let mut known = true;
-    let mut targets = TargetFormats { color: None, depth_stencil: None };
+    let mut targets = TargetFormats { color: None, depth_stencil: None, sample_count: 1 };
     if let Some(attachment) = desc.color {
         let info = texture(attachment.texture).ok_or(GpuError::UnknownId("texture"))?;
         let color = info.format.is_none_or(|format| !format.is_depth());
         if !info.usage.render_target || !color {
             return Err(GpuError::Invalid(format!("{label}: the color attachment isn't a color render target")));
         }
+        if info.usage.transient && (attachment.load == super::LoadOp::Load || attachment.store == super::StoreOp::Store)
+        {
+            return Err(GpuError::Invalid(format!("{label}: transient color attachment cannot load or store")));
+        }
         size = Some(info.size);
+        sample_count = Some(info.sample_count);
         known = info.format.is_some();
         targets.color = info.format;
+        if let Some(resolve_id) = attachment.resolve_target {
+            if info.sample_count <= 1 {
+                return Err(GpuError::Invalid(format!(
+                    "{label}: resolve target requires a multisampled color attachment"
+                )));
+            }
+            if resolve_id == attachment.texture {
+                return Err(GpuError::Invalid(format!("{label}: resolve target matches color attachment")));
+            }
+            let resolve = texture(resolve_id).ok_or(GpuError::UnknownId("texture"))?;
+            let resolve_color = resolve.format.is_none_or(|format| !format.is_depth());
+            if !resolve.usage.render_target || !resolve_color {
+                return Err(GpuError::Invalid(format!("{label}: the resolve target isn't a color render target")));
+            }
+            if resolve.sample_count != 1 {
+                return Err(GpuError::Invalid(format!("{label}: resolve target must be single-sampled")));
+            }
+            if resolve.size != info.size {
+                return Err(GpuError::Invalid(format!("{label}: resolve target size differs from color attachment")));
+            }
+            if info.format.is_some() && resolve.format.is_some() && resolve.format != info.format {
+                return Err(GpuError::Invalid(format!("{label}: resolve target format differs from color attachment")));
+            }
+        }
     }
     if let Some(attachment) = desc.depth_stencil {
         let info = texture(attachment.texture).ok_or(GpuError::UnknownId("texture"))?;
@@ -570,14 +603,61 @@ pub fn check_pass(
         let Some(format) = format.filter(|_| info.usage.render_target) else {
             return Err(GpuError::Invalid(format!("{label}: the depth attachment isn't a depth render target")));
         };
+        if info.usage.transient {
+            let loads_or_stores = attachment.depth == super::LoadOp::Load
+                || attachment.depth_store == super::StoreOp::Store
+                || (format.has_stencil()
+                    && (attachment.stencil == super::LoadOp::Load
+                        || attachment.stencil_store == super::StoreOp::Store));
+            if loads_or_stores {
+                return Err(GpuError::Invalid(format!(
+                    "{label}: transient depth-stencil attachment cannot load or store"
+                )));
+            }
+        }
         if size.is_some_and(|size| size != info.size) {
             return Err(GpuError::Invalid(format!("{label}: attachments of different sizes")));
         }
+        if sample_count.is_some_and(|samples| samples != info.sample_count) {
+            return Err(GpuError::Invalid(format!("{label}: attachments of different sample counts")));
+        }
         size = Some(info.size);
+        sample_count = Some(info.sample_count);
         targets.depth_stencil = Some(format);
     }
     let size = size.ok_or_else(|| GpuError::Invalid(format!("{label}: a pass without attachments")))?;
+    targets.sample_count = sample_count.unwrap_or(1);
     Ok(PassTarget { size, targets: known.then_some(targets) })
+}
+
+/// Checks that `desc.sample_count` and `desc.usage.transient` are valid:
+/// `sample_count` is `1` or a supported power-of-two sample count, and any
+/// multisampled or transient texture is render-target-only without sampling,
+/// readback, or mipmaps. Returns the validated sample count.
+pub fn check_samples(desc: &TextureDesc<'_>, supported: SampleCounts) -> Result<u8, GpuError> {
+    let label = desc.label;
+    let count = desc.sample_count;
+    let render_target_only = desc.usage.render_target && !desc.usage.sampled && !desc.usage.copy_src && !desc.mipmapped;
+    if desc.usage.transient && !render_target_only {
+        return Err(GpuError::Invalid(format!(
+            "{label}: transient texture must be render-target-only without mipmaps"
+        )));
+    }
+    if count == 1 {
+        return Ok(1);
+    }
+    if !matches!(count, 2 | 4 | 8 | 16) {
+        return Err(GpuError::Invalid(format!("{label}: invalid sample count {count}")));
+    }
+    if !render_target_only {
+        return Err(GpuError::Invalid(format!(
+            "{label}: multisampled texture must be render-target-only without mipmaps"
+        )));
+    }
+    if !supported.contains(count) {
+        return Err(GpuError::Unsupported(format!("{label}: sample count {count} not supported")));
+    }
+    Ok(count)
 }
 
 /// Checks that `desc`, if [`mipmapped`](TextureDesc::mipmapped), is of a
@@ -641,7 +721,9 @@ pub fn check_readback(info: Option<TextureInfo>, region: TextureRegion) -> Resul
 mod tests {
     use super::*;
     use crate::gfx_types::AttributeDataType;
-    use crate::gpu::{BufferSlice, ColorAttachment, LoadOp, VertexAttribute as Attribute, VertexBufferBinding};
+    use crate::gpu::{
+        BufferSlice, ColorAttachment, LoadOp, StoreOp, VertexAttribute as Attribute, VertexBufferBinding,
+    };
     use crate::shaders::bindings::VERTEX_DRAW_ID;
 
     fn lookup(buffers: &SlotMap<BufferId, BufferInfo>) -> impl Fn(BufferId) -> Option<BufferInfo> + '_ {
@@ -719,7 +801,7 @@ mod tests {
     #[test]
     fn draws_stay_inside_what_they_name() {
         let shader = SlotMap::<ShaderId, ()>::with_key().insert(());
-        let targets = TargetFormats { color: Some(TextureFormat::Rgba8Unorm), depth_stencil: None };
+        let targets = TargetFormats::single(Some(TextureFormat::Rgba8Unorm), None);
         let pipeline = PipelineTags { shader, layout: 0, targets };
         let bindings = BindingsTags { shader, elements: 2 };
         let geometry = GeometryTags { layout: 0, ranges: GeometryRanges { indices: 6, instances: u32::MAX } };
@@ -757,21 +839,142 @@ mod tests {
         let mut textures = SlotMap::with_key();
         let usage = TextureUsage { render_target: true, ..TextureUsage::default() };
         let size = Size { width: 4, height: 4 };
-        let color = textures.insert(TextureInfo { format: Some(TextureFormat::Rgba8Unorm), size, usage });
+        let color =
+            textures.insert(TextureInfo { format: Some(TextureFormat::Rgba8Unorm), size, usage, sample_count: 1 });
         let small = textures.insert(TextureInfo {
             format: Some(TextureFormat::Depth32Float),
             size: Size { width: 2, height: 2 },
             usage,
+            sample_count: 1,
         });
+        let msaa_color =
+            textures.insert(TextureInfo { format: Some(TextureFormat::Rgba8Unorm), size, usage, sample_count: 4 });
+        let msaa_depth =
+            textures.insert(TextureInfo { format: Some(TextureFormat::Depth32Float), size, usage, sample_count: 4 });
+        let single_depth =
+            textures.insert(TextureInfo { format: Some(TextureFormat::Depth32Float), size, usage, sample_count: 1 });
         let texture = |id| textures.get(id).copied();
         let pass = |color, depth_stencil| PassDesc { label: "test", color, depth_stencil };
-        let attachment = |texture| ColorAttachment { texture, load: LoadOp::Load };
+        let attachment = |texture| ColorAttachment::stored(texture, LoadOp::Load);
         let depth = crate::gpu::DepthStencilAttachment::loaded;
         let target = check_pass(&pass(Some(attachment(color)), None), &texture).unwrap();
-        assert_eq!(target.targets, Some(TargetFormats { color: Some(TextureFormat::Rgba8Unorm), depth_stencil: None }));
+        assert_eq!(target.targets, Some(TargetFormats::single(Some(TextureFormat::Rgba8Unorm), None)));
         assert!(check_pass(&pass(None, None), &texture).is_err(), "no attachments");
         assert!(check_pass(&pass(Some(attachment(color)), Some(depth(small))), &texture).is_err(), "sizes");
         assert!(check_pass(&pass(Some(attachment(small)), None), &texture).is_err(), "depth as color");
+        // Multisampled pass checks.
+        let msaa = check_pass(
+            &pass(Some(ColorAttachment::resolved(msaa_color, LoadOp::Load, color)), Some(depth(msaa_depth))),
+            &texture,
+        )
+        .unwrap();
+        assert_eq!(
+            msaa.targets,
+            Some(TargetFormats {
+                color: Some(TextureFormat::Rgba8Unorm),
+                depth_stencil: Some(TextureFormat::Depth32Float),
+                sample_count: 4,
+            })
+        );
+        assert!(
+            check_pass(&pass(Some(attachment(msaa_color)), Some(depth(single_depth))), &texture).is_err(),
+            "mismatched sample counts"
+        );
+        assert!(
+            check_pass(&pass(Some(ColorAttachment::resolved(color, LoadOp::Load, color)), None), &texture).is_err(),
+            "resolve from single-sampled"
+        );
+        assert!(
+            check_pass(&pass(Some(ColorAttachment::resolved(msaa_color, LoadOp::Load, msaa_color)), None), &texture)
+                .is_err(),
+            "resolve into multisampled"
+        );
+        // Transient attachment checks.
+        let transient_usage = TextureUsage { render_target: true, transient: true, ..TextureUsage::default() };
+        let transient_color = textures.insert(TextureInfo {
+            format: Some(TextureFormat::Rgba8Unorm),
+            size,
+            usage: transient_usage,
+            sample_count: 4,
+        });
+        let transient_depth = textures.insert(TextureInfo {
+            format: Some(TextureFormat::Depth24PlusStencil8),
+            size,
+            usage: transient_usage,
+            sample_count: 4,
+        });
+        let texture = |id| textures.get(id).copied();
+        let clear = LoadOp::Clear(crate::color_mode::Rgba::new(0.0, 0.0, 0.0, 1.0));
+        assert!(
+            check_pass(
+                &pass(
+                    Some(ColorAttachment::resolved(transient_color, clear, color)),
+                    Some(crate::gpu::DepthStencilAttachment::cleared(transient_depth, StoreOp::Discard)),
+                ),
+                &texture
+            )
+            .is_ok()
+        );
+        assert!(
+            check_pass(&pass(Some(ColorAttachment::resolved(transient_color, LoadOp::Load, color)), None), &texture)
+                .is_err(),
+            "transient color load"
+        );
+        assert!(
+            check_pass(&pass(Some(ColorAttachment::stored(transient_color, clear)), None), &texture).is_err(),
+            "transient color store"
+        );
+        assert!(
+            check_pass(
+                &pass(None, Some(crate::gpu::DepthStencilAttachment::cleared(transient_depth, StoreOp::Store))),
+                &texture
+            )
+            .is_err(),
+            "transient depth store"
+        );
+        assert!(check_pass(&pass(None, Some(depth(transient_depth))), &texture).is_err(), "transient depth load");
+    }
+
+    #[test]
+    fn texture_sample_counts_validate_usage_and_caps() {
+        let rt = TextureUsage { render_target: true, ..TextureUsage::default() };
+        let desc = |sample_count, usage, mipmapped| TextureDesc {
+            label: "msaa",
+            size: Size { width: 4, height: 4 },
+            format: TextureFormat::Rgba8Unorm,
+            usage,
+            mipmapped,
+            sample_count,
+        };
+        let caps = SampleCounts::ONE.with(4);
+        assert_eq!(check_samples(&desc(1, rt, false), caps).unwrap(), 1);
+        assert_eq!(check_samples(&desc(4, rt, false), caps).unwrap(), 4);
+        assert_eq!(
+            check_samples(
+                &desc(4, TextureUsage { render_target: true, transient: true, ..Default::default() }, false),
+                caps
+            )
+            .unwrap(),
+            4
+        );
+        assert!(matches!(
+            check_samples(
+                &desc(1, TextureUsage { sampled: true, render_target: true, copy_src: false, transient: true }, false),
+                caps
+            ),
+            Err(GpuError::Invalid(_))
+        ));
+        assert!(matches!(check_samples(&desc(0, rt, false), caps), Err(GpuError::Invalid(_))));
+        assert!(matches!(check_samples(&desc(3, rt, false), caps), Err(GpuError::Invalid(_))));
+        assert!(matches!(check_samples(&desc(2, rt, false), caps), Err(GpuError::Unsupported(_))));
+        assert!(matches!(
+            check_samples(
+                &desc(4, TextureUsage { sampled: true, render_target: true, copy_src: false, transient: false }, false),
+                caps
+            ),
+            Err(GpuError::Invalid(_))
+        ));
+        assert!(matches!(check_samples(&desc(4, rt, true), caps), Err(GpuError::Invalid(_))));
     }
 
     #[test]
@@ -788,10 +991,12 @@ mod tests {
     fn readbacks_copy_a_region_of_a_color_texture() {
         let size = Size { width: 4, height: 2 };
         let copy_src = TextureUsage { render_target: true, copy_src: true, ..TextureUsage::default() };
-        let color = Some(TextureInfo { format: Some(TextureFormat::Rgba8Unorm), size, usage: copy_src });
-        let depth = Some(TextureInfo { format: Some(TextureFormat::Depth32Float), size, usage: copy_src });
+        let color =
+            Some(TextureInfo { format: Some(TextureFormat::Rgba8Unorm), size, usage: copy_src, sample_count: 1 });
+        let depth =
+            Some(TextureInfo { format: Some(TextureFormat::Depth32Float), size, usage: copy_src, sample_count: 1 });
         let usage = TextureUsage { render_target: true, ..TextureUsage::default() };
-        let target = Some(TextureInfo { format: Some(TextureFormat::Rgba8Unorm), size, usage });
+        let target = Some(TextureInfo { format: Some(TextureFormat::Rgba8Unorm), size, usage, sample_count: 1 });
         let region = TextureRegion { x: 1, y: 1, size: Size { width: 3, height: 1 } };
         let readback = check_readback(color, region).unwrap();
         assert_eq!((readback.bytes_per_row, readback.len()), (12, 12));
@@ -830,16 +1035,18 @@ mod tests {
     #[test]
     fn bindings_check_depth_compare_texture_and_sampler_match() {
         let mut textures = SlotMap::with_key();
-        let sampled = TextureUsage { sampled: true, render_target: true, copy_src: false };
+        let sampled = TextureUsage { sampled: true, render_target: true, ..TextureUsage::default() };
         let color_tex = textures.insert(TextureInfo {
             format: Some(TextureFormat::Rgba8Unorm),
             size: Size { width: 4, height: 4 },
             usage: sampled,
+            sample_count: 1,
         });
         let depth_tex = textures.insert(TextureInfo {
             format: Some(TextureFormat::Depth16Unorm),
             size: Size { width: 4, height: 4 },
             usage: sampled,
+            sample_count: 1,
         });
         let mut samplers = SlotMap::with_key();
         let plain_sampler = samplers.insert(SamplerInfo { compare: false });

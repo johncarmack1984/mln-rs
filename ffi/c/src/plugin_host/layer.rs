@@ -618,6 +618,7 @@ mod native {
                 depth_stencil_view: pass.depth_stencil.map_or(0, |view| view.ptr as u64),
                 color_format: pass.color_format.0 as u32,
                 depth_stencil_format: pass.depth_stencil_format.0 as u32,
+                sample_count: pass.sample_count,
             }));
         }
         #[cfg(backend_metal)]

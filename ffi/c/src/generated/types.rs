@@ -1115,6 +1115,7 @@ pub const MLN_MAP_CREATE_OPTION_SYSTEM_FONTS_ENABLED: mln_map_create_option_fiel
 pub const MLN_MAP_CREATE_OPTION_LOCAL_IDEOGRAPHS_ENABLED: mln_map_create_option_field = 8;
 pub const MLN_MAP_CREATE_OPTION_TERRAIN_SKIRT_LENGTH: mln_map_create_option_field = 16;
 pub const MLN_MAP_CREATE_OPTION_TERRAIN_DRAPE_MEMORY_LIMIT: mln_map_create_option_field = 32;
+pub const MLN_MAP_CREATE_OPTION_ANTIALIASING_SAMPLE_COUNT: mln_map_create_option_field = 64;
 /// The fields that mln_map_create_options sets.
 pub type mln_map_create_option_field = u32;
 /// A set of mln_map_create_option_field bits.
@@ -1170,6 +1171,12 @@ pub struct mln_map_create_options {
  files: a style's `font-faces`, `fallback_font_faces` and the system's
  fonts. Empty for each font's default forms.*/
     pub text_language: mln_buffer_view,
+    /** Samples per pixel for multisample anti-aliasing (MSAA) on the map's main
+ render pass. 0 and 1 disable multisampling (the default is 1). Values
+ above 1 select the highest sample count the device and backend support
+ that does not exceed the requested count, falling back to 1 when none is
+ supported (WebGPU supports only 1 and 4, so 4 is the portable value).*/
+    pub antialiasing_sample_count: u32,
 }
 /// A point on the screen, in logical pixels from the map's top-left corner.
 #[repr(C)]
@@ -2228,6 +2235,9 @@ pub const MLN_MAP_OPTION_MOMENTUM: mln_map_option_field = 33554432;
 /** Removes the area that limits the camera's center. It can't be combined
  with MLN_MAP_OPTION_BOUNDS.*/
 pub const MLN_MAP_OPTION_CLEAR_COLOR: mln_map_option_field = 67108864;
+/** Removes the area that limits the camera's center. It can't be combined
+ with MLN_MAP_OPTION_BOUNDS.*/
+pub const MLN_MAP_OPTION_ANTIALIASING_SAMPLE_COUNT: mln_map_option_field = 134217728;
 /// The fields that mln_map_options sets.
 pub type mln_map_option_field = u32;
 /// A set of mln_map_option_field bits.
@@ -2320,6 +2330,11 @@ pub struct mln_map_options {
     /** The color the frame clears to before drawing the sky and layers, such as
  behind the globe or past the horizon. Transparent by default.*/
     pub clear_color: mln_color,
+    /** Samples per pixel for multisample anti-aliasing (MSAA) on the map's main
+ render pass. 0 and 1 disable multisampling; values above 1 select the
+ highest sample count the device and backend support that does not exceed
+ the requested count, falling back to 1 when none is supported.*/
+    pub antialiasing_sample_count: u32,
 }
 /** How a map runs its style's transitions.
 
@@ -2389,6 +2404,8 @@ pub struct mln_map_snapshot {
     pub north_direction: mln_north_direction,
     /// The color the frame clears to before drawing the sky and layers.
     pub clear_color: mln_color,
+    /// Requested MSAA sample count for the main render pass (1 disables MSAA).
+    pub antialiasing_sample_count: u32,
 }
 /// A map's camera, with the snapshot generation that it matches.
 #[repr(C)]

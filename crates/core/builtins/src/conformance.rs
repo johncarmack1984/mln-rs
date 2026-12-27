@@ -77,7 +77,7 @@ pub type Check<G> = fn(&mut G) -> Result<(), GpuError>;
 /// that rasterize on the CPU (`Caps::cpu_rasterizer`), which Metal never
 /// does, so it has no MSL; each other backend runs it as its own.
 #[must_use]
-pub fn checks<G: Gpu>() -> [(&'static str, Check<G>); 20] {
+pub fn checks<G: Gpu>() -> [(&'static str, Check<G>); 21] {
     [
         ("clip_mask_and_background", clip_mask_and_background),
         ("prepared_shaders", prepared_shaders),
@@ -99,6 +99,7 @@ pub fn checks<G: Gpu>() -> [(&'static str, Check<G>); 20] {
         ("resources_in_use", resources_in_use),
         ("instanced_walls", instanced_walls),
         ("pulled_walls", pulled_walls),
+        ("msaa_resolve", msaa_resolve),
     ]
 }
 
@@ -299,6 +300,7 @@ fn draw_clipped_with(gpu: &mut impl Gpu, prepare: Prepare) -> Result<ClippedFram
         format: TextureFormat::Rgba8Unorm,
         usage: TextureUsage { render_target: true, copy_src: true, ..TextureUsage::default() },
         mipmapped: false,
+        sample_count: 1,
     })?;
     let depth_stencil = gpu.create_texture(&TextureDesc {
         label: "depth-stencil",
@@ -306,6 +308,7 @@ fn draw_clipped_with(gpu: &mut impl Gpu, prepare: Prepare) -> Result<ClippedFram
         format: TextureFormat::Depth24PlusStencil8,
         usage: TextureUsage { render_target: true, ..TextureUsage::default() },
         mipmapped: false,
+        sample_count: 1,
     })?;
     let frame = clipped_frame_with(gpu, prepare)?;
     frame.draw(gpu, frame_pass(color, depth_stencil), true)?;
@@ -358,6 +361,7 @@ fn draw_stored_stencil(gpu: &mut impl Gpu) -> Result<(ClippedFrame, TextureId, T
         format: TextureFormat::Rgba8Unorm,
         usage: TextureUsage { render_target: true, copy_src: true, ..TextureUsage::default() },
         mipmapped: false,
+        sample_count: 1,
     })?;
     let depth_stencil = gpu.create_texture(&TextureDesc {
         label: "depth-stencil",
@@ -365,6 +369,7 @@ fn draw_stored_stencil(gpu: &mut impl Gpu) -> Result<(ClippedFrame, TextureId, T
         format: TextureFormat::Depth24PlusStencil8,
         usage: TextureUsage { render_target: true, ..TextureUsage::default() },
         mipmapped: false,
+        sample_count: 1,
     })?;
     let frame = clipped_frame(gpu)?;
     let with =
@@ -399,7 +404,7 @@ fn draw_stored_stencil(gpu: &mut impl Gpu) -> Result<(ClippedFrame, TextureId, T
 fn frame_pass(color: TextureId, depth_stencil: TextureId) -> PassDesc<'static> {
     PassDesc {
         label: "frame",
-        color: Some(ColorAttachment { texture: color, load: LoadOp::Clear(Rgba::new(0.0, 0.0, 0.0, 1.0)) }),
+        color: Some(ColorAttachment::stored(color, LoadOp::Clear(Rgba::new(0.0, 0.0, 0.0, 1.0)))),
         depth_stencil: Some(DepthStencilAttachment::cleared(depth_stencil, StoreOp::Store)),
     }
 }
@@ -442,10 +447,7 @@ fn clipped_frame(gpu: &mut impl Gpu) -> Result<ClippedFrame, GpuError> {
 
 /// [`clipped_frame`], its pipelines prepared as `prepare` says.
 fn clipped_frame_with(gpu: &mut impl Gpu, prepare: Prepare) -> Result<ClippedFrame, GpuError> {
-    let targets = TargetFormats {
-        color: Some(TextureFormat::Rgba8Unorm),
-        depth_stencil: Some(TextureFormat::Depth24PlusStencil8),
-    };
+    let targets = TargetFormats::single(Some(TextureFormat::Rgba8Unorm), Some(TextureFormat::Depth24PlusStencil8));
     let (quad, indices) = quad(gpu)?;
 
     let mask_shader = gpu.create_shader(&ShaderKey::new(&CLIPPING_MASK))?;
@@ -573,6 +575,7 @@ pub fn imported_textures<G: Gpu>(
         format: TextureFormat::Rgba8Unorm,
         usage: TextureUsage { render_target: true, copy_src: true, ..TextureUsage::default() },
         mipmapped: false,
+        sample_count: 1,
     })?;
     let depth_stencil = gpu.create_texture(&TextureDesc {
         label: "native depth-stencil",
@@ -580,6 +583,7 @@ pub fn imported_textures<G: Gpu>(
         format: TextureFormat::Depth24PlusStencil8,
         usage: TextureUsage { render_target: true, ..TextureUsage::default() },
         mipmapped: false,
+        sample_count: 1,
     })?;
     let (imported_color, imported_depth_stencil) = (import(gpu, color)?, import(gpu, depth_stencil)?);
     let frame = clipped_frame(gpu)?;

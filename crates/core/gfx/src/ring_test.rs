@@ -7,7 +7,7 @@ use super::*;
 use crate::export::ExportedImage;
 use crate::gpu::{
     BindingsDesc, BindingsId, BufferDesc, BufferId, Caps, ClipDepthRange, Draw, FramebufferOrigin, GeometryDesc,
-    GeometryId, PassDesc, PipelineDesc, PipelineId, ReadbackId, SamplerId, ShaderId, ShaderKey, SlotMap,
+    GeometryId, PassDesc, PipelineDesc, PipelineId, ReadbackId, SampleCounts, SamplerId, ShaderId, ShaderKey, SlotMap,
     StencilClearMethod, TextureFormat, TextureRegion,
 };
 use crate::texture2d::SamplerState;
@@ -62,6 +62,7 @@ impl Gpu for FakeGpu {
             max_line_width: 1.0,
             binds_vertex_buffers: false,
             shader_tile_clip: false,
+            sample_counts: SampleCounts::ONE,
         };
         &CAPS
     }
@@ -233,10 +234,7 @@ impl RingBackend for FakeRing {
         if current.depth == next.depth { Ok(()) } else { Err(Error::unsupported("a ring keeps its depth")) }
     }
     fn targets(_: &FakeGpu, _: &Images) -> Result<TargetFormats, Error> {
-        Ok(TargetFormats {
-            color: Some(TextureFormat::Rgba8Unorm),
-            depth_stencil: Some(TextureFormat::Depth24PlusStencil8),
-        })
+        Ok(TargetFormats::single(Some(TextureFormat::Rgba8Unorm), Some(TextureFormat::Depth24PlusStencil8)))
     }
     fn import(gpu: &mut FakeGpu, images: &Images, slot: usize, depth: bool) -> Result<TextureId, GpuError> {
         let name = images.names.get(slot).ok_or(GpuError::UnknownId("slot"))? + u32::from(depth);

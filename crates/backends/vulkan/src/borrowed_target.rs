@@ -478,7 +478,7 @@ impl RingBackend for VulkanRing {
             Some(depth) => gpu.texture_format(depth.format),
             None => Some(TextureFormat::Depth24PlusStencil8),
         };
-        Ok(TargetFormats { color: Some(color), depth_stencil })
+        Ok(TargetFormats::single(Some(color), depth_stencil))
     }
 
     fn import(gpu: &mut VulkanGpu, images: &BorrowedImages, slot: usize, depth: bool) -> Result<TextureId, GpuError> {
@@ -498,7 +498,7 @@ impl RingBackend for VulkanRing {
             view: image.view,
             format,
             size: images.size,
-            usage: TextureUsage { sampled: false, render_target: true, copy_src: false },
+            usage: TextureUsage { sampled: false, render_target: true, copy_src: false, transient: false },
             layout,
             release_to,
         })

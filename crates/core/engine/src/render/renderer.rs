@@ -1,23 +1,27 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use mln_gfx::gpu::{ColorAttachment, DepthStencilAttachment, Gpu, LoadOp, Scissor, ShaderKey, StoreOp, TargetFormats};
+use mln_gfx::gpu::{
+    ColorAttachment, DepthStencilAttachment, Gpu, LoadOp, Scissor, ShaderKey, StoreOp, TargetFormats, TextureFormat,
+    TextureId,
+};
 use mln_gfx::rendering_stats::{RenderingStats, TerrainStats};
 use mln_gfx::shaders::bindings::PAINT_PARAMS_ID;
-use mln_gfx::{FrameImage, Handoff, Rgba};
+use mln_gfx::{FrameImage, Handoff, Rgba, Size};
 use mln_style::error::Error;
 use mln_style::time::Instant;
 
 use crate::camera::FrameTransform;
 use crate::draw::context::Context;
 use crate::draw::draws::{DrawGroups, DrawOrder};
+use crate::draw::resources::GpuTexture;
 use crate::exec::event_queue::Waker;
 use crate::exec::pool::Pool;
 use crate::render::clip_masks::ClipMasks;
 use crate::render::events::{RenderMode, RendererEvent, RendererEvents, Repaint};
 use crate::render::frame::Frame;
 use crate::render::frame_transform;
-use crate::render::layer_composite::{FrameCopyFormats, LayerComposite};
+use crate::render::layer_composite::{CompositeFrame, FrameCopyFormats, LayerComposite};
 use crate::render::orchestrator::{MapPasses, RenderOrchestrator};
 use crate::render::paint_parameters::{OpenPass, PaintParameters};
 use crate::render::pass::Pass;
@@ -123,6 +127,108 @@ pub struct DrawnFrame {
     start_rendering: Instant,
 }
 
+/// Multisampled color and optional depth/stencil attachments owned by the
+/// renderer for the main pass when MSAA is active.
+#[derive(Default)]
+struct MsaaTarget {
+    size: Size,
+    color_format: Option<TextureFormat>,
+    depth_format: Option<TextureFormat>,
+    sample_count: u8,
+    transient: bool,
+    color: Option<GpuTexture>,
+    depth_stencil: Option<GpuTexture>,
+}
+
+impl MsaaTarget {
+    fn clear(&mut self) {
+        self.color = None;
+        self.depth_stencil = None;
+        self.sample_count = 1;
+        self.transient = false;
+        self.color_format = None;
+        self.depth_format = None;
+    }
+
+    /// Ensures MSAA attachments exist matching `(size, color_format, depth_format, sample_count, transient)`,
+    /// returning `(msaa_color, msaa_depth_stencil)` when active. Returns `None` and clears held
+    /// attachments if `sample_count <= 1` or allocation fails.
+    #[expect(clippy::too_many_arguments, reason = "internal MSAA target allocator")]
+    fn prepare(
+        &mut self,
+        gpu: &mut dyn Gpu,
+        context: &mut Context,
+        size: Size,
+        color_format: TextureFormat,
+        depth_format: Option<TextureFormat>,
+        sample_count: u8,
+        transient: bool,
+    ) -> Option<(TextureId, Option<TextureId>)> {
+        if sample_count <= 1 || size.is_empty() {
+            self.clear();
+            return None;
+        }
+        let matches = self.color.is_some()
+            && self.size == size
+            && self.color_format == Some(color_format)
+            && self.depth_format == depth_format
+            && self.sample_count == sample_count
+            && self.transient == transient;
+        if !matches {
+            self.clear();
+            let color = match context.device().multisampled_attachment(
+                gpu,
+                "main msaa color",
+                size,
+                color_format,
+                sample_count,
+                transient,
+            ) {
+                Ok(tex) => tex,
+                Err(error) => {
+                    tracing::warn!(
+                        target: log_target::RENDER,
+                        sample_count,
+                        error = %error,
+                        "Creating multisampled color target failed; falling back to single-sampled rendering"
+                    );
+                    return None;
+                }
+            };
+            let depth_stencil = match depth_format {
+                Some(fmt) => match context.device().multisampled_attachment(
+                    gpu,
+                    "main msaa depth and stencil",
+                    size,
+                    fmt,
+                    sample_count,
+                    transient,
+                ) {
+                    Ok(tex) => Some(tex),
+                    Err(error) => {
+                        tracing::warn!(
+                            target: log_target::RENDER,
+                            sample_count,
+                            error = %error,
+                            "Creating multisampled depth-stencil target failed; falling back to single-sampled rendering"
+                        );
+                        return None;
+                    }
+                },
+                None => None,
+            };
+            self.size = size;
+            self.color_format = Some(color_format);
+            self.depth_format = depth_format;
+            self.sample_count = sample_count;
+            self.transient = transient;
+            self.color = Some(color);
+            self.depth_stencil = depth_stencil;
+        }
+        Some((self.color.as_ref()?.id(), self.depth_stencil.as_ref().map(GpuTexture::id)))
+    }
+}
+
 /// What the renderer keeps for its frames' encodes: its GPU state, the
 /// shaders, the passes' masks and composite, and what the last frame drew.
 struct Encoder {
@@ -135,6 +241,8 @@ struct Encoder {
     /// What layers drawn as a whole draw into and composite with, between
     /// frames.
     layer_composite: LayerComposite,
+    /// Multisampled attachments for the main pass when MSAA is active.
+    msaa_target: MsaaTarget,
     /// The keys of the shaders the layers are likely to draw with, kept
     /// for their storage.
     likely_shaders: Vec<ShaderKey>,
@@ -232,6 +340,7 @@ impl Renderer {
                 pixel_ratio,
                 clip_masks: ClipMasks::default(),
                 layer_composite: LayerComposite::default(),
+                msaa_target: MsaaTarget::default(),
                 likely_shaders: Vec::new(),
                 render_state: RenderState::Never,
                 frame_transform: None,
@@ -583,6 +692,7 @@ impl Renderer {
         drop(orchestrator);
         encoder.clip_masks = ClipMasks::default();
         encoder.layer_composite = LayerComposite::default();
+        encoder.msaa_target.clear();
         encoder.context.tear_down(gpu);
         encoder.context.after_gpu().finish(gpu);
         encoder.context.stats()
@@ -659,7 +769,10 @@ impl Encoder {
                 .saturating_sub(((frustum_offset.top + frustum_offset.bottom) * pixel_ratio) as u32),
         };
 
-        let composites_with_frame_depth = image.depth_stencil.is_some() && image.depth_attachable_to_any_color;
+        let requested_samples = gpu.caps().sample_counts.resolve(update_parameters.antialiasing_sample_count);
+        let wants_msaa = requested_samples > 1 && !image.keeps_depth && image.targets.color.is_some();
+        let composites_with_frame_depth = (wants_msaa && image.targets.depth_stencil.is_some())
+            || (image.depth_stencil.is_some() && image.depth_attachable_to_any_color);
         let mut parameters = PaintParameters::new(
             &mut self.context,
             &mut self.clip_masks,
@@ -683,7 +796,7 @@ impl Encoder {
         // - DRAW UPDATE ---------------------------------------------------
         // The layers' draws of the frame.
         let uploaded = Instant::now();
-        let prepare_repaint = orchestrator.update_layer_draws(gpu, &update_parameters, &mut parameters, &frame);
+        let mut prepare_repaint = orchestrator.update_layer_draws(gpu, &update_parameters, &mut parameters, &frame);
         let layers_updated = Instant::now();
 
         // What the frame's update and draw update replaced goes before the
@@ -691,6 +804,45 @@ impl Encoder {
         parameters.context.destroy_released(gpu);
 
         // - DRAW UPLOAD ---------------------------------------------------
+        let (main_needs_backing, composite_needs_backing) = orchestrator
+            .main_pass_msaa_backing(image.targets.depth_stencil.is_some(), parameters.context.caps().stencil_clear);
+        let msaa_attachments = if wants_msaa {
+            image.targets.color.and_then(|color_format| {
+                self.msaa_target.prepare(
+                    gpu,
+                    parameters.context,
+                    image.size,
+                    color_format,
+                    image.targets.depth_stencil,
+                    requested_samples,
+                    !main_needs_backing,
+                )
+            })
+        } else {
+            self.msaa_target.clear();
+            None
+        };
+        let active_samples = if msaa_attachments.is_some() { requested_samples } else { 1 };
+        let main_targets = TargetFormats {
+            color: image.targets.color,
+            depth_stencil: image.targets.depth_stencil,
+            sample_count: active_samples,
+        };
+        let allow_frame_depth = msaa_attachments.is_some_and(|(_, depth)| depth.is_some())
+            || (image.depth_stencil.is_some() && image.depth_attachable_to_any_color);
+        // If MSAA allocation failed on a target whose own depth cannot attach
+        // to offscreen color targets, rebuild layer draws without frame-depth
+        // compositing before uploading draws.
+        if allow_frame_depth != parameters.composites_with_frame_depth {
+            parameters.composites_with_frame_depth = allow_frame_depth;
+            prepare_repaint = prepare_repaint.merge(orchestrator.update_layer_draws(
+                gpu,
+                &update_parameters,
+                &mut parameters,
+                &frame,
+            ));
+            parameters.context.destroy_released(gpu);
+        }
         let preserves_alpha = gpu.preserves_alpha(image.color);
         let mut copy_for_alpha = false;
         let draw_groups = DrawGroups::of(|visit| {
@@ -719,7 +871,7 @@ impl Encoder {
         // composite's texture, unless the host reads them after the frame:
         // its layers that blend in the shader then blend as `normal`.
         let frame_copy = match (image.targets.color, image.depth_stencil) {
-            (Some(color), Some(_)) if !composites_with_frame_depth => {
+            (Some(color), Some(_)) if !allow_frame_depth => {
                 (!image.keeps_depth).then_some(FrameCopyFormats { color, depth_stencil: image.targets.depth_stencil })
             }
             (color, _) => color.map(|color| FrameCopyFormats { color, depth_stencil: None }),
@@ -728,9 +880,14 @@ impl Encoder {
             layer_composite.update(
                 gpu,
                 parameters.context,
-                image.size,
-                frame_copy,
-                copy_for_alpha,
+                CompositeFrame {
+                    size: image.size,
+                    formats: frame_copy,
+                    copy_for_alpha,
+                    sample_count: active_samples,
+                    transient_msaa: !composite_needs_backing,
+                    allow_frame_depth,
+                },
                 &draw_groups.composited,
             );
             // The pipelines of the draws, whose vertex layouts the uploads made,
@@ -741,7 +898,7 @@ impl Encoder {
                 let layers_test_depth = !frame.transform.view.is_globe() && !frame.terrain;
                 let mut jobs = Vec::new();
                 let passes = MapPasses {
-                    targets: image.targets,
+                    targets: main_targets,
                     draw_groups_count: draw_groups.count,
                     depth_test_cutoff: cutoffs.depth_test,
                     layers_test_depth,
@@ -773,7 +930,18 @@ impl Encoder {
         let frame_transform =
             frame_transform::compute(&frame.transform, depth_layout.range_size, clip_depth, frame.terrain);
         parameters.lent_transform = Some(frame_transform);
-        let ended = draw(orchestrator, gpu, &mut parameters, &frame, image, draw_groups.count, cutoffs, depth_layout);
+        let ended = draw(
+            orchestrator,
+            gpu,
+            &mut parameters,
+            &frame,
+            image,
+            msaa_attachments,
+            main_targets,
+            draw_groups.count,
+            cutoffs,
+            depth_layout,
+        );
         orchestrator.terrain().count(parameters.context);
         let start_rendering = Instant::now();
         if let Err(error) = &ended {
@@ -910,6 +1078,8 @@ fn draw(
     parameters: &mut PaintParameters<'_>,
     frame: &Frame,
     image: &FrameImage,
+    msaa_attachments: Option<(TextureId, Option<TextureId>)>,
+    main_targets: TargetFormats,
     num_draw_groups: usize,
     cutoffs: crate::render::orchestrator::PassCutoffs,
     depth_layout: crate::render::paint_parameters::LayerDepthLayout,
@@ -934,13 +1104,26 @@ fn draw(
     let layer_composite = parameters.layer_composite.as_deref();
     let frame_texture = layer_composite.and_then(LayerComposite::frame_texture);
     let frame_depth_stencil = layer_composite.and_then(LayerComposite::frame_depth_stencil);
+    let resolve_dest = frame_texture.unwrap_or(image.color);
+    let (pass_color, pass_depth_stencil, pass_targets) = match msaa_attachments {
+        Some((msaa_color, msaa_depth)) => (
+            ColorAttachment::resolved(msaa_color, LoadOp::Clear(color), resolve_dest),
+            msaa_depth.map(|texture| DepthStencilAttachment::cleared(texture, StoreOp::Discard)),
+            main_targets,
+        ),
+        None => (
+            ColorAttachment::stored(resolve_dest, LoadOp::Clear(color)),
+            (frame_depth_stencil.or(image.depth_stencil))
+                .map(|texture| DepthStencilAttachment::cleared(texture, store)),
+            image.targets,
+        ),
+    };
     let pass = OpenPass {
         label: "main buffer",
-        color: Some(ColorAttachment { texture: frame_texture.unwrap_or(image.color), load: LoadOp::Clear(color) }),
-        depth_stencil: (frame_depth_stencil.or(image.depth_stencil))
-            .map(|texture| DepthStencilAttachment::cleared(texture, store)),
+        color: Some(pass_color),
+        depth_stencil: pass_depth_stencil,
         size: image.size,
-        targets: image.targets,
+        targets: pass_targets,
     };
     let mut state =
         crate::render::paint_parameters::PassState::new(Pass::Opaque, depth_layout, parameters.frame_scissor);
@@ -979,10 +1162,10 @@ fn draw(
         // into the target.
         let present = OpenPass {
             label: "main buffer",
-            color: Some(ColorAttachment { texture: image.color, load: LoadOp::Clear(Rgba::new(0.0, 0.0, 0.0, 0.0)) }),
+            color: Some(ColorAttachment::stored(image.color, LoadOp::Clear(Rgba::new(0.0, 0.0, 0.0, 0.0)))),
             depth_stencil: None,
             size: image.size,
-            targets: TargetFormats { color: image.targets.color, depth_stencil: None },
+            targets: TargetFormats::single(image.targets.color, None),
         };
         if let Err(error) = parameters.present_frame(gpu, present) {
             parameters.context.fail(format!("Copying the frame into its target failed: {error}"));

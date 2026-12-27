@@ -133,8 +133,14 @@ impl Texture2D {
             label: if self.render_target { "render target" } else { "texture" },
             size: self.size,
             format: self.format,
-            usage: TextureUsage { sampled: true, render_target: self.render_target, copy_src: self.render_target },
+            usage: TextureUsage {
+                sampled: true,
+                render_target: self.render_target,
+                copy_src: self.render_target,
+                transient: false,
+            },
             mipmapped: self.mipmapped,
+            sample_count: 1,
         };
         let texture = device.texture(gpu, &desc, Some(self.bytes()))?;
         let id = texture.id();

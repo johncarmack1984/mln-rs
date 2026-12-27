@@ -211,11 +211,12 @@ fn draws_read_only_what_is_bound() {
             format: TextureFormat::Rgba8Unorm,
             usage: TextureUsage { render_target: true, copy_src: true, ..TextureUsage::default() },
             mipmapped: false,
+            sample_count: 1,
         })
         .unwrap();
     let red = BackgroundPropsUBO { color: [1.0, 0.0, 0.0, 1.0], opacity: 1.0, ..BackgroundPropsUBO::default() };
     let background = background(&mut gpu, &red, &[SHOWN]);
-    let targets = TargetFormats { color: Some(TextureFormat::Rgba8Unorm), depth_stencil: None };
+    let targets = TargetFormats::single(Some(TextureFormat::Rgba8Unorm), None);
     let layouts = layouts();
     let desc = PipelineDesc { shader: background.shader, vertex_buffers: &layouts, state: background_state(), targets };
     let pipeline = gpu.create_pipeline(&desc).unwrap();
@@ -224,7 +225,7 @@ fn draws_read_only_what_is_bound() {
 
     let pass = PassDesc {
         label: "frame",
-        color: Some(ColorAttachment { texture: color, load: LoadOp::Clear(Rgba::new(0.0, 0.0, 0.0, 1.0)) }),
+        color: Some(ColorAttachment::stored(color, LoadOp::Clear(Rgba::new(0.0, 0.0, 0.0, 1.0)))),
         depth_stencil: None,
     };
     let frame = |gpu: &mut GlGpu, draw: Draw| -> Result<(), GpuError> {
@@ -265,20 +266,21 @@ fn draws_read_the_element_at_their_global_index() {
                 format: TextureFormat::Rgba8Unorm,
                 usage: TextureUsage { render_target: true, copy_src: true, ..TextureUsage::default() },
                 mipmapped: false,
+                sample_count: 1,
             })
             .unwrap();
         let red = BackgroundPropsUBO { color: [1.0, 0.0, 0.0, 1.0], opacity: 1.0, ..BackgroundPropsUBO::default() };
         // A projection of zeros draws nothing.
         let count = 300;
         let background = background(&mut gpu, &red, &vec![ProjectionUBO::default(); count]);
-        let targets = TargetFormats { color: Some(TextureFormat::Rgba8Unorm), depth_stencil: None };
+        let targets = TargetFormats::single(Some(TextureFormat::Rgba8Unorm), None);
         let layouts = layouts();
         let desc =
             PipelineDesc { shader: background.shader, vertex_buffers: &layouts, state: background_state(), targets };
         let pipeline = gpu.create_pipeline(&desc).unwrap();
         let pass = PassDesc {
             label: "frame",
-            color: Some(ColorAttachment { texture: color, load: LoadOp::Clear(Rgba::new(0.0, 0.0, 0.0, 1.0)) }),
+            color: Some(ColorAttachment::stored(color, LoadOp::Clear(Rgba::new(0.0, 0.0, 0.0, 1.0)))),
             depth_stencil: None,
         };
         let draw = background.draw(pipeline, size);
@@ -368,7 +370,7 @@ fn imported_framebuffers_draw_as_they_are() {
     let red = Rgba::new(1.0, 0.0, 0.0, 1.0);
     let pass = |color: Option<TextureId>, depth_stencil: Option<TextureId>| PassDesc {
         label: "imported",
-        color: color.map(|texture| ColorAttachment { texture, load: LoadOp::Clear(red) }),
+        color: color.map(|texture| ColorAttachment::stored(texture, LoadOp::Clear(red))),
         depth_stencil: depth_stencil.map(|texture| DepthStencilAttachment::cleared(texture, StoreOp::Discard)),
     };
     // A green quad into the depth alone, with a pipeline that would write
@@ -377,7 +379,7 @@ fn imported_framebuffers_draw_as_they_are() {
     let background = background(&mut gpu, &green, &[SHOWN]);
     let state =
         FixedState { depth: DepthState { compare: CompareFunction::Always, write: true }, ..background_state() };
-    let targets = TargetFormats { color: None, depth_stencil: Some(TextureFormat::Depth24PlusStencil8) };
+    let targets = TargetFormats::single(None, Some(TextureFormat::Depth24PlusStencil8));
     let layouts = layouts();
     let depth_only = gpu
         .create_pipeline(&PipelineDesc { shader: background.shader, vertex_buffers: &layouts, state, targets })
@@ -398,6 +400,7 @@ fn imported_framebuffers_draw_as_they_are() {
             format: TextureFormat::Depth24PlusStencil8,
             usage: TextureUsage { render_target: true, ..TextureUsage::default() },
             mipmapped: false,
+            sample_count: 1,
         })
         .unwrap();
     assert!(matches!(gpu.begin_pass(&pass(Some(color_id), Some(own_depth))), Err(GpuError::Invalid(_))));
@@ -537,6 +540,7 @@ fn dynamic_images_match_the_row_order_of_static_uploads() {
         format: TextureFormat::Rgba8Unorm,
         usage: TextureUsage { sampled: true, copy_src: true, ..Default::default() },
         mipmapped: false,
+        sample_count: 1,
     };
     // SAFETY: the current context owns this new RGBA8 texture. Its
     // storage stays intact until the readback completes.
@@ -623,6 +627,7 @@ fn allocated_gl_texture_with_ready_fence_and_owner_release() {
         format: TextureFormat::Rgba8Unorm,
         usage: TextureUsage { sampled: true, copy_src: true, ..Default::default() },
         mipmapped: false,
+        sample_count: 1,
     };
     let dest = gpu.create_texture(&desc).unwrap();
     let copy = mln_gfx::gpu::TextureCopy { source: TextureRegion::whole(size), x: 0, y: 0 };

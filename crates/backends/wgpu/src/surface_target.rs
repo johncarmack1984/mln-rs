@@ -376,10 +376,7 @@ impl State {
         let depth_stencil = self.depth_stencil_import(gpu, size);
         let current = self.current.as_ref()?;
         let color = *self.color_import.get_or_insert_with(|| gpu.import_texture(&current.texture));
-        let targets = TargetFormats {
-            color: from_wgpu_format(self.format),
-            depth_stencil: from_wgpu_format(self.depth_stencil_format),
-        };
+        let targets = TargetFormats::single(from_wgpu_format(self.format), from_wgpu_format(self.depth_stencil_format));
         Some(FrameImage {
             size,
             color,

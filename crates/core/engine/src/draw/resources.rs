@@ -437,8 +437,23 @@ impl Device {
         size: Size,
         format: TextureFormat,
     ) -> Result<GpuTexture, GpuError> {
-        let usage = TextureUsage { render_target: true, ..TextureUsage::default() };
-        self.texture(gpu, &TextureDesc { label, size, format, usage, mipmapped: false }, None)
+        self.multisampled_attachment(gpu, label, size, format, 1, false)
+    }
+
+    /// A render-target-only texture of `size`, `format`, and `sample_count`.
+    /// When `transient` is true, every pass over the texture must clear on
+    /// load and discard on store, allowing backends to use on-chip tile memory.
+    pub(crate) fn multisampled_attachment(
+        &mut self,
+        gpu: &mut dyn Gpu,
+        label: &str,
+        size: Size,
+        format: TextureFormat,
+        sample_count: u8,
+        transient: bool,
+    ) -> Result<GpuTexture, GpuError> {
+        let usage = TextureUsage { render_target: true, transient, ..TextureUsage::default() };
+        self.texture(gpu, &TextureDesc { label, size, format, usage, mipmapped: false, sample_count }, None)
     }
 }
 

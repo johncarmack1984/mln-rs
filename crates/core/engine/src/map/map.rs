@@ -136,6 +136,7 @@ pub struct Map {
     tile: TileSettings,
     /// The color the frame clears to before drawing sky and layers.
     clear_color: Color,
+    antialiasing_sample_count: u32,
     loading: bool,
     renderer_fully_loaded: bool,
     /// When the last frame said the map changes next on its own, until an
@@ -309,6 +310,7 @@ impl Map {
                 lod_zoom_shift: 0.0,
             },
             clear_color: Color::default(),
+            antialiasing_sample_count: map_options.antialiasing_sample_count.max(1),
             loading: false,
             renderer_fully_loaded: false,
             repaint_at: None,
@@ -894,6 +896,7 @@ impl Map {
             image_source_frames: Arc::clone(&self.image_source_frames),
             host_expression_epochs: Arc::clone(&self.host_expression_epochs),
             clear_color: self.clear_color,
+            antialiasing_sample_count: self.antialiasing_sample_count,
         };
 
         self.updates.publish(Arc::new(params));
@@ -2103,6 +2106,25 @@ impl Map {
         }
     }
 
+    // MARK: - Antialiasing
+
+    /// Requested MSAA sample count for the main render pass (`1` disables MSAA).
+    #[must_use]
+    pub fn antialiasing_sample_count(&self) -> u32 {
+        self.antialiasing_sample_count
+    }
+
+    /// Sets the requested MSAA sample count for the main render pass.
+    /// Values `0` and `1` disable multisampling; values above `1` clamp down to
+    /// the highest count supported by the active device and backend.
+    pub fn set_antialiasing_sample_count(&mut self, sample_count: u32) {
+        let count = sample_count.max(1);
+        if self.antialiasing_sample_count != count {
+            self.antialiasing_sample_count = count;
+            self.on_update();
+        }
+    }
+
     // MARK: - Projection
 
     /// Where `lat_lng` lands on screen, in the copy of the world nearest the
@@ -2288,6 +2310,7 @@ impl Map {
             north_direction: state.view().north_direction(),
             host_transition: self.style.host_transition_settings(),
             clear_color: self.clear_color,
+            antialiasing_sample_count: self.antialiasing_sample_count,
         }
     }
 
@@ -2333,6 +2356,8 @@ pub struct MapSettings {
     pub placement_transitions: Option<bool>,
     /// The color the frame clears to before drawing sky and layers.
     pub clear_color: Option<Color>,
+    /// Requested MSAA sample count for the main render pass (`<= 1` disables MSAA).
+    pub antialiasing_sample_count: Option<u32>,
 }
 
 /// Summary of one layer in a map's style, returned by [`Map::layer_infos`].
@@ -2381,6 +2406,9 @@ impl Map {
         }
         if let Some(color) = settings.clear_color {
             self.set_clear_color(color);
+        }
+        if let Some(sample_count) = settings.antialiasing_sample_count {
+            self.set_antialiasing_sample_count(sample_count);
         }
         Ok(())
     }

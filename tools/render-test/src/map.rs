@@ -182,6 +182,7 @@ impl EngineMap {
             },
             size: config.size,
             scale_factor: f64::from(config.pixel_ratio),
+            antialiasing_sample_count: config.antialiasing_sample_count,
             cross_source_collisions: config.cross_source_collisions,
             fade_duration: Some(config.fade_duration),
             terrain: mln_engine::map::TerrainOptions {

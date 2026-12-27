@@ -121,7 +121,7 @@ extern "C" {
     #[wasm_bindgen(catch)]
     pub(crate) fn configure_context(ctx: u32, dev: u32, fmt: u8, usage: u32, w: u32, h: u32) -> Result<(), JsValue>;
     pub(crate) fn unconfigure_context(ctx: u32);
-    pub(crate) fn create_texture(dev: u32, w: u32, h: u32, mips: u32, fmt: u8, usage: u32) -> u32;
+    pub(crate) fn create_texture(dev: u32, w: u32, h: u32, mips: u32, samples: u8, fmt: u8, usage: u32) -> u32;
     pub(crate) fn create_texture_view(tex: u32, base_mip: u32, mip_count: u32) -> u32;
     pub(crate) fn create_sampler(dev: u32, flags: u32, anisotropy: u16, compare: u8) -> u32;
     pub(crate) fn create_command_encoder(dev: u32) -> u32;
@@ -135,9 +135,18 @@ extern "C" {
     pub(crate) fn create_bind_group(dev: u32, layout: u32, data: &[u32]) -> u32;
     pub(crate) fn copy_buffers(enc: u32, src: u32, data: &[u32]);
     pub(crate) fn exec_cmds(pass: u32, cmds: &[u32]);
-    pub(crate) fn record_bundle(dev: u32, color_fmt: u8, depth_fmt: u8, cmds: &[u32]) -> u32;
+    pub(crate) fn record_bundle(dev: u32, color_fmt: u8, depth_fmt: u8, sample_count: u8, cmds: &[u32]) -> u32;
     pub(crate) fn copy_texture_to_buffer(enc: u32, tex: u32, x: u32, y: u32, w: u32, h: u32, buf: u32, bpr: u32);
-    pub(crate) fn begin_render_pass(enc: u32, c_view: u32, c_load: u8, d_view: u32, d_ops: u32, clears: &[f32]) -> u32;
+    pub(crate) fn begin_render_pass(
+        enc: u32,
+        c_view: u32,
+        c_load: u8,
+        c_store: u8,
+        resolve_view: u32,
+        d_view: u32,
+        d_ops: u32,
+        clears: &[f32],
+    ) -> u32;
     pub(crate) fn create_render_pipeline(dev: u32, layout: u32, vs: u32, fs: u32, cfg: &[u32]) -> u32;
     pub(crate) fn current_texture(ctx: u32, out: &mut [u32]) -> u32;
     #[wasm_bindgen(catch)]

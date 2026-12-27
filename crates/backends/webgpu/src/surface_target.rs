@@ -183,7 +183,7 @@ impl State {
             tex,
             actual,
             Some(self.format.to_texture_format()),
-            TextureUsage { sampled: false, render_target: true, copy_src: true },
+            TextureUsage { sampled: false, render_target: true, copy_src: true, transient: false },
         );
         self.current = Some((color, actual));
         self.current
@@ -202,8 +202,9 @@ impl State {
                 label: "canvas depth and stencil",
                 size,
                 format: self.depth_stencil_format,
-                usage: TextureUsage { sampled: false, render_target: true, copy_src: false },
+                usage: TextureUsage { sampled: false, render_target: true, copy_src: false, transient: false },
                 mipmapped: false,
+                sample_count: 1,
             })
             .map_err(|error| tracing::error!(target: log_target::RENDER, %error, "Creating a depth texture failed"))
             .ok()?;
@@ -255,7 +256,7 @@ impl State {
             return None;
         };
         let color_format = self.format.to_texture_format();
-        let targets = TargetFormats { color: Some(color_format), depth_stencil: Some(self.depth_stencil_format) };
+        let targets = TargetFormats::single(Some(color_format), Some(self.depth_stencil_format));
         Some(FrameImage {
             size,
             color,

@@ -335,6 +335,7 @@ impl ShaderProgram {
         state: &FixedState,
         color_format: Option<wgpu::TextureFormat>,
         depth_stencil_format: Option<wgpu::TextureFormat>,
+        sample_count: u8,
     ) -> Result<wgpu::RenderPipeline, GpuError> {
         let attributes = layouts
             .iter()
@@ -427,7 +428,11 @@ impl ShaderProgram {
                 },
                 primitive,
                 depth_stencil,
-                multisample: wgpu::MultisampleState::default(),
+                multisample: wgpu::MultisampleState {
+                    count: u32::from(sample_count.max(1)),
+                    mask: !0,
+                    alpha_to_coverage_enabled: false,
+                },
                 fragment: Some(wgpu::FragmentState {
                     module: &self.fragment_shader_module,
                     entry_point: Some("main"),

@@ -221,6 +221,15 @@ pub(super) fn store_action(store: StoreOp) -> MTLStoreAction {
     }
 }
 
+pub(super) fn color_store_action(store: StoreOp, resolve: bool) -> MTLStoreAction {
+    match (resolve, store) {
+        (false, StoreOp::Store) => MTLStoreAction::Store,
+        (false, StoreOp::Discard) => MTLStoreAction::DontCare,
+        (true, StoreOp::Discard) => MTLStoreAction::MultisampleResolve,
+        (true, StoreOp::Store) => MTLStoreAction::StoreAndMultisampleResolve,
+    }
+}
+
 pub(super) fn has_stencil(format: MTLPixelFormat) -> bool {
     matches!(
         format,

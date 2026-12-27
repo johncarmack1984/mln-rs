@@ -16,9 +16,9 @@ use mln_gfx::gpu::validation::{
 use mln_gfx::gpu::{
     BindingsDesc, BindingsId, BufferDesc, BufferId, BufferRange, BufferUsage, BufferWindows, Caps, ClipDepthRange,
     CompileJob, Draw, DrawOffsets, FramebufferOrigin, GeometryDesc, GeometryId, Gpu, GpuError, LoadOp, PassDesc,
-    PassState, PipelineDesc, PipelineId, ReadbackId, ResourceId, SamplerId, Scissor, ShaderId, ShaderKey, SlotMap,
-    StagingPages, StencilClearMethod, StoreOp, TextureDesc, TextureFormat, TextureId, TextureRegion, TextureUsage,
-    VertexStep, Wait, WindowRing, destroy_unused,
+    PassState, PipelineDesc, PipelineId, ReadbackId, ResourceId, SampleCounts, SamplerId, Scissor, ShaderId, ShaderKey,
+    SlotMap, StagingPages, StencilClearMethod, StoreOp, TextureDesc, TextureFormat, TextureId, TextureRegion,
+    TextureUsage, VertexStep, Wait, WindowRing, destroy_unused,
 };
 use mln_gfx::shaders::bindings::{BufferBinding, TextureSlot};
 use mln_gfx::shaders::layout;
@@ -32,34 +32,38 @@ use windows::Win32::Graphics::Direct3D12::{
     D3D12_COMMAND_LIST_TYPE_DIRECT, D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT, D3D12_CPU_DESCRIPTOR_HANDLE,
     D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, D3D12_DEPTH_STENCIL_VALUE, D3D12_DEPTH_STENCIL_VIEW_DESC,
     D3D12_DEPTH_STENCIL_VIEW_DESC_0, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, D3D12_DESCRIPTOR_HEAP_TYPE_DSV,
-    D3D12_DESCRIPTOR_HEAP_TYPE_RTV, D3D12_DISCARD_REGION, D3D12_DSV_DIMENSION_TEXTURE2D, D3D12_DSV_FLAG_NONE,
-    D3D12_FENCE_FLAG_NONE, D3D12_GRAPHICS_PIPELINE_STATE_DESC, D3D12_INDEX_BUFFER_STRIP_CUT_VALUE_DISABLED,
-    D3D12_INDEX_BUFFER_VIEW, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA,
-    D3D12_INPUT_ELEMENT_DESC, D3D12_INPUT_LAYOUT_DESC, D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
-    D3D12_PRIMITIVE_TOPOLOGY_TYPE, D3D12_RANGE, D3D12_RENDER_PASS_BEGINNING_ACCESS,
-    D3D12_RENDER_PASS_BEGINNING_ACCESS_0, D3D12_RENDER_PASS_BEGINNING_ACCESS_CLEAR_PARAMETERS,
-    D3D12_RENDER_PASS_BEGINNING_ACCESS_TYPE_CLEAR, D3D12_RENDER_PASS_BEGINNING_ACCESS_TYPE_NO_ACCESS,
-    D3D12_RENDER_PASS_BEGINNING_ACCESS_TYPE_PRESERVE, D3D12_RENDER_PASS_DEPTH_STENCIL_DESC,
-    D3D12_RENDER_PASS_ENDING_ACCESS, D3D12_RENDER_PASS_ENDING_ACCESS_TYPE_DISCARD,
-    D3D12_RENDER_PASS_ENDING_ACCESS_TYPE_NO_ACCESS, D3D12_RENDER_PASS_ENDING_ACCESS_TYPE_PRESERVE,
-    D3D12_RENDER_PASS_FLAG_NONE, D3D12_RENDER_PASS_RENDER_TARGET_DESC, D3D12_RENDER_TARGET_VIEW_DESC,
-    D3D12_RENDER_TARGET_VIEW_DESC_0, D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION, D3D12_RESOURCE_BARRIER,
-    D3D12_RESOURCE_BARRIER_0, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_BARRIER_FLAG_NONE,
-    D3D12_RESOURCE_BARRIER_TYPE_TRANSITION, D3D12_RESOURCE_DESC, D3D12_RESOURCE_DIMENSION_TEXTURE2D,
-    D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
-    D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE,
-    D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE,
-    D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATES,
-    D3D12_RESOURCE_TRANSITION_BARRIER, D3D12_RTV_DIMENSION_TEXTURE2D, D3D12_SHADER_BYTECODE,
-    D3D12_SHADER_RESOURCE_VIEW_DESC, D3D12_SHADER_RESOURCE_VIEW_DESC_0, D3D12_SRV_DIMENSION_TEXTURE2D,
-    D3D12_SUBRESOURCE_FOOTPRINT, D3D12_TEX2D_DSV, D3D12_TEX2D_RTV, D3D12_TEX2D_SRV, D3D12_TEXTURE_COPY_LOCATION,
-    D3D12_TEXTURE_COPY_LOCATION_0, D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+    D3D12_DESCRIPTOR_HEAP_TYPE_RTV, D3D12_DISCARD_REGION, D3D12_DSV_DIMENSION_TEXTURE2D,
+    D3D12_DSV_DIMENSION_TEXTURE2DMS, D3D12_DSV_FLAG_NONE, D3D12_FEATURE_DATA_MULTISAMPLE_QUALITY_LEVELS,
+    D3D12_FEATURE_MULTISAMPLE_QUALITY_LEVELS, D3D12_FENCE_FLAG_NONE, D3D12_GRAPHICS_PIPELINE_STATE_DESC,
+    D3D12_INDEX_BUFFER_STRIP_CUT_VALUE_DISABLED, D3D12_INDEX_BUFFER_VIEW, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA,
+    D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, D3D12_INPUT_ELEMENT_DESC, D3D12_INPUT_LAYOUT_DESC,
+    D3D12_MULTISAMPLE_QUALITY_LEVELS_FLAG_NONE, D3D12_PLACED_SUBRESOURCE_FOOTPRINT, D3D12_PRIMITIVE_TOPOLOGY_TYPE,
+    D3D12_RANGE, D3D12_RENDER_PASS_BEGINNING_ACCESS, D3D12_RENDER_PASS_BEGINNING_ACCESS_0,
+    D3D12_RENDER_PASS_BEGINNING_ACCESS_CLEAR_PARAMETERS, D3D12_RENDER_PASS_BEGINNING_ACCESS_TYPE_CLEAR,
+    D3D12_RENDER_PASS_BEGINNING_ACCESS_TYPE_NO_ACCESS, D3D12_RENDER_PASS_BEGINNING_ACCESS_TYPE_PRESERVE,
+    D3D12_RENDER_PASS_DEPTH_STENCIL_DESC, D3D12_RENDER_PASS_ENDING_ACCESS,
+    D3D12_RENDER_PASS_ENDING_ACCESS_TYPE_DISCARD, D3D12_RENDER_PASS_ENDING_ACCESS_TYPE_NO_ACCESS,
+    D3D12_RENDER_PASS_ENDING_ACCESS_TYPE_PRESERVE, D3D12_RENDER_PASS_FLAG_NONE, D3D12_RENDER_PASS_RENDER_TARGET_DESC,
+    D3D12_RENDER_TARGET_VIEW_DESC, D3D12_RENDER_TARGET_VIEW_DESC_0, D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION,
+    D3D12_RESOURCE_BARRIER, D3D12_RESOURCE_BARRIER_0, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
+    D3D12_RESOURCE_BARRIER_FLAG_NONE, D3D12_RESOURCE_BARRIER_TYPE_TRANSITION, D3D12_RESOURCE_DESC,
+    D3D12_RESOURCE_DIMENSION_TEXTURE2D, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL,
+    D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE, D3D12_RESOURCE_FLAG_NONE,
+    D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST,
+    D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_RENDER_TARGET,
+    D3D12_RESOURCE_STATE_RESOLVE_DEST, D3D12_RESOURCE_STATE_RESOLVE_SOURCE, D3D12_RESOURCE_STATES,
+    D3D12_RESOURCE_TRANSITION_BARRIER, D3D12_RTV_DIMENSION_TEXTURE2D, D3D12_RTV_DIMENSION_TEXTURE2DMS,
+    D3D12_SHADER_BYTECODE, D3D12_SHADER_RESOURCE_VIEW_DESC, D3D12_SHADER_RESOURCE_VIEW_DESC_0,
+    D3D12_SRV_DIMENSION_TEXTURE2D, D3D12_SUBRESOURCE_FOOTPRINT, D3D12_TEX2D_DSV, D3D12_TEX2D_RTV, D3D12_TEX2D_SRV,
+    D3D12_TEX2DMS_DSV, D3D12_TEX2DMS_RTV, D3D12_TEXTURE_COPY_LOCATION, D3D12_TEXTURE_COPY_LOCATION_0,
+    D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
     D3D12_TEXTURE_DATA_PITCH_ALIGNMENT, D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT, D3D12_TEXTURE_LAYOUT_UNKNOWN,
-    D3D12_VERTEX_BUFFER_VIEW, D3D12_VIEWPORT, ID3D12CommandAllocator, ID3D12Fence, ID3D12GraphicsCommandList,
-    ID3D12GraphicsCommandList4, ID3D12PipelineState, ID3D12Resource,
+    D3D12_VERTEX_BUFFER_VIEW, D3D12_VIEWPORT, ID3D12CommandAllocator, ID3D12Device, ID3D12Fence,
+    ID3D12GraphicsCommandList, ID3D12GraphicsCommandList4, ID3D12PipelineState, ID3D12Resource,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
-    DXGI_FORMAT, DXGI_FORMAT_R16_UINT, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC,
+    DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_D24_UNORM_S8_UINT, DXGI_FORMAT_R8G8B8A8_UNORM,
+    DXGI_FORMAT_R16_UINT, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC,
 };
 use windows::core::{Interface, s};
 
@@ -177,6 +181,14 @@ struct Attachment {
     rest: D3D12_RESOURCE_STATES,
     view: D3D12_CPU_DESCRIPTOR_HANDLE,
     format: DXGI_FORMAT,
+    sample_count: u8,
+}
+
+/// A single-sampled target that a multisampled color attachment resolves into
+/// when the pass ends.
+struct ResolveTarget {
+    resource: ID3D12Resource,
+    rest: D3D12_RESOURCE_STATES,
 }
 
 /// The render pass draws record into, and what the draws so far set on it.
@@ -186,6 +198,7 @@ struct OpenPass {
     /// The window of uniform and storage buffers that the batch reads.
     window: usize,
     color: Option<Attachment>,
+    resolve: Option<ResolveTarget>,
     depth_stencil: Option<Attachment>,
     /// The base vertex and the first instance in the special constants.
     draw_offsets: Option<DrawOffsets>,
@@ -369,13 +382,44 @@ fn beginning(load: LoadOp<D3D12_CLEAR_VALUE>) -> D3D12_RENDER_PASS_BEGINNING_ACC
     }
 }
 
-/// How a render pass ends with an attachment's contents: it keeps them.
+/// How a render pass ends with an attachment's contents.
 fn ending(store: StoreOp) -> D3D12_RENDER_PASS_ENDING_ACCESS {
     let kind = match store {
         StoreOp::Store => D3D12_RENDER_PASS_ENDING_ACCESS_TYPE_PRESERVE,
         StoreOp::Discard => D3D12_RENDER_PASS_ENDING_ACCESS_TYPE_DISCARD,
     };
     D3D12_RENDER_PASS_ENDING_ACCESS { Type: kind, ..Default::default() }
+}
+
+/// MSAA sample counts supported across color and depth-stencil render targets.
+fn supported_sample_counts(device: &ID3D12Device) -> SampleCounts {
+    const FORMATS: [DXGI_FORMAT; 3] =
+        [DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_D24_UNORM_S8_UINT];
+    let mut supported = SampleCounts::ONE;
+    for count in [2u8, 4, 8] {
+        let all_supported = FORMATS.iter().all(|&format| {
+            let mut data = D3D12_FEATURE_DATA_MULTISAMPLE_QUALITY_LEVELS {
+                Format: format,
+                SampleCount: u32::from(count),
+                Flags: D3D12_MULTISAMPLE_QUALITY_LEVELS_FLAG_NONE,
+                NumQualityLevels: 0,
+            };
+            // SAFETY: `data` matches `D3D12_FEATURE_MULTISAMPLE_QUALITY_LEVELS`.
+            unsafe {
+                device.CheckFeatureSupport(
+                    D3D12_FEATURE_MULTISAMPLE_QUALITY_LEVELS,
+                    (&raw mut data).cast(),
+                    size_of::<D3D12_FEATURE_DATA_MULTISAMPLE_QUALITY_LEVELS>() as u32,
+                )
+            }
+            .is_ok()
+                && data.NumQualityLevels > 0
+        });
+        if all_supported {
+            supported = supported.with(count);
+        }
+    }
+    supported
 }
 
 impl D3d12Gpu {
@@ -407,6 +451,7 @@ impl D3d12Gpu {
             // is promoted, as the input assembler does.
             binds_vertex_buffers: true,
             shader_tile_clip: false,
+            sample_counts: supported_sample_counts(d3d),
         };
         Ok(D3d12Gpu {
             compiler,
@@ -482,10 +527,11 @@ impl D3d12Gpu {
                 .0
                 != 0,
             copy_src: true,
+            transient: false,
         };
         let size = Size::new(desc.Width as u32, desc.Height);
         let memory = TextureMemory::imported(resource.clone());
-        self.insert_texture(memory, desc.Format, TextureInfo { format, size, usage }, state, false)
+        self.insert_texture(memory, desc.Format, TextureInfo { format, size, usage, sample_count: 1 }, state, false)
     }
 
     /// Each window of the uniform or storage buffer `buffer`.
@@ -639,17 +685,35 @@ impl D3d12Gpu {
             }
             if info.usage.render_target && depth_format.is_some() {
                 let slot = self.dsv_heap.allocate(device)?;
-                let dsv_desc = D3D12_DEPTH_STENCIL_VIEW_DESC {
-                    Format: texture.format,
-                    ViewDimension: D3D12_DSV_DIMENSION_TEXTURE2D,
-                    Flags: D3D12_DSV_FLAG_NONE,
-                    Anonymous: D3D12_DEPTH_STENCIL_VIEW_DESC_0 { Texture2D: D3D12_TEX2D_DSV { MipSlice: 0 } },
+                let dsv_desc = if info.sample_count > 1 {
+                    D3D12_DEPTH_STENCIL_VIEW_DESC {
+                        Format: texture.format,
+                        ViewDimension: D3D12_DSV_DIMENSION_TEXTURE2DMS,
+                        Flags: D3D12_DSV_FLAG_NONE,
+                        Anonymous: D3D12_DEPTH_STENCIL_VIEW_DESC_0 { Texture2DMS: D3D12_TEX2DMS_DSV::default() },
+                    }
+                } else {
+                    D3D12_DEPTH_STENCIL_VIEW_DESC {
+                        Format: texture.format,
+                        ViewDimension: D3D12_DSV_DIMENSION_TEXTURE2D,
+                        Flags: D3D12_DSV_FLAG_NONE,
+                        Anonymous: D3D12_DEPTH_STENCIL_VIEW_DESC_0 { Texture2D: D3D12_TEX2D_DSV { MipSlice: 0 } },
+                    }
                 };
                 device.CreateDepthStencilView(resource, Some(&raw const dsv_desc), slot.handle);
                 texture.dsv = Some(slot);
             } else if info.usage.render_target {
                 let slot = self.rtv_heap.allocate(device)?;
-                device.CreateRenderTargetView(resource, None, slot.handle);
+                if info.sample_count > 1 {
+                    let rtv_desc = D3D12_RENDER_TARGET_VIEW_DESC {
+                        Format: texture.format,
+                        ViewDimension: D3D12_RTV_DIMENSION_TEXTURE2DMS,
+                        Anonymous: D3D12_RENDER_TARGET_VIEW_DESC_0 { Texture2DMS: D3D12_TEX2DMS_RTV::default() },
+                    };
+                    device.CreateRenderTargetView(resource, Some(&raw const rtv_desc), slot.handle);
+                } else {
+                    device.CreateRenderTargetView(resource, None, slot.handle);
+                }
                 texture.rtv = Some(slot);
             }
             if texture.mipmapped {
@@ -1046,6 +1110,7 @@ impl Gpu for D3d12Gpu {
         if width == 0 || height == 0 || width > MAX_TEXTURE_SIZE || height > MAX_TEXTURE_SIZE {
             return Err(GpuError::Invalid(format!("a texture of {width}x{height}")));
         }
+        let sample_count = validation::check_samples(desc, self.caps.sample_counts)?;
         let mip_levels = validation::check_mips(desc)?;
         let format = conv::texture_format(desc.format);
         let depth = desc.format.is_depth();
@@ -1075,13 +1140,16 @@ impl Gpu for D3d12Gpu {
             DepthOrArraySize: 1,
             MipLevels: mip_levels as u16,
             Format: resource_format,
-            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            SampleDesc: DXGI_SAMPLE_DESC { Count: u32::from(sample_count), Quality: 0 },
             Layout: D3D12_TEXTURE_LAYOUT_UNKNOWN,
             Flags: flags,
         };
-        let info = TextureInfo { format: Some(desc.format), size: desc.size, usage: desc.usage };
+        let info = TextureInfo { format: Some(desc.format), size: desc.size, usage: desc.usage, sample_count };
         let rest = rest_state(info.format, desc.usage);
-        let bytes = u64::from(width) * u64::from(height) * u64::from(desc.format.bytes_per_texel().unwrap_or(8));
+        let bytes = u64::from(width)
+            * u64::from(height)
+            * u64::from(desc.format.bytes_per_texel().unwrap_or(8))
+            * u64::from(sample_count);
         let memory = self.memory.texture(self.device.device(), &resource_desc, bytes, rest)?;
         let id = self.insert_texture(memory, format, info, rest, desc.mipmapped)?;
         if (desc.usage.render_target || desc.mipmapped)
@@ -1099,7 +1167,6 @@ impl Gpu for D3d12Gpu {
         source: &mln_gfx::gpu::GpuImage,
         regions: &[mln_gfx::gpu::TextureCopy],
     ) -> Result<(), GpuError> {
-        use windows::Win32::Graphics::Direct3D12::ID3D12Device;
         if self.pass.is_some() {
             return Err(open_pass("copying an image"));
         }
@@ -1523,18 +1590,26 @@ impl Gpu for D3d12Gpu {
         let list = self.frame_list()?;
         let list = list.cast::<ID3D12GraphicsCommandList4>().map_err(invalid("ID3D12GraphicsCommandList4"))?;
         // The pass's submit waits for the host's reads of its attachments.
-        for texture in
-            desc.color.map(|color| color.texture).into_iter().chain(desc.depth_stencil.map(|depth| depth.texture))
+        for texture in desc
+            .color
+            .into_iter()
+            .flat_map(|color| std::iter::once(color.texture).chain(color.resolve_target))
+            .chain(desc.depth_stencil.map(|depth| depth.texture))
         {
             self.take_waits_into_next_submit(texture);
         }
         let mut barriers = Vec::new();
         let mut color = None;
+        let mut resolve = None;
         if let Some(attachment) = desc.color {
             let texture = self.textures.get(attachment.texture).ok_or(GpuError::UnknownId("texture"))?;
             let rtv = texture
                 .rtv
                 .ok_or_else(|| GpuError::Invalid("a color attachment that isn't a render target".to_owned()))?;
+            if let Some(resolve_id) = attachment.resolve_target {
+                let target = self.textures.get(resolve_id).ok_or(GpuError::UnknownId("texture"))?;
+                resolve = Some(ResolveTarget { resource: target.memory.resource.clone(), rest: target.rest });
+            }
             if texture.rest != D3D12_RESOURCE_STATE_RENDER_TARGET {
                 barriers.push(transition(&texture.memory.resource, texture.rest, D3D12_RESOURCE_STATE_RENDER_TARGET));
             }
@@ -1545,16 +1620,20 @@ impl Gpu for D3d12Gpu {
                     Anonymous: D3D12_CLEAR_VALUE_0 { Color: self::color(value) },
                 }),
             };
+            // `end_pass` resolves via `ResolveSubresource` after `EndRenderPass`,
+            // so the MSAA attachment must survive `EndRenderPass`.
+            let pass_store = if resolve.is_some() { StoreOp::Store } else { attachment.store };
             let render_target = D3D12_RENDER_PASS_RENDER_TARGET_DESC {
                 cpuDescriptor: rtv.handle,
                 BeginningAccess: beginning(load),
-                EndingAccess: ending(StoreOp::Store),
+                EndingAccess: ending(pass_store),
             };
             let pass_attachment = Attachment {
                 resource: texture.memory.resource.clone(),
                 rest: texture.rest,
                 view: rtv.handle,
                 format: texture.format,
+                sample_count: texture.info.sample_count,
             };
             color = Some((pass_attachment, render_target));
         }
@@ -1608,6 +1687,7 @@ impl Gpu for D3d12Gpu {
                 rest: texture.rest,
                 view: dsv.handle,
                 format: texture.format,
+                sample_count: texture.info.sample_count,
             };
             depth_stencil = Some((pass_attachment, pass_depth_stencil));
         }
@@ -1631,6 +1711,7 @@ impl Gpu for D3d12Gpu {
             state: PassState::new(target),
             window,
             color: color.map(|(attachment, _)| attachment),
+            resolve,
             depth_stencil: depth_stencil.map(|(attachment, _)| attachment),
             draw_offsets: None,
             vertex_buffers: Vec::new(),
@@ -1736,7 +1817,8 @@ impl Gpu for D3d12Gpu {
     fn lend(&mut self, f: &mut dyn FnMut(&mut dyn Any)) -> Result<(), GpuError> {
         let device = self.device.device().clone();
         if let Some(mut open) = self.pass.take() {
-            let Some((render_target, color_format)) = open.color.as_ref().map(|color| (color.view, color.format))
+            let Some((render_target, color_format, sample_count)) =
+                open.color.as_ref().map(|color| (color.view, color.format, u32::from(color.sample_count)))
             else {
                 self.pass = Some(open);
                 return Err(GpuError::Unsupported("a custom layer's pass without a color attachment".to_owned()));
@@ -1750,6 +1832,7 @@ impl Gpu for D3d12Gpu {
                 color_format,
                 depth_stencil: depth_stencil.map(|(view, _)| view),
                 depth_stencil_format: depth_stencil.map_or(DXGI_FORMAT_UNKNOWN, |(_, format)| format),
+                sample_count,
             };
             f(&mut lent);
             self.bind_root(&list);
@@ -1766,26 +1849,58 @@ impl Gpu for D3d12Gpu {
 
     fn end_pass(&mut self) -> Result<(), GpuError> {
         let open = self.pass.take().ok_or_else(|| no_pass("the end of a pass"))?;
-        let attachments = [
-            open.color.as_ref().map(|color| (color, D3D12_RESOURCE_STATE_RENDER_TARGET)),
-            open.depth_stencil.as_ref().map(|depth| (depth, D3D12_RESOURCE_STATE_DEPTH_WRITE)),
-        ];
-        let barriers: Vec<_> = attachments
-            .into_iter()
-            .flatten()
-            .filter(|(attachment, state)| attachment.rest != *state)
-            .map(|(attachment, state)| transition(&attachment.resource, state, attachment.rest))
-            .collect();
-        // SAFETY: the pass is open on the list, and the barriers return the
-        // attachments to their rest.
+        // SAFETY: the pass is open on the list, the attachments live until
+        // the pass's work finishes, and the barriers return them to their rest.
         unsafe {
             open.list.EndRenderPass();
-            #[cfg(feature = "bench")]
-            if let Some(timer) = &mut self.timer {
-                timer.end(&open.list);
-            }
-            if !barriers.is_empty() {
-                open.list.ResourceBarrier(&barriers);
+            if let (Some(color), Some(resolve)) = (&open.color, &open.resolve) {
+                let mut pre_barriers = vec![transition(
+                    &color.resource,
+                    D3D12_RESOURCE_STATE_RENDER_TARGET,
+                    D3D12_RESOURCE_STATE_RESOLVE_SOURCE,
+                )];
+                if resolve.rest != D3D12_RESOURCE_STATE_RESOLVE_DEST {
+                    pre_barriers.push(transition(&resolve.resource, resolve.rest, D3D12_RESOURCE_STATE_RESOLVE_DEST));
+                }
+                open.list.ResourceBarrier(&pre_barriers);
+                open.list.ResolveSubresource(&resolve.resource, 0, &color.resource, 0, color.format);
+                #[cfg(feature = "bench")]
+                if let Some(timer) = &mut self.timer {
+                    timer.end(&open.list);
+                }
+                let mut post_barriers = Vec::with_capacity(3);
+                if color.rest != D3D12_RESOURCE_STATE_RESOLVE_SOURCE {
+                    post_barriers.push(transition(&color.resource, D3D12_RESOURCE_STATE_RESOLVE_SOURCE, color.rest));
+                }
+                if resolve.rest != D3D12_RESOURCE_STATE_RESOLVE_DEST {
+                    post_barriers.push(transition(&resolve.resource, D3D12_RESOURCE_STATE_RESOLVE_DEST, resolve.rest));
+                }
+                if let Some(depth) = &open.depth_stencil
+                    && depth.rest != D3D12_RESOURCE_STATE_DEPTH_WRITE
+                {
+                    post_barriers.push(transition(&depth.resource, D3D12_RESOURCE_STATE_DEPTH_WRITE, depth.rest));
+                }
+                if !post_barriers.is_empty() {
+                    open.list.ResourceBarrier(&post_barriers);
+                }
+            } else {
+                #[cfg(feature = "bench")]
+                if let Some(timer) = &mut self.timer {
+                    timer.end(&open.list);
+                }
+                let attachments = [
+                    open.color.as_ref().map(|color| (color, D3D12_RESOURCE_STATE_RENDER_TARGET)),
+                    open.depth_stencil.as_ref().map(|depth| (depth, D3D12_RESOURCE_STATE_DEPTH_WRITE)),
+                ];
+                let barriers: Vec<_> = attachments
+                    .into_iter()
+                    .flatten()
+                    .filter(|(attachment, state)| attachment.rest != *state)
+                    .map(|(attachment, state)| transition(&attachment.resource, state, attachment.rest))
+                    .collect();
+                if !barriers.is_empty() {
+                    open.list.ResourceBarrier(&barriers);
+                }
             }
         }
         Ok(())
@@ -2015,7 +2130,7 @@ fn create_pipeline_state(
         PS: bytecode(&program.fragment),
         BlendState: conv::blend(&desc.state),
         SampleMask: u32::MAX,
-        RasterizerState: conv::rasterizer(&desc.state),
+        RasterizerState: conv::rasterizer(&desc.state, desc.targets.sample_count > 1),
         DepthStencilState: conv::depth_stencil(&desc.state, desc.targets.depth_stencil.is_some()),
         InputLayout: D3D12_INPUT_LAYOUT_DESC {
             pInputElementDescs: elements.as_ptr(),
@@ -2026,7 +2141,7 @@ fn create_pipeline_state(
         NumRenderTargets: u32::from(desc.targets.color.is_some()),
         RTVFormats: rtv_formats,
         DSVFormat: desc.targets.depth_stencil.map_or(DXGI_FORMAT_UNKNOWN, conv::texture_format),
-        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        SampleDesc: DXGI_SAMPLE_DESC { Count: u32::from(desc.targets.sample_count.max(1)), Quality: 0 },
         ..Default::default()
     };
     // SAFETY: the description, its bytecode and its elements outlive

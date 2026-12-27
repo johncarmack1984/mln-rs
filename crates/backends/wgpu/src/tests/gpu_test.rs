@@ -104,6 +104,7 @@ fn a_readback_copies_into_the_last_ones_buffer() {
             format: TextureFormat::Rgba8Unorm,
             usage: TextureUsage { sampled: true, copy_src: true, ..TextureUsage::default() },
             mipmapped: false,
+            sample_count: 1,
         })
         .expect("a texture");
     let whole = TextureRegion::whole(size);
@@ -159,6 +160,7 @@ fn steady_state_draw_runs_cache_in_bundles_and_evict_on_destroy() {
             format: TextureFormat::Rgba8Unorm,
             usage: TextureUsage { render_target: true, copy_src: true, ..TextureUsage::default() },
             mipmapped: false,
+            sample_count: 1,
         })
         .expect("target");
     let palette = gpu
@@ -168,6 +170,7 @@ fn steady_state_draw_runs_cache_in_bundles_and_evict_on_destroy() {
             format: TextureFormat::Rgba8Unorm,
             usage: TextureUsage { sampled: true, ..TextureUsage::default() },
             mipmapped: false,
+            sample_count: 1,
         })
         .expect("palette");
     let (red, green) = ([255u8, 0, 0, 255], [0u8, 255, 0, 255]);
@@ -196,7 +199,7 @@ fn steady_state_draw_runs_cache_in_bundles_and_evict_on_destroy() {
                 depth: DepthState::from(&DepthMode::disabled()),
                 stencil: StencilState::from(&StencilMode::disabled()),
             },
-            targets: TargetFormats { color: Some(TextureFormat::Rgba8Unorm), depth_stencil: None },
+            targets: TargetFormats::single(Some(TextureFormat::Rgba8Unorm), None),
         })
         .expect("pipeline");
     let bindings = gpu
@@ -263,7 +266,7 @@ fn steady_state_draw_runs_cache_in_bundles_and_evict_on_destroy() {
 
     let pass_desc = PassDesc {
         label: "bundle test",
-        color: Some(ColorAttachment { texture: target, load: LoadOp::Clear(Rgba::new(0.0, 0.0, 0.0, 1.0)) }),
+        color: Some(ColorAttachment::stored(target, LoadOp::Clear(Rgba::new(0.0, 0.0, 0.0, 1.0)))),
         depth_stencil: None,
     };
     let assert_halves = |gpu: &mut WebGpu, label: &str| {
@@ -316,6 +319,7 @@ fn steady_state_draw_runs_cache_in_bundles_and_evict_on_destroy() {
             format: TextureFormat::Depth24PlusStencil8,
             usage: TextureUsage { render_target: true, ..TextureUsage::default() },
             mipmapped: false,
+            sample_count: 1,
         })
         .expect("depth_stencil");
     let stencil_pipeline = gpu
@@ -336,10 +340,7 @@ fn steady_state_draw_runs_cache_in_bundles_and_evict_on_destroy() {
                     pass: mln_gfx::types::StencilOpType::Keep,
                 },
             },
-            targets: TargetFormats {
-                color: Some(TextureFormat::Rgba8Unorm),
-                depth_stencil: Some(TextureFormat::Depth24PlusStencil8),
-            },
+            targets: TargetFormats::single(Some(TextureFormat::Rgba8Unorm), Some(TextureFormat::Depth24PlusStencil8)),
         })
         .expect("stencil pipeline");
     let zero_mask_stencil_pipeline = gpu
@@ -360,10 +361,7 @@ fn steady_state_draw_runs_cache_in_bundles_and_evict_on_destroy() {
                     pass: mln_gfx::types::StencilOpType::Keep,
                 },
             },
-            targets: TargetFormats {
-                color: Some(TextureFormat::Rgba8Unorm),
-                depth_stencil: Some(TextureFormat::Depth24PlusStencil8),
-            },
+            targets: TargetFormats::single(Some(TextureFormat::Rgba8Unorm), Some(TextureFormat::Depth24PlusStencil8)),
         })
         .expect("zero-mask stencil pipeline");
     let stencil_pass = PassDesc {
@@ -468,6 +466,7 @@ fn a_texture_past_the_device_limit_is_invalid() {
         format: TextureFormat::Rgba8Unorm,
         usage: TextureUsage { sampled: true, ..TextureUsage::default() },
         mipmapped: false,
+        sample_count: 1,
     };
     assert!(matches!(gpu.create_texture(&desc(Size::new(max + 1, 1))), Err(mln_gfx::gpu::GpuError::Invalid(_))));
     assert!(matches!(gpu.create_texture(&desc(Size::new(1, max + 1))), Err(mln_gfx::gpu::GpuError::Invalid(_))));
@@ -494,6 +493,7 @@ fn dynamic_images_preserve_texels_on_the_producer_queue() {
             format: TextureFormat::Rgba8Unorm,
             usage: TextureUsage { sampled: true, copy_src: true, ..Default::default() },
             mipmapped: false,
+            sample_count: 1,
         })
         .unwrap();
     let source = mln_gfx::gpu::GpuImage::new(image);

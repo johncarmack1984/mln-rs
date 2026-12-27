@@ -84,6 +84,7 @@ impl MetalGpu {
                 format: texture_format,
                 copy_src: false,
                 mipmapped: false,
+                transient: false,
                 waits: Vec::new(),
                 keep_alive: Some(keep_alive.clone()),
             }));
@@ -179,11 +180,12 @@ mod tests {
                 format: TextureFormat::Rgba8Unorm,
                 usage: TextureUsage { render_target: true, ..Default::default() },
                 mipmapped: false,
+                sample_count: 1,
             })
             .unwrap();
         gpu.begin_pass(&PassDesc {
             label: "clear",
-            color: Some(ColorAttachment { texture: target, load: LoadOp::Clear(Rgba::new(0.0, 0.0, 0.0, 1.0)) }),
+            color: Some(ColorAttachment::stored(target, LoadOp::Clear(Rgba::new(0.0, 0.0, 0.0, 1.0)))),
             depth_stencil: None,
         })
         .unwrap();

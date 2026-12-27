@@ -196,9 +196,7 @@ impl ShadowPass {
     /// Target formats of the depth-only shadow pass when active and casting.
     #[must_use]
     pub(crate) fn targets(&self) -> Option<TargetFormats> {
-        self.active_size
-            .filter(|_| self.has_casters)
-            .map(|_| TargetFormats { color: None, depth_stencil: Some(SHADOW_FORMAT) })
+        self.active_size.filter(|_| self.has_casters).map(|_| TargetFormats::single(None, Some(SHADOW_FORMAT)))
     }
 
     /// Begins the depth-only shadow pass descriptor, creating the GPU texture if
@@ -222,7 +220,7 @@ impl ShadowPass {
             color: None,
             depth_stencil: Some(DepthStencilAttachment::cleared(depth_id, StoreOp::Store)),
             size: Size::new(size, size),
-            targets: TargetFormats { color: None, depth_stencil: Some(SHADOW_FORMAT) },
+            targets: TargetFormats::single(None, Some(SHADOW_FORMAT)),
         })
     }
 
@@ -350,7 +348,7 @@ mod tests {
         assert_eq!(frame_sm.params().texel_size, 1.0 / SMALL_MAP_SIZE as f32);
         let open = pass.pass(&mut gpu, &mut context).expect("shadow pass");
         assert_eq!(open.size, Size::new(SMALL_MAP_SIZE, SMALL_MAP_SIZE));
-        assert_eq!(open.targets, TargetFormats { color: None, depth_stencil: Some(TextureFormat::Depth16Unorm) });
+        assert_eq!(open.targets, TargetFormats::single(None, Some(TextureFormat::Depth16Unorm)));
 
         // Full viewport -> 2048^2 Depth16Unorm
         let (view_lg, proj_lg) = test_view(1024, 768);

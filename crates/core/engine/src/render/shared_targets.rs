@@ -509,7 +509,7 @@ impl SharedTargets {
             color: Some(color),
             depth_stencil: Some(DepthStencilAttachment::cleared(depth_stencil, StoreOp::Discard)),
             size,
-            targets: TargetFormats { color: Some(format), depth_stencil: Some(DEPTH_STENCIL) },
+            targets: TargetFormats::single(Some(format), Some(DEPTH_STENCIL)),
         })
     }
 }
@@ -703,7 +703,19 @@ mod tests {
         for (i, group, composite) in cases {
             let pass = shared.pass(&mut gpu, &mut context, i).unwrap();
             let lc = shared.layer_composite(i);
-            lc.update(&mut gpu, &mut context, pass.size, None, false, &[(group, composite)]);
+            lc.update(
+                &mut gpu,
+                &mut context,
+                crate::render::layer_composite::CompositeFrame {
+                    size: pass.size,
+                    formats: None,
+                    copy_for_alpha: false,
+                    sample_count: 1,
+                    transient_msaa: true,
+                    allow_frame_depth: false,
+                },
+                &[(group, composite)],
+            );
             let composite_pass = lc.pass(group, &pass).unwrap();
             assert_eq!(composite_pass.size, pass.size);
         }

@@ -12,6 +12,7 @@ mod frame_scissor;
 mod ground_depth;
 mod layer_blend;
 mod layer_repaint;
+mod msaa;
 mod orchestrator;
 mod pipelines_before_bindings;
 mod pixel_ratio;
@@ -78,6 +79,7 @@ pub(super) fn update_parameters(style: Arc<Style>, view: View, mode: MapMode) ->
         image_source_frames: Arc::default(),
         host_expression_epochs: Arc::default(),
         clear_color: mln_style::color::Color::default(),
+        antialiasing_sample_count: 1,
     }
 }
 

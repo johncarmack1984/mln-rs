@@ -20,7 +20,7 @@ fn clear_and_read((backend, target): &mut (RendererBackend, OffscreenTarget), co
     let image = target.begin_frame(gpu).expect("a frame");
     let pass = PassDesc {
         label: "main buffer",
-        color: Some(ColorAttachment { texture: image.color, load: LoadOp::Clear(color) }),
+        color: Some(ColorAttachment::stored(image.color, LoadOp::Clear(color))),
         depth_stencil: image.depth_stencil.map(|texture| DepthStencilAttachment::cleared(texture, StoreOp::Discard)),
     };
     gpu.begin_pass(&pass).expect("a pass");

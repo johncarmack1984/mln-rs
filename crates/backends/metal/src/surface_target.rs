@@ -253,8 +253,9 @@ impl SurfaceTarget {
                     label: "SurfaceDepthStencil",
                     size,
                     format: DEPTH_STENCIL,
-                    usage: TextureUsage { sampled: false, render_target: true, copy_src: false },
+                    usage: TextureUsage { sampled: false, render_target: true, copy_src: false, transient: false },
                     mipmapped: false,
+                    sample_count: 1,
                 };
                 match gpu.create_texture(&desc) {
                     Ok(depth_stencil) => self.depth_stencil.insert((size, depth_stencil)).1,
@@ -271,7 +272,7 @@ impl SurfaceTarget {
             depth_stencil: Some(depth_stencil),
             keeps_depth: false,
             depth_attachable_to_any_color: true,
-            targets: TargetFormats { color: Some(COLOR), depth_stencil: Some(DEPTH_STENCIL) },
+            targets: TargetFormats::single(Some(COLOR), Some(DEPTH_STENCIL)),
         })
     }
 

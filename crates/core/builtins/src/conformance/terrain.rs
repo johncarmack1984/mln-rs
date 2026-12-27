@@ -215,6 +215,7 @@ fn probe(
         format: TextureFormat::Rgba8Unorm,
         usage: TextureUsage { render_target: true, copy_src: true, ..TextureUsage::default() },
         mipmapped: false,
+        sample_count: 1,
     })?;
     let side = dem.side();
     let texture = gpu.create_texture(&TextureDesc {
@@ -223,6 +224,7 @@ fn probe(
         format: TextureFormat::Rgba8Unorm,
         usage: TextureUsage { sampled: true, ..TextureUsage::default() },
         mipmapped: false,
+        sample_count: 1,
     })?;
     gpu.write_texture(texture, TextureRegion::whole(Size::new(side, side)), &dem.texels)?;
     let sampler = gpu.create_sampler(SamplerState::default())?;
@@ -285,11 +287,11 @@ fn probe(
         shader,
         vertex_buffers: &layouts,
         state: fixed(ColorMode::unblended(), StencilState::from(&StencilMode::disabled())),
-        targets: TargetFormats { color: Some(TextureFormat::Rgba8Unorm), depth_stencil: None },
+        targets: TargetFormats::single(Some(TextureFormat::Rgba8Unorm), None),
     })?;
     gpu.begin_pass(&PassDesc {
         label: "terrain probes",
-        color: Some(ColorAttachment { texture: target, load: LoadOp::Clear(Rgba::new(0.0, 0.0, 0.0, 1.0)) }),
+        color: Some(ColorAttachment::stored(target, LoadOp::Clear(Rgba::new(0.0, 0.0, 0.0, 1.0)))),
         depth_stencil: None,
     })?;
     let scissor = Scissor { x: 0, y: 0, width: size.width, height: size.height };

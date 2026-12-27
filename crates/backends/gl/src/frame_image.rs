@@ -57,7 +57,7 @@ pub(crate) fn default_framebuffer(gpu: &mut GlGpu, size: Size) -> Option<(FrameI
         depth_stencil: imported.depth_stencil,
         keeps_depth: false,
         depth_attachable_to_any_color: false,
-        targets: TargetFormats { color: Some(COLOR), depth_stencil: Some(DEPTH_STENCIL) },
+        targets: TargetFormats::single(Some(COLOR), Some(DEPTH_STENCIL)),
     };
     Some((image, true))
 }

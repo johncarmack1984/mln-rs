@@ -774,6 +774,7 @@ pub struct D3d12PassPod {
     pub depth_stencil_view: u64,
     pub color_format: u32,
     pub depth_stencil_format: u32,
+    pub sample_count: u32,
 }
 
 /// `mln_plugin_open_gl_pass`.
@@ -911,6 +912,7 @@ impl LendParametersPod {
                         write_u64(u, 24, d.depth_stencil_view);
                         write_u32(u, 32, d.color_format);
                         write_u32(u, 36, d.depth_stencil_format);
+                        write_u32(u, 40, d.sample_count);
                     }
                 }
             }
@@ -994,6 +996,7 @@ impl LendParametersPod {
                         depth_stencil_view: read_u64(u, 24),
                         color_format: read_u32(u, 32),
                         depth_stencil_format: read_u32(u, 36),
+                        sample_count: read_u32(u, 40),
                     }),
                 };
                 LendStagePod::Pass { pass, layer_depth }

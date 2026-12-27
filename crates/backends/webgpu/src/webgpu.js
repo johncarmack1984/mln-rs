@@ -210,6 +210,7 @@ export function create_texture(
   width,
   height,
   mipLevelCount,
+  sampleCount,
   format,
   usage,
 ) {
@@ -217,6 +218,7 @@ export function create_texture(
     objects[device].createTexture({
       size: [width, height],
       mipLevelCount,
+      sampleCount,
       format: formats[format],
       usage,
     }),
@@ -470,6 +472,7 @@ export function create_render_pipeline(device, layout, vertex, fragment, data) {
   const [
     color,
     depth,
+    sampleCount,
     writeMask,
     blend,
     operation,
@@ -490,7 +493,7 @@ export function create_render_pipeline(device, layout, vertex, fragment, data) {
     count,
   ] = data;
   const buffers = [];
-  let i = 20;
+  let i = 21;
   for (let slot = 0; slot < count; slot++) {
     const arrayStride = data[i++],
       stepMode = data[i++] ? "instance" : "vertex",
@@ -527,6 +530,7 @@ export function create_render_pipeline(device, layout, vertex, fragment, data) {
   const descriptor = {
     layout: objects[layout],
     primitive,
+    multisample: { count: sampleCount },
     vertex: { module: objects[vertex], entryPoint: "main", buffers },
     fragment: { module: objects[fragment], entryPoint: "main", targets },
   };
@@ -629,6 +633,8 @@ export function begin_render_pass(
   encoder,
   color,
   clearColor,
+  storeColor,
+  resolveTarget,
   depth,
   ops,
   clear,
@@ -638,10 +644,11 @@ export function begin_render_pass(
     const attachment = {
       view: objects[color],
       loadOp: clearColor ? "clear" : "load",
-      storeOp: "store",
+      storeOp: storeColor ? "store" : "discard",
     };
     if (clearColor)
       attachment.clearValue = [clear[0], clear[1], clear[2], clear[3]];
+    if (resolveTarget) attachment.resolveTarget = objects[resolveTarget];
     colorAttachments.push(attachment);
   }
   const descriptor = { colorAttachments };
@@ -733,10 +740,11 @@ function run(pass, words) {
 export function exec_cmds(pass, words) {
   run(objects[pass], words);
 }
-export function record_bundle(device, color, depth, words) {
+export function record_bundle(device, color, depth, sampleCount, words) {
   const encoder = objects[device].createRenderBundleEncoder({
     colorFormats: formats[color] ? [formats[color]] : [],
     depthStencilFormat: formats[depth],
+    sampleCount,
   });
   run(encoder, words);
   return store([encoder.finish()]);

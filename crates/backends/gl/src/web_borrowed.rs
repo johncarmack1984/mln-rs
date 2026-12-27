@@ -346,7 +346,7 @@ impl RingBackend for WebGlRing {
     }
 
     fn targets(_gpu: &GlGpu, _textures: &BorrowedTextures) -> Result<TargetFormats, Error> {
-        Ok(TargetFormats { color: Some(COLOR), depth_stencil: Some(DEPTH_STENCIL) })
+        Ok(TargetFormats::single(Some(COLOR), Some(DEPTH_STENCIL)))
     }
 
     fn import(gpu: &mut GlGpu, textures: &BorrowedTextures, slot: usize, depth: bool) -> Result<TextureId, GpuError> {
@@ -358,6 +358,7 @@ impl RingBackend for WebGlRing {
             format: if depth { DEPTH_STENCIL } else { COLOR },
             usage: TextureUsage { render_target: true, ..TextureUsage::default() },
             mipmapped: false,
+            sample_count: 1,
         };
         Ok(gpu.import_web_texture(texture.0.clone(), &desc))
     }

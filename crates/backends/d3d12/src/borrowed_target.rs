@@ -295,10 +295,10 @@ impl RingBackend for D3d12Ring {
     }
 
     fn targets(_gpu: &D3d12Gpu, textures: &BorrowedTextures) -> Result<TargetFormats, Error> {
-        Ok(TargetFormats {
-            color: conv::from_texture_format(textures.format()),
-            depth_stencil: textures.depth_format().and_then(conv::from_texture_format).or(Some(DEPTH_STENCIL)),
-        })
+        Ok(TargetFormats::single(
+            conv::from_texture_format(textures.format()),
+            textures.depth_format().and_then(conv::from_texture_format).or(Some(DEPTH_STENCIL)),
+        ))
     }
 
     fn import(

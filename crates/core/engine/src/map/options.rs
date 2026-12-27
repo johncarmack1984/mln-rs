@@ -89,6 +89,15 @@ pub struct MapOptions {
     /// The language of the map's text, a BCP 47 tag such as `"sr"` or
     /// `"zh-Hant"`: `None`, the default, draws each font's default forms.
     pub text_language: Option<String>,
+    /// Samples per pixel for multisample anti-aliasing (MSAA) on the map's
+    /// main render pass (`1` by default, disabling multisampling).
+    ///
+    /// Values `0` and `1` disable multisampling. Values above `1` select the
+    /// highest sample count the device and backend support that does not exceed
+    /// the requested count, falling back to `1` when none is supported (note
+    /// that WebGPU supports only `1` and `4`, so `4` is the portable value to
+    /// request).
+    pub antialiasing_sample_count: u32,
 }
 
 impl Default for MapOptions {
@@ -110,6 +119,7 @@ impl Default for MapOptions {
             local_ideographs: true,
             tile_cache_enabled: true,
             text_language: None,
+            antialiasing_sample_count: 1,
         }
     }
 }

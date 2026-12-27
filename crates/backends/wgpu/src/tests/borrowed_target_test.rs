@@ -65,7 +65,7 @@ fn ending_a_queue_order_frame_flushes_recorded_work() {
     let frame = target.begin_frame(gpu).expect("a frame");
     gpu.begin_pass(&PassDesc {
         label: "clear",
-        color: Some(ColorAttachment { texture: frame.color, load: LoadOp::Clear(Rgba::new(1.0, 0.0, 0.0, 1.0)) }),
+        color: Some(ColorAttachment::stored(frame.color, LoadOp::Clear(Rgba::new(1.0, 0.0, 0.0, 1.0)))),
         depth_stencil: None,
     })
     .expect("pass");

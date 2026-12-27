@@ -121,11 +121,12 @@ fn a_destroyed_buffer_stays_for_the_flushes_before() {
             format: TextureFormat::Rgba8Unorm,
             usage: TextureUsage { render_target: true, ..Default::default() },
             mipmapped: false,
+            sample_count: 1,
         })
         .unwrap();
     let pass = PassDesc {
         label: "clear",
-        color: Some(ColorAttachment { texture: target, load: LoadOp::Clear(Rgba::new(0.0, 0.0, 0.0, 1.0)) }),
+        color: Some(ColorAttachment::stored(target, LoadOp::Clear(Rgba::new(0.0, 0.0, 0.0, 1.0)))),
         depth_stencil: None,
     };
     let texel = TextureRegion { x: 0, y: 0, size: Size { width: 1, height: 1 } };
@@ -225,11 +226,12 @@ fn flushes_wait_for_and_signal_events() {
             format: TextureFormat::Rgba8Unorm,
             usage: TextureUsage { render_target: true, ..Default::default() },
             mipmapped: false,
+            sample_count: 1,
         })
         .unwrap();
     let pass = PassDesc {
         label: "clear",
-        color: Some(ColorAttachment { texture: target, load: LoadOp::Clear(Rgba::new(0.0, 0.0, 0.0, 1.0)) }),
+        color: Some(ColorAttachment::stored(target, LoadOp::Clear(Rgba::new(0.0, 0.0, 0.0, 1.0)))),
         depth_stencil: None,
     };
     gpu.wait_before_using(target, event, 1).unwrap();
@@ -259,6 +261,7 @@ fn a_faulted_command_buffer_fails_flush_and_readback() {
             format: TextureFormat::Rgba8Unorm,
             usage: TextureUsage { render_target: true, copy_src: true, ..Default::default() },
             mipmapped: false,
+            sample_count: 1,
         })
         .unwrap();
     let fault = Arc::new(Completion::default());
@@ -379,6 +382,7 @@ fn encode_native_and_signal_share_the_frames_command_buffer() {
             format: TextureFormat::Rgba8Unorm,
             usage: TextureUsage { render_target: true, ..Default::default() },
             mipmapped: false,
+            sample_count: 1,
         })
         .unwrap();
     let shared = device.device().newSharedEvent().expect("a shared event");
@@ -387,7 +391,7 @@ fn encode_native_and_signal_share_the_frames_command_buffer() {
 
     gpu.begin_pass(&PassDesc {
         label: "clear",
-        color: Some(ColorAttachment { texture: target, load: LoadOp::Clear(Rgba::new(0.0, 0.0, 0.0, 1.0)) }),
+        color: Some(ColorAttachment::stored(target, LoadOp::Clear(Rgba::new(0.0, 0.0, 0.0, 1.0)))),
         depth_stencil: None,
     })
     .unwrap();
@@ -411,6 +415,7 @@ fn dynamic_images_copy_a_subregion_in_row_order_and_release_after_gpu_use() {
         format: TextureFormat::Rgba8Unorm,
         usage: TextureUsage { sampled: true, copy_src: true, ..Default::default() },
         mipmapped: false,
+        sample_count: 1,
     };
     let src = gpu.create_texture(&desc).unwrap();
     let dst = gpu.create_texture(&desc).unwrap();
@@ -478,6 +483,7 @@ fn io_surface_image_copies_a_subregion_and_releases_after_gpu_use() {
             format: TextureFormat::Rgba8Unorm,
             usage: TextureUsage { sampled: true, copy_src: true, ..Default::default() },
             mipmapped: false,
+            sample_count: 1,
         })
         .unwrap();
     let copy = mln_gfx::gpu::TextureCopy { source: TextureRegion { x: 1, y: 0, size: Size::new(2, 2) }, x: 0, y: 0 };
@@ -521,4 +527,39 @@ fn fatal_command_buffer_errors_are_classified_as_device_loss() {
 
     let other_domain = NSString::from_str("org.maplibre.test");
     assert!(!is_device_loss(&make_error(&other_domain, MTLCommandBufferError::DeviceRemoved.0)));
+}
+
+#[test]
+fn transient_msaa_uses_memoryless_storage() {
+    let device = Device::new(None).expect("Metal device");
+    let mut gpu = MetalGpu::new(&device);
+    let sample_count = gpu.caps().sample_counts.resolve(4);
+    assert!(sample_count >= 2, "Metal device should support MSAA: {:?}", gpu.caps().sample_counts);
+
+    let size = Size::new(16, 16);
+    let is_tbdr = device.device().supportsFamily(MTLGPUFamily::Apple1);
+    let transient = gpu
+        .create_texture(&TextureDesc {
+            label: "transient msaa",
+            size,
+            format: TextureFormat::Rgba8Unorm,
+            usage: TextureUsage { render_target: true, transient: true, ..Default::default() },
+            mipmapped: false,
+            sample_count,
+        })
+        .unwrap();
+    let backed = gpu
+        .create_texture(&TextureDesc {
+            label: "backed msaa",
+            size,
+            format: TextureFormat::Rgba8Unorm,
+            usage: TextureUsage { render_target: true, ..Default::default() },
+            mipmapped: false,
+            sample_count,
+        })
+        .unwrap();
+
+    let expected_transient = if is_tbdr { MTLStorageMode::Memoryless } else { MTLStorageMode::Private };
+    assert_eq!(gpu.texture(transient).unwrap().texture.storageMode(), expected_transient);
+    assert_eq!(gpu.texture(backed).unwrap().texture.storageMode(), MTLStorageMode::Private);
 }

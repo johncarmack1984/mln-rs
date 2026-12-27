@@ -164,7 +164,7 @@ impl Target {
             color: Some(color),
             depth_stencil: None,
             size,
-            targets: TargetFormats { color: Some(format), depth_stencil: None },
+            targets: TargetFormats::single(Some(format), None),
         })
     }
 }
@@ -181,7 +181,7 @@ impl Target {
         let texture = context.create_texture(gpu, &self.texture)?;
         let format = context.texture(&self.texture).ok_or(GpuError::UnknownId("texture"))?.format();
         let objects = context.target(self).ok_or(GpuError::UnknownId("render target"))?;
-        Ok((ColorAttachment { texture, load: LoadOp::Clear(objects.clear) }, format, objects.size))
+        Ok((ColorAttachment::stored(texture, LoadOp::Clear(objects.clear)), format, objects.size))
     }
 }
 

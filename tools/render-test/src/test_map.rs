@@ -31,6 +31,7 @@ pub struct MapConfig {
     pub fade_duration: std::time::Duration,
     pub size: mln_style::size::Size,
     pub pixel_ratio: f32,
+    pub antialiasing_sample_count: u32,
     pub cross_source_collisions: bool,
     pub terrain_skirt_length: TerrainSkirtLength,
     pub max_pitch: Option<f64>,

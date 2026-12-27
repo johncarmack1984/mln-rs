@@ -28,8 +28,7 @@ use crate::shaders::programs;
 
 const SIZE: mln_gfx::Size = mln_gfx::Size::new(256, 256);
 const DEPTH_STENCIL: TextureFormat = TextureFormat::Depth24PlusStencil8;
-const TARGETS: TargetFormats =
-    TargetFormats { color: Some(TextureFormat::Rgba8Unorm), depth_stencil: Some(DEPTH_STENCIL) };
+const TARGETS: TargetFormats = TargetFormats::single(Some(TextureFormat::Rgba8Unorm), Some(DEPTH_STENCIL));
 /// The color the target starts with, which the probe covers where the
 /// stencil is zero.
 const BACKDROP: [u8; 4] = [51, 102, 153, 255];
@@ -90,13 +89,14 @@ fn cleared_and_probed(gpu: &mut dyn Gpu, context: &mut Context) -> Result<Vec<u8
         format,
         usage: TextureUsage { render_target: true, copy_src, ..TextureUsage::default() },
         mipmapped: false,
+        sample_count: 1,
     };
     let color = gpu.create_texture(&texture(TextureFormat::Rgba8Unorm, true))?;
     let depth_stencil = gpu.create_texture(&texture(DEPTH_STENCIL, false))?;
     let [r, g, b, a] = BACKDROP.map(|channel| f32::from(channel) / 255.0);
     let pass = OpenPass {
         label: "stencil clear",
-        color: Some(ColorAttachment { texture: color, load: LoadOp::Clear(Rgba::new(r, g, b, a)) }),
+        color: Some(ColorAttachment::stored(color, LoadOp::Clear(Rgba::new(r, g, b, a)))),
         depth_stencil: Some(DepthStencilAttachment {
             stencil: LoadOp::Clear(0xFF),
             ..DepthStencilAttachment::cleared(depth_stencil, StoreOp::Discard)

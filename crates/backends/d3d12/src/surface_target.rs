@@ -364,6 +364,7 @@ impl SurfaceTarget {
             format: DEPTH_STENCIL,
             usage: TextureUsage { render_target: true, ..TextureUsage::default() },
             mipmapped: false,
+            sample_count: 1,
         };
         let depth_stencil = match gpu.create_texture(&desc) {
             Ok(texture) => texture,
@@ -397,7 +398,7 @@ impl SurfaceTarget {
         overlay.prepare(&mut OverlayTarget { gpu, size, format: DXGI_FORMAT_B8G8R8A8_UNORM });
         let pass = PassDesc {
             label: "overlay",
-            color: Some(ColorAttachment { texture: color, load: LoadOp::Load }),
+            color: Some(ColorAttachment::stored(color, LoadOp::Load)),
             depth_stencil: None,
         };
         let drawn = gpu.begin_pass(&pass).and_then(|()| {
@@ -477,7 +478,7 @@ impl FrameTarget for SurfaceTarget {
             depth_stencil: Some(buffers.depth_stencil),
             keeps_depth: false,
             depth_attachable_to_any_color: true,
-            targets: TargetFormats { color: Some(COLOR), depth_stencil: Some(DEPTH_STENCIL) },
+            targets: TargetFormats::single(Some(COLOR), Some(DEPTH_STENCIL)),
         };
         self.frame = Some((index, image));
         Some(image)

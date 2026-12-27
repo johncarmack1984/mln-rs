@@ -788,6 +788,7 @@ pub(crate) fn lend_stage_from_pod(pod: &LendParametersPod) -> LendStage<'_> {
                     color_format: d.color_format,
                     depth_stencil_view: d.depth_stencil_view,
                     depth_stencil_format: d.depth_stencil_format,
+                    sample_count: d.sample_count,
                 }),
             };
             LendStage::Pass { backend, pass, layer_depth: *layer_depth }

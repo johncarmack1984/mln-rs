@@ -155,9 +155,10 @@ fn released_shaders_and_pipelines_go() {
                 format: TextureFormat::Rgba8Unorm,
                 usage,
                 mipmapped: false,
+                sample_count: 1,
             })
             .expect("a target");
-        let color = Some(ColorAttachment { texture: target, load: LoadOp::Load });
+        let color = Some(ColorAttachment::stored(target, LoadOp::Load));
         gpu.begin_pass(&PassDesc { label: "test", color, depth_stencil: None }).expect("the pass");
         let dynamic = DynamicState {
             depth_range: (0.0, 1.0),
@@ -210,7 +211,7 @@ fn clip_mask_pipeline(shader: mln_gfx::gpu::ShaderId) -> mln_gfx::gpu::PipelineK
             depth: DepthState::from(&DepthMode::disabled()),
             stencil: StencilState::from(&StencilMode::disabled()),
         },
-        targets: TargetFormats { color: Some(TextureFormat::Rgba8Unorm), depth_stencil: None },
+        targets: TargetFormats::single(Some(TextureFormat::Rgba8Unorm), None),
     }
 }
 

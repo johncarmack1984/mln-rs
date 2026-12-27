@@ -11,9 +11,9 @@ use mln_gfx::gpu::validation::{
 use mln_gfx::gpu::{
     BindGroupEntry, BindingsDesc, BindingsId, BufferDesc, BufferId, BufferRange, BufferSlice, BufferUsage, Caps,
     ClipDepthRange, Draw, DynamicState, FramebufferOrigin, GeometryDesc, GeometryId, Gpu, GpuError, LoadOp, PageSlot,
-    Pages as GfxPages, PassDesc, PassState, PipelineDesc, PipelineId, ReadbackId, ResourceId, SamplerId, Scissor,
-    ShaderId, ShaderKey, SlotMap, StencilClearMethod, StoreOp, TextureDesc, TextureFormat, TextureId, TextureRegion,
-    TextureUsage, Wait,
+    Pages as GfxPages, PassDesc, PassState, PipelineDesc, PipelineId, ReadbackId, ResourceId, SampleCounts, SamplerId,
+    Scissor, ShaderId, ShaderKey, SlotMap, StencilClearMethod, StoreOp, TextureDesc, TextureFormat, TextureId,
+    TextureRegion, TextureUsage, Wait,
 };
 use mln_gfx::texture2d::SamplerState;
 use mln_gfx::types::{TextureFilterType, TextureWrapType};
@@ -125,6 +125,7 @@ impl Pages {
 
 struct Texture {
     texture: wgpu::Texture,
+    transient: bool,
     /// The view of every level, which shaders sample.
     view: wgpu::TextureView,
     /// Of a texture with mips, a view of each level, which passes draw into
@@ -221,10 +222,11 @@ struct OpenPass {
     #[cfg(feature = "bench")]
     counted: bool,
     state: PassState,
-    /// The wgpu formats of its attachments, which a custom layer's pass
-    /// tells.
+    /// The wgpu formats and sample count of its attachments, which a custom
+    /// layer's pass tells and render bundles match.
     color_format: Option<wgpu::TextureFormat>,
     depth_stencil_format: Option<wgpu::TextureFormat>,
+    sample_count: u8,
     bound: BoundResources,
     /// Clamped dynamic state shared by the draws buffered in
     /// [`WebGpu::pending_draws`].
@@ -339,6 +341,7 @@ impl WebGpu {
             max_line_width: 1.0,
             binds_vertex_buffers: limits.max_storage_buffers_per_shader_stage >= VERTEX_STAGE_STORAGE_BUFFERS,
             shader_tile_clip: true,
+            sample_counts: SampleCounts::ONE.with(4),
         };
         WebGpu {
             index_table: IndexTable::new(device.device()),
@@ -398,7 +401,13 @@ impl WebGpu {
     /// reference.
     pub fn import_texture(&mut self, texture: &wgpu::Texture) -> TextureId {
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        self.textures.insert(Texture { texture: texture.clone(), view, levels: Vec::new(), mip_groups: Vec::new() })
+        self.textures.insert(Texture {
+            texture: texture.clone(),
+            transient: false,
+            view,
+            levels: Vec::new(),
+            mip_groups: Vec::new(),
+        })
     }
 
     /// The wgpu texture of `texture`.
@@ -459,38 +468,48 @@ impl WebGpu {
     fn info(&self) -> (impl Fn(BufferId) -> Option<BufferInfo> + '_, impl Fn(TextureId) -> Option<TextureInfo> + '_) {
         let buffer =
             |id| self.buffers.get(id).map(|buffer: &Buffer| BufferInfo { usage: buffer.usage, size: buffer.size });
-        let texture = |id| self.textures.get(id).map(|texture: &Texture| texture_info(&texture.texture));
+        let texture = |id| self.textures.get(id).map(texture_info);
         (buffer, texture)
     }
 
     /// Begins a pass of `desc`, which the checks passed, on the frame's
-    /// encoder. Returns it, and the formats of its color and depth-stencil
-    /// attachments.
+    /// encoder. Returns it, and the formats and sample count of its color and
+    /// depth-stencil attachments.
     fn begin_render_pass(
         &mut self,
         desc: &PassDesc<'_>,
-    ) -> Result<(wgpu::RenderPass<'static>, Option<wgpu::TextureFormat>, Option<wgpu::TextureFormat>), GpuError> {
+    ) -> Result<(wgpu::RenderPass<'static>, Option<wgpu::TextureFormat>, Option<wgpu::TextureFormat>, u8), GpuError>
+    {
         let texture = |id| self.textures.get(id).ok_or(GpuError::UnknownId("texture"));
         let color = desc
             .color
-            .map(|attachment| Ok::<_, GpuError>((texture(attachment.texture)?, attachment.load)))
+            .map(|attachment| {
+                let target = texture(attachment.texture)?;
+                let resolve = attachment.resolve_target.map(texture).transpose()?;
+                Ok::<_, GpuError>((target, resolve, attachment.load, attachment.store))
+            })
             .transpose()?;
         let depth_stencil = desc
             .depth_stencil
             .map(|attachment| Ok::<_, GpuError>((texture(attachment.texture)?, attachment)))
             .transpose()?;
-        let color_format = color.map(|(texture, _)| texture.texture.format());
+        let color_format = color.map(|(texture, _, _, _)| texture.texture.format());
         let depth_stencil_format = depth_stencil.map(|(texture, _)| texture.texture.format());
-        let color_attachment = color.map(|(texture, load)| wgpu::RenderPassColorAttachment {
+        let sample_count = color
+            .map(|(texture, _, _, _)| texture.texture.sample_count())
+            .or_else(|| depth_stencil.map(|(texture, _)| texture.texture.sample_count()))
+            .and_then(|count| u8::try_from(count).ok())
+            .unwrap_or(1);
+        let color_attachment = color.map(|(texture, resolve, load, store)| wgpu::RenderPassColorAttachment {
             view: texture.attachment(),
             depth_slice: None,
-            resolve_target: None,
+            resolve_target: resolve.map(Texture::attachment),
             ops: wgpu::Operations {
                 load: match load {
                     LoadOp::Load => wgpu::LoadOp::Load,
                     LoadOp::Clear(color) => wgpu::LoadOp::Clear(wgpu_color(color)),
                 },
-                store: wgpu::StoreOp::Store,
+                store: wgpu_store(store),
             },
         });
         let depth_stencil_attachment =
@@ -529,7 +548,7 @@ impl WebGpu {
                 multiview_mask: None,
             })
             .forget_lifetime();
-        Ok((pass, color_format, depth_stencil_format))
+        Ok((pass, color_format, depth_stencil_format, sample_count))
     }
 
     /// Blocks until the GPU has finished `submission`, or everything
@@ -664,10 +683,12 @@ impl WebGpu {
                     Ok(())
                 }
                 bundles::Lookup::Promote { hash } => {
+                    let sample_count = open.sample_count;
                     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         record_bundle(
                             device.device(),
                             formats,
+                            sample_count,
                             pending_draws,
                             pipelines,
                             bindings,
@@ -889,9 +910,11 @@ fn encode_direct_draws(
 
 /// Records `draws` into a reusable `wgpu::RenderBundle`, deduplicating state
 /// transitions across consecutive draws within the bundle.
+#[expect(clippy::too_many_arguments, reason = "disjoint field borrows of WebGpu")]
 fn record_bundle(
     device: &wgpu::Device,
     formats: BundleFormats<wgpu::TextureFormat>,
+    sample_count: u8,
     draws: &[BundleDraw],
     pipelines: &SlotMap<PipelineId, Pipeline>,
     bindings_map: &SlotMap<BindingsId, Bindings>,
@@ -908,7 +931,7 @@ fn record_bundle(
         label: Some("draw run"),
         color_formats: &color_formats,
         depth_stencil,
-        sample_count: 1,
+        sample_count: u32::from(sample_count.max(1)),
         multiview: None,
     });
     let mut ids = DrawIds { pipeline: None, bindings: None, global_index: None, geometry: None };
@@ -918,7 +941,8 @@ fn record_bundle(
 }
 
 /// What the checks read of `texture`.
-fn texture_info(texture: &wgpu::Texture) -> TextureInfo {
+fn texture_info(entry: &Texture) -> TextureInfo {
+    let texture = &entry.texture;
     let usage = texture.usage();
     TextureInfo {
         format: from_wgpu_format(texture.format()),
@@ -927,7 +951,9 @@ fn texture_info(texture: &wgpu::Texture) -> TextureInfo {
             sampled: usage.contains(wgpu::TextureUsages::TEXTURE_BINDING),
             render_target: usage.contains(wgpu::TextureUsages::RENDER_ATTACHMENT),
             copy_src: usage.contains(wgpu::TextureUsages::COPY_SRC),
+            transient: entry.transient,
         },
+        sample_count: u8::try_from(texture.sample_count()).unwrap_or(1),
     }
 }
 
@@ -1053,6 +1079,7 @@ impl Gpu for WebGpu {
         if desc.size.width == 0 || desc.size.height == 0 || desc.size.width > max || desc.size.height > max {
             return Err(GpuError::Invalid(format!("{}: a texture of {:?}", desc.label, desc.size)));
         }
+        let sample_count = validation::check_samples(desc, self.caps.sample_counts)?;
         let mip_level_count = validation::check_mips(desc)?;
         if desc.usage.sampled && desc.format.has_stencil() {
             return Err(GpuError::Unsupported(format!("{}: sampling a {:?} texture", desc.label, desc.format)));
@@ -1092,7 +1119,7 @@ impl Gpu for WebGpu {
                 label: Some(desc.label),
                 size: wgpu::Extent3d { width: desc.size.width, height: desc.size.height, depth_or_array_layers: 1 },
                 mip_level_count,
-                sample_count: 1,
+                sample_count: u32::from(sample_count),
                 dimension: wgpu::TextureDimension::D2,
                 texture_binding_view_dimension: None,
                 format,
@@ -1111,7 +1138,13 @@ impl Gpu for WebGpu {
         } else {
             Vec::new()
         };
-        Ok(self.textures.insert(Texture { texture, view, levels, mip_groups: Vec::new() }))
+        Ok(self.textures.insert(Texture {
+            texture,
+            transient: desc.usage.transient,
+            view,
+            levels,
+            mip_groups: Vec::new(),
+        }))
     }
 
     fn write_texture_from_gpu(
@@ -1274,6 +1307,7 @@ impl Gpu for WebGpu {
             &desc.state,
             desc.targets.color.map(texture_format),
             depth_stencil_format,
+            desc.targets.sample_count,
         )?;
         let layout = self.layout_tags.tag(desc.shader, desc.vertex_buffers);
         let tags = PipelineTags { shader: desc.shader, layout, targets: desc.targets };
@@ -1421,7 +1455,7 @@ impl Gpu for WebGpu {
             let (_, texture) = self.info();
             validation::check_pass(desc, &texture)?
         };
-        let (mut pass, color_format, depth_stencil_format) = self.begin_render_pass(desc)?;
+        let (mut pass, color_format, depth_stencil_format, sample_count) = self.begin_render_pass(desc)?;
         // Explicitly initialize the pass's blend constant to match `PassState`'s
         // initial `(0, 0, 0, 0)` so a bundled draw with constant blend factors
         // never inherits undefined Vulkan state before any dynamic change.
@@ -1444,6 +1478,7 @@ impl Gpu for WebGpu {
             ),
             color_format,
             depth_stencil_format,
+            sample_count,
             bound: BoundResources::default(),
             pending_dynamic: None,
         });
@@ -1491,8 +1526,9 @@ impl Gpu for WebGpu {
                 return Err(GpuError::Unsupported("a custom layer's pass without a color attachment".to_owned()));
             };
             let depth_stencil_format = open.depth_stencil_format;
+            let sample_count = u32::from(open.sample_count);
             let mut lent =
-                CustomLayerPass { device, queue, pass: open.pass, color_format, depth_stencil_format, sample_count: 1 };
+                CustomLayerPass { device, queue, pass: open.pass, color_format, depth_stencil_format, sample_count };
             f(&mut lent);
             open.pass = lent.pass;
             open.forget_state();
@@ -1550,9 +1586,9 @@ impl Gpu for WebGpu {
         if self.pass.is_some() {
             return Err(open_pass("a readback"));
         }
-        let texture = self.textures.get(texture).map(|texture| texture.texture.clone());
-        let readback = validation::check_readback(texture.as_ref().map(texture_info), region)?;
-        let texture = texture.ok_or(GpuError::UnknownId("texture"))?;
+        let entry = self.textures.get(texture);
+        let readback = validation::check_readback(entry.map(texture_info), region)?;
+        let texture = entry.map(|entry| entry.texture.clone()).ok_or(GpuError::UnknownId("texture"))?;
         let padded_bytes_per_row = readback.bytes_per_row.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as usize);
         let (width, rows) = (region.size.width, region.size.height);
         let size = (padded_bytes_per_row * rows as usize) as u64;

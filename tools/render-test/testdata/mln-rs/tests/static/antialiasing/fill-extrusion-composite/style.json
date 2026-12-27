@@ -1,0 +1,99 @@
+{
+  "version": 8,
+  "metadata": {
+    "test": {
+      "description": "Pitched opaque and translucent 3D fill-extrusion buildings plus a shader-blend fill layer rendered with 4x MSAA, exercising backed MSAA pass suspend/resume, frame-depth MSAA compositing, and backdrop copy.",
+      "width": 256,
+      "height": 256,
+      "antialiasingSampleCount": 4
+    }
+  },
+  "center": [0, 0],
+  "zoom": 15.5,
+  "pitch": 60,
+  "bearing": 28,
+  "sources": {
+    "buildings": {
+      "type": "geojson",
+      "data": {
+        "type": "Feature",
+        "properties": { "height": 180 },
+        "geometry": {
+          "type": "Polygon",
+          "coordinates": [[
+            [-0.0014, -0.0009],
+            [0.0001, -0.0009],
+            [0.0001, 0.0008],
+            [-0.0014, 0.0008],
+            [-0.0014, -0.0009]
+          ]]
+        }
+      }
+    },
+    "glass": {
+      "type": "geojson",
+      "data": {
+        "type": "Feature",
+        "properties": { "height": 120 },
+        "geometry": {
+          "type": "Polygon",
+          "coordinates": [[
+            [-0.0002, -0.0006],
+            [0.0015, -0.0006],
+            [0.0015, 0.0007],
+            [-0.0002, 0.0007],
+            [-0.0002, -0.0006]
+          ]]
+        }
+      }
+    },
+    "tint": {
+      "type": "geojson",
+      "data": {
+        "type": "Polygon",
+        "coordinates": [[
+          [-0.0016, -0.0012],
+          [0.0016, -0.0012],
+          [0.0016, -0.0002],
+          [-0.0016, -0.0002],
+          [-0.0016, -0.0012]
+        ]]
+      }
+    }
+  },
+  "layers": [
+    {
+      "id": "background",
+      "type": "background",
+      "paint": { "background-color": "rgb(255, 255, 255)" }
+    },
+    {
+      "id": "solid-building",
+      "type": "fill-extrusion",
+      "source": "buildings",
+      "paint": {
+        "fill-extrusion-color": "rgb(20, 60, 180)",
+        "fill-extrusion-height": ["get", "height"]
+      }
+    },
+    {
+      "id": "translucent-building",
+      "type": "fill-extrusion",
+      "source": "glass",
+      "paint": {
+        "fill-extrusion-color": "rgb(220, 90, 20)",
+        "fill-extrusion-height": ["get", "height"],
+        "fill-extrusion-opacity": 0.65
+      }
+    },
+    {
+      "id": "tint-strip",
+      "type": "fill",
+      "source": "tint",
+      "paint": {
+        "fill-color": "rgb(200, 220, 160)",
+        "fill-layer-blend": "multiply"
+      }
+    }
+  ]
+}

@@ -247,7 +247,7 @@ impl RingBackend for MetalRing {
         let pixel_format = textures.pixel_format();
         let color = texture_format(pixel_format)
             .ok_or_else(|| Error::unsupported(format!("the Metal target draws into no {pixel_format:?}")))?;
-        Ok(TargetFormats { color: Some(color), depth_stencil: Some(DEPTH_STENCIL) })
+        Ok(TargetFormats::single(Some(color), Some(DEPTH_STENCIL)))
     }
 
     fn import(

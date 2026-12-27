@@ -46,6 +46,7 @@ pub(crate) struct Composited {
     /// Saved suspension/restart counts of the suspended outer pass.
     outer_composites: usize,
     outer_frame_depth_composites: usize,
+    outer_backdrop_composites: usize,
     outer_restarts_stencil: bool,
     unended: Unended,
 }
@@ -160,6 +161,9 @@ pub(crate) struct PassState {
     /// Remaining composited draw groups that load the frame's own depth and
     /// stencil attachments (`LayerComposite::draws_with_frame_depth`).
     remaining_frame_depth_composites: usize,
+    /// Remaining composited draw groups that read a backdrop copy of the frame
+    /// (`LayerComposite::reads_backdrop_group`).
+    remaining_backdrop_composites: usize,
     /// Whether a `StencilClearMethod::NewPass` restart can occur inside this
     /// pass.
     restarts_for_stencil: bool,
@@ -191,6 +195,7 @@ impl PassState {
             open_pass: None,
             remaining_composites: 0,
             remaining_frame_depth_composites: 0,
+            remaining_backdrop_composites: 0,
             restarts_for_stencil: false,
             pass,
             current_layer: 0,
@@ -234,6 +239,9 @@ impl PassState {
             self.remaining_composites += 1;
             if lc.draws_with_frame_depth(id) {
                 self.remaining_frame_depth_composites += 1;
+            }
+            if lc.reads_backdrop_group(id) {
+                self.remaining_backdrop_composites += 1;
             }
         }
         if new_pass_clears {
@@ -700,6 +708,16 @@ impl<'a> PaintParameters<'a> {
     ///   stencil from memory).
     fn resumable(&self, pass: &OpenPass) -> PassDesc<'static> {
         let mut desc = pass.desc();
+        if let Some(color) = &mut desc.color {
+            if self.pass_state.remaining_composites > 0 {
+                color.store = StoreOp::Store;
+                if self.pass_state.remaining_backdrop_composites == 0 {
+                    color.resolve_target = None;
+                }
+            } else if self.pass_state.restarts_for_stencil {
+                color.store = StoreOp::Store;
+            }
+        }
         if let Some(attachment) = &mut desc.depth_stencil {
             if self.pass_state.remaining_composites > 0 || self.pass_state.restarts_for_stencil {
                 attachment.depth_store = StoreOp::Store;
@@ -761,8 +779,13 @@ impl<'a> PaintParameters<'a> {
             self.pass_state.remaining_frame_depth_composites =
                 self.pass_state.remaining_frame_depth_composites.saturating_sub(1);
         }
+        if backdrop.is_some() {
+            self.pass_state.remaining_backdrop_composites =
+                self.pass_state.remaining_backdrop_composites.saturating_sub(1);
+        }
         let outer_composites = self.pass_state.remaining_composites;
         let outer_frame_depth_composites = self.pass_state.remaining_frame_depth_composites;
+        let outer_backdrop_composites = self.pass_state.remaining_backdrop_composites;
         let outer_restarts_stencil = self.pass_state.restarts_for_stencil;
 
         let mut drawn = self.end_pass(gpu);
@@ -780,11 +803,13 @@ impl<'a> PaintParameters<'a> {
             }
         }
         // The group's draws don't nest another composite inside this pass;
-        // only keep depth_store if this single group can overflow stencil on NewPass.
+        // preserve color/depth if this group (or a frame-depth group inheriting
+        // the outer stencil allocator) can overflow stencil on `NewPass`.
         self.pass_state.remaining_composites = 0;
         self.pass_state.remaining_frame_depth_composites = 0;
-        self.pass_state.restarts_for_stencil =
-            group_restarts_stencil && self.context.caps().stencil_clear == StencilClearMethod::NewPass;
+        self.pass_state.remaining_backdrop_composites = 0;
+        self.pass_state.restarts_for_stencil = (group_restarts_stencil || (!own_stencil && outer_restarts_stencil))
+            && self.context.caps().stencil_clear == StencilClearMethod::NewPass;
         drawn = drawn.and_then(|()| self.begin_open(gpu, composite));
         let began = drawn.is_ok();
         if let Err(error) = drawn {
@@ -800,6 +825,7 @@ impl<'a> PaintParameters<'a> {
             own_stencil,
             outer_composites,
             outer_frame_depth_composites,
+            outer_backdrop_composites,
             outer_restarts_stencil,
             unended: Unended,
         })
@@ -824,6 +850,7 @@ impl<'a> PaintParameters<'a> {
             own_stencil,
             outer_composites,
             outer_frame_depth_composites,
+            outer_backdrop_composites,
             outer_restarts_stencil,
             unended,
         } = composited;
@@ -833,6 +860,7 @@ impl<'a> PaintParameters<'a> {
         }
         self.pass_state.remaining_composites = outer_composites;
         self.pass_state.remaining_frame_depth_composites = outer_frame_depth_composites;
+        self.pass_state.remaining_backdrop_composites = outer_backdrop_composites;
         self.pass_state.restarts_for_stencil = outer_restarts_stencil;
         if own_stencil {
             self.pass_state.reset_stencil();
@@ -1148,8 +1176,7 @@ mod tests {
 
     const TEST_SIZE: Size = Size::new(64, 64);
     const DEPTH_STENCIL: TextureFormat = TextureFormat::Depth24PlusStencil8;
-    const TARGETS: TargetFormats =
-        TargetFormats { color: Some(TextureFormat::Rgba8Unorm), depth_stencil: Some(DEPTH_STENCIL) };
+    const TARGETS: TargetFormats = TargetFormats::single(Some(TextureFormat::Rgba8Unorm), Some(DEPTH_STENCIL));
 
     fn test_frame() -> Frame {
         let mut transform = Transform::new(ConstrainMode::HeightOnly);
@@ -1164,12 +1191,13 @@ mod tests {
             format,
             usage: TextureUsage { render_target: true, ..TextureUsage::default() },
             mipmapped: false,
+            sample_count: 1,
         };
         let color = gpu.create_texture(&desc(TextureFormat::Rgba8Unorm)).unwrap();
         let depth_stencil = gpu.create_texture(&desc(DEPTH_STENCIL)).unwrap();
         OpenPass {
             label: "main",
-            color: Some(ColorAttachment { texture: color, load: LoadOp::Clear(Rgba::new(0.0, 0.0, 0.0, 1.0)) }),
+            color: Some(ColorAttachment::stored(color, LoadOp::Clear(Rgba::new(0.0, 0.0, 0.0, 1.0)))),
             depth_stencil: Some(DepthStencilAttachment::cleared(depth_stencil, StoreOp::Discard)),
             size: TEST_SIZE,
             targets: TARGETS,
@@ -1196,7 +1224,19 @@ mod tests {
         let mut context = Context::new(*gpu.caps());
         let (mut clip_masks, mut layer_composite) = (ClipMasks::default(), LayerComposite::default());
         if let Some(entry) = composite {
-            layer_composite.update(&mut gpu, &mut context, TEST_SIZE, None, false, &[entry]);
+            layer_composite.update(
+                &mut gpu,
+                &mut context,
+                crate::render::layer_composite::CompositeFrame {
+                    size: TEST_SIZE,
+                    formats: None,
+                    copy_for_alpha: false,
+                    sample_count: 1,
+                    transient_msaa: true,
+                    allow_frame_depth: true,
+                },
+                &[entry],
+            );
         }
         let frame = test_frame();
         let pass = test_open_pass(&mut gpu);

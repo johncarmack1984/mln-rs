@@ -39,7 +39,7 @@ use crate::layers::raster::programs::RASTER;
 use crate::layers::raster::ubo::{RasterDrawableUBO, RasterEvaluatedPropsUBO};
 
 const BLACK: Rgba = Rgba::new(0.0, 0.0, 0.0, 1.0);
-const RGBA8: TargetFormats = TargetFormats { color: Some(TextureFormat::Rgba8Unorm), depth_stencil: None };
+const RGBA8: TargetFormats = TargetFormats::single(Some(TextureFormat::Rgba8Unorm), None);
 
 /// A color target of [`SIZE`], and what the background shader reads to
 /// cover it with one color.
@@ -114,6 +114,7 @@ fn target(gpu: &mut (impl Gpu + ?Sized), format: TextureFormat) -> Result<Textur
         format,
         usage: TextureUsage { render_target: true, copy_src: true, ..TextureUsage::default() },
         mipmapped: false,
+        sample_count: 1,
     })
 }
 
@@ -140,7 +141,7 @@ impl Solid {
     fn pass(&self) -> PassDesc<'static> {
         PassDesc {
             label: "solid",
-            color: Some(ColorAttachment { texture: self.target, load: LoadOp::Clear(BLACK) }),
+            color: Some(ColorAttachment::stored(self.target, LoadOp::Clear(BLACK))),
             depth_stencil: None,
         }
     }
@@ -246,8 +247,7 @@ pub fn invalid_calls(gpu: &mut impl Gpu) -> Result<(), GpuError> {
     // A pipeline draws into attachments of its formats, in one pass at a
     // time.
     let srgb = target(gpu, TextureFormat::Rgba8UnormSrgb)?;
-    let srgb_pass =
-        PassDesc { color: Some(ColorAttachment { texture: srgb, load: LoadOp::Clear(BLACK) }), ..frame.pass() };
+    let srgb_pass = PassDesc { color: Some(ColorAttachment::stored(srgb, LoadOp::Clear(BLACK))), ..frame.pass() };
     gpu.begin_pass(&srgb_pass)?;
     assert!(invalid(&gpu.draw(&frame.draw(frame.pipeline))), "an Rgba8Unorm pipeline in an Rgba8UnormSrgb pass");
     assert!(invalid(&gpu.begin_pass(&frame.pass())), "a pass inside a pass");
@@ -272,6 +272,7 @@ pub fn invalid_calls(gpu: &mut impl Gpu) -> Result<(), GpuError> {
         format: TextureFormat::Rgba8Unorm,
         usage: TextureUsage { sampled: true, ..TextureUsage::default() },
         mipmapped: false,
+        sample_count: 1,
     })?;
     let texels = [255u8; 2 * 2 * 4];
     let region = |x, y| TextureRegion { x, y, size: Size::new(2, 2) };
@@ -345,8 +346,7 @@ pub fn foreign_ids<G: Gpu>(first: &mut G, second: &mut G) -> Result<(), GpuError
     assert!(unknown(draw(second, ours.draw(theirs.pipeline)), "pipeline"), "their pipeline");
     assert!(unknown(draw(second, Draw { bindings: theirs.bindings, ..ours.draw(ours.pipeline) }), "bindings"));
     assert!(unknown(draw(second, Draw { geometry: theirs.geometry, ..ours.draw(ours.pipeline) }), "geometry"));
-    let their_target =
-        PassDesc { color: Some(ColorAttachment { texture: theirs.target, load: LoadOp::Load }), ..ours.pass() };
+    let their_target = PassDesc { color: Some(ColorAttachment::stored(theirs.target, LoadOp::Load)), ..ours.pass() };
     assert!(unknown(second.begin_pass(&their_target), "texture"), "their target");
 
     // Destroying their ids destroys nothing of either.
@@ -482,13 +482,13 @@ pub fn depth_only(gpu: &mut impl Gpu) -> Result<(), GpuError> {
         format: TextureFormat::Depth32Float,
         usage: TextureUsage { render_target: true, ..TextureUsage::default() },
         mipmapped: false,
+        sample_count: 1,
     })?;
     let frame = solid_at(gpu, TextureFormat::Rgba8Unorm, [1.0, 0.0, 0.0, 1.0], at_depth(tile_matrix(1.0), 0.5))?;
     let left = solid_at(gpu, TextureFormat::Rgba8Unorm, [0.0; 4], at_depth(tile_matrix(0.0), 0.25))?;
 
     // The left half at depth 0.25, writing no color.
-    let mut depth_desc =
-        background(left.shader, TargetFormats { color: None, depth_stencil: Some(TextureFormat::Depth32Float) });
+    let mut depth_desc = background(left.shader, TargetFormats::single(None, Some(TextureFormat::Depth32Float)));
     depth_desc.state.color_mask = ColorMode::disabled().mask;
     depth_desc.state.depth = DepthState { compare: CompareFunction::Always, write: true };
     let depth_pipeline = gpu.create_pipeline(&depth_desc)?;
@@ -534,8 +534,9 @@ pub fn depth_compare(gpu: &mut impl Gpu) -> Result<(), GpuError> {
         label: "shadow depth",
         size: SIZE,
         format: TextureFormat::Depth16Unorm,
-        usage: TextureUsage { sampled: true, render_target: true, copy_src: false },
+        usage: TextureUsage { sampled: true, render_target: true, copy_src: false, transient: false },
         mipmapped: false,
+        sample_count: 1,
     })?;
     // Top-left quadrant in NDC: x in [-1, 0], y in [0, 1], at depth 0.25.
     let clip_z = match caps.clip_depth {
@@ -551,8 +552,7 @@ pub fn depth_compare(gpu: &mut impl Gpu) -> Result<(), GpuError> {
         -1.0, 1.0, clip_z, 1.0,
     ];
     let caster = solid_at(gpu, TextureFormat::Rgba8Unorm, [0.0; 4], top_left_matrix)?;
-    let mut depth_desc =
-        background(caster.shader, TargetFormats { color: None, depth_stencil: Some(TextureFormat::Depth16Unorm) });
+    let mut depth_desc = background(caster.shader, TargetFormats::single(None, Some(TextureFormat::Depth16Unorm)));
     depth_desc.state.color_mask = ColorMode::disabled().mask;
     depth_desc.state.depth = DepthState { compare: CompareFunction::LessEqual, write: true };
     let depth_pipeline = gpu.create_pipeline(&depth_desc)?;
@@ -622,7 +622,7 @@ pub fn depth_compare(gpu: &mut impl Gpu) -> Result<(), GpuError> {
     let out = target(gpu, TextureFormat::Rgba8Unorm)?;
     gpu.begin_pass(&PassDesc {
         label: "shadow sample",
-        color: Some(ColorAttachment { texture: out, load: LoadOp::Clear(BLACK) }),
+        color: Some(ColorAttachment::stored(out, LoadOp::Clear(BLACK))),
         depth_stencil: None,
     })?;
     gpu.draw(&draw(pipeline, bindings, geometry, 6))?;
@@ -662,6 +662,7 @@ pub fn stencil_cleared_in_pass(gpu: &mut impl Gpu) -> Result<(), GpuError> {
         format,
         usage: TextureUsage { render_target: true, ..TextureUsage::default() },
         mipmapped: false,
+        sample_count: 1,
     })?;
     let targets = TargetFormats { depth_stencil: Some(format), ..RGBA8 };
     let frame = solid_at(gpu, TextureFormat::Rgba8Unorm, [1.0, 0.0, 0.0, 1.0], at_depth(tile_matrix(1.0), 0.5))?;
@@ -732,6 +733,7 @@ pub fn written_vertex_texels(gpu: &mut impl Gpu) -> Result<(), GpuError> {
         format: TextureFormat::Rgba8Unorm,
         usage: TextureUsage { sampled: true, ..TextureUsage::default() },
         mipmapped: false,
+        sample_count: 1,
     })?;
     gpu.write_texture(texture, TextureRegion::whole(size), QUADRANTS.as_flattened())?;
     check_vertex_texels(&vertex_texels(gpu, texture)?, QUADRANTS);
@@ -755,11 +757,12 @@ pub fn drawn_vertex_texels(gpu: &mut impl Gpu) -> Result<(), GpuError> {
         format: TextureFormat::Rgba8Unorm,
         usage: TextureUsage { sampled: true, render_target: true, ..TextureUsage::default() },
         mipmapped: false,
+        sample_count: 1,
     })?;
     let red = solid_at(gpu, TextureFormat::Rgba8Unorm, [1.0, 0.0, 0.0, 1.0], tile_matrix(0.0))?;
     gpu.begin_pass(&PassDesc {
         label: "drawn",
-        color: Some(ColorAttachment { texture, load: LoadOp::Clear(Rgba::new(0.0, 0.0, 1.0, 1.0)) }),
+        color: Some(ColorAttachment::stored(texture, LoadOp::Clear(Rgba::new(0.0, 0.0, 1.0, 1.0)))),
         depth_stencil: None,
     })?;
     let scissor = Scissor { x: 0, y: 0, width: size.width, height: size.height };
@@ -825,7 +828,7 @@ fn vertex_texels(gpu: &mut impl Gpu, texture: TextureId) -> Result<Vec<u8>, GpuE
         gpu.create_pipeline(&PipelineDesc { shader, vertex_buffers: &layouts, ..background(shader, RGBA8) })?;
     gpu.begin_pass(&PassDesc {
         label: "vertex texels",
-        color: Some(ColorAttachment { texture: target, load: LoadOp::Clear(BLACK) }),
+        color: Some(ColorAttachment::stored(target, LoadOp::Clear(BLACK))),
         depth_stencil: None,
     })?;
     gpu.draw(&draw(pipeline, bindings, geometry, index_count))?;
@@ -926,6 +929,7 @@ pub fn mipmapped_writes(gpu: &mut impl Gpu) -> Result<(), GpuError> {
         format: TextureFormat::Rgba8Unorm,
         usage: TextureUsage { sampled: true, ..TextureUsage::default() },
         mipmapped: true,
+        sample_count: 1,
     })?;
     let (red, green, blue) = ([255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]);
     let columns: Vec<u8> = (0..16).flat_map(|index| if index % 4 == 0 { red } else { blue }).collect();
@@ -960,14 +964,15 @@ fn columns(gpu: &mut impl Gpu, mipmapped: bool, format: TextureFormat) -> Result
         label: "columns",
         size,
         format,
-        usage: TextureUsage { sampled: true, render_target: true, copy_src: true },
+        usage: TextureUsage { sampled: true, render_target: true, copy_src: true, transient: false },
         mipmapped,
+        sample_count: 1,
     })?;
     let red = solid(gpu, TextureFormat::Rgba8Unorm, [1.0, 0.0, 0.0, 1.0])?;
     let pipeline = gpu.create_pipeline(&background(red.shader, TargetFormats { color: Some(format), ..RGBA8 }))?;
     gpu.begin_pass(&PassDesc {
         label: "columns",
-        color: Some(ColorAttachment { texture, load: LoadOp::Clear(Rgba::new(0.0, 0.0, 1.0, 1.0)) }),
+        color: Some(ColorAttachment::stored(texture, LoadOp::Clear(Rgba::new(0.0, 0.0, 1.0, 1.0)))),
         depth_stencil: None,
     })?;
     let scissor = Scissor { x: 0, y: 0, width: 1, height: size.height };
@@ -987,11 +992,12 @@ fn minified(gpu: &mut impl Gpu, texture: TextureId, state: SamplerState) -> Resu
         format: TextureFormat::Rgba8Unorm,
         usage: TextureUsage { render_target: true, copy_src: true, ..TextureUsage::default() },
         mipmapped: false,
+        sample_count: 1,
     })?;
     let raster = raster_draw(gpu, texture, state, &mut || {})?;
     gpu.begin_pass(&PassDesc {
         label: "minified",
-        color: Some(ColorAttachment { texture: target, load: LoadOp::Clear(BLACK) }),
+        color: Some(ColorAttachment::stored(target, LoadOp::Clear(BLACK))),
         depth_stencil: None,
     })?;
     let scissor = Scissor { x: 0, y: 0, width: size.width, height: size.height };
@@ -1102,6 +1108,7 @@ pub fn vertex_layouts(gpu: &mut impl Gpu) -> Result<(), GpuError> {
         format: TextureFormat::Rgba32Float,
         usage: TextureUsage { sampled: true, ..TextureUsage::default() },
         mipmapped: false,
+        sample_count: 1,
     })?;
     let rows = [[0.0_f32; 4], [65280.0, 255.0, 1.0, 0.0]];
     gpu.write_texture(texture, TextureRegion::whole(size), bytemuck::cast_slice(&rows))?;
@@ -1438,6 +1445,7 @@ pub fn readbacks(gpu: &mut impl Gpu) -> Result<(), GpuError> {
         format: TextureFormat::Rgba8Unorm,
         usage: TextureUsage { sampled: true, copy_src: true, ..TextureUsage::default() },
         mipmapped: false,
+        sample_count: 1,
     })?;
     gpu.write_texture(written, TextureRegion::whole(size), &[1; 4 * 4 * 2])?;
     let part = TextureRegion { x: 1, y: 0, size: Size { width: 2, height: 2 } };
@@ -1478,6 +1486,7 @@ pub fn readbacks(gpu: &mut impl Gpu) -> Result<(), GpuError> {
         format: TextureFormat::Depth32Float,
         usage: TextureUsage { render_target: true, ..TextureUsage::default() },
         mipmapped: false,
+        sample_count: 1,
     })?;
     assert!(invalid(&gpu.read_texture(depth, TextureRegion::whole(size))), "a depth texture");
     let no_copy_src = gpu.create_texture(&TextureDesc {
@@ -1486,6 +1495,7 @@ pub fn readbacks(gpu: &mut impl Gpu) -> Result<(), GpuError> {
         format: TextureFormat::Rgba8Unorm,
         usage: TextureUsage { render_target: true, ..TextureUsage::default() },
         mipmapped: false,
+        sample_count: 1,
     })?;
     assert!(invalid(&gpu.read_texture(no_copy_src, TextureRegion::whole(size))), "a texture without copy_src");
     assert!(invalid(&gpu.read_texture(written, TextureRegion { x: 1, ..TextureRegion::whole(size) })), "past it");
@@ -1517,6 +1527,7 @@ pub fn resources_in_use<G: Gpu>(gpu: &mut G) -> Result<(), GpuError> {
         format: TextureFormat::Rgba8Unorm,
         usage: TextureUsage { sampled: true, ..TextureUsage::default() },
         mipmapped: false,
+        sample_count: 1,
     })?;
     gpu.write_texture(image, TextureRegion::whole(size), &[255, 0, 0, 255].repeat(4))?;
     let sampler = gpu.create_sampler(SamplerState::default())?;
@@ -1559,7 +1570,7 @@ pub fn resources_in_use<G: Gpu>(gpu: &mut G) -> Result<(), GpuError> {
     let frame = |gpu: &mut G, target: TextureId, bindings: BindingsId| -> Result<(), GpuError> {
         gpu.begin_pass(&PassDesc {
             label: "heatmap",
-            color: Some(ColorAttachment { texture: target, load: LoadOp::Clear(BLACK) }),
+            color: Some(ColorAttachment::stored(target, LoadOp::Clear(BLACK))),
             depth_stencil: None,
         })?;
         gpu.draw(&draw(pipeline, bindings, geometry, 6))?;
@@ -1646,10 +1657,7 @@ pub fn custom_layers(
     assert_eq!(encoders, 1, "the encoder is lent once");
 
     // Green over the left half of the red frame, before the pass is lent.
-    gpu.begin_pass(&PassDesc {
-        color: Some(ColorAttachment { texture: frame.target, load: LoadOp::Load }),
-        ..frame.pass()
-    })?;
+    gpu.begin_pass(&PassDesc { color: Some(ColorAttachment::stored(frame.target, LoadOp::Load)), ..frame.pass() })?;
     gpu.draw(&left.draw(left.pipeline))?;
     gpu.lend(&mut |lent| {
         passes += 1;
@@ -1735,7 +1743,7 @@ pub fn host_writes<G: Gpu + ?Sized>(
     })?;
     gpu.begin_pass(&PassDesc {
         label: "host writes",
-        color: Some(ColorAttachment { texture: target, load: LoadOp::Clear(BLACK) }),
+        color: Some(ColorAttachment::stored(target, LoadOp::Clear(BLACK))),
         depth_stencil: None,
     })?;
     gpu.draw(&draw(pipeline, whole_target, geometry, 6))?;
@@ -1802,6 +1810,7 @@ pub fn memory_growth(gpu: &mut impl Gpu, mut arm: impl FnMut(usize)) -> Result<m
         format: TextureFormat::Rgba8Unorm,
         usage: TextureUsage { sampled: true, ..TextureUsage::default() },
         mipmapped: false,
+        sample_count: 1,
     })?;
     arm(0);
     gpu.write_texture(texture, TextureRegion::whole(size), GROWTH_TEXELS.as_flattened())?;
@@ -1842,7 +1851,7 @@ pub fn memory_growth(gpu: &mut impl Gpu, mut arm: impl FnMut(usize)) -> Result<m
     };
     let pass = |load| PassDesc {
         label: "memory growth",
-        color: Some(ColorAttachment { texture: target, load }),
+        color: Some(ColorAttachment::stored(target, load)),
         depth_stencil: None,
     };
 
@@ -1883,4 +1892,139 @@ pub fn check_memory_growth(pixels: &[u8]) {
         let center = texel(pixels, x + GROWTH_BOX / 2, SIZE.height / 2);
         assert_eq!(center, [0, 255, 255, 255], "{what}, for the box at {x}");
     }
+}
+
+/// Draws a diagonal white triangle over black into a multisampled color and
+/// depth-stencil pass, resolves it to a single-sampled target, and verifies
+/// that diagonal edge pixels blend to intermediate gray values even when a
+/// trailing draw shrinks the scissor rect. Also verifies that transient
+/// attachments reject load/store and that non-transient multisampled passes
+/// preserve contents across a suspend/resume boundary.
+///
+/// # Panics
+///
+/// Where a check doesn't hold.
+pub fn msaa_resolve(gpu: &mut impl Gpu) -> Result<(), GpuError> {
+    let samples = gpu.caps().sample_counts.resolve(4);
+    if samples <= 1 {
+        return Ok(());
+    }
+    let transient_usage = TextureUsage { render_target: true, transient: true, ..TextureUsage::default() };
+    let backed_usage = TextureUsage { render_target: true, ..TextureUsage::default() };
+    let transient_color = gpu.create_texture(&TextureDesc {
+        label: "transient msaa color",
+        size: SIZE,
+        format: TextureFormat::Rgba8Unorm,
+        usage: transient_usage,
+        mipmapped: false,
+        sample_count: samples,
+    })?;
+    let transient_depth = gpu.create_texture(&TextureDesc {
+        label: "transient msaa depth",
+        size: SIZE,
+        format: TextureFormat::Depth24PlusStencil8,
+        usage: transient_usage,
+        mipmapped: false,
+        sample_count: samples,
+    })?;
+    let backed_color = gpu.create_texture(&TextureDesc {
+        label: "backed msaa color",
+        size: SIZE,
+        format: TextureFormat::Rgba8Unorm,
+        usage: backed_usage,
+        mipmapped: false,
+        sample_count: samples,
+    })?;
+    let backed_depth = gpu.create_texture(&TextureDesc {
+        label: "backed msaa depth",
+        size: SIZE,
+        format: TextureFormat::Depth24PlusStencil8,
+        usage: backed_usage,
+        mipmapped: false,
+        sample_count: samples,
+    })?;
+    let resolved = target(gpu, TextureFormat::Rgba8Unorm)?;
+
+    let white = solid(gpu, TextureFormat::Rgba8Unorm, [1.0, 1.0, 1.0, 1.0])?;
+    let targets = TargetFormats {
+        color: Some(TextureFormat::Rgba8Unorm),
+        depth_stencil: Some(TextureFormat::Depth24PlusStencil8),
+        sample_count: samples,
+    };
+    let pipeline = gpu.create_pipeline(&background(white.shader, targets))?;
+    // First 3 indices of `quad` draw the diagonal triangle (0,0)-(EXTENT,0)-(0,EXTENT).
+    let tri = draw(pipeline, white.bindings, white.geometry, 3);
+    // Zero-index draw with a 1x1 scissor ensures pass-end resolves (e.g. GL
+    // `glBlitFramebuffer`) ignore the last draw's scissor state.
+    let tiny_scissor = Draw {
+        index_count: 0,
+        dynamic: DynamicState { scissor: Scissor { x: 0, y: 0, width: 1, height: 1 }, ..tri.dynamic },
+        ..tri
+    };
+
+    // 1. Single-pass transient MSAA resolve.
+    gpu.begin_pass(&PassDesc {
+        label: "msaa resolve",
+        color: Some(ColorAttachment::resolved(transient_color, LoadOp::Clear(BLACK), resolved)),
+        depth_stencil: Some(DepthStencilAttachment::cleared(transient_depth, StoreOp::Discard)),
+    })?;
+    gpu.draw(&tri)?;
+    gpu.draw(&tiny_scissor)?;
+    gpu.end_pass()?;
+
+    let pixels = read(gpu, resolved)?;
+    let has_blended = pixels.as_chunks::<4>().0.iter().any(|p| p[0] > 0 && p[0] < 255);
+    let has_white = pixels.as_chunks::<4>().0.iter().any(|p| p[0] == 255);
+    let has_black = pixels.as_chunks::<4>().0.iter().any(|p| p[0] == 0);
+    assert!(has_white && has_black, "expected both covered and uncovered pixels");
+    assert!(has_blended, "expected anti-aliased intermediate gray pixels along the diagonal edge ({samples}x MSAA)");
+
+    // 2. Transient attachments reject LoadOp::Load and StoreOp::Store.
+    assert!(matches!(
+        gpu.begin_pass(&PassDesc {
+            label: "invalid transient store",
+            color: Some(ColorAttachment::stored(transient_color, LoadOp::Clear(BLACK))),
+            depth_stencil: None,
+        }),
+        Err(GpuError::Invalid(_))
+    ));
+    assert!(matches!(
+        gpu.begin_pass(&PassDesc {
+            label: "invalid transient load",
+            color: Some(ColorAttachment::resolved(transient_color, LoadOp::Load, resolved)),
+            depth_stencil: None,
+        }),
+        Err(GpuError::Invalid(_))
+    ));
+
+    // 3. Suspended/resumed non-transient MSAA pass (store in pass 1, load + resolve in pass 2).
+    gpu.begin_pass(&PassDesc {
+        label: "msaa store",
+        color: Some(ColorAttachment {
+            texture: backed_color,
+            load: LoadOp::Clear(BLACK),
+            store: StoreOp::Store,
+            resolve_target: None,
+        }),
+        depth_stencil: Some(DepthStencilAttachment::cleared(backed_depth, StoreOp::Store)),
+    })?;
+    gpu.draw(&tri)?;
+    gpu.end_pass()?;
+
+    gpu.begin_pass(&PassDesc {
+        label: "msaa resume and resolve",
+        color: Some(ColorAttachment::resolved(backed_color, LoadOp::Load, resolved)),
+        depth_stencil: Some(DepthStencilAttachment {
+            texture: backed_depth,
+            depth: LoadOp::Load,
+            stencil: LoadOp::Load,
+            depth_store: StoreOp::Discard,
+            stencil_store: StoreOp::Discard,
+        }),
+    })?;
+    gpu.end_pass()?;
+
+    let resumed = read(gpu, resolved)?;
+    assert_eq!(resumed, pixels, "suspended/resumed MSAA pass must resolve identically");
+    Ok(())
 }

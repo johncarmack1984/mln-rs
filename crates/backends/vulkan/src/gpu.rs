@@ -19,9 +19,9 @@ use mln_gfx::gpu::validation::{
 use mln_gfx::gpu::{
     BindingsDesc, BindingsId, BufferDesc, BufferId, BufferRange, BufferUsage, BufferWindows, Caps, ClipDepthRange,
     CompileJob, Draw, FramebufferOrigin, GeometryDesc, GeometryId, Gpu, GpuError, LoadOp, PassDesc, PassState,
-    PipelineDesc, PipelineId, PipelineKey, ReadbackId, ResourceId, SamplerId, ShaderId, ShaderKey, SlotMap,
-    StagingPages, StencilClearMethod, StoreOp, TextureDesc, TextureFormat, TextureId, TextureRegion, TextureUsage,
-    VertexStep, Wait, WindowRing,
+    PipelineDesc, PipelineId, PipelineKey, ReadbackId, ResourceId, SampleCounts, SamplerId, ShaderId, ShaderKey,
+    SlotMap, StagingPages, StencilClearMethod, StoreOp, TextureDesc, TextureFormat, TextureId, TextureRegion,
+    TextureUsage, VertexStep, Wait, WindowRing,
 };
 use mln_gfx::prepared::Prepared;
 use mln_gfx::shaders::bindings::TextureSlot;
@@ -39,6 +39,7 @@ use mln_gfx::video::{DmaBufPlane, GpuFrame, PlaneLayout};
 
 use self::helpers::{
     aspect, levels, memory_barrier, ownership_barrier, resting_layout, texture_dst_sync, texture_info, vk_error,
+    vk_sample_count,
 };
 use self::pipeline::build_pipeline;
 use crate::allocation::{BufferAllocation, ImageAllocation, transition_image};
@@ -134,6 +135,7 @@ struct Texture {
     aspect: vk::ImageAspectFlags,
     mipmapped: bool,
     mip_levels: u32,
+    sample_count: u8,
     /// The layout the image is in between commands, at every level.
     layout: vk::ImageLayout,
     /// The queue family that each flush whose passes draw into the image
@@ -271,9 +273,19 @@ struct AttachmentKey {
     stencil_store: bool,
 }
 
+/// A single-sampled color resolve attachment of a multisampled render pass.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct ResolveKey {
+    format: vk::Format,
+    /// The layout the resolve image is left in after the pass.
+    layout: vk::ImageLayout,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct RenderPassKey {
+    sample_count: u8,
     color: Option<AttachmentKey>,
+    resolve: Option<ResolveKey>,
     depth_stencil: Option<AttachmentKey>,
 }
 
@@ -281,6 +293,7 @@ struct RenderPassKey {
 struct FramebufferKey {
     render_pass: vk::RenderPass,
     color: Option<TextureId>,
+    resolve: Option<TextureId>,
     depth_stencil: Option<TextureId>,
 }
 
@@ -318,6 +331,7 @@ struct OpenPass {
     state: PassState,
     render_pass: vk::RenderPass,
     extent: vk::Extent2D,
+    sample_count: u8,
     color_format: vk::Format,
     depth_stencil_format: vk::Format,
     /// Whether the depth attachment has a stencil, which
@@ -372,6 +386,10 @@ pub struct VulkanGpu {
     /// Whether `VK_FORMAT_D16_UNORM` supports `SAMPLED_IMAGE_FILTER_LINEAR_BIT`
     /// in optimal tiling (optional in Vulkan 1.0–1.3).
     depth16_linear_filtering: bool,
+    /// The physical device's memory types, for `LAZILY_ALLOCATED` MSAA images.
+    memory_properties: vk::PhysicalDeviceMemoryProperties,
+    /// Whether the physical device exposes a `LAZILY_ALLOCATED` memory type.
+    has_lazily_allocated_memory: bool,
     /// The widths that lines may be drawn at, where the device draws wide
     /// lines.
     line_widths: Option<(f32, f32)>,
@@ -511,9 +529,26 @@ impl VulkanGpu {
         };
         let depth16_linear_filtering =
             d16.optimal_tiling_features.contains(vk::FormatFeatureFlags::SAMPLED_IMAGE_FILTER_LINEAR);
+        let memory_properties =
+            unsafe { shared.instance().get_physical_device_memory_properties(shared.physical_device()) };
+        let mem_type_count = (memory_properties.memory_type_count as usize).min(memory_properties.memory_types.len());
+        let has_lazily_allocated_memory = memory_properties.memory_types[..mem_type_count]
+            .iter()
+            .any(|ty| ty.property_flags.contains(vk::MemoryPropertyFlags::LAZILY_ALLOCATED));
 
         let properties = shared.properties();
         let limits = &properties.limits;
+        let supported_samples = limits.framebuffer_color_sample_counts
+            & limits.framebuffer_depth_sample_counts
+            & limits.framebuffer_stencil_sample_counts;
+        let mut sample_counts = SampleCounts::ONE;
+        for (flag, count) in
+            [(vk::SampleCountFlags::TYPE_2, 2), (vk::SampleCountFlags::TYPE_4, 4), (vk::SampleCountFlags::TYPE_8, 8)]
+        {
+            if supported_samples.contains(flag) {
+                sample_counts = sample_counts.with(count);
+            }
+        }
         let line_widths = (shared.enabled_features().wide_lines == vk::TRUE).then(|| limits.line_width_range.into());
         let caps = Caps {
             buffer_offset_alignment: limits
@@ -529,6 +564,7 @@ impl VulkanGpu {
             binds_vertex_buffers: limits.max_per_stage_descriptor_storage_buffers as usize
                 >= VERTEX_STAGE_STORAGE_BUFFERS,
             shader_tile_clip: false,
+            sample_counts,
         };
         let pool = |kind: DescriptorSetType, textures: usize| {
             let shape = buffer_shape(kind, caps.binds_vertex_buffers);
@@ -563,6 +599,8 @@ impl VulkanGpu {
             ],
             depth24_stencil8,
             depth16_linear_filtering,
+            memory_properties,
+            has_lazily_allocated_memory,
             line_widths,
             placeholder_buffer: ManuallyDrop::new(placeholder_buffer),
             placeholder_image: ManuallyDrop::new(placeholder_image),
@@ -687,6 +725,7 @@ impl VulkanGpu {
             aspect: aspect(format),
             mipmapped: false,
             mip_levels: 1,
+            sample_count: 1,
             layout: imported.layout,
             release_to: imported.release_to,
             released: imported.release_to.is_some(),
@@ -721,6 +760,7 @@ impl VulkanGpu {
                     aspect: vk::ImageAspectFlags::COLOR,
                     mipmapped: false,
                     mip_levels: 1,
+                    sample_count: 1,
                     layout: vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
                     release_to: None,
                     released: false,
@@ -1360,6 +1400,7 @@ impl VulkanGpu {
     ) -> Result<(vk::RenderPass, vk::Framebuffer, vk::Extent2D), GpuError> {
         let entry = self.textures.get(texture).ok_or(GpuError::UnknownId("texture"))?;
         let size = entry.size;
+        let sample_count = entry.sample_count;
         let color = AttachmentKey {
             format: entry.vk_format,
             layout: entry.layout,
@@ -1368,8 +1409,9 @@ impl VulkanGpu {
             store: true,
             stencil_store: false,
         };
-        let render_pass = self.render_pass(RenderPassKey { color: Some(color), depth_stencil: None })?;
-        let framebuffer = self.framebuffer(render_pass, Some(texture), None, size)?;
+        let render_pass =
+            self.render_pass(RenderPassKey { sample_count, color: Some(color), resolve: None, depth_stencil: None })?;
+        let framebuffer = self.framebuffer(render_pass, Some(texture), None, None, size)?;
         Ok((render_pass, framebuffer, vk::Extent2D { width: size.width, height: size.height }))
     }
 
@@ -1589,9 +1631,12 @@ impl VulkanGpu {
     /// wait for, and acquires those it loads back from the queue family
     /// that a flush released them to.
     fn acquire_attachments(&mut self, command_buffer: vk::CommandBuffer, pass: &PassDesc<'_>) {
-        let attachments = [pass.color.map(|color| color.texture), pass.depth_stencil.map(|depth| depth.texture)];
+        let resolve = pass.color.and_then(|color| color.resolve_target);
+        let attachments =
+            [pass.color.map(|color| color.texture), resolve, pass.depth_stencil.map(|depth| depth.texture)];
         let loads = [
             pass.color.map(|attachment| (attachment.texture, attachment.load == LoadOp::Load)),
+            resolve.map(|id| (id, false)),
             pass.depth_stencil.map(|attachment| {
                 (attachment.texture, attachment.depth == LoadOp::Load || attachment.stencil == LoadOp::Load)
             }),
@@ -1613,8 +1658,10 @@ impl VulkanGpu {
     ///   last barrier, wait for `VERTEX_SHADER` before overwriting it.
     fn sync_vertex_render_targets(&mut self, command_buffer: vk::CommandBuffer, pass: &PassDesc<'_>) {
         let color = pass.color.map(|attachment| attachment.texture);
+        let resolve = pass.color.and_then(|attachment| attachment.resolve_target);
         let depth = pass.depth_stencil.map(|attachment| attachment.texture);
-        let needs_raw = self.pending_vertex_sync.iter().any(|&id| Some(id) != color && Some(id) != depth);
+        let needs_raw =
+            self.pending_vertex_sync.iter().any(|&id| Some(id) != color && Some(id) != resolve && Some(id) != depth);
         let attachment_stages = vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT
             | vk::PipelineStageFlags::EARLY_FRAGMENT_TESTS
             | vk::PipelineStageFlags::LATE_FRAGMENT_TESTS;
@@ -1630,7 +1677,7 @@ impl VulkanGpu {
             );
             self.pending_vertex_sync.clear();
         }
-        let needs_war = [color, depth].into_iter().flatten().any(|id| self.vertex_read_textures.contains(&id));
+        let needs_war = [color, resolve, depth].into_iter().flatten().any(|id| self.vertex_read_textures.contains(&id));
         if needs_war {
             // SAFETY: recording outside a render pass. Execution-only WAR
             // barrier: `VERTEX_SHADER` only reads the attachment.
@@ -1653,7 +1700,8 @@ impl VulkanGpu {
     /// reading them in `VERTEX_SHADER` synchronizes with their writes.
     fn note_pass_sampled_writes(&mut self, pass: &PassDesc<'_>) {
         let written = [
-            pass.color.map(|attachment| attachment.texture),
+            pass.color.filter(|attachment| attachment.store == StoreOp::Store).map(|attachment| attachment.texture),
+            pass.color.and_then(|attachment| attachment.resolve_target),
             pass.depth_stencil
                 .filter(|attachment| attachment.depth_store == StoreOp::Store)
                 .map(|attachment| attachment.texture),
@@ -1843,6 +1891,7 @@ impl Gpu for VulkanGpu {
     }
 
     fn create_texture(&mut self, desc: &TextureDesc<'_>) -> Result<TextureId, GpuError> {
+        let sample_count = validation::check_samples(desc, self.caps.sample_counts)?;
         let mip_levels = validation::check_mips(desc)?;
         let format = desc.format;
         let vk_format = self.vk_format(format);
@@ -1902,18 +1951,36 @@ impl Gpu for VulkanGpu {
             .extent(vk::Extent3D { width: size.width, height: size.height, depth: 1 })
             .mip_levels(mip_levels)
             .array_layers(1)
-            .samples(vk::SampleCountFlags::TYPE_1)
+            .samples(vk_sample_count(sample_count))
             .tiling(vk::ImageTiling::OPTIMAL)
             .usage(vk_usage)
             .sharing_mode(vk::SharingMode::EXCLUSIVE)
             .initial_layout(vk::ImageLayout::UNDEFINED);
-        let mut image = ImageAllocation::create(
-            self.device.shared.device(),
-            &mut self.allocator,
-            &image_info,
-            MemoryLocation::GpuOnly,
-            desc.label,
-        )
+        let mut image = if desc.usage.transient && self.has_lazily_allocated_memory {
+            let transient_info = image_info.usage(vk_usage | vk::ImageUsageFlags::TRANSIENT_ATTACHMENT);
+            ImageAllocation::create_lazily_allocated(
+                self.device.shared.device(),
+                &self.memory_properties,
+                &transient_info,
+            )
+            .or_else(|| {
+                ImageAllocation::create(
+                    self.device.shared.device(),
+                    &mut self.allocator,
+                    &image_info,
+                    MemoryLocation::GpuOnly,
+                    desc.label,
+                )
+            })
+        } else {
+            ImageAllocation::create(
+                self.device.shared.device(),
+                &mut self.allocator,
+                &image_info,
+                MemoryLocation::GpuOnly,
+                desc.label,
+            )
+        }
         .ok_or_else(|| GpuError::Invalid(format!("{}: Vulkan couldn't make the texture", desc.label)))?;
         if !image.create_view(self.vk(), vk_format, aspect, mip_levels) {
             image.destroy(self.device.shared.device(), &mut self.allocator);
@@ -1948,6 +2015,7 @@ impl Gpu for VulkanGpu {
             aspect,
             mipmapped: desc.mipmapped,
             mip_levels,
+            sample_count,
             layout,
             release_to: None,
             released: false,
@@ -2600,8 +2668,9 @@ impl Gpu for VulkanGpu {
                 self.pending_vertex_sync.retain(|&pending| pending != id);
                 self.vertex_read_textures.retain(|&read| read != id);
                 let Some(texture) = self.textures.remove(id) else { return Ok(()) };
-                let framebuffers =
-                    self.framebuffers.extract_if(|key, _| key.color == Some(id) || key.depth_stencil == Some(id));
+                let framebuffers = self.framebuffers.extract_if(|key, _| {
+                    key.color == Some(id) || key.resolve == Some(id) || key.depth_stencil == Some(id)
+                });
                 let framebuffers: Vec<_> = framebuffers.map(|(_, framebuffer)| framebuffer).collect();
                 for framebuffer in framebuffers {
                     self.discard(Garbage::Framebuffer(framebuffer));
@@ -2686,10 +2755,17 @@ impl Gpu for VulkanGpu {
         let format = |attachment: Option<TextureId>| {
             attachment.and_then(|id| self.textures.get(id)).map_or(vk::Format::UNDEFINED, |texture| texture.vk_format)
         };
+        let sample_count = desc
+            .color
+            .map(|attachment| attachment.texture)
+            .or_else(|| desc.depth_stencil.map(|attachment| attachment.texture))
+            .and_then(|id| self.textures.get(id))
+            .map_or(1, |texture| texture.sample_count);
         self.pass = Some(OpenPass {
             state: PassState::new(target),
             render_pass,
             extent,
+            sample_count,
             color_format: format(desc.color.map(|attachment| attachment.texture)),
             depth_stencil_format: format(desc.depth_stencil.map(|attachment| attachment.texture)),
             has_stencil: desc
@@ -2872,7 +2948,7 @@ impl Gpu for VulkanGpu {
             command_buffer,
             render_pass: open.render_pass,
             subpass: 0,
-            samples: vk::SampleCountFlags::TYPE_1,
+            samples: vk_sample_count(open.sample_count),
             color_format: open.color_format,
             depth_stencil_format: open.depth_stencil_format,
             extent: open.extent,

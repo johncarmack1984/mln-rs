@@ -85,6 +85,86 @@ pub enum GpuError {
     OutOfMemory(String),
 }
 
+/// Set of power-of-two MSAA sample counts (`1`, `2`, `4`, `8`, `16`) that a
+/// backend's render targets support.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct SampleCounts(u8);
+
+impl Default for SampleCounts {
+    fn default() -> Self {
+        Self::ONE
+    }
+}
+
+impl SampleCounts {
+    pub const ONE: Self = Self(1 << 0);
+    pub const TWO: Self = Self(1 << 1);
+    pub const FOUR: Self = Self(1 << 2);
+    pub const EIGHT: Self = Self(1 << 3);
+    pub const SIXTEEN: Self = Self(1 << 4);
+
+    const fn bit(count: u8) -> Option<u8> {
+        match count {
+            1 => Some(1 << 0),
+            2 => Some(1 << 1),
+            4 => Some(1 << 2),
+            8 => Some(1 << 3),
+            16 => Some(1 << 4),
+            _ => None,
+        }
+    }
+
+    /// Whether `count` is in this set.
+    #[must_use]
+    pub const fn contains(self, count: u8) -> bool {
+        match Self::bit(count) {
+            Some(bit) => self.0 & bit != 0,
+            None => false,
+        }
+    }
+
+    /// Returns `self` with `count` added (ignoring values other than 1, 2, 4, 8, 16).
+    #[must_use]
+    pub const fn with(self, count: u8) -> Self {
+        match Self::bit(count) {
+            Some(bit) => Self(self.0 | bit),
+            None => self,
+        }
+    }
+
+    /// Returns the intersection of two sets.
+    #[must_use]
+    pub const fn intersection(self, other: Self) -> Self {
+        Self(self.0 & other.0)
+    }
+
+    /// Resolves a requested sample count to the highest supported count in
+    /// `self` that does not exceed `requested`, or `1` when `requested <= 1`
+    /// or no multisampled count at or below `requested` is supported.
+    #[must_use]
+    pub const fn resolve(self, requested: u32) -> u8 {
+        const CANDIDATES: [u8; 4] = [16, 8, 4, 2];
+        if requested <= 1 {
+            return 1;
+        }
+        let mut i = 0;
+        while i < CANDIDATES.len() {
+            let count = CANDIDATES[i];
+            if (count as u32) <= requested && self.contains(count) {
+                return count;
+            }
+            i += 1;
+        }
+        1
+    }
+
+    /// The highest sample count in this set, or `1` if empty.
+    #[must_use]
+    pub const fn max_count(self) -> u8 {
+        self.resolve(16)
+    }
+}
+
 /// What a backend's device allows, and how the renderer draws on it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Caps {
@@ -118,6 +198,8 @@ pub struct Caps {
     /// reference values); native backends and OpenGL/WebGL keep hardware
     /// stencil clipping so TBDR GPUs retain full early-Z/HSR.
     pub shader_tile_clip: bool,
+    /// MSAA sample counts supported for color and depth-stencil render targets.
+    pub sample_counts: SampleCounts,
 }
 
 /// How the renderer clears the stencil of an open pass's depth attachment.
@@ -269,6 +351,10 @@ pub struct TextureUsage {
     pub render_target: bool,
     /// Its texels are copied out after a pass, for a readback.
     pub copy_src: bool,
+    /// Contents live only within a single render pass: every pass over the
+    /// texture must clear on load and discard on store (after any resolve).
+    /// Backends may back it with on-chip tile memory instead of RAM.
+    pub transient: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -283,6 +369,10 @@ pub struct TextureDesc<'a> {
     /// Passes, writes and readbacks reach level 0 only.
     /// [`validation::check_mips`] says what such a texture is.
     pub mipmapped: bool,
+    /// Samples per pixel: `1` for a regular texture, or a power-of-two sample
+    /// count in [`Caps::sample_counts`] for a multisampled render-target-only
+    /// attachment (`render_target && !sampled && !copy_src && !mipmapped`).
+    pub sample_count: u8,
 }
 
 impl TextureDesc<'_> {
@@ -826,13 +916,23 @@ pub struct FixedState {
     pub stencil: StencilState,
 }
 
-/// The formats of the attachments a pipeline draws into.
+/// The formats and sample count of the attachments a pipeline draws into.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct TargetFormats {
     /// `None` for a pass without a color attachment, which only tests and
     /// writes depth and stencil.
     pub color: Option<TextureFormat>,
     pub depth_stencil: Option<TextureFormat>,
+    /// Samples per pixel of the pass's attachments (`1` when not multisampled).
+    pub sample_count: u8,
+}
+
+impl TargetFormats {
+    /// Single-sampled attachment formats (`sample_count: 1`).
+    #[must_use]
+    pub const fn single(color: Option<TextureFormat>, depth_stencil: Option<TextureFormat>) -> Self {
+        Self { color, depth_stencil, sample_count: 1 }
+    }
 }
 
 /// The work of a compile that a backend hands its caller to run on another
@@ -979,6 +1079,26 @@ pub enum LoadOp<T> {
 pub struct ColorAttachment {
     pub texture: TextureId,
     pub load: LoadOp<Rgba>,
+    /// What the pass does with `texture`'s contents when it ends.
+    pub store: StoreOp,
+    /// Single-sampled color render target that `texture` resolves into when
+    /// the pass ends (`Some` only when `texture` is multisampled).
+    pub resolve_target: Option<TextureId>,
+}
+
+impl ColorAttachment {
+    /// A color attachment stored when the pass ends, with no MSAA resolve.
+    #[must_use]
+    pub const fn stored(texture: TextureId, load: LoadOp<Rgba>) -> Self {
+        Self { texture, load, store: StoreOp::Store, resolve_target: None }
+    }
+
+    /// A multisampled color attachment resolved into `resolve_target` and
+    /// discarded when the pass ends.
+    #[must_use]
+    pub const fn resolved(texture: TextureId, load: LoadOp<Rgba>, resolve_target: TextureId) -> Self {
+        Self { texture, load, store: StoreOp::Discard, resolve_target: Some(resolve_target) }
+    }
 }
 
 /// What a pass does with an attachment's contents when it ends.
@@ -1025,9 +1145,10 @@ impl DepthStencilAttachment {
     }
 }
 
-/// A render pass: the attachments its draws draw into, of one size. Its
-/// color is stored when it ends, and its depth and stencil as their
-/// [`StoreOp`]s say.
+/// A render pass: the attachments its draws draw into, of one size and
+/// sample count. Color, depth and stencil are stored or discarded as their
+/// [`StoreOp`]s say, and a multisampled color attachment resolves into its
+/// `resolve_target` when one is given.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PassDesc<'a> {
     pub label: &'a str,
@@ -1610,6 +1731,28 @@ mod tests {
     fn a_disabled_stencil_mode_leaves_the_stencil_alone() {
         assert!(StencilState::from(&StencilMode::disabled()).is_disabled());
         assert!(!StencilState::from(&StencilMode { mask: 0xFF, ..StencilMode::disabled() }).is_disabled());
+    }
+
+    #[test]
+    fn sample_counts_resolve_clamps_down_to_supported() {
+        let one_four = SampleCounts::ONE.with(4);
+        assert_eq!(one_four.resolve(0), 1);
+        assert_eq!(one_four.resolve(1), 1);
+        assert_eq!(one_four.resolve(2), 1);
+        assert_eq!(one_four.resolve(3), 1);
+        assert_eq!(one_four.resolve(4), 4);
+        assert_eq!(one_four.resolve(8), 4);
+        assert_eq!(one_four.resolve(u32::MAX), 4);
+
+        let one_two_four = SampleCounts::ONE.with(2).with(4);
+        assert_eq!(one_two_four.resolve(2), 2);
+        assert_eq!(one_two_four.resolve(3), 2);
+        assert_eq!(one_two_four.resolve(4), 4);
+        assert_eq!(one_two_four.resolve(8), 4);
+        assert_eq!(one_two_four.max_count(), 4);
+
+        assert_eq!(SampleCounts::ONE.resolve(4), 1);
+        assert!(!SampleCounts::ONE.with(3).contains(3));
     }
 
     #[test]

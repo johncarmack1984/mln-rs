@@ -209,10 +209,7 @@ fn draw_without_ending(target: &mut BorrowedTarget, gpu: &mut crate::VulkanGpu) 
     let image = target.begin_frame(gpu).expect("a frame");
     let desc = PassDesc {
         label: "Unended",
-        color: Some(ColorAttachment {
-            texture: image.color,
-            load: LoadOp::Clear(mln_gfx::Rgba::new(1.0, 0.0, 0.0, 1.0)),
-        }),
+        color: Some(ColorAttachment::stored(image.color, LoadOp::Clear(mln_gfx::Rgba::new(1.0, 0.0, 0.0, 1.0)))),
         depth_stencil: image.depth_stencil.map(|texture| DepthStencilAttachment::cleared(texture, StoreOp::Discard)),
     };
     gpu.begin_pass(&desc).unwrap();

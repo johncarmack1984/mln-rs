@@ -42,6 +42,8 @@ pub struct MapSnapshot {
     pub host_transition: HostTransitionSettings,
     /// The color the frame clears to before drawing sky and layers.
     pub clear_color: Color,
+    /// Requested MSAA sample count for the main render pass (`1` disables MSAA).
+    pub antialiasing_sample_count: u32,
 }
 
 /// How a map picks the tiles to load.

@@ -173,8 +173,8 @@ struct Texture {
 
 impl Texture {
     fn new(gpu: &mut dyn Gpu, context: &mut Context, size: Size, format: TextureFormat) -> Result<Texture, GpuError> {
-        let usage = TextureUsage { sampled: true, render_target: true, copy_src: true };
-        let desc = TextureDesc { label: "render target", size, format, usage, mipmapped: false };
+        let usage = TextureUsage { sampled: true, render_target: true, copy_src: true, transient: false };
+        let desc = TextureDesc { label: "render target", size, format, usage, mipmapped: false, sample_count: 1 };
         let bytes = usize::try_from(
             u64::from(size.width)
                 .saturating_mul(u64::from(size.height))
@@ -194,6 +194,9 @@ impl Texture {
 struct Target {
     size: Size,
     color: Texture,
+    /// Multisampled color attachment paired with the frame's multisampled
+    /// depth/stencil for `frame_depth` composites, resolving into `color`.
+    msaa_color: Option<(u8, bool, GpuTexture)>,
     /// The depth and stencil of the layers that don't draw with the frame's,
     /// from the first frame that composites one.
     depth_stencil: Option<GpuTexture>,
@@ -254,6 +257,17 @@ pub(crate) struct LayerComposite {
     bindings_made: Option<(u64, TextureId, Option<TextureId>, usize)>,
 }
 
+/// Parameters of the frame pass a [`LayerComposite`] composites onto.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct CompositeFrame {
+    pub size: Size,
+    pub formats: Option<FrameCopyFormats>,
+    pub copy_for_alpha: bool,
+    pub sample_count: u8,
+    pub transient_msaa: bool,
+    pub allow_frame_depth: bool,
+}
+
 impl LayerComposite {
     /// Prepare the layer targets and any intermediate frame needed for shader
     /// blends or for destination alpha on an opaque surface. Without `formats`,
@@ -262,11 +276,17 @@ impl LayerComposite {
         &mut self,
         gpu: &mut dyn Gpu,
         context: &mut Context,
-        size: Size,
-        formats: Option<FrameCopyFormats>,
-        copy_for_alpha: bool,
+        frame: CompositeFrame,
         groups: &[(SimpleIdentity, Composite)],
     ) {
+        let CompositeFrame {
+            size,
+            formats,
+            copy_for_alpha,
+            sample_count: main_sample_count,
+            transient_msaa,
+            allow_frame_depth,
+        } = frame;
         self.groups.clear();
         if (groups.is_empty() && !copy_for_alpha) || size.is_empty() {
             self.drop_textures();
@@ -277,6 +297,9 @@ impl LayerComposite {
             context.shader_key(&programs::LAYER_COMPOSITE, Uniforms::default(), ProjectionVariant::Mercator)
         });
         for &(group, mut composite) in groups {
+            if !allow_frame_depth {
+                composite.frame_depth = false;
+            }
             if formats.is_none() && composite.reads_backdrop() {
                 composite.blend = LayerBlendType::Normal;
             }
@@ -284,7 +307,9 @@ impl LayerComposite {
         }
         let needs_backdrop = self.groups.iter().any(|(_, c)| c.reads_backdrop());
         let frame_formats = formats.filter(|_| copy_for_alpha || needs_backdrop);
-        if let Err(error) = self.make(gpu, context, size, frame_formats, needs_backdrop) {
+        if let Err(error) =
+            self.make(gpu, context, size, frame_formats, needs_backdrop, main_sample_count, transient_msaa)
+        {
             context.fail(format!("Making the layer composite's textures failed: {error}"));
             self.groups.clear();
             self.drop_textures();
@@ -329,6 +354,7 @@ impl LayerComposite {
     /// Makes the target of `size`, unless it is made, with a depth and
     /// stencil of its own where a group draws with them, the frame copy of
     /// `frame_formats` where there is one, and the quad.
+    #[expect(clippy::too_many_arguments, reason = "internal target allocation helper")]
     fn make(
         &mut self,
         gpu: &mut dyn Gpu,
@@ -336,19 +362,41 @@ impl LayerComposite {
         size: Size,
         frame_formats: Option<FrameCopyFormats>,
         needs_backdrop: bool,
+        main_sample_count: u8,
+        transient_msaa: bool,
     ) -> Result<(), GpuError> {
         if self.groups.is_empty() {
             self.target = None;
         } else if self.target.as_ref().is_none_or(|target| target.size != size) {
             self.drop_bindings();
             let color = Texture::new(gpu, context, size, COLOR)?;
-            self.target = Some(Target { size, color, depth_stencil: None });
+            self.target = Some(Target { size, color, msaa_color: None, depth_stencil: None });
         }
-        if let Some(target) = self.target.as_mut().filter(|target| target.depth_stencil.is_none())
-            && self.groups.iter().any(|(_, composite)| !composite.frame_depth)
-        {
-            target.depth_stencil =
-                Some(context.device().attachment(gpu, "layer composite depth and stencil", size, DEPTH_STENCIL)?);
+        if let Some(target) = self.target.as_mut() {
+            if target.depth_stencil.is_none() && self.groups.iter().any(|(_, composite)| !composite.frame_depth) {
+                target.depth_stencil =
+                    Some(context.device().attachment(gpu, "layer composite depth and stencil", size, DEPTH_STENCIL)?);
+            }
+            let needs_msaa = main_sample_count > 1 && self.groups.iter().any(|(_, composite)| composite.frame_depth);
+            if needs_msaa {
+                if target
+                    .msaa_color
+                    .as_ref()
+                    .is_none_or(|(samples, transient, _)| *samples != main_sample_count || *transient != transient_msaa)
+                {
+                    let msaa = context.device().multisampled_attachment(
+                        gpu,
+                        "layer composite msaa color",
+                        size,
+                        COLOR,
+                        main_sample_count,
+                        transient_msaa,
+                    )?;
+                    target.msaa_color = Some((main_sample_count, transient_msaa, msaa));
+                }
+            } else {
+                target.msaa_color = None;
+            }
         }
         match frame_formats {
             None => {
@@ -390,6 +438,10 @@ impl LayerComposite {
     pub(crate) fn bytes(&self) -> u64 {
         let layer = self.target.as_ref().map_or(0, |target| {
             attachment_bytes(target.size, COLOR)
+                + target
+                    .msaa_color
+                    .as_ref()
+                    .map_or(0, |(samples, _, _)| u64::from(*samples) * attachment_bytes(target.size, COLOR))
                 + target.depth_stencil.as_ref().map_or(0, |_| attachment_bytes(target.size, DEPTH_STENCIL))
         });
         let frame = self.frame.as_ref().map_or(0, |frame| {
@@ -435,13 +487,13 @@ impl LayerComposite {
         let (_, composite) = self.groups.iter().find(|(id, _)| *id == group)?;
         composite.reads_backdrop().then_some(OpenPass {
             label: "layer composite backdrop",
-            color: Some(ColorAttachment {
-                texture: frame.backdrop.as_ref()?.id(),
-                load: LoadOp::Clear(Rgba::new(0.0, 0.0, 0.0, 0.0)),
-            }),
+            color: Some(ColorAttachment::stored(
+                frame.backdrop.as_ref()?.id(),
+                LoadOp::Clear(Rgba::new(0.0, 0.0, 0.0, 0.0)),
+            )),
             depth_stencil: None,
             size: target.size,
-            targets: TargetFormats { color: Some(frame.formats.color), depth_stencil: None },
+            targets: TargetFormats::single(Some(frame.formats.color), None),
         })
     }
 
@@ -449,6 +501,13 @@ impl LayerComposite {
     #[must_use]
     pub(crate) fn composites(&self, group: SimpleIdentity) -> bool {
         self.target.is_some() && self.groups.iter().any(|(id, _)| *id == group)
+    }
+
+    /// Whether the draw group `group` reads a backdrop copy of the frame.
+    #[must_use]
+    pub(crate) fn reads_backdrop_group(&self, group: SimpleIdentity) -> bool {
+        self.frame.as_ref().is_some_and(|frame| frame.backdrop.is_some())
+            && self.groups.iter().any(|(id, composite)| *id == group && composite.reads_backdrop())
     }
 
     /// Whether the draw group `group` draws into the texture with the
@@ -461,8 +520,11 @@ impl LayerComposite {
     /// The formats of the pass that draws the draw group `group` into the
     /// texture ([`pass`](Self::pass)), for a frame's pass of `frame`.
     pub(crate) fn group_targets(&self, group: SimpleIdentity, frame: TargetFormats) -> TargetFormats {
-        let depth_stencil = if self.draws_with_frame_depth(group) { frame.depth_stencil } else { Some(DEPTH_STENCIL) };
-        TargetFormats { color: Some(COLOR), depth_stencil }
+        if self.draws_with_frame_depth(group) {
+            TargetFormats { color: Some(COLOR), depth_stencil: frame.depth_stencil, sample_count: frame.sample_count }
+        } else {
+            TargetFormats::single(Some(COLOR), Some(DEPTH_STENCIL))
+        }
     }
 
     /// Starts compiling, through `gpu`, the pipeline that composites the
@@ -512,7 +574,7 @@ impl LayerComposite {
         let (Some(shader), Some(frame)) = (&self.shader, &self.frame) else { return };
         // The backdrop's pass and the frame's target's take its format,
         // without depth.
-        let targets = TargetFormats { color: Some(frame.formats.color), depth_stencil: None };
+        let targets = TargetFormats::single(Some(frame.formats.color), None);
         let shader_id = match self.shader_id {
             Some(id) => id,
             None => match context.shader(gpu, shader) {
@@ -533,23 +595,33 @@ impl LayerComposite {
     /// without a target.
     pub(crate) fn pass(&self, group: SimpleIdentity, frame: &OpenPass) -> Option<OpenPass> {
         let target = self.target.as_ref()?;
-        let (depth_stencil, format) = if self.draws_with_frame_depth(group) {
+        let clear = LoadOp::Clear(Rgba::new(0.0, 0.0, 0.0, 0.0));
+        if self.draws_with_frame_depth(group) {
             let loaded = |attachment: DepthStencilAttachment| DepthStencilAttachment::loaded(attachment.texture);
-            (frame.depth_stencil.map(loaded), frame.targets.depth_stencil)
+            let depth_stencil = frame.depth_stencil.map(loaded);
+            let (color, sample_count) = match &target.msaa_color {
+                Some((samples, _, msaa)) if *samples == frame.targets.sample_count && *samples > 1 => {
+                    (ColorAttachment::resolved(msaa.id(), clear, target.color.id()), *samples)
+                }
+                _ => (ColorAttachment::stored(target.color.id(), clear), 1),
+            };
+            Some(OpenPass {
+                label: "layer composite",
+                color: Some(color),
+                depth_stencil,
+                size: target.size,
+                targets: TargetFormats { color: Some(COLOR), depth_stencil: frame.targets.depth_stencil, sample_count },
+            })
         } else {
             let own = DepthStencilAttachment::cleared(target.depth_stencil.as_ref()?.id(), StoreOp::Discard);
-            (Some(own), Some(DEPTH_STENCIL))
-        };
-        Some(OpenPass {
-            label: "layer composite",
-            color: Some(ColorAttachment {
-                texture: target.color.id(),
-                load: LoadOp::Clear(Rgba::new(0.0, 0.0, 0.0, 0.0)),
-            }),
-            depth_stencil,
-            size: target.size,
-            targets: TargetFormats { color: Some(COLOR), depth_stencil: format },
-        })
+            Some(OpenPass {
+                label: "layer composite",
+                color: Some(ColorAttachment::stored(target.color.id(), clear)),
+                depth_stencil: Some(own),
+                size: target.size,
+                targets: TargetFormats::single(Some(COLOR), Some(DEPTH_STENCIL)),
+            })
+        }
     }
 
     /// Composites the texture onto the open pass, as the draw group `group`

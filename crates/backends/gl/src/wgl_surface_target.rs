@@ -257,11 +257,8 @@ mod tests {
         let mut gpu = backend.gpu();
         let image = target.begin_frame(&mut gpu).unwrap();
         let clear = LoadOp::Clear(Rgba::new(1.0, 0.0, 0.0, 1.0));
-        let pass = PassDesc {
-            label: "frame",
-            color: Some(ColorAttachment { texture: image.color, load: clear }),
-            depth_stencil: None,
-        };
+        let pass =
+            PassDesc { label: "frame", color: Some(ColorAttachment::stored(image.color, clear)), depth_stencil: None };
         gpu.begin_pass(&pass).unwrap();
         gpu.end_pass().unwrap();
         gpu.flush(Wait::No).unwrap();

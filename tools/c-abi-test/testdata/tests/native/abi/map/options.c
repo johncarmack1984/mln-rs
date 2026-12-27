@@ -1060,6 +1060,53 @@ static void clear_color_reads_back_and_outlasts_a_style_load(void) {
   mln_test_destroy_runtime(runtime);
 }
 
+static void antialiasing_sample_count_reads_back_from_create_and_set_options(
+  void
+) {
+  mln_runtime runtime = mln_test_create_runtime();
+  mln_map default_map = mln_test_create_map(runtime);
+  TEST_ASSERT_EQUAL_UINT32(
+    1u, read_snapshot(default_map).antialiasing_sample_count
+  );
+  mln_test_destroy_map(default_map);
+
+  const mln_map_create_options create = {
+    .size = sizeof(mln_map_create_options),
+    .fields = MLN_MAP_CREATE_OPTION_ANTIALIASING_SAMPLE_COUNT,
+    .initial_extent = {.width = 64, .height = 64, .scale_factor = 1.0},
+    .map_mode = MLN_MAP_MODE_STATIC,
+    .antialiasing_sample_count = 4u,
+  };
+  mln_map map = MLN_HANDLE_NULL;
+  MLN_TEST_AWAIT_OK(mln_runtime_create_map(
+    runtime, &create, &map, &completion.descriptor, NULL
+  ));
+  TEST_ASSERT_EQUAL_UINT32(4u, read_snapshot(map).antialiasing_sample_count);
+
+  const mln_map_options disable = {
+    .size = sizeof(mln_map_options),
+    .fields = MLN_MAP_OPTION_ANTIALIASING_SAMPLE_COUNT,
+    .antialiasing_sample_count = 0u,
+  };
+  MLN_TEST_AWAIT_OK(
+    mln_map_set_options(map, &disable, &completion.descriptor, NULL)
+  );
+  TEST_ASSERT_EQUAL_UINT32(1u, read_snapshot(map).antialiasing_sample_count);
+
+  const mln_map_options enable = {
+    .size = sizeof(mln_map_options),
+    .fields = MLN_MAP_OPTION_ANTIALIASING_SAMPLE_COUNT,
+    .antialiasing_sample_count = 4u,
+  };
+  MLN_TEST_AWAIT_OK(
+    mln_map_set_options(map, &enable, &completion.descriptor, NULL)
+  );
+  TEST_ASSERT_EQUAL_UINT32(4u, read_snapshot(map).antialiasing_sample_count);
+
+  mln_test_destroy_map(map);
+  mln_test_destroy_runtime(runtime);
+}
+
 static void resizes_apply_in_order_and_the_last_sets_the_extent(void) {
   mln_runtime runtime = mln_test_create_runtime();
   mln_map map = mln_test_create_map(runtime);
@@ -1186,6 +1233,7 @@ MLN_TEST_GROUP {
   RUN_TEST(map_extent_snapshot_tracks_resize_and_scale_factor);
   RUN_TEST(transition_settings_read_back_and_outlast_a_style_load);
   RUN_TEST(clear_color_reads_back_and_outlasts_a_style_load);
+  RUN_TEST(antialiasing_sample_count_reads_back_from_create_and_set_options);
   RUN_TEST(resizes_apply_in_order_and_the_last_sets_the_extent);
   RUN_TEST(generations_increase_across_submitting_threads);
 }

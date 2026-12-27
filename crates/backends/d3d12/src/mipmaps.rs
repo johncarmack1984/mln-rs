@@ -138,7 +138,7 @@ impl Mipmapper {
                     PS: bytecode(&self.pixel),
                     BlendState: conv::blend(&state),
                     SampleMask: u32::MAX,
-                    RasterizerState: conv::rasterizer(&state),
+                    RasterizerState: conv::rasterizer(&state, false),
                     DepthStencilState: conv::depth_stencil(&state, false),
                     PrimitiveTopologyType: D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE,
                     NumRenderTargets: 1,

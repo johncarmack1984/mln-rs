@@ -702,7 +702,7 @@ typedef struct mln_plugin_vulkan_pass {
   uint32_t depth_stencil_format;
 } mln_plugin_vulkan_pass;
 
-/** Direct3D 12 render pass lent at the layer's place (40 bytes). */
+/** Direct3D 12 render pass lent at the layer's place (48 bytes). */
 typedef struct mln_plugin_d3d12_pass {
   /** `ID3D12Device*` cast to `uint64_t`. */
   uint64_t device;
@@ -717,6 +717,9 @@ typedef struct mln_plugin_d3d12_pass {
   /** `DXGI_FORMAT` of the depth-stencil attachment, or `DXGI_FORMAT_UNKNOWN`.
    */
   uint32_t depth_stencil_format;
+  /** MSAA sample count of the render target (1 for single-sampled). */
+  uint32_t sample_count;
+  uint32_t _reserved;
 } mln_plugin_d3d12_pass;
 
 /** OpenGL or WebGL2 framebuffer lent at the layer's place (16 bytes). */

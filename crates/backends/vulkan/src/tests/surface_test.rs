@@ -341,7 +341,7 @@ fn render_frame(
     let serial_before = gpu.last_serial();
     gpu.begin_pass(&PassDesc {
         label: "main buffer",
-        color: Some(ColorAttachment { texture: image.color, load: LoadOp::Clear(clear) }),
+        color: Some(ColorAttachment::stored(image.color, LoadOp::Clear(clear))),
         depth_stencil: image.depth_stencil.map(|texture| DepthStencilAttachment::cleared(texture, StoreOp::Discard)),
     })
     .expect("the pass");
@@ -609,6 +609,7 @@ impl Overlay for QuarterOverlay {
                 format: TextureFormat::Rgba8Unorm,
                 usage: TextureUsage { sampled: true, ..TextureUsage::default() },
                 mipmapped: false,
+                sample_count: 1,
             })
             .expect("a texture")
         });

@@ -174,7 +174,7 @@ impl LayerInstance for LendTestInstance {
                         !v.command_buffer.is_null() && v.render_pass != 0 && v.color_format != 0
                     }
                     (RenderBackend::D3d12, LendPass::D3d12(d)) => {
-                        !d.device.is_null() && !d.command_list.is_null() && d.color_format != 0
+                        !d.device.is_null() && !d.command_list.is_null() && d.color_format != 0 && d.sample_count >= 1
                     }
                     (RenderBackend::OpenGl, LendPass::OpenGl(_)) => true,
                     (RenderBackend::WebGpu, LendPass::WebGpu { device, encoder, color_format, sample_count, .. }) => {

@@ -12,9 +12,9 @@ use mln_gfx::gpu::validation::{
 use mln_gfx::gpu::{
     BindingsDesc, BindingsId, BufferDesc, BufferId, BufferRange, BufferUsage, Caps, ClipDepthRange, Draw, DynamicState,
     FixedState, FramebufferOrigin, GeometryDesc, GeometryId, Gpu, GpuError, LoadOp, PageSlot, Pages, PassDesc,
-    PassState, PipelineDesc, PipelineId, ReadbackId, ResourceId, SamplerId, Scissor, ShaderId, ShaderKey, SlotMap,
-    StencilClearMethod, StoreOp, TextureDesc, TextureFormat, TextureId, TextureRegion, TextureUsage,
-    VertexBufferLayout, VertexStep, Wait,
+    PassState, PipelineDesc, PipelineId, ReadbackId, ResourceId, SampleCounts, SamplerId, Scissor, ShaderId, ShaderKey,
+    SlotMap, StencilClearMethod, StoreOp, TargetFormats, TextureDesc, TextureFormat, TextureId, TextureRegion,
+    TextureUsage, VertexBufferLayout, VertexStep, Wait,
 };
 use mln_gfx::shaders::program::Program;
 use mln_gfx::texture2d::SamplerState;
@@ -265,6 +265,7 @@ struct Texture {
     format: Option<TextureFormat>,
     size: Size,
     usage: TextureUsage,
+    sample_count: u8,
     compute_mips: bool,
     view: u32,
     mip_count: u32,
@@ -278,8 +279,24 @@ impl Texture {
     }
 
     fn info(&self) -> TextureInfo {
-        TextureInfo { format: self.format, size: self.size, usage: self.usage }
+        TextureInfo { format: self.format, size: self.size, usage: self.usage, sample_count: self.sample_count }
     }
+}
+
+fn promote_transient(device_id: u32, tex: &mut Texture, format: TextureFormat, deferred_destroy: &mut Vec<u32>) {
+    deferred_destroy.push(tex.texture);
+    js::free(tex.view);
+    tex.texture = js::create_texture(
+        device_id,
+        tex.size.width,
+        tex.size.height,
+        1,
+        tex.sample_count,
+        texture_format_code(format),
+        texture_usage::RENDER_ATTACHMENT,
+    );
+    tex.view = js::create_texture_view(tex.texture, 0, 0);
+    tex.transient = false;
 }
 
 fn emit(buf: &mut Vec<u32>, words: &[u32]) {
@@ -364,6 +381,7 @@ struct OpenPass {
     state: PassState,
     color_format: Option<TextureFormat>,
     depth_stencil_format: Option<TextureFormat>,
+    sample_count: u8,
     bound: BoundResources,
     pending_dynamic: Option<DynamicState>,
     max_index: Option<u32>,
@@ -412,7 +430,7 @@ pub struct WebGpu {
     pending_draws: Vec<BundleDraw>,
     cmd_buf: Vec<u32>,
     bundle_buf: Vec<u32>,
-    bundles: BundleCache<TextureFormat, Rc<Handle>>,
+    bundles: BundleCache<(TextureFormat, u8), Rc<Handle>>,
     // The LRU may evict a bundle before the pass reaches JavaScript.
     recorded: Vec<Rc<Handle>>,
     /// Owned `GPUBuffer` / `GPUTexture` handles whose `.destroy()` is deferred
@@ -437,6 +455,7 @@ impl WebGpu {
             max_line_width: 1.0,
             binds_vertex_buffers: limits.max_storage_buffers_per_shader_stage >= VERTEX_STAGE_STORAGE_BUFFERS,
             shader_tile_clip: true,
+            sample_counts: SampleCounts::ONE.with(4),
         };
         WebGpu {
             index_table: (!device.limits().immediates).then(|| IndexTable::new(device)),
@@ -494,6 +513,7 @@ impl WebGpu {
             format,
             size,
             usage,
+            sample_count: 1,
             compute_mips: false,
             view,
             mip_count: 0,
@@ -618,7 +638,10 @@ impl WebGpu {
         let mut handled_bundle = false;
         let mut result = Ok(());
         if pending_draws.len() >= MIN_BUNDLE_DRAWS {
-            let formats = BundleFormats { color: open.color_format, depth_stencil: open.depth_stencil_format };
+            let formats = BundleFormats {
+                color: open.color_format.map(|f| (f, open.sample_count)),
+                depth_stencil: open.depth_stencil_format.map(|f| (f, open.sample_count)),
+            };
             match bundles.lookup(formats, pending_draws) {
                 bundles::Lookup::Hit(bundle) => {
                     recorded.push(Rc::clone(bundle));
@@ -641,10 +664,11 @@ impl WebGpu {
                         geometries,
                     );
                     if result.is_ok() {
-                        let color_fmt = formats.color.map_or(NO_FORMAT, texture_format_code);
-                        let depth_fmt = formats.depth_stencil.map_or(NO_FORMAT, texture_format_code);
+                        let color_fmt = open.color_format.map_or(NO_FORMAT, texture_format_code);
+                        let depth_fmt = open.depth_stencil_format.map_or(NO_FORMAT, texture_format_code);
 
-                        let bundle_id = js::record_bundle(device.id(), color_fmt, depth_fmt, bundle_buf);
+                        let bundle_id =
+                            js::record_bundle(device.id(), color_fmt, depth_fmt, open.sample_count, bundle_buf);
                         let bundle = bundles.insert(hash, formats, pending_draws, Rc::new(Handle::new(bundle_id)));
                         recorded.push(Rc::clone(bundle));
                         emit(cmd_buf, &[cmd::EXECUTE_BUNDLE, bundle.id()]);
@@ -839,8 +863,7 @@ fn pack_pipeline_cfg(
     shader: &Shader,
     layouts: &[VertexBufferLayout],
     state: &FixedState,
-    color_format: Option<TextureFormat>,
-    depth_stencil_format: Option<TextureFormat>,
+    targets: TargetFormats,
 ) -> Result<Vec<u32>, GpuError> {
     let topology = topology_code(state.primitive)
         .ok_or_else(|| GpuError::Unsupported(format!("WebGPU topology {:?}", state.primitive)))?;
@@ -856,10 +879,11 @@ fn pack_pipeline_cfg(
         | (u32::from(state.color_mask.g) << 1)
         | (u32::from(state.color_mask.b) << 2)
         | (u32::from(state.color_mask.a) << 3);
-    let mut cfg = Vec::with_capacity(20 + layouts.len() * 12);
+    let mut cfg = Vec::with_capacity(21 + layouts.len() * 12);
     cfg.extend([
-        u32::from(color_format.map_or(NO_FORMAT, texture_format_code)),
-        u32::from(depth_stencil_format.map_or(NO_FORMAT, texture_format_code)),
+        u32::from(targets.color.map_or(NO_FORMAT, texture_format_code)),
+        u32::from(targets.depth_stencil.map_or(NO_FORMAT, texture_format_code)),
+        u32::from(targets.sample_count),
         write_mask,
         u32::from(state.blend != BlendFunction::Replace),
         blend_equation_code(state.blend.equation()),
@@ -1000,6 +1024,7 @@ impl Gpu for WebGpu {
         if desc.usage.sampled && desc.format.has_stencil() {
             return Err(GpuError::Unsupported(format!("{}: sampling a {:?} texture", desc.label, desc.format)));
         }
+        let sample_count = validation::check_samples(desc, self.caps.sample_counts)?;
         let mip_level_count = validation::check_mips(desc)?;
         if desc.format == TextureFormat::Depth32FloatStencil8 && !self.device.limits().has_depth32float_stencil8 {
             return Err(GpuError::Unsupported("depth32float-stencil8".into()));
@@ -1030,14 +1055,22 @@ impl Gpu for WebGpu {
                 usage |= texture_usage::RENDER_ATTACHMENT;
             }
         }
-        let transient = desc.format.is_depth()
+        let transient = (desc.usage.transient || (desc.format.is_depth() && sample_count == 1))
             && usage == texture_usage::RENDER_ATTACHMENT
             && self.device.limits().transient_attachments;
         if transient {
             usage |= texture_usage::TRANSIENT_ATTACHMENT;
         }
         let fmt = texture_format_code(desc.format);
-        let tex = js::create_texture(self.device.id(), desc.size.width, desc.size.height, mip_level_count, fmt, usage);
+        let tex = js::create_texture(
+            self.device.id(),
+            desc.size.width,
+            desc.size.height,
+            mip_level_count,
+            sample_count,
+            fmt,
+            usage,
+        );
         let view = js::create_texture_view(tex, 0, 0);
         let attachment = desc.mipmapped.then(|| Handle::new(js::create_texture_view(tex, 0, 1)));
         Ok(self.textures.insert(Texture {
@@ -1047,6 +1080,7 @@ impl Gpu for WebGpu {
             format: Some(desc.format),
             size: desc.size,
             usage: desc.usage,
+            sample_count,
             compute_mips,
             view,
             mip_count: if desc.mipmapped { mip_level_count } else { 0 },
@@ -1212,14 +1246,14 @@ impl Gpu for WebGpu {
     }
 
     fn create_pipeline(&mut self, desc: &PipelineDesc<'_>) -> Result<PipelineId, GpuError> {
+        if !matches!(desc.targets.sample_count, 1 | 2 | 4 | 8 | 16) {
+            return Err(GpuError::Invalid(format!("invalid sample count {}", desc.targets.sample_count)));
+        }
+        if !self.caps.sample_counts.contains(desc.targets.sample_count) {
+            return Err(GpuError::Unsupported(format!("WebGPU sample count {}", desc.targets.sample_count)));
+        }
         let shader = self.shaders.require(desc.shader)?;
-        let cfg = pack_pipeline_cfg(
-            shader,
-            desc.vertex_buffers,
-            &desc.state,
-            desc.targets.color,
-            desc.targets.depth_stencil,
-        )?;
+        let cfg = pack_pipeline_cfg(shader, desc.vertex_buffers, &desc.state, desc.targets)?;
         let pipeline = js::create_render_pipeline(
             self.device.id(),
             shader.pipeline_layout.id(),
@@ -1370,7 +1404,11 @@ impl Gpu for WebGpu {
             validation::check_pass(desc, &texture)?
         };
         let mut clear = [0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
-        let (c_view, color_format, c_load) = if let Some(a) = desc.color {
+        let (c_view, color_format, c_load, c_store, resolve_view, c_samples) = if let Some(a) = desc.color {
+            let resolve_view = match a.resolve_target {
+                Some(id) => self.textures.require(id)?.attachment(),
+                None => 0,
+            };
             let tex = self.textures.require(a.texture)?;
             let load = match a.load {
                 LoadOp::Load => 0u8,
@@ -1382,11 +1420,12 @@ impl Gpu for WebGpu {
                     1u8
                 }
             };
-            (tex.attachment(), tex.format, load)
+            let store = u8::from(a.store == StoreOp::Store);
+            (tex.attachment(), tex.format, load, store, resolve_view, Some(tex.sample_count))
         } else {
-            (0, None, 0)
+            (0, None, 0, 0, 0, None)
         };
-        let (d_view, depth_stencil_format, d_ops) = if let Some(a) = desc.depth_stencil {
+        let (d_view, depth_stencil_format, d_ops, d_samples) = if let Some(a) = desc.depth_stencil {
             let tex = self.textures.require_mut(a.texture)?;
             let fmt = tex.format;
             if tex.transient
@@ -1400,18 +1439,7 @@ impl Gpu for WebGpu {
                     // A composite can suspend the main pass and resume it later.
                     // Promote once, before the first store. Earlier passes discarded
                     // both aspects, so there is nothing to copy.
-                    self.deferred_destroy.push(tex.texture);
-                    js::free(tex.view);
-                    tex.texture = js::create_texture(
-                        self.device.id(),
-                        tex.size.width,
-                        tex.size.height,
-                        1,
-                        texture_format_code(format),
-                        texture_usage::RENDER_ATTACHMENT,
-                    );
-                    tex.view = js::create_texture_view(tex.texture, 0, 0);
-                    tex.transient = false;
+                    promote_transient(self.device.id(), tex, format, &mut self.deferred_destroy);
                 }
             }
             let mut ops = u32::from(a.depth_store == StoreOp::Store) << 1;
@@ -1426,13 +1454,14 @@ impl Gpu for WebGpu {
                     clear[5] = v as f32;
                 }
             }
-            (tex.attachment(), fmt, ops)
+            (tex.attachment(), fmt, ops, Some(tex.sample_count))
         } else {
-            (0, None, 0)
+            (0, None, 0, None)
         };
+        let sample_count = c_samples.or(d_samples).unwrap_or(1);
         let dev = self.device.id();
         let enc = *self.encoder.get_or_insert_with(|| js::create_command_encoder(dev));
-        let pass = js::begin_render_pass(enc, c_view, c_load, d_view, d_ops, &clear);
+        let pass = js::begin_render_pass(enc, c_view, c_load, c_store, resolve_view, d_view, d_ops, &clear);
         self.cmd_buf.clear();
         self.recorded.clear();
         self.pass = Some(OpenPass {
@@ -1449,6 +1478,7 @@ impl Gpu for WebGpu {
             ),
             color_format,
             depth_stencil_format,
+            sample_count,
             bound: BoundResources::default(),
             pending_dynamic: None,
             max_index: None,
@@ -1501,7 +1531,7 @@ impl Gpu for WebGpu {
                 pass,
                 color_format,
                 depth_stencil_format: open.depth_stencil_format,
-                sample_count: 1,
+                sample_count: u32::from(open.sample_count),
             };
             f(&mut lent);
             open.forget_state();

@@ -76,6 +76,8 @@ pub struct TestOptions {
     /// The map's size, in logical pixels.
     pub size: Size,
     pub pixel_ratio: f32,
+    /// Multisample anti-aliasing sample count (`1` disables MSAA).
+    pub antialiasing_sample_count: u32,
     /// The fraction of the pixels that may differ from the expected image.
     pub allowed: f64,
     /// The color difference, from 0 to 1, past which a pixel differs.
@@ -124,6 +126,7 @@ struct RawOptions {
     width: Option<u32>,
     height: Option<u32>,
     pixel_ratio: Option<f64>,
+    antialiasing_sample_count: Option<u32>,
     allowed: Option<f64>,
     threshold: Option<f64>,
     map_mode: Option<MapMode>,
@@ -201,6 +204,7 @@ pub(crate) fn parse_options(style: &serde_json::Value) -> Result<TestOptions, St
     Ok(TestOptions {
         size,
         pixel_ratio: raw.pixel_ratio.unwrap_or(1.0) as f32,
+        antialiasing_sample_count: raw.antialiasing_sample_count.unwrap_or(1),
         allowed: raw.allowed.unwrap_or(DEFAULT_ALLOWED),
         threshold: raw.threshold.unwrap_or(DEFAULT_THRESHOLD),
         map_mode,

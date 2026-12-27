@@ -16,8 +16,9 @@ use mln_gfx::gpu::validation::{
 use mln_gfx::gpu::{
     BindingsDesc, BindingsId, BufferDesc, BufferId, BufferRange, BufferUsage, Caps, ClipDepthRange, CompileJob, Draw,
     DrawOffsets, FixedState, FramebufferOrigin, GeometryDesc, GeometryId, Gpu, GpuError, LoadOp, PassDesc, PassState,
-    PipelineDesc, PipelineId, ReadbackId, ResourceId, SamplerId, ShaderId, ShaderKey, SlotMap, StencilClearMethod,
-    TextureDesc, TextureFormat, TextureId, TextureRegion, TextureUsage, VertexBufferLayout, VertexStep, Wait,
+    PipelineDesc, PipelineId, ReadbackId, ResourceId, SampleCounts, SamplerId, ShaderId, ShaderKey, SlotMap,
+    StencilClearMethod, StoreOp, TextureDesc, TextureFormat, TextureId, TextureRegion, TextureUsage,
+    VertexBufferLayout, VertexStep, Wait,
 };
 use mln_gfx::shaders::bindings::{BlockBinding, TextureSlot};
 use mln_gfx::texture2d::{MAX_ACTIVE_TEXTURE_UNITS, SamplerState};
@@ -47,7 +48,8 @@ use crate::state::State;
 #[cfg(not(target_family = "wasm"))]
 use crate::types::FenceID;
 use crate::types::{
-    BufferID, FramebufferID, Gl, ProgramID, SamplerID, ShaderID, TextureID, UniformLocationID, VertexArrayID,
+    BufferID, FramebufferID, Gl, ProgramID, RenderbufferID, SamplerID, ShaderID, TextureID, UniformLocationID,
+    VertexArrayID,
 };
 #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
 use crate::video_import::DmaBufImages;
@@ -57,11 +59,20 @@ const TEXTURE_MAX_ANISOTROPY: u32 = 0x84FE;
 /// `GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT` (`EXT_texture_filter_anisotropic`).
 const MAX_TEXTURE_MAX_ANISOTROPY: u32 = 0x84FF;
 
+/// A backend-owned GL attachment object deleted when its [`TextureId`] goes.
+#[derive(Clone, Copy)]
+enum OwnedGlObject {
+    Texture(TextureID),
+    Renderbuffer(RenderbufferID),
+}
+
 /// What a texture is to GL.
 enum Object {
     /// A texture, which the backend deletes with its texture if it made it
     /// (`owned`).
     Texture { name: TextureID, owned: bool },
+    /// A multisampled renderbuffer owned by the backend.
+    Renderbuffer { name: RenderbufferID },
     /// A host `WebGLTexture`, imported for rendering into a framebuffer. The
     /// host owns it, so the backend never deletes it.
     #[cfg(target_family = "wasm")]
@@ -78,11 +89,12 @@ enum Object {
 }
 
 impl Object {
-    /// The GL texture, unless it is a framebuffer's attachment or a host WebGL
-    /// texture outside `glow`'s table.
+    /// The GL texture, unless it is a renderbuffer, a framebuffer's attachment,
+    /// or a host WebGL texture outside `glow`'s table.
     fn name(&self) -> Option<TextureID> {
         match *self {
             Object::Texture { name, .. } => Some(name),
+            Object::Renderbuffer { .. } => None,
             #[cfg(target_family = "wasm")]
             Object::WebTexture(_) => None,
             Object::Framebuffer(_) => None,
@@ -91,12 +103,13 @@ impl Object {
         }
     }
 
-    /// The GL texture that the backend made, which it deletes.
-    fn owned(&self) -> Option<TextureID> {
+    /// The GL texture or renderbuffer that the backend made, which it deletes.
+    fn owned(&self) -> Option<OwnedGlObject> {
         match *self {
-            Object::Texture { name, owned: true } => Some(name),
+            Object::Texture { name, owned: true } => Some(OwnedGlObject::Texture(name)),
+            Object::Renderbuffer { name } => Some(OwnedGlObject::Renderbuffer(name)),
             #[cfg(all(unix, not(target_vendor = "apple")))]
-            Object::Video { name, .. } => Some(name),
+            Object::Video { name, .. } => Some(OwnedGlObject::Texture(name)),
             _ => None,
         }
     }
@@ -117,6 +130,7 @@ struct Texture {
     format: TextureFormat,
     usage: TextureUsage,
     mipmapped: bool,
+    sample_count: u8,
 }
 
 struct Sampler {
@@ -339,6 +353,26 @@ struct Geometry {
     tags: GeometryTags,
 }
 
+/// Destination framebuffer for an open pass's MSAA resolve blit.
+#[derive(Clone, Copy)]
+struct PassResolve {
+    framebuffer: Option<FramebufferID>,
+    /// Lazily cached single-sampled FBO matching the MSAA color format, used
+    /// when resolving into a default framebuffer that may lack alpha
+    /// (GLES 3.0 / WebGL2 forbid multisampled format-converting blits).
+    intermediate: Option<FramebufferID>,
+}
+
+/// Lazily cached single-sampled color FBO for two-step MSAA resolves into
+/// default framebuffers whose format may differ from the MSAA renderbuffer's.
+#[derive(Clone, Copy)]
+struct ResolveScratch {
+    framebuffer: FramebufferID,
+    renderbuffer: RenderbufferID,
+    size: Size,
+    format: TextureFormat,
+}
+
 /// The open pass, and what the draws in it set so far. The context is
 /// current while it is open, for its draws.
 ///
@@ -348,15 +382,19 @@ struct OpenPass {
     framebuffer: Option<FramebufferID>,
     /// Whether the pass names a color and a depth-stencil attachment.
     attachments: (bool, bool),
-    /// The attachments of `framebuffer` that the pass discards when it
-    /// ends, for `glInvalidateFramebuffer`.
+    /// What the pass does with its color attachment when it ends.
+    color_store: StoreOp,
+    /// Single-sampled resolve target to blit into when the pass ends.
+    resolve: Option<PassResolve>,
+    /// The depth/stencil attachments of `framebuffer` that the pass discards
+    /// when it ends, for `glInvalidateFramebuffer`.
     discards: Vec<u32>,
-    /// The attachments' ids.
+    /// The attachments' ids (including any resolve target).
     textures: Vec<TextureId>,
     /// The attachments destroyed while the pass draws into them, whose
-    /// framebuffers, and GL textures if the backend made them, go when it
+    /// framebuffers, and GL objects if the backend made them, go when it
     /// ends: deleting an attachment of the bound framebuffer detaches it.
-    destroyed: Vec<(TextureId, Option<TextureID>)>,
+    destroyed: Vec<(TextureId, Option<OwnedGlObject>)>,
 }
 
 /// Logs `renderer`, the GPU that a `GlGpu` renders on, once per process. A
@@ -491,12 +529,17 @@ pub struct GlGpu {
     geometries: SlotMap<GeometryId, Geometry>,
     /// What the live pipelines, bindings and geometry were made of.
     dependents: validation::Dependents,
+    /// Whether the default framebuffer is known to preserve destination alpha.
+    default_framebuffer_has_alpha: bool,
     /// The framebuffer of each pair of attachments a pass has drawn into,
     /// or a readback has read.
     framebuffers: HashMap<(Option<TextureId>, Option<TextureId>), FramebufferID>,
     /// Reusable framebuffer for copying from host textures (`write_texture_from_gpu`)
     /// without per-frame FBO creation or completeness stalls.
     copy_framebuffer: Option<FramebufferID>,
+    /// Lazily cached single-sampled FBO for two-step MSAA resolves into
+    /// default framebuffers whose format may lack alpha.
+    resolve_scratch: Option<ResolveScratch>,
     pass: Option<OpenPass>,
     /// The texels each readback read.
     readbacks: SlotMap<ReadbackId, Vec<u8>>,
@@ -523,6 +566,79 @@ pub struct GlGpu {
     /// dmabuf: `None` where the display imports none.
     #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
     dma_buf_images: std::cell::OnceCell<Option<DmaBufImages>>,
+}
+
+/// MSAA sample counts supported across color and depth-stencil renderbuffers.
+///
+/// Queries per-format sample counts rather than inferring from `GL_MAX_SAMPLES`,
+/// since implementations with sparse support (for example 4× only) round lower
+/// requested counts up when allocating a renderbuffer.
+fn supported_sample_counts(context: &GlContext, desktop: bool, has_internalformat_query: bool) -> SampleCounts {
+    const FORMATS: [u32; 2] = [glow::RGBA8, glow::DEPTH24_STENCIL8];
+
+    #[cfg(target_family = "wasm")]
+    {
+        use wasm_bindgen::JsCast as _;
+        let _ = (desktop, has_internalformat_query);
+        let webgl2 = context.webgl2();
+        let mut supported = SampleCounts::ONE.with(2).with(4).with(8);
+        for format in FORMATS {
+            let mut format_counts = SampleCounts::ONE;
+            if let Ok(value) = webgl2.get_internalformat_parameter(glow::RENDERBUFFER, format, glow::SAMPLES)
+                && let Some(array) = value.dyn_ref::<js_sys::Int32Array>()
+            {
+                for sample in array.to_vec() {
+                    if let Ok(count) = u8::try_from(sample)
+                        && matches!(count, 2 | 4 | 8)
+                    {
+                        format_counts = format_counts.with(count);
+                    }
+                }
+            }
+            supported = supported.intersection(format_counts);
+        }
+        supported
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    {
+        let gl = context.gl();
+        // SAFETY: the context is current; `glGetInternalformativ` is core in
+        // OpenGL ES 3.0 and desktop OpenGL 4.2 / `GL_ARB_internalformat_query`.
+        unsafe {
+            let max_samples = gl.get_parameter_i32(glow::MAX_SAMPLES);
+            if !desktop || has_internalformat_query {
+                let mut supported = SampleCounts::ONE.with(2).with(4).with(8);
+                for format in FORMATS {
+                    let mut count = [0i32];
+                    gl.get_internal_format_i32_slice(glow::RENDERBUFFER, format, glow::NUM_SAMPLE_COUNTS, &mut count);
+                    let mut format_counts = SampleCounts::ONE;
+                    if count[0] > 0 {
+                        let mut samples = vec![0i32; count[0] as usize];
+                        gl.get_internal_format_i32_slice(glow::RENDERBUFFER, format, glow::SAMPLES, &mut samples);
+                        for sample in samples {
+                            if sample <= max_samples
+                                && let Ok(count) = u8::try_from(sample)
+                                && matches!(count, 2 | 4 | 8)
+                            {
+                                format_counts = format_counts.with(count);
+                            }
+                        }
+                    }
+                    supported = supported.intersection(format_counts);
+                }
+                let _ = take_errors(gl);
+                return supported;
+            }
+            let mut supported = SampleCounts::ONE;
+            for count in [2u8, 4, 8] {
+                if i32::from(count) <= max_samples {
+                    supported = supported.with(count);
+                }
+            }
+            supported
+        }
+    }
 }
 
 impl GlGpu {
@@ -755,6 +871,8 @@ impl GlGpu {
             let forward_compatible = desktop
                 && gl.get_parameter_i32(glow::CONTEXT_FLAGS) as u32 & glow::CONTEXT_FLAG_FORWARD_COMPATIBLE_BIT != 0;
             let max_line_width = if forward_compatible { 1.0 } else { line_widths[1].max(1.0) };
+            let has_internalformat_query = (version.major, version.minor) >= (4, 2) || has("ARB_internalformat_query");
+            let sample_counts = supported_sample_counts(&context, desktop, has_internalformat_query);
             let caps = Caps {
                 buffer_offset_alignment: alignment.max(1) as u32,
                 max_texture_size: max_texture_size.max(0) as u32,
@@ -766,6 +884,7 @@ impl GlGpu {
                 max_line_width,
                 binds_vertex_buffers: false,
                 shader_tile_clip: false,
+                sample_counts,
             };
             let builds_ahead = (has("KHR_parallel_shader_compile") || has("ARB_parallel_shader_compile"))
                 && !quirks.builds_inside_calls;
@@ -785,6 +904,13 @@ impl GlGpu {
                 builds_ahead,
             )
         };
+        #[cfg(target_family = "wasm")]
+        let default_framebuffer_has_alpha =
+            context.webgl2().get_context_attributes().and_then(|attrs| attrs.get_alpha()).unwrap_or(true);
+        // A native window can supply an RGB default framebuffer even though
+        // we describe its color as RGBA. Its destination alpha always reads as one.
+        #[cfg(not(target_family = "wasm"))]
+        let default_framebuffer_has_alpha = false;
         #[cfg(feature = "bench")]
         let timer = crate::bench::Timer::new(gl, caps.cpu_rasterizer);
         context.done_current();
@@ -810,8 +936,10 @@ impl GlGpu {
             bindings: SlotMap::with_key(),
             geometries: SlotMap::with_key(),
             dependents: validation::Dependents::default(),
+            default_framebuffer_has_alpha,
             framebuffers: HashMap::default(),
             copy_framebuffer: None,
+            resolve_scratch: None,
             pass: None,
             readbacks: SlotMap::with_key(),
             packed_storage_windows: cfg!(target_family = "wasm"),
@@ -962,7 +1090,14 @@ impl GlGpu {
             .into_iter()
             .map(|(name, plane_size, format)| {
                 let object = Object::Video { name, external: false, lease: lease.clone() };
-                self.textures.insert(Texture { object, size: plane_size, format, usage, mipmapped: false })
+                self.textures.insert(Texture {
+                    object,
+                    size: plane_size,
+                    format,
+                    usage,
+                    mipmapped: false,
+                    sample_count: 1,
+                })
             })
             .collect();
         Ok((layout, textures))
@@ -989,7 +1124,7 @@ impl GlGpu {
         let object = Object::Video { name, external: true, lease };
         let usage = TextureUsage { sampled: true, ..TextureUsage::default() };
         let format = TextureFormat::Rgba8Unorm;
-        let texture = self.textures.insert(Texture { object, size, format, usage, mipmapped: false });
+        let texture = self.textures.insert(Texture { object, size, format, usage, mipmapped: false, sample_count: 1 });
         Ok(ImportedPlanes { layout: PlaneLayout::Rgba, planes: vec![texture], color, external: true })
     }
     #[cfg(not(target_family = "wasm"))]
@@ -999,8 +1134,9 @@ impl GlGpu {
     /// stays the caller's.
     pub(crate) fn import_texture(&mut self, texture: TextureID, desc: &TextureDesc<'_>) -> TextureId {
         let object = Object::Texture { name: texture, owned: false };
-        let (size, format, usage, mipmapped) = (desc.size, desc.format, desc.usage, desc.mipmapped);
-        self.textures.insert(Texture { object, size, format, usage, mipmapped })
+        let (size, format, usage, mipmapped, sample_count) =
+            (desc.size, desc.format, desc.usage, desc.mipmapped, desc.sample_count);
+        self.textures.insert(Texture { object, size, format, usage, mipmapped, sample_count })
     }
 
     #[cfg(target_family = "wasm")]
@@ -1009,8 +1145,9 @@ impl GlGpu {
     /// cached framebuffers and forgets it; the texture stays the host's.
     pub(crate) fn import_web_texture(&mut self, texture: web_sys::WebGlTexture, desc: &TextureDesc<'_>) -> TextureId {
         let object = Object::WebTexture(texture);
-        let (size, format, usage, mipmapped) = (desc.size, desc.format, desc.usage, desc.mipmapped);
-        self.textures.insert(Texture { object, size, format, usage, mipmapped })
+        let (size, format, usage, mipmapped, sample_count) =
+            (desc.size, desc.format, desc.usage, desc.mipmapped, desc.sample_count);
+        self.textures.insert(Texture { object, size, format, usage, mipmapped, sample_count })
     }
 
     /// Takes a framebuffer made elsewhere, of `size` pixels, such as a
@@ -1034,6 +1171,7 @@ impl GlGpu {
                 format,
                 usage: TextureUsage { render_target: true, copy_src, ..TextureUsage::default() },
                 mipmapped: false,
+                sample_count: 1,
             })
         };
         FramebufferTextures {
@@ -1059,6 +1197,7 @@ impl GlGpu {
             format: entry.format,
             usage: entry.usage,
             mipmapped: entry.mipmapped,
+            sample_count: entry.sample_count,
         };
         Some(self.import_texture(entry.object.name()?, &desc))
     }
@@ -1324,7 +1463,7 @@ impl GlGpu {
         let GlGpu { textures, context, framebuffers, .. } = self;
         let imported = |id: Option<TextureId>| match &id.and_then(|id| textures.get(id))?.object {
             Object::Framebuffer(framebuffer) => Some(*framebuffer),
-            Object::Texture { .. } => None,
+            Object::Texture { .. } | Object::Renderbuffer { .. } => None,
             #[cfg(target_family = "wasm")]
             Object::WebTexture(_) => None,
             #[cfg(all(unix, not(target_vendor = "apple")))]
@@ -1360,6 +1499,17 @@ impl GlGpu {
                         glow::TEXTURE_2D,
                         Some(*name),
                         0,
+                    );
+                }
+            }
+            Object::Renderbuffer { name } => {
+                // SAFETY: the framebuffer is bound and the renderbuffer is alive.
+                unsafe {
+                    context.gl().framebuffer_renderbuffer(
+                        glow::FRAMEBUFFER,
+                        attachment,
+                        glow::RENDERBUFFER,
+                        Some(*name),
                     );
                 }
             }
@@ -1410,9 +1560,65 @@ impl GlGpu {
         Ok(Some(framebuffer))
     }
 
+    /// Returns a lazily cached single-sampled color FBO of `size` and `format`,
+    /// used as the intermediate target when resolving MSAA into a default
+    /// framebuffer whose format may lack alpha. The context is current.
+    fn resolve_scratch_fbo(&mut self, size: Size, format: TextureFormat) -> Result<FramebufferID, GpuError> {
+        if let Some(scratch) = self.resolve_scratch
+            && scratch.size == size
+            && scratch.format == format
+        {
+            return Ok(scratch.framebuffer);
+        }
+        let (internal_format, _, _) = texture_format(format)
+            .ok_or_else(|| GpuError::Unsupported(format!("{format:?} resolve target on OpenGL ES 3.0")))?;
+        let (gl, state) = self.context.parts();
+        if let Some(old) = self.resolve_scratch.take() {
+            state.forget_framebuffer(old.framebuffer);
+            // SAFETY: the context is current and `old` is owned by this backend.
+            unsafe {
+                gl.delete_framebuffer(old.framebuffer);
+                gl.delete_renderbuffer(old.renderbuffer);
+            }
+        }
+        // SAFETY: the context is current; objects are cleaned up on error.
+        let (framebuffer, renderbuffer) = unsafe {
+            let renderbuffer = gl.create_renderbuffer().map_err(GpuError::Invalid)?;
+            gl.bind_renderbuffer(glow::RENDERBUFFER, Some(renderbuffer));
+            gl.renderbuffer_storage(glow::RENDERBUFFER, internal_format, size.width as i32, size.height as i32);
+            gl.bind_renderbuffer(glow::RENDERBUFFER, None);
+            let framebuffer = match gl.create_framebuffer() {
+                Ok(fb) => fb,
+                Err(error) => {
+                    gl.delete_renderbuffer(renderbuffer);
+                    return Err(GpuError::Invalid(error));
+                }
+            };
+            state.bind_framebuffer(gl, Some(framebuffer));
+            gl.framebuffer_renderbuffer(
+                glow::FRAMEBUFFER,
+                glow::COLOR_ATTACHMENT0,
+                glow::RENDERBUFFER,
+                Some(renderbuffer),
+            );
+            let status = gl.check_framebuffer_status(glow::FRAMEBUFFER);
+            if status != glow::FRAMEBUFFER_COMPLETE {
+                state.forget_framebuffer(framebuffer);
+                gl.delete_framebuffer(framebuffer);
+                gl.delete_renderbuffer(renderbuffer);
+                return Err(GpuError::Invalid(format!(
+                    "GL can't create single-sampled resolve scratch framebuffer ({status:#x})"
+                )));
+            }
+            (framebuffer, renderbuffer)
+        };
+        self.resolve_scratch = Some(ResolveScratch { framebuffer, renderbuffer, size, format });
+        Ok(framebuffer)
+    }
+
     /// Deletes the framebuffers that draw into `texture`, and `owned`, its
-    /// GL texture if the backend made it.
-    fn delete_texture(&mut self, texture: TextureId, owned: Option<TextureID>) {
+    /// GL texture or renderbuffer if the backend made it.
+    fn delete_texture(&mut self, texture: TextureId, owned: Option<OwnedGlObject>) {
         let mut current = self.enter();
         let gpu = &mut *current;
         let (gl, state) = gpu.context.parts();
@@ -1425,10 +1631,17 @@ impl GlGpu {
             unsafe { gl.delete_framebuffer(framebuffer) };
             false
         });
-        if let Some(name) = owned {
-            state.forget_texture(name);
-            // SAFETY: the texture is alive, and only this backend's.
-            unsafe { gl.delete_texture(name) };
+        match owned {
+            Some(OwnedGlObject::Texture(name)) => {
+                state.forget_texture(name);
+                // SAFETY: the texture is alive, and only this backend's.
+                unsafe { gl.delete_texture(name) };
+            }
+            Some(OwnedGlObject::Renderbuffer(name)) => {
+                // SAFETY: the renderbuffer is alive, and only this backend's.
+                unsafe { gl.delete_renderbuffer(name) };
+            }
+            None => {}
         }
     }
 
@@ -1488,6 +1701,7 @@ impl GlGpu {
                 format: Some(texture.format),
                 size: texture.size,
                 usage: texture.usage,
+                sample_count: texture.sample_count,
             })
         };
         (buffer, texture)
@@ -1495,11 +1709,11 @@ impl GlGpu {
 }
 
 impl Gpu for GlGpu {
-    // A native window can supply an RGB default framebuffer even though
-    // we describe its color as RGBA. Its destination alpha always reads as one.
-    #[cfg(not(target_family = "wasm"))]
     fn preserves_alpha(&self, color: TextureId) -> bool {
-        !self.textures.get(color).is_some_and(|texture| matches!(texture.object, Object::Framebuffer(None)))
+        if self.textures.get(color).is_some_and(|texture| matches!(texture.object, Object::Framebuffer(None))) {
+            return self.default_framebuffer_has_alpha;
+        }
+        true
     }
 
     fn caps(&self) -> &Caps {
@@ -1639,35 +1853,77 @@ impl Gpu for GlGpu {
         if desc.size.width == 0 || desc.size.height == 0 || desc.size.width > max || desc.size.height > max {
             return Err(GpuError::Invalid(format!("{}: a texture of {:?}", desc.label, desc.size)));
         }
+        let sample_count = validation::check_samples(desc, self.caps.sample_counts)?;
         let levels = validation::check_mips(desc)?;
-        let object = self.current(|gpu| {
-            let (gl, state) = gpu.context.parts();
-            // SAFETY: the texture is new, and its format, internal format
-            // and type are a combination GL ES 3.0 takes.
-            unsafe {
-                let object = gl.create_texture().map_err(GpuError::Invalid)?;
-                state.activate_texture(gl, 0, Some(object));
-                for level in 0..levels {
-                    gl.tex_image_2d(
-                        glow::TEXTURE_2D,
-                        level as i32,
-                        internal_format as i32,
-                        (desc.size.width >> level).max(1) as i32,
-                        (desc.size.height >> level).max(1) as i32,
-                        0,
-                        format,
-                        kind,
-                        glow::PixelUnpackData::Slice(None),
+        let object = if sample_count > 1 {
+            let name = self.current(|gpu| {
+                let gl = gpu.context.gl();
+                for error in take_errors(gl) {
+                    tracing::error!(
+                        target: log_target::GRAPHICS_BACKEND,
+                        error = %format_args!("{error:#x}"),
+                        "OpenGL error before creating a multisampled renderbuffer"
                     );
                 }
-                // Its levels and no more, so that it is complete.
-                gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAX_LEVEL, levels as i32 - 1);
-                Ok::<_, GpuError>(object)
-            }
-        })?;
-        let object = Object::Texture { name: object, owned: true };
+                // SAFETY: the context is current, `internal_format` is a sized
+                // renderbuffer format, and `sample_count` was validated against `Caps::sample_counts`.
+                unsafe {
+                    let object = gl.create_renderbuffer().map_err(GpuError::Invalid)?;
+                    gl.bind_renderbuffer(glow::RENDERBUFFER, Some(object));
+                    gl.renderbuffer_storage_multisample(
+                        glow::RENDERBUFFER,
+                        i32::from(sample_count),
+                        internal_format,
+                        desc.size.width as i32,
+                        desc.size.height as i32,
+                    );
+                    gl.bind_renderbuffer(glow::RENDERBUFFER, None);
+                    if let Some(error) = take_errors(gl).max_by_key(|&e| e == glow::OUT_OF_MEMORY) {
+                        gl.delete_renderbuffer(object);
+                        let message = format!(
+                            "{}: multisampled renderbuffer ({:?}, {}x) failed (GL error {error:#x})",
+                            desc.label, desc.format, sample_count
+                        );
+                        return Err(match error {
+                            glow::OUT_OF_MEMORY => GpuError::OutOfMemory(message),
+                            glow::INVALID_OPERATION => GpuError::Unsupported(message),
+                            _ => GpuError::Invalid(message),
+                        });
+                    }
+                    Ok::<_, GpuError>(object)
+                }
+            })?;
+            Object::Renderbuffer { name }
+        } else {
+            let name = self.current(|gpu| {
+                let (gl, state) = gpu.context.parts();
+                // SAFETY: the texture is new, and its format, internal format
+                // and type are a combination GL ES 3.0 takes.
+                unsafe {
+                    let object = gl.create_texture().map_err(GpuError::Invalid)?;
+                    state.activate_texture(gl, 0, Some(object));
+                    for level in 0..levels {
+                        gl.tex_image_2d(
+                            glow::TEXTURE_2D,
+                            level as i32,
+                            internal_format as i32,
+                            (desc.size.width >> level).max(1) as i32,
+                            (desc.size.height >> level).max(1) as i32,
+                            0,
+                            format,
+                            kind,
+                            glow::PixelUnpackData::Slice(None),
+                        );
+                    }
+                    // Its levels and no more, so that it is complete.
+                    gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAX_LEVEL, levels as i32 - 1);
+                    Ok::<_, GpuError>(object)
+                }
+            })?;
+            Object::Texture { name, owned: true }
+        };
         let (size, format, usage, mipmapped) = (desc.size, desc.format, desc.usage, desc.mipmapped);
-        Ok(self.textures.insert(Texture { object, size, format, usage, mipmapped }))
+        Ok(self.textures.insert(Texture { object, size, format, usage, mipmapped, sample_count }))
     }
 
     fn write_texture_from_gpu(
@@ -2179,9 +2435,31 @@ impl Gpu for GlGpu {
             validation::check_pass(desc, &texture)?
         };
         let color = desc.color.map(|attachment| attachment.texture);
+        let color_store = desc.color.map_or(StoreOp::Store, |attachment| attachment.store);
+        let resolve_target = desc.color.and_then(|attachment| attachment.resolve_target);
         let depth_stencil = desc.depth_stencil.map(|attachment| attachment.texture);
-        let framebuffer = self.current(|gpu| gpu.framebuffer_of(color, depth_stencil, desc.label))?;
-        let textures = [color, depth_stencil].into_iter().flatten().collect();
+        let (framebuffer, resolve) = self.current(|gpu| -> Result<_, GpuError> {
+            let framebuffer = gpu.framebuffer_of(color, depth_stencil, desc.label)?;
+            let resolve = match resolve_target {
+                Some(resolve_id) => {
+                    let resolve_fb = gpu.framebuffer_of(Some(resolve_id), None, desc.label)?;
+                    let needs_intermediate = resolve_fb.is_none()
+                        && gpu.textures.get(resolve_id).is_some_and(|t| matches!(t.object, Object::Framebuffer(None)))
+                        && !gpu.preserves_alpha(resolve_id);
+                    let intermediate = if needs_intermediate {
+                        let format =
+                            color.and_then(|id| gpu.textures.get(id)).map_or(TextureFormat::Rgba8Unorm, |t| t.format);
+                        Some(gpu.resolve_scratch_fbo(target.size, format)?)
+                    } else {
+                        None
+                    };
+                    Some(PassResolve { framebuffer: resolve_fb, intermediate })
+                }
+                None => None,
+            };
+            Ok((framebuffer, resolve))
+        })?;
+        let textures = [color, depth_stencil, resolve_target].into_iter().flatten().collect();
         let discards = match desc.depth_stencil {
             Some(attachment) if self.invalidates => {
                 let has_stencil =
@@ -2196,6 +2474,8 @@ impl Gpu for GlGpu {
             state: PassState::new(target),
             framebuffer,
             attachments: (color.is_some(), depth_stencil.is_some()),
+            color_store,
+            resolve,
             discards,
             textures,
             destroyed: Vec::new(),
@@ -2320,19 +2600,62 @@ impl Gpu for GlGpu {
 
     fn end_pass(&mut self) -> Result<(), GpuError> {
         let pass = self.pass.take().ok_or_else(|| no_pass("the end of a pass"))?;
+        let mut discards = pass.discards;
+        if self.invalidates && pass.attachments.0 && pass.color_store == StoreOp::Discard {
+            discards.push(if pass.framebuffer.is_some() { glow::COLOR_ATTACHMENT0 } else { glow::COLOR });
+        }
+        if pass.resolve.is_some() || !discards.is_empty() {
+            let size = pass.state.target.size;
+            let invalidates = self.invalidates;
+            self.current(|gpu| {
+                let (gl, state) = gpu.context.parts();
+                if let Some(resolve) = pass.resolve {
+                    let (w, h) = (size.width as i32, size.height as i32);
+                    // Scissor clips glBlitFramebuffer in GL/GLES.
+                    state.set_scissor(gl, None);
+                    // SAFETY: the context is current, both framebuffers are
+                    // complete and match the pass dimensions, and scissor is off.
+                    unsafe {
+                        if let Some(intermediate) = resolve.intermediate {
+                            // Two-step resolve for GLES 3.0 / WebGL2 when the
+                            // default framebuffer may lack alpha: MSAA -> same-format
+                            // single-sampled FBO, then single-sampled -> default FBO.
+                            gl.bind_framebuffer(glow::READ_FRAMEBUFFER, pass.framebuffer);
+                            gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(intermediate));
+                            gl.blit_framebuffer(0, 0, w, h, 0, 0, w, h, glow::COLOR_BUFFER_BIT, glow::NEAREST);
+
+                            gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(intermediate));
+                            gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, resolve.framebuffer);
+                            gl.blit_framebuffer(0, 0, w, h, 0, 0, w, h, glow::COLOR_BUFFER_BIT, glow::NEAREST);
+
+                            if invalidates {
+                                gl.invalidate_framebuffer(glow::READ_FRAMEBUFFER, &[glow::COLOR_ATTACHMENT0]);
+                            }
+                        } else {
+                            gl.bind_framebuffer(glow::READ_FRAMEBUFFER, pass.framebuffer);
+                            gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, resolve.framebuffer);
+                            gl.blit_framebuffer(0, 0, w, h, 0, 0, w, h, glow::COLOR_BUFFER_BIT, glow::NEAREST);
+                        }
+                    }
+                    // Separate READ/DRAW bindings diverged from `State`'s single
+                    // `GL_FRAMEBUFFER` cache.
+                    state.dirty_framebuffer();
+                    if discards.is_empty() {
+                        state.bind_framebuffer(gl, resolve.framebuffer);
+                    }
+                }
+                if !discards.is_empty() {
+                    state.bind_framebuffer(gl, pass.framebuffer);
+                    // SAFETY: the context is current and has the call, and the
+                    // framebuffer bound has the attachments.
+                    unsafe { gl.invalidate_framebuffer(glow::FRAMEBUFFER, &discards) };
+                }
+            });
+        }
         #[cfg(feature = "bench")]
         if let Some(timer) = &mut self.timer {
             // The pass has the context current.
             timer.end(self.context.gl());
-        }
-        if !pass.discards.is_empty() {
-            self.current(|gpu| {
-                let (gl, state) = gpu.context.parts();
-                state.bind_framebuffer(gl, pass.framebuffer);
-                // SAFETY: the context is current and has the call, and the
-                // framebuffer bound has the attachments.
-                unsafe { gl.invalidate_framebuffer(glow::FRAMEBUFFER, &pass.discards) };
-            });
         }
         for &(id, owned) in &pass.destroyed {
             self.delete_texture(id, owned);
@@ -2501,9 +2824,16 @@ impl Drop for GlGpu {
         // SAFETY: the context is current, and the objects are alive and
         // only this backend's.
         unsafe {
-            for name in destroyed.into_iter().filter_map(|(_, owned)| owned).chain(textures) {
-                state.forget_texture(name);
-                gl.delete_texture(name);
+            for owned in destroyed.into_iter().filter_map(|(_, owned)| owned).chain(textures) {
+                match owned {
+                    OwnedGlObject::Texture(name) => {
+                        state.forget_texture(name);
+                        gl.delete_texture(name);
+                    }
+                    OwnedGlObject::Renderbuffer(name) => {
+                        gl.delete_renderbuffer(name);
+                    }
+                }
             }
             for (_, sampler) in self.samplers.drain() {
                 for object in [Some(sampler.object), sampler.unmipmapped].into_iter().flatten() {
@@ -2514,6 +2844,11 @@ impl Drop for GlGpu {
             for &framebuffer in self.framebuffers.values().chain(self.copy_framebuffer.iter()) {
                 state.forget_framebuffer(framebuffer);
                 gl.delete_framebuffer(framebuffer);
+            }
+            if let Some(scratch) = self.resolve_scratch.take() {
+                state.forget_framebuffer(scratch.framebuffer);
+                gl.delete_framebuffer(scratch.framebuffer);
+                gl.delete_renderbuffer(scratch.renderbuffer);
             }
             if let Some(vertex_array) = self.vertex_array {
                 state.forget_vertex_array(vertex_array);

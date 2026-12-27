@@ -418,6 +418,7 @@ mod c_abi {
         pub terrain_skirt_length: u32,
         pub terrain_drape_memory_limit: u64,
         pub text_language: BufferView,
+        pub antialiasing_sample_count: u32,
     }
 
     #[repr(C)]
@@ -1394,6 +1395,7 @@ impl CMapHost {
             terrain_skirt_length: 0,
             terrain_drape_memory_limit: 0,
             text_language: view_empty(),
+            antialiasing_sample_count: 1,
         };
         let (comp, rx) = completion_channel::<(RawStatus, String)>(on_status_done);
         let mut map = c_abi::MLN_HANDLE_NULL;

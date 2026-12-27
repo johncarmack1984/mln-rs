@@ -204,7 +204,7 @@ pub(crate) fn blend(state: &FixedState) -> D3D12_BLEND_DESC {
 
 /// The rasterizer state: GL's winding, as clip space is y-up as GL's.
 #[must_use]
-pub(crate) fn rasterizer(state: &FixedState) -> D3D12_RASTERIZER_DESC {
+pub(crate) fn rasterizer(state: &FixedState, multisample: bool) -> D3D12_RASTERIZER_DESC {
     let cull = &state.cull;
     let cull_mode = match (cull.enabled, cull.side) {
         (false, _) => D3D12_CULL_MODE_NONE,
@@ -221,7 +221,7 @@ pub(crate) fn rasterizer(state: &FixedState) -> D3D12_RASTERIZER_DESC {
         DepthBiasClamp: 0.0,
         SlopeScaledDepthBias: 0.0,
         DepthClipEnable: true.into(),
-        MultisampleEnable: FALSE,
+        MultisampleEnable: multisample.into(),
         AntialiasedLineEnable: FALSE,
         ForcedSampleCount: 0,
         ConservativeRaster: D3D12_CONSERVATIVE_RASTERIZATION_MODE_OFF,

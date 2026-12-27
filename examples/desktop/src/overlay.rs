@@ -190,6 +190,7 @@ pub(crate) mod mesh {
             format: TextureFormat::Rgba8Unorm,
             usage: TextureUsage { sampled: true, ..TextureUsage::default() },
             mipmapped: false,
+            sample_count: 1,
         })?;
         if let Err(e) = gpu.write_texture(tex, TextureRegion::whole(size), pixels) {
             destroy_unused(gpu, [ResourceId::Texture(tex)]);

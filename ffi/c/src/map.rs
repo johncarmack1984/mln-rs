@@ -20,10 +20,11 @@ use crate::generated::abi::{
 use crate::generated::types::{
     MLN_FEATURE_ID_TYPE_DOUBLE, MLN_FEATURE_ID_TYPE_INT, MLN_FEATURE_ID_TYPE_STRING, MLN_FEATURE_ID_TYPE_UINT,
     MLN_FEATURE_STATE_SELECTOR_FEATURE_ID, MLN_JSON_DOCUMENT_KIND_TEXT, MLN_JSON_DOCUMENT_KIND_URL,
-    MLN_MAP_CREATE_OPTION_EVENT_MASK, MLN_MAP_CREATE_OPTION_LOCAL_IDEOGRAPHS_ENABLED,
-    MLN_MAP_CREATE_OPTION_SYSTEM_FONTS_ENABLED, MLN_MAP_CREATE_OPTION_TERRAIN_DRAPE_MEMORY_LIMIT,
-    MLN_MAP_CREATE_OPTION_TERRAIN_SKIRT_LENGTH, MLN_MAP_CREATE_OPTION_TILE_CACHE_ENABLED, MLN_MAP_MODE_CONTINUOUS,
-    MLN_MAP_MODE_STATIC, MLN_MAP_MODE_TILE, MLN_MAP_OPTION_CLEAR_COLOR, MLN_MAP_OPTION_ENABLE_PLACEMENT_TRANSITIONS,
+    MLN_MAP_CREATE_OPTION_ANTIALIASING_SAMPLE_COUNT, MLN_MAP_CREATE_OPTION_EVENT_MASK,
+    MLN_MAP_CREATE_OPTION_LOCAL_IDEOGRAPHS_ENABLED, MLN_MAP_CREATE_OPTION_SYSTEM_FONTS_ENABLED,
+    MLN_MAP_CREATE_OPTION_TERRAIN_DRAPE_MEMORY_LIMIT, MLN_MAP_CREATE_OPTION_TERRAIN_SKIRT_LENGTH,
+    MLN_MAP_CREATE_OPTION_TILE_CACHE_ENABLED, MLN_MAP_MODE_CONTINUOUS, MLN_MAP_MODE_STATIC, MLN_MAP_MODE_TILE,
+    MLN_MAP_OPTION_ANTIALIASING_SAMPLE_COUNT, MLN_MAP_OPTION_CLEAR_COLOR, MLN_MAP_OPTION_ENABLE_PLACEMENT_TRANSITIONS,
     MLN_MAP_OPTION_EVENT_MASK, MLN_MAP_OPTION_TRANSITION_EASING, MLN_TERRAIN_SKIRT_LENGTH_AUTO,
     MLN_TERRAIN_SKIRT_LENGTH_NONE, mln_buffer_view, mln_camera_settings, mln_color, mln_completion, mln_diagnostic,
     mln_feature_state_selector, mln_free_camera, mln_json_document, mln_lat_lng_bounds, mln_logical_extent, mln_map,
@@ -207,6 +208,10 @@ unsafe fn map_options(options: *const mln_map_create_options) -> Result<MapOptio
             tile_cache_enabled: fields
                 .get(MLN_MAP_CREATE_OPTION_TILE_CACHE_ENABLED, options.tile_cache_enabled)
                 .unwrap_or(true),
+            antialiasing_sample_count: fields
+                .get(MLN_MAP_CREATE_OPTION_ANTIALIASING_SAMPLE_COUNT, options.antialiasing_sample_count)
+                .unwrap_or(1)
+                .max(1),
             ..Default::default()
         },
         event_mask,
@@ -406,6 +411,7 @@ fn from_snapshot(snapshot: &MapSnapshot, event_mask: mln_runtime_event_flags) ->
             let [r, g, b, a] = snapshot.clear_color.to_srgb();
             mln_color { r, g, b, a }
         },
+        antialiasing_sample_count: snapshot.antialiasing_sample_count,
     }
 }
 
@@ -531,6 +537,8 @@ unsafe fn map_settings(options: *const mln_map_options) -> Result<MapSettings, E
             .read(MLN_MAP_OPTION_CLEAR_COLOR, &raw const (*options).clear_color)
             .map(|color| abi::color(color, "clear_color"))
             .transpose()?;
+        let antialiasing_sample_count =
+            fields.read(MLN_MAP_OPTION_ANTIALIASING_SAMPLE_COUNT, &raw const (*options).antialiasing_sample_count);
         Ok(MapSettings {
             map: ::mln_engine::map::MapSettings {
                 viewport: camera::viewport_options(fields, options)?,
@@ -542,6 +550,7 @@ unsafe fn map_settings(options: *const mln_map_options) -> Result<MapSettings, E
                     &raw const (*options).enable_placement_transitions,
                 ),
                 clear_color,
+                antialiasing_sample_count,
             },
             event_mask,
         })
@@ -1118,6 +1127,34 @@ pub(crate) mod tests {
         // SAFETY: a local struct whose members are all initialized.
         let settings = unsafe { map_settings(&raw const clear) }.unwrap();
         assert_eq!(settings.map.clear_color, Some(mln_style::color::Color::rgba(0.25, 0.5, 0.75, 1.0)));
+
+        let mut msaa = settings_options(MLN_MAP_OPTION_ANTIALIASING_SAMPLE_COUNT);
+        msaa.antialiasing_sample_count = 4;
+        // SAFETY: a local struct whose members are all initialized.
+        let settings = unsafe { map_settings(&raw const msaa) }.unwrap();
+        assert_eq!(settings.map.antialiasing_sample_count, Some(4));
+    }
+
+    #[test]
+    fn antialiasing_sample_count_create_option_defaults_to_one_and_clamps_zero() {
+        let read = |options: mln_map_create_options| {
+            // SAFETY: local options without views.
+            unsafe { map_options(&raw const options) }.unwrap().map.antialiasing_sample_count
+        };
+        let unset = mln_map_create_options { antialiasing_sample_count: 8, ..options(1.0) };
+        assert_eq!(read(unset), 1);
+        let zero = mln_map_create_options {
+            fields: MLN_MAP_CREATE_OPTION_ANTIALIASING_SAMPLE_COUNT,
+            antialiasing_sample_count: 0,
+            ..options(1.0)
+        };
+        assert_eq!(read(zero), 1);
+        let four = mln_map_create_options {
+            fields: MLN_MAP_CREATE_OPTION_ANTIALIASING_SAMPLE_COUNT,
+            antialiasing_sample_count: 4,
+            ..options(1.0)
+        };
+        assert_eq!(read(four), 4);
     }
 
     /// `MLN_MOMENTUM_MODEL_NONE` ignores `data`, `min_speed`, `max_speed`, and

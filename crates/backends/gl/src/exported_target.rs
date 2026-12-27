@@ -685,7 +685,7 @@ impl RingBackend for ExportedGlRing {
     }
 
     fn targets(_gpu: &GlGpu, _textures: &ExportedGlTextures) -> Result<TargetFormats, Error> {
-        Ok(TargetFormats { color: Some(COLOR), depth_stencil: Some(DEPTH_STENCIL) })
+        Ok(TargetFormats::single(Some(COLOR), Some(DEPTH_STENCIL)))
     }
 
     fn import(
@@ -707,6 +707,7 @@ impl RingBackend for ExportedGlRing {
             format,
             usage: TextureUsage { render_target: true, ..TextureUsage::default() },
             mipmapped: false,
+            sample_count: 1,
         };
         Ok(gpu.import_texture(texture, &desc))
     }
