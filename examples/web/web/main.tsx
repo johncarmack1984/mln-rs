@@ -922,6 +922,11 @@ canvas.addEventListener(
   },
   { passive: false },
 );
+// Safari dispatches proprietary gesture events for trackpad pinches that zoom
+// the whole page unless cancelled, even when `wheel` is already prevented.
+for (const type of ["gesturestart", "gesturechange", "gestureend"]) {
+  canvas.addEventListener(type, (e) => e.preventDefault(), { passive: false });
+}
 
 const MODIFIER_KEYS = new Set(["Shift", "Control"]);
 const keyEvent = (e: KeyboardEvent) => {
