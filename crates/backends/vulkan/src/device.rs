@@ -668,6 +668,25 @@ impl std::fmt::Debug for Device {
     }
 }
 
+/// Whether Android should try OpenGL ES before creating a Vulkan device.
+#[cfg(target_os = "android")]
+#[doc(hidden)]
+#[must_use]
+pub fn prefers_gles(preference: PowerPreference) -> bool {
+    let Ok(library) = library_instance() else { return false };
+    let Ok((gpu, _)) = Device::select_gpu(&library.instance, Selector::Preferred(preference)) else { return false };
+    // SAFETY: the GPU belongs to this instance.
+    let properties = unsafe { library.instance.get_physical_device_properties(gpu) };
+    properties.device_name_as_c_str().is_ok_and(prefers_gles_on_android)
+}
+
+// Mali-G72 can repeatedly lose the Vulkan device during presentation.
+// Match the model before the core count, keeping e.g. Mali-G720 on Vulkan.
+#[cfg(any(target_os = "android", test))]
+fn prefers_gles_on_android(name: &CStr) -> bool {
+    matches!(name.to_bytes().strip_prefix(b"Mali-G72"), Some([] | [b' ' | b'-', ..]))
+}
+
 /// The first graphics queue family of `candidate`.
 fn graphics_queue_family(instance: &ash::Instance, candidate: vk::PhysicalDevice) -> Option<u32> {
     // SAFETY: `candidate` is a physical device of `instance`.
@@ -861,16 +880,7 @@ impl Device {
         Ok(Device { shared, host_lock: None })
     }
 
-    /// The library's `VkDevice` on the GPU `selector` names, with the
-    /// extensions and features renderers use where the GPU has them.
-    #[expect(clippy::type_complexity, reason = "the parts of the new device that the constructor stores, each once")]
-    fn create_device(
-        library: &LibraryInstance,
-        selector: Selector,
-    ) -> Result<(vk::PhysicalDevice, u32, ash::Device, vk::PhysicalDeviceFeatures, Features, Vec<&'static CStr>), Error>
-    {
-        let instance = &library.instance;
-        let api_version = library.api_version;
+    fn select_gpu(instance: &ash::Instance, selector: Selector) -> Result<(vk::PhysicalDevice, u32), Error> {
         // SAFETY: plain queries of the instance and its GPUs.
         let gpus =
             unsafe { instance.enumerate_physical_devices() }.map_err(|e| loader_error("Vulkan physical devices", e))?;
@@ -908,11 +918,23 @@ impl Device {
                 vec![found.ok_or_else(|| Error::not_found(format!("no Vulkan GPU has the {id:?}")))?]
             }
         };
-        let (physical_device, queue_family_index) = candidates
+        candidates
             .iter()
             .find_map(|&gpu| graphics_queue_family(instance, gpu).map(|family| (gpu, family)))
-            .ok_or_else(|| Error::unsupported("No suitable GPU found"))?;
+            .ok_or_else(|| Error::unsupported("No suitable GPU found"))
+    }
 
+    /// The library's `VkDevice` on the GPU `selector` names, with the
+    /// extensions and features renderers use where the GPU has them.
+    #[expect(clippy::type_complexity, reason = "the parts of the new device that the constructor stores, each once")]
+    fn create_device(
+        library: &LibraryInstance,
+        selector: Selector,
+    ) -> Result<(vk::PhysicalDevice, u32, ash::Device, vk::PhysicalDeviceFeatures, Features, Vec<&'static CStr>), Error>
+    {
+        let instance = &library.instance;
+        let api_version = library.api_version;
+        let (physical_device, queue_family_index) = Self::select_gpu(instance, selector)?;
         // SAFETY: plain queries of the physical device.
         let (available, gpu_version, supported) = unsafe {
             (
@@ -1726,6 +1748,15 @@ pub fn depth_stencil_format(format: vk::Format) -> Option<DepthStencilFormat> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn android_prefers_gles_for_mali_g72_with_or_without_a_core_count() {
+        assert!(prefers_gles_on_android(c"Mali-G72"));
+        assert!(prefers_gles_on_android(c"Mali-G72 MP3"));
+        assert!(!prefers_gles_on_android(c"Mali-G720"));
+        assert!(!prefers_gles_on_android(c"Mali-G76 MP10"));
+        assert!(!prefers_gles_on_android(c"Adreno (TM) 619"));
+    }
 
     /// The device types in the order that the library's device tries them
     /// for `preference`.

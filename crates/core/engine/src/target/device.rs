@@ -924,8 +924,11 @@ impl Device {
     /// The library's device, on the platform's native backend: Metal on
     /// Apple's platforms, and Vulkan elsewhere, then D3D12 on Windows, or
     /// OpenGL where there is neither, and last WebGPU (wgpu) in a build with
-    /// the `webgpu` feature. A backend that can't name the GPU that
-    /// `options` names is skipped: only Vulkan names one by UUID, and only
+    /// the `webgpu` feature. With no adapter specified, Android prefers
+    /// OpenGL ES on GPUs known to lose the Vulkan device.
+    ///
+    /// A backend that can't name the GPU that `options` names is skipped:
+    /// only Vulkan names one by UUID, and only
     /// Vulkan and D3D12 by LUID. OpenGL lists one GPU, the one its
     /// display renders on, at index 0.
     /// So is OpenGL where it can't render with `options.gl_api`.
@@ -945,7 +948,7 @@ impl Device {
         #[cfg(not(target_family = "wasm"))]
         {
             let mut error = Error::unsupported("this build has no backend");
-            for backend in Self::native_order() {
+            for backend in Self::native_order(options) {
                 match Self::with_backend(*backend, options) {
                     Ok(device) => return Ok(device),
                     Err(e) if missing(&e) => error = e,
@@ -1134,8 +1137,9 @@ impl Device {
         #[cfg(not(target_family = "wasm"))]
         {
             let mut error = Error::unsupported("no backend of this build exports the ring's kinds of image");
-            for backend in Self::native_order() {
-                match Self::with_backend(*backend, DeviceOptions::default()) {
+            let options = DeviceOptions::default();
+            for backend in Self::native_order(options) {
+                match Self::with_backend(*backend, options) {
                     Ok(device) => match device.export_plan(ring) {
                         Ok(_) => return Ok(device),
                         Err(e) => error = e,
@@ -1182,7 +1186,16 @@ impl Device {
     /// The backends [`new`](Self::new) tries, in order. Vulkan comes before
     /// D3D12 on Windows, as it renders frames faster on the GPUs measured.
     #[cfg(not(target_family = "wasm"))]
-    fn native_order() -> &'static [BackendType] {
+    fn native_order(options: DeviceOptions) -> &'static [BackendType] {
+        #[cfg(all(target_os = "android", has_vulkan, has_gl_device))]
+        if options.adapter.is_none()
+            && options.gl_api == GlApi::Gles
+            && mln_vulkan::device::prefers_gles(options.power_preference)
+        {
+            return &[BackendType::OpenGL, BackendType::Vulkan, BackendType::WebGPU];
+        }
+
+        let _ = options;
         if cfg!(target_os = "macos") {
             &[BackendType::Metal, BackendType::Vulkan, BackendType::OpenGL, BackendType::WebGPU]
         } else if cfg!(target_vendor = "apple") {
