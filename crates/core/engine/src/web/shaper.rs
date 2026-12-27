@@ -14,7 +14,7 @@ use crate::log_target;
 use crate::text::font_face_engine::{FontFaceEngine, FontFaceLoadOptions, FontFaceShaper};
 use crate::text::font_face_wire::{WireGlyph, WireMetrics};
 use crate::text::glyph::{FontData, Glyph, GlyphBitmap, GlyphFont, GlyphID};
-use crate::text::{ShapeDirection, ShapedText};
+use crate::text::{ShapeDirection, ShapedGlyph, ShapedText};
 
 // A panic in the shaper traps its instance, and the trap is a JavaScript
 // exception here. Each call catches it, as an error: thrown through this
@@ -219,8 +219,12 @@ impl FontFaceShaper for ShaperFace {
             Ok(glyphs) => {
                 for &record in WireGlyph::records(&glyphs) {
                     let glyph = WireGlyph::decode(record);
-                    shaped.glyphs.push(GlyphID::with_type(glyph.code, self.font));
-                    shaped.adjusts.push(glyph.adjust);
+                    shaped.glyphs.push(ShapedGlyph {
+                        id: GlyphID::with_type(glyph.code, self.font),
+                        cluster: glyph.cluster,
+                        flags: glyph.flags,
+                        adjust: glyph.adjust,
+                    });
                 }
             }
             Err(error) => {
@@ -317,11 +321,14 @@ impl FontFaceShaper for ShaperFace {
             let mut shaped = ShapedText::default();
             if let Some(slice) = records.get(offset..offset.saturating_add(count)) {
                 shaped.glyphs.reserve(count);
-                shaped.adjusts.reserve(count);
                 for &record in slice {
                     let glyph = WireGlyph::decode(record);
-                    shaped.glyphs.push(GlyphID::with_type(glyph.code, self.font));
-                    shaped.adjusts.push(glyph.adjust);
+                    shaped.glyphs.push(ShapedGlyph {
+                        id: GlyphID::with_type(glyph.code, self.font),
+                        cluster: glyph.cluster,
+                        flags: glyph.flags,
+                        adjust: glyph.adjust,
+                    });
                 }
             }
             offset = offset.saturating_add(count);

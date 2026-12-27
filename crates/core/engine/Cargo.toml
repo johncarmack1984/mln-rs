@@ -46,6 +46,7 @@ font-face-shaper = [
   "dep:harfrust",
   "dep:png",
   "dep:skrifa",
+  "dep:unicode-segmentation",
   "dep:vello_common",
   "dep:wuff",
 ]
@@ -136,6 +137,7 @@ thiserror.workspace = true
 unicode-bidi.workspace = true
 unicode-linebreak.workspace = true
 unicode-properties.workspace = true
+unicode-segmentation = { workspace = true, optional = true }
 vello_common = { workspace = true, optional = true }
 wuff = { workspace = true, optional = true }
 

@@ -206,7 +206,7 @@ fn glyph_sdf(bench: &mut Bench, tile: LabelTile, repeats: u64) {
     for japanese in labels(&fixtures, tile).iter().filter_map(|label| label.japanese.as_ref()) {
         let mut shaped = ShapedText::default();
         shaper.shape(japanese, ShapeDirection::LeftToRight, None, &mut shaped);
-        glyphs.extend(shaped.glyphs);
+        glyphs.extend(shaped.glyphs.into_iter().map(|g| g.id));
     }
     for _ in 0..repeats {
         bench.measure(|| {

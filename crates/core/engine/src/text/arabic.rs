@@ -83,6 +83,44 @@ impl Joining {
     }
 }
 
+/// Whether `c` is transparent to Arabic joining (combining marks and format
+/// characters).
+#[must_use]
+pub(crate) fn is_joining_transparent(c: char) -> bool {
+    Joining::of(c) == Joining::Transparent
+}
+
+/// Whether `prev` and `next` (in logical order) cursively join each other.
+#[must_use]
+pub(crate) fn joins_logical_pair(prev: char, next: char) -> bool {
+    Joining::of(prev).joins_next() && Joining::of(next).joins_prev()
+}
+
+/// Whether two visually adjacent Arabic presentation-form characters `(left,
+/// right)` in left-to-right visual order are connected by a cursive stroke.
+///
+/// Because Arabic runs right to left, `left` follows `right` in logical order:
+/// `left` connects rightward when it is a final or medial form, and `right`
+/// connects leftward when it is an initial or medial form.
+#[must_use]
+pub(crate) fn joins_visual_pair(left: char, right: char) -> bool {
+    joins_visual_side(left, true) && joins_visual_side(right, false)
+}
+
+fn joins_visual_side(c: char, right_side: bool) -> bool {
+    if c == '\u{0640}' {
+        return true;
+    }
+    let Some(unit) = key(c).filter(|&u| matches!(u, 0xFB50..=0xFDFF | 0xFE70..=0xFEFF)) else {
+        return false;
+    };
+    LETTER_FORMS
+        .iter()
+        .any(|(_, [_, final_, initial, medial])| unit == *medial || unit == if right_side { *final_ } else { *initial })
+        || (right_side && LAM_ALEF_FORMS.iter().any(|(_, [_, final_])| unit == *final_))
+        || MARK_FORMS.iter().any(|(_, [_, medial])| unit == *medial)
+}
+
 /// Shapes text in logical order for glyph PBFs.
 ///
 /// Each joining letter takes its isolated, final, initial or medial
@@ -227,5 +265,21 @@ mod tests {
     fn text_without_arabic_is_borrowed() {
         let text: Vec<char> = "Maktabat al-Iskandarīyah".chars().collect();
         assert!(matches!(shape_arabic(&text), Cow::Borrowed(t) if t == text));
+    }
+
+    #[test]
+    fn visual_and_logical_joining_identify_connected_arabic_runs() {
+        // Logical "الوطني": ا (isolated) | لـ + ـو (joined) | طـ + ـنـ + ـي (joined)
+        assert!(!joins_logical_pair('ا', 'ل'));
+        assert!(joins_logical_pair('ل', 'و'));
+        assert!(!joins_logical_pair('و', 'ط'));
+        assert!(joins_logical_pair('ط', 'ن'));
+        assert!(joins_logical_pair('ن', 'ي'));
+
+        let shaped: Vec<char> = shape_arabic(&"الوطني".chars().collect::<Vec<_>>()).into_owned();
+        let visual: Vec<char> = shaped.into_iter().rev().collect();
+        let joins: Vec<bool> = visual.windows(2).map(|w| joins_visual_pair(w[0], w[1])).collect();
+        // Visual order: [ي(final), ن(medial), ط(initial), و(final), ل(initial), ا(isolated)]
+        assert_eq!(joins, [true, true, false, true, false]);
     }
 }

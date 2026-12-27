@@ -694,6 +694,23 @@ impl LabelPlacer<'_, '_> {
         (!self.occluded).then_some((first, last))
     }
 
+    /// Places the label's outer ungrouped glyph centers `[first, last]` along
+    /// its line, or `None` where either doesn't fit or the line is behind the
+    /// globe's horizon. Matches [`Self::first_and_last_glyph`] for ungrouped
+    /// runs while preserving prebuilt line-collision coverage beyond shared
+    /// group anchors (e.g. joined Arabic runs).
+    pub(crate) fn collision_span(
+        &mut self,
+        [first_offset, last_offset]: [f32; 2],
+    ) -> Option<(PlacedGlyph, PlacedGlyph)> {
+        if self.label.glyph_offsets.is_empty() {
+            return None;
+        }
+        let first = self.glyph_at(first_offset, false)?;
+        let last = self.glyph_at(last_offset, false)?;
+        (!self.occluded).then_some((first, last))
+    }
+
     /// Places the label's end glyphs in one direction; with `keep_upright` and
     /// `!flip`, rejects a label that reads upside down or should switch to its
     /// vertical glyphs.
@@ -709,15 +726,19 @@ impl LabelPlacer<'_, '_> {
                 let glyph = self.glyph_at(offset, flip).filter(|_| !self.occluded).ok_or(Unplaced::NotEnoughRoom)?;
                 Ok(LinePlacement::Single { glyph, flip })
             }
-            [_, .., _] => {
+            [first_offset, .., last_offset] => {
                 let (first, last) = self.first_and_last_glyph(flip).ok_or(Unplaced::NotEnoughRoom)?;
                 if check_upright {
-                    let label_plane = self.label_plane;
-                    let (first_clip, last_clip) = (
-                        label_plane.to_clip_space(first.point, first.height),
-                        label_plane.to_clip_space(last.point, last.height),
-                    );
-                    self.check_upright(first_clip, last_clip)?;
+                    if (*first_offset - *last_offset).abs() < 1e-4 {
+                        self.check_segment_upright()?;
+                    } else {
+                        let label_plane = self.label_plane;
+                        let (first_clip, last_clip) = (
+                            label_plane.to_clip_space(first.point, first.height),
+                            label_plane.to_clip_space(last.point, last.height),
+                        );
+                        self.check_upright(first_clip, last_clip)?;
+                    }
                 }
                 Ok(LinePlacement::Span { first, last, flip })
             }
@@ -1064,6 +1085,10 @@ mod tests {
             tile_distances: PoolRange::extend(&mut pools.tile_distances, vertices.iter().map(|v| v.distance(anchor))),
             glyph_offsets: PoolRange::extend(&mut pools.glyph_offsets, glyph_offsets.iter().copied()),
             glyph_span: [
+                glyph_offsets.first().copied().unwrap_or_default(),
+                glyph_offsets.last().copied().unwrap_or_default(),
+            ],
+            glyph_center_span: [
                 glyph_offsets.first().copied().unwrap_or_default(),
                 glyph_offsets.last().copied().unwrap_or_default(),
             ],

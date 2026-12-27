@@ -1,0 +1,93 @@
+{
+  "version": 8,
+  "metadata": {
+    "test": {
+      "width": 360,
+      "height": 220,
+      "pixelRatio": 2,
+      "description": "Combining marks and vowel signs along curved roads stay aligned with their base letters instead of rotating or shifting independently."
+    }
+  },
+  "center": [0.011, 0.011],
+  "zoom": 14,
+  "font-faces": {
+    "Devanagari": "local://glyphs/Noto%20Sans%20Regular/devanagari.ttf",
+    "Khmer": "local://glyphs/Noto%20Sans%20Regular/khmer.ttf"
+  },
+  "sources": {
+    "roads": {
+      "type": "geojson",
+      "data": {
+        "type": "FeatureCollection",
+        "features": [
+          {
+            "type": "Feature",
+            "properties": {"name": "नमस्ते  कि  की  गु  ते", "script": "deva"},
+            "geometry": {
+              "type": "LineString",
+              "coordinates": [
+                [0.003, 0.0114],
+                [0.006, 0.0128],
+                [0.009, 0.0138],
+                [0.011, 0.0141],
+                [0.013, 0.0138],
+                [0.016, 0.0128],
+                [0.019, 0.0114]
+              ]
+            }
+          },
+          {
+            "type": "Feature",
+            "properties": {"name": "ភ្នំពេញ  ភ្នំពេញ  ភ្នំពេញ", "script": "khmer"},
+            "geometry": {
+              "type": "LineString",
+              "coordinates": [
+                [0.003, 0.0102],
+                [0.006, 0.0088],
+                [0.009, 0.0078],
+                [0.011, 0.0075],
+                [0.013, 0.0078],
+                [0.016, 0.0088],
+                [0.019, 0.0102]
+              ]
+            }
+          }
+        ]
+      }
+    }
+  },
+  "layers": [
+    {"id": "background", "type": "background", "paint": {"background-color": "#f1f5fa"}},
+    {"id": "road-line", "type": "line", "source": "roads", "paint": {"line-color": "#c6d4e4", "line-width": 3}},
+    {
+      "id": "road-deva",
+      "type": "symbol",
+      "source": "roads",
+      "filter": ["==", ["get", "script"], "deva"],
+      "layout": {
+        "symbol-placement": "line-center",
+        "text-field": ["get", "name"],
+        "text-font": ["Devanagari"],
+        "text-size": 30,
+        "text-max-angle": 90,
+        "text-allow-overlap": true
+      },
+      "paint": {"text-color": "#183452"}
+    },
+    {
+      "id": "road-khmer",
+      "type": "symbol",
+      "source": "roads",
+      "filter": ["==", ["get", "script"], "khmer"],
+      "layout": {
+        "symbol-placement": "line-center",
+        "text-field": ["get", "name"],
+        "text-font": ["Khmer"],
+        "text-size": 30,
+        "text-max-angle": 90,
+        "text-allow-overlap": true
+      },
+      "paint": {"text-color": "#1768ba"}
+    }
+  ]
+}

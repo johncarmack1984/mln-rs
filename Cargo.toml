@@ -292,6 +292,9 @@ unicode-linebreak = { version = "0.1.5" }
 unicode-properties = { version = "0.1.5", default-features = false, features = [
   "general-category",
 ] }
+# Extended grapheme clusters (UAX #29, including Indic conjunct clusters) for
+# HarfRust initial cluster assignment (mln_engine's text/shaper.rs).
+unicode-segmentation = { version = "1.14.0" }
 # The locale-sensitive expressions (collator, resolved-locale, number-format)
 # on platforms without their own locale services (mln_style's
 # expression/locale): ICU4X, with the CLDR data it compiles in.

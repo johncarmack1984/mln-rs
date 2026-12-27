@@ -33,7 +33,7 @@ struct Opportunity {
 }
 
 /// Whether a line must break after `c`: UAX #14's classes BK, CR, LF and NL.
-fn is_mandatory_break(c: char) -> bool {
+pub(crate) fn is_mandatory_break(c: char) -> bool {
     matches!(c, '\n' | '\u{0B}' | '\u{0C}' | '\r' | '\u{85}' | '\u{2028}' | '\u{2029}')
 }
 
@@ -47,23 +47,31 @@ fn line_text(text: &TaggedString) -> String {
         .collect()
 }
 
-/// The places in `text`, whose [`line_text`] is `line`, where a line may
-/// start, in order, other than its start and end: where UAX #14 allows a
-/// break, after an image, and before an opening parenthesis that follows a
-/// word, as in "Freiburg(Breisgau)".
-fn opportunities<'a>(text: &'a TaggedString, line: &'a str) -> impl Iterator<Item = Opportunity> + 'a {
-    let len = text.len();
+/// The places in `line` where a line may start, in order, other than its start
+/// and end: where UAX #14 allows a break, after an image, and before an
+/// opening parenthesis that follows a word, as in "Freiburg(Breisgau)".
+/// Non-mandatory breaks are filtered by `can_break`.
+fn opportunities_for<'a>(
+    line: &'a str,
+    len: usize,
+    is_image: impl Fn(usize) -> bool + 'a,
+    can_break: impl Fn(usize) -> bool + 'a,
+) -> impl Iterator<Item = Opportunity> + 'a {
     let mut uax14 = linebreaks(line).peekable();
     let mut previous = None;
     line.char_indices().enumerate().filter_map(move |(index, (byte_offset, c))| {
         let before = previous.replace(c)?;
         let uax14_break = uax14.next_if(|&(offset, _)| offset == byte_offset);
-        let breaks = uax14_break.is_some()
-            || matches!(text.section_of(index - 1), Section::Image { .. })
-            || (c == '(' && index + 1 < len && before.is_alphanumeric());
+        let breaks =
+            uax14_break.is_some() || is_image(index - 1) || (c == '(' && index + 1 < len && before.is_alphanumeric());
         let mandatory = uax14_break.is_some_and(|(_, opportunity)| opportunity == BreakOpportunity::Mandatory);
-        breaks.then_some(Opportunity { index, mandatory })
+        (breaks && (mandatory || can_break(index))).then_some(Opportunity { index, mandatory })
     })
+}
+
+#[cfg(test)]
+fn opportunities<'a>(text: &'a TaggedString, line: &'a str) -> impl Iterator<Item = Opportunity> + 'a {
+    opportunities_for(line, text.len(), |i| matches!(text.section_of(i), Section::Image { .. }), |_| true)
 }
 
 /// How bad a break is besides the width of its line: very negative where a
@@ -138,10 +146,32 @@ pub(crate) fn determine_line_breaks(
     if text.is_empty() {
         return VecSet::new();
     }
-
-    let chars = text.text();
     let advances: Vec<f32> = glyph_advances(text, spacing, glyphs, image_positions, layout_text_size).collect();
-    let advance = |i: usize| advances[i];
+    determine_breaks(
+        text.text(),
+        &advances,
+        || line_text(text),
+        |i| matches!(text.section_of(i), Section::Image { .. }),
+        |_| true,
+        max_width,
+    )
+}
+
+/// Breaks logical `chars` (with per-character `advances`) into lines up to
+/// `max_width`, allowing breaks after images (`is_image`) and only allowing
+/// non-mandatory breaks where `can_break` returns `true`.
+#[must_use]
+pub(crate) fn determine_breaks(
+    chars: &[char],
+    advances: &[f32],
+    make_line: impl FnOnce() -> String,
+    is_image: impl Fn(usize) -> bool,
+    can_break: impl Fn(usize) -> bool,
+    max_width: f32,
+) -> VecSet<usize> {
+    if chars.is_empty() {
+        return VecSet::new();
+    }
     let total_width: f32 = advances.iter().sum();
     // The count stays a float: a `max_width` of 0 makes it infinite, and the
     // target width 0. `max` maps the NaN of 0 / 0 to 1.
@@ -160,7 +190,7 @@ pub(crate) fn determine_line_breaks(
     let mut measure_to = |end: usize| {
         for (i, &c) in chars.iter().enumerate().take(end).skip(measured) {
             if !i18n::is_whitespace(c) {
-                x += advance(i);
+                x += advances[i];
             }
         }
         measured = end;
@@ -170,7 +200,8 @@ pub(crate) fn determine_line_breaks(
     let mut breaks: Vec<Break> = Vec::new();
     // Where the line after the last mandatory break starts.
     let mut paragraph_x = 0.0;
-    for opportunity in opportunities(text, &line_text(text)) {
+    let line = make_line();
+    for opportunity in opportunities_for(&line, chars.len(), is_image, can_break) {
         let x = measure_to(opportunity.index);
         // A break after only whitespace leaves an empty line, which a target
         // width of 0 would score as well as no break.

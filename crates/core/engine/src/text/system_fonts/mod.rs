@@ -295,8 +295,8 @@ mod tests {
                 None,
                 &mut shaped,
             );
-            let glyphs: Vec<u16> = shaped.glyphs.iter().map(|id| id.code).collect();
-            let moved = shaped.adjusts.iter().any(|adjust| adjust.x_offset != 0.0 || adjust.y_offset != 0.0);
+            let glyphs: Vec<u16> = shaped.glyphs.iter().map(|g| g.id.code).collect();
+            let moved = shaped.glyphs.iter().any(|g| g.adjust.x_offset != 0.0 || g.adjust.y_offset != 0.0);
             println!(
                 "{} ({}): {sample} {nominal:?} -> {glyphs:?}{}",
                 face.url,

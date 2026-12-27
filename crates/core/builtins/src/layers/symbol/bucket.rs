@@ -373,6 +373,11 @@ pub(crate) struct PlacedSymbol {
     /// Along-line extent `[left, right]` of the run's glyph quads relative to
     /// its anchor, in `ONE_EM` units.
     pub(crate) glyph_span: [f32; 2],
+    /// Along-line extent `[first, last]` of the run's ungrouped glyph centers
+    /// relative to its anchor, in `ONE_EM` units. Matches the endpoints of
+    /// `glyph_offsets` for ungrouped runs and preserves collision reach beyond
+    /// shared group anchors for grouped runs.
+    pub(crate) glyph_center_span: [f32; 2],
     /// The index of the run's first vertex.
     pub(crate) start_index: usize,
     pub(crate) angle: f32,

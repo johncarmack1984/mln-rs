@@ -118,7 +118,8 @@ impl Dependencies {
                     let Some(result) = shaped.and_then(|shaped| shaped.get(text)) else {
                         return false;
                     };
-                    result.glyphs.iter().all(|&glyph_id| {
+                    result.glyphs.iter().all(|glyph| {
+                        let glyph_id = glyph.id;
                         if glyph_id.code == 0 && glyph_id.font != crate::text::glyph::GlyphFont::FontPBF {
                             return true;
                         }

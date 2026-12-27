@@ -22,11 +22,10 @@ fn inked_rows(text: &str) -> Vec<(f32, f32)> {
     shaped
         .glyphs
         .iter()
-        .zip(&shaped.adjusts)
-        .map(|(glyph, adjust)| {
-            let metrics = shaper.rasterize_glyph(*glyph).metrics;
+        .map(|glyph| {
+            let metrics = shaper.rasterize_glyph(glyph.id).metrics;
             // The bitmap has a border on each side, and y offsets grow down.
-            let top = metrics.top - border - adjust.y_offset;
+            let top = metrics.top - border - glyph.adjust.y_offset;
             (top - (metrics.height as f32 - 2.0 * border), top)
         })
         .collect()

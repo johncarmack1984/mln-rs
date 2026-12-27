@@ -111,6 +111,8 @@ fn lines(
 #[derive(Clone, Debug, PartialEq)]
 pub struct BiDiRun {
     pub(crate) text: Vec<char>,
+    /// Starting character index of this run in the input string.
+    pub(crate) start: usize,
     pub(crate) rtl: bool,
 }
 
@@ -311,7 +313,7 @@ pub fn visual_runs(text: &[char]) -> Vec<BiDiRun> {
         let mut start = 0;
         for end in paragraph_ends(text) {
             if start < end {
-                runs.push(BiDiRun { text: text[start..end].to_vec(), rtl: false });
+                runs.push(BiDiRun { text: text[start..end].to_vec(), start, rtl: false });
             }
             start = end;
         }
@@ -325,12 +327,12 @@ pub fn visual_runs(text: &[char]) -> Vec<BiDiRun> {
             if run.is_empty() {
                 continue;
             }
-            runs.push(BiDiRun { text: text[run].to_vec(), rtl });
+            runs.push(BiDiRun { start: run.start, text: text[run].to_vec(), rtl });
         }
     }
 
     if runs.is_empty() {
-        runs.push(BiDiRun { text: text.to_vec(), rtl: false });
+        runs.push(BiDiRun { text: text.to_vec(), start: 0, rtl: false });
     }
     runs
 }

@@ -64,8 +64,10 @@ impl Face {
         shaped
             .glyphs
             .iter()
-            .zip(&shaped.adjusts)
-            .flat_map(|(id, &adjust)| WireGlyph { code: id.code, adjust }.encode())
+            .flat_map(|glyph| {
+                WireGlyph { code: glyph.id.code, cluster: glyph.cluster, flags: glyph.flags, adjust: glyph.adjust }
+                    .encode()
+            })
             .collect()
     }
 
@@ -119,7 +121,6 @@ impl Face {
             let end = offset.saturating_add(len as usize);
             chars.clear();
             shaped.glyphs.clear();
-            shaped.adjusts.clear();
             if let (Some(slice), Some(direction)) = (texts.get(offset..end), ShapeDirection::from_code(direction)) {
                 chars.extend(slice.chars());
                 self.shaper.shape(&chars, direction, language, &mut shaped);
@@ -127,8 +128,11 @@ impl Face {
             offset = end;
             counts.push(shaped.glyphs.len() as u32);
             glyphs.reserve(shaped.glyphs.len() * WireGlyph::LEN);
-            for (id, &adjust) in shaped.glyphs.iter().zip(&shaped.adjusts) {
-                glyphs.extend(WireGlyph { code: id.code, adjust }.encode());
+            for glyph in &shaped.glyphs {
+                glyphs.extend(
+                    WireGlyph { code: glyph.id.code, cluster: glyph.cluster, flags: glyph.flags, adjust: glyph.adjust }
+                        .encode(),
+                );
             }
         }
         let counts = js_sys::Uint32Array::from(&counts[..]);

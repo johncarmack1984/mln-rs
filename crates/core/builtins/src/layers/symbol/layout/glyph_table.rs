@@ -14,6 +14,32 @@ struct GlyphTypeSpan {
     fallback: bool,
 }
 
+/// A candidate font face in stack priority order, with its declared Unicode
+/// ranges.
+#[derive(Debug)]
+struct CandidateFace {
+    font: GlyphFont,
+    fallback: bool,
+    ranges: Vec<(u32, u32)>,
+}
+
+impl CandidateFace {
+    fn covers(&self, c: char) -> bool {
+        if self.font == GlyphFont::SYSTEM {
+            return true;
+        }
+        let cp = u32::from(c);
+        self.ranges.iter().any(|&(first, last)| cp >= first && cp <= last)
+    }
+
+    fn covers_cluster(&self, cluster: &[char], glyph_pbfs: bool) -> bool {
+        if self.fallback && glyph_pbfs && cluster.iter().all(|&c| i18n::char_in_supported_script(c)) {
+            return false;
+        }
+        cluster.iter().all(|&c| i18n::is_variation_selector(c) || self.covers(c))
+    }
+}
+
 /// Which font draws each character of one font stack's text, as the style
 /// spec resolves fonts. The faces that name one of the stack's fonts win, in
 /// the stack's order; then glyph PBFs, if the style has them. The fallback
@@ -25,12 +51,15 @@ struct GlyphTypeSpan {
 /// own, such as spaces and CJK (`i18n::breaks_or_stands_upright`). Else the
 /// rest takes its glyphs one at a time, from PBFs or local fonts
 /// (`glyph_store.rs`). Marks and joiners stay with the font of the
-/// character before them.
+/// character before them when that font covers them; otherwise `assign`
+/// tries a fallback face that covers the whole cluster together.
 ///
 /// The spans are sorted and disjoint, so a lookup is a binary search.
 #[derive(Debug, Default)]
 pub(super) struct GlyphTypeTable {
     spans: Vec<GlyphTypeSpan>,
+    /// Candidate faces in stack priority order for cluster-level fallback.
+    candidates: Vec<CandidateFace>,
     /// Whether the style has glyph PBFs.
     glyph_pbfs: bool,
     /// What draws the characters that no face does.
@@ -72,7 +101,11 @@ impl GlyphTypeTable {
         }
         let system = faces.iter().any(|face| face.font == GlyphFont::SYSTEM);
         let rest = if system && !glyph_pbfs { GlyphFont::SYSTEM } else { GlyphFont::FontPBF };
-        GlyphTypeTable { spans, glyph_pbfs, rest }
+        let candidates = candidates
+            .into_iter()
+            .map(|face| CandidateFace { font: face.font, fallback: face.name.is_empty(), ranges: face.ranges.clone() })
+            .collect();
+        GlyphTypeTable { spans, candidates, glyph_pbfs, rest }
     }
 
     /// The glyph type of `c`, after a character of type `previous`.
@@ -116,6 +149,33 @@ impl GlyphTypeTable {
                 font
             })
             .collect();
+        // When a cluster's base resolved to a font face whose declared
+        // `unicode-range` lacks one of its combining marks, try a fallback
+        // face that covers the whole base+mark cluster together.
+        if self.candidates.len() > 1 {
+            let mut start = 0;
+            while start < chars.len() {
+                let mut end = start + 1;
+                while end < chars.len()
+                    && chars[end] >= '\u{0300}'
+                    && (i18n::extends_previous(chars[end]) || i18n::is_variation_selector(chars[end]))
+                {
+                    end += 1;
+                }
+                if end - start > 1 {
+                    let cluster = &chars[start..end];
+                    let base_font = types[start];
+                    if base_font != GlyphFont::FontPBF
+                        && base_font != GlyphFont::SYSTEM
+                        && cluster[1..].iter().any(|&c| i18n::is_mark(c) && !self.covers(base_font, c))
+                        && let Some(fallback) = self.fallback_for_cluster(cluster)
+                    {
+                        types[start..end].fill(fallback);
+                    }
+                }
+                start = end;
+            }
+        }
         for i in 1..chars.len() {
             let target = types[i];
             if target != GlyphFont::FontPBF
@@ -152,15 +212,19 @@ impl GlyphTypeTable {
     }
 
     /// Whether `font` covers `c`: always true for `GlyphFont::SYSTEM` (which
-    /// chooses a device font per cluster), else whether a span of `font`
-    /// contains `c`.
+    /// chooses a device font per cluster), else whether any candidate entry of
+    /// `font` contains `c`.
     fn covers(&self, font: GlyphFont, c: char) -> bool {
         if font == GlyphFont::SYSTEM {
             return true;
         }
-        let code_point = u32::from(c);
-        let index = self.spans.partition_point(|span| span.range.last < code_point);
-        self.spans.get(index).is_some_and(|span| span.range.start <= code_point && span.font == font)
+        self.candidates.iter().any(|face| face.font == font && face.covers(c))
+    }
+
+    /// The first candidate face in stack order whose declared `unicode-range`
+    /// covers every base and combining mark in `cluster`.
+    fn fallback_for_cluster(&self, cluster: &[char]) -> Option<GlyphFont> {
+        self.candidates.iter().find(|face| face.covers_cluster(cluster, self.glyph_pbfs)).map(|face| face.font)
     }
 }
 
@@ -185,8 +249,12 @@ impl GlyphTypeTables {
 
     pub(super) fn get(&mut self, stack: &[String]) -> &GlyphTypeTable {
         let Some(faces) = &self.faces else {
-            static EMPTY: GlyphTypeTable =
-                GlyphTypeTable { spans: Vec::new(), glyph_pbfs: true, rest: GlyphFont::FontPBF };
+            static EMPTY: GlyphTypeTable = GlyphTypeTable {
+                spans: Vec::new(),
+                candidates: Vec::new(),
+                glyph_pbfs: true,
+                rest: GlyphFont::FontPBF,
+            };
             return &EMPTY;
         };
         let glyph_pbfs = self.glyph_pbfs;
@@ -413,5 +481,19 @@ mod tests {
         let fallback_table = GlyphTypeTable::new(&["Open Sans".to_owned()], &fallback_faces, true);
         let chars: Vec<char> = "Cafe\u{0301}".chars().collect();
         assert!(fallback_table.assign(&chars, false).iter().all(|&f| f == fallback));
+    }
+
+    #[test]
+    fn combining_mark_outside_primary_unicode_range_falls_back_with_its_base() {
+        let primary = GlyphFont::face(NonZeroU16::new(1).unwrap());
+        let fallback = GlyphFont::face(NonZeroU16::new(2).unwrap());
+        let faces: FontFaces = vec![
+            face("Limited", 1, &[(0x0048, 0x0049)]), // 'H', 'I' only
+            face("Full", 2, &[(0x0000, 0xFFFF)]),
+        ];
+        let table = GlyphTypeTable::new(&["Limited".to_owned(), "Full".to_owned()], &faces, false);
+        let chars: Vec<char> = "HI\u{0301}H".chars().collect();
+        // 'H' stays on Limited, while 'I' + combining acute move together to Full.
+        assert_eq!(table.assign(&chars, false).as_slice(), &[primary, fallback, fallback, primary]);
     }
 }

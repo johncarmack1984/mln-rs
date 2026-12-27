@@ -1,0 +1,85 @@
+{
+  "version": 8,
+  "metadata": {
+    "test": {
+      "width": 300,
+      "height": 170,
+      "pixelRatio": 2,
+      "description": "When the primary font (variable.ttf) has H and I but lacks combining marks, base+mark clusters fall back so both draw together. Top: Fallback alone; middle: [Limited, Fallback] (missing in cmap); bottom: [LimitedRange, Fallback] (excluded by unicode-range)."
+    }
+  },
+  "center": [0.011, 0.011],
+  "zoom": 14,
+  "font-faces": {
+    "Limited": "local://glyphs/variable.ttf",
+    "LimitedRange": [{"url": "local://glyphs/variable.ttf", "unicode-range": ["U+0048-0049"]}],
+    "Fallback": "local://font/NotoSerifCJKjp-Regular.woff2"
+  },
+  "sources": {
+    "labels": {
+      "type": "geojson",
+      "data": {
+        "type": "FeatureCollection",
+        "features": [
+          {
+            "type": "Feature",
+            "properties": {"name": "HI\u0301  I\u0302  HI\u0300", "kind": "fallback"},
+            "geometry": {"type": "Point", "coordinates": [0.011, 0.0132]}
+          },
+          {
+            "type": "Feature",
+            "properties": {"name": "HI\u0301  I\u0302  HI\u0300", "kind": "cmap"},
+            "geometry": {"type": "Point", "coordinates": [0.011, 0.0110]}
+          },
+          {
+            "type": "Feature",
+            "properties": {"name": "HI\u0301  I\u0302  HI\u0300", "kind": "range"},
+            "geometry": {"type": "Point", "coordinates": [0.011, 0.0088]}
+          }
+        ]
+      }
+    }
+  },
+  "layers": [
+    {"id": "background", "type": "background", "paint": {"background-color": "#f1f5fa"}},
+    {
+      "id": "fallback-ref",
+      "type": "symbol",
+      "source": "labels",
+      "filter": ["==", ["get", "kind"], "fallback"],
+      "layout": {
+        "text-field": ["get", "name"],
+        "text-font": ["Fallback"],
+        "text-size": 28,
+        "text-allow-overlap": true
+      },
+      "paint": {"text-color": "#183452"}
+    },
+    {
+      "id": "cmap-miss",
+      "type": "symbol",
+      "source": "labels",
+      "filter": ["==", ["get", "kind"], "cmap"],
+      "layout": {
+        "text-field": ["get", "name"],
+        "text-font": ["Limited", "Fallback"],
+        "text-size": 28,
+        "text-allow-overlap": true
+      },
+      "paint": {"text-color": "#1768ba"}
+    },
+    {
+      "id": "range-miss",
+      "type": "symbol",
+      "source": "labels",
+      "filter": ["==", ["get", "kind"], "range"],
+      "layout": {
+        "text-field": ["get", "name"],
+        "text-font": ["LimitedRange", "Fallback"],
+        "text-size": 28,
+        "text-allow-overlap": true
+      },
+      "paint": {"text-color": "#b45309"}
+    }
+  ]
+}

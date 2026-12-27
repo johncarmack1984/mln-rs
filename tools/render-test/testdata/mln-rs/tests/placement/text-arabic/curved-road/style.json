@@ -1,0 +1,74 @@
+{
+  "version": 8,
+  "metadata": {
+    "test": {
+      "width": 360,
+      "height": 220,
+      "pixelRatio": 2,
+      "description": "Joined Arabic text along curved roads stays connected without opening gaps between joined letters."
+    }
+  },
+  "center": [0.011, 0.011],
+  "zoom": 14,
+  "glyphs": "local://glyphs/{fontstack}/{range}.pbf",
+  "sources": {
+    "roads": {
+      "type": "geojson",
+      "data": {
+        "type": "FeatureCollection",
+        "features": [
+          {
+            "type": "Feature",
+            "properties": {"name": "شارع الجمهورية العربية"},
+            "geometry": {
+              "type": "LineString",
+              "coordinates": [
+                [0.003, 0.0115],
+                [0.006, 0.0130],
+                [0.009, 0.0140],
+                [0.011, 0.0143],
+                [0.013, 0.0140],
+                [0.016, 0.0130],
+                [0.019, 0.0115]
+              ]
+            }
+          },
+          {
+            "type": "Feature",
+            "properties": {"name": "المستشفى الوطني المركزي"},
+            "geometry": {
+              "type": "LineString",
+              "coordinates": [
+                [0.003, 0.0103],
+                [0.006, 0.0088],
+                [0.009, 0.0078],
+                [0.011, 0.0075],
+                [0.013, 0.0078],
+                [0.016, 0.0088],
+                [0.019, 0.0103]
+              ]
+            }
+          }
+        ]
+      }
+    }
+  },
+  "layers": [
+    {"id": "background", "type": "background", "paint": {"background-color": "#f1f5fa"}},
+    {"id": "road-line", "type": "line", "source": "roads", "paint": {"line-color": "#c6d4e4", "line-width": 3}},
+    {
+      "id": "road-label",
+      "type": "symbol",
+      "source": "roads",
+      "layout": {
+        "symbol-placement": "line-center",
+        "text-field": ["get", "name"],
+        "text-font": ["Open Sans Semibold", "Arial Unicode MS Bold"],
+        "text-size": 28,
+        "text-max-angle": 90,
+        "text-allow-overlap": true
+      },
+      "paint": {"text-color": "#183452"}
+    }
+  ]
+}

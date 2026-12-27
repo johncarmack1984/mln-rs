@@ -259,6 +259,7 @@ fn add_run(
     let mut glyph_offsets = PoolRange::at_end(&buffer.pools.glyph_offsets);
     let mut start_index = None;
     let (mut min_x, mut max_x) = (f32::INFINITY, f32::NEG_INFINITY);
+    let (mut min_center, mut max_center) = (f32::INFINITY, f32::NEG_INFINITY);
     for quad in quads {
         if let Some(row) = paint_row(quad) {
             buffer.features.get_mut().extend([row; 4]);
@@ -268,9 +269,12 @@ fn add_run(
         let x = quad.glyph_offset.x;
         min_x = min_x.min(x + quad.tl.x.min(quad.tr.x).min(quad.bl.x).min(quad.br.x));
         max_x = max_x.max(x + quad.tl.x.max(quad.tr.x).max(quad.bl.x).max(quad.br.x));
+        min_center = min_center.min(quad.glyph_center_x);
+        max_center = max_center.max(quad.glyph_center_x);
         glyph_offsets.push(&mut buffer.pools.glyph_offsets, x);
     }
     let glyph_span = if min_x <= max_x { [min_x, max_x] } else { [0.0, 0.0] };
+    let glyph_center_span = if min_center <= max_center { [min_center, max_center] } else { [0.0, 0.0] };
     buffer.placed_symbols.push(PlacedSymbol {
         anchor_point: run.anchor.point,
         segment: run.anchor.segment.unwrap_or(0),
@@ -282,6 +286,7 @@ fn add_run(
         tile_distances: run.tile_distances,
         glyph_offsets,
         glyph_span,
+        glyph_center_span,
         start_index: start_index.unwrap_or(0),
         angle: run.angle,
         height_offset: run.height_offset,

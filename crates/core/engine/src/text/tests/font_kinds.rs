@@ -25,7 +25,7 @@ fn inked_glyphs(font: &[u8], text: &str) -> Option<usize> {
     let ids = shaped.glyphs;
     Some(
         ids.iter()
-            .filter(|id| id.code != 0 && shaper.rasterize_glyph(**id).bitmap.data().iter().any(|&a| a > 0))
+            .filter(|g| g.id.code != 0 && shaper.rasterize_glyph(g.id).bitmap.data().iter().any(|&a| a > 0))
             .count(),
     )
 }

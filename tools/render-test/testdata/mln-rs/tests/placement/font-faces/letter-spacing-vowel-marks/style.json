@@ -1,0 +1,53 @@
+{
+  "version": 8,
+  "metadata": {
+    "test": {
+      "width": 360,
+      "height": 140,
+      "pixelRatio": 2,
+      "description": "Letter spacing in Devanagari (bottom) spaces clusters without pulling vowel marks or conjuncts away from their base (top: unspaced reference)."
+    }
+  },
+  "center": [0.011, 0.011],
+  "zoom": 14,
+  "font-faces": {
+    "Devanagari": "local://glyphs/Noto%20Sans%20Regular/devanagari.ttf"
+  },
+  "sources": {
+    "labels": {
+      "type": "geojson",
+      "data": {
+        "type": "FeatureCollection",
+        "features": [
+          {
+            "type": "Feature",
+            "properties": {"name": "दिल्ली  कि  की  को", "spacing": 0},
+            "geometry": {"type": "Point", "coordinates": [0.011, 0.0124]}
+          },
+          {
+            "type": "Feature",
+            "properties": {"name": "दिल्ली  कि  की  को", "spacing": 0.4},
+            "geometry": {"type": "Point", "coordinates": [0.011, 0.0096]}
+          }
+        ]
+      }
+    }
+  },
+  "layers": [
+    {"id": "background", "type": "background", "paint": {"background-color": "#f1f5fa"}},
+    {
+      "id": "labels",
+      "type": "symbol",
+      "source": "labels",
+      "layout": {
+        "text-field": ["get", "name"],
+        "text-font": ["Devanagari"],
+        "text-size": 24,
+        "text-max-width": 20,
+        "text-letter-spacing": ["get", "spacing"],
+        "text-allow-overlap": true
+      },
+      "paint": {"text-color": ["case", ["==", ["get", "spacing"], 0], "#183452", "#1768ba"]}
+    }
+  ]
+}

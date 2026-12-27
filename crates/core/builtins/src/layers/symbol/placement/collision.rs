@@ -277,7 +277,7 @@ fn place_line_feature(
     };
     let mut placer = LinePlacer::new(part.label_plane, line_placer);
     let mut label = placer.begin(LineLabel::new(symbol, run.pools), font_size);
-    let first_and_last_glyph = label.first_and_last_glyph(false);
+    let first_and_last_glyph = label.collision_span(symbol.glyph_center_span);
 
     let tile_to_viewport = anchor.perspective_ratio * part.pixel_ratio;
     // Translates line geometry to tile units, so it takes the scale but
@@ -640,6 +640,7 @@ mod tests {
                 tile_distances: PoolRange::default(),
                 glyph_offsets: PoolRange::default(),
                 glyph_span: [0.0, 0.0],
+                glyph_center_span: [0.0, 0.0],
                 start_index: 0,
                 angle: 0.0,
                 height_offset: 0.0,
@@ -693,6 +694,10 @@ mod tests {
             tile_distances: PoolRange::extend(&mut pools.tile_distances, distances),
             glyph_offsets: PoolRange::extend(&mut pools.glyph_offsets, glyph_offsets.iter().copied()),
             glyph_span: [
+                glyph_offsets.first().copied().unwrap_or_default(),
+                glyph_offsets.last().copied().unwrap_or_default(),
+            ],
+            glyph_center_span: [
                 glyph_offsets.first().copied().unwrap_or_default(),
                 glyph_offsets.last().copied().unwrap_or_default(),
             ],

@@ -1,0 +1,36 @@
+{
+  "version": 8,
+  "metadata": {
+    "test": {
+      "width": 280,
+      "height": 150,
+      "pixelRatio": 2,
+      "description": "A long Japanese place name shaped by a font face wraps at legal ideographic breaks within text-max-width."
+    }
+  },
+  "font-faces": {
+    "Noto Serif": "local://font/NotoSerifCJKjp-Regular.woff2"
+  },
+  "sources": {
+    "point": {
+      "type": "geojson",
+      "data": {"type": "Point", "coordinates": [0, 0]}
+    }
+  },
+  "layers": [
+    {"id": "background", "type": "background", "paint": {"background-color": "#f1f5fa"}},
+    {
+      "id": "label",
+      "type": "symbol",
+      "source": "point",
+      "layout": {
+        "text-field": "東京都千代田区丸の内一丁目",
+        "text-font": ["Noto Serif"],
+        "text-size": 24,
+        "text-max-width": 5,
+        "text-line-height": 1.3
+      },
+      "paint": {"text-color": "#183452"}
+    }
+  ]
+}

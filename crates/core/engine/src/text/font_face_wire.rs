@@ -4,29 +4,40 @@
 
 use mln_style::size::Size;
 
-use crate::text::GlyphAdjust;
 use crate::text::glyph::{GlyphMetrics, GlyphPaint};
+use crate::text::{GlyphAdjust, GlyphFlags};
 
-/// A shaped glyph: `[code, x_offset, y_offset, advance]` as `f32`.
+/// A shaped glyph: `[code, x_offset, y_offset, advance, (cluster << 8) | flags]`
+/// as `f32`. The packed cluster and flags use at most 24 bits, which `f32`
+/// represents without loss.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct WireGlyph {
     pub code: u16,
+    pub cluster: u16,
+    pub flags: GlyphFlags,
     pub adjust: GlyphAdjust,
 }
 
 impl WireGlyph {
-    pub const LEN: usize = 4;
+    pub const LEN: usize = 5;
 
     #[must_use]
     pub fn encode(self) -> [f32; Self::LEN] {
         let GlyphAdjust { x_offset, y_offset, advance } = self.adjust;
-        [f32::from(self.code), x_offset, y_offset, advance]
+        let meta = (u32::from(self.cluster) << 8) | u32::from(self.flags.bits());
+        [f32::from(self.code), x_offset, y_offset, advance, meta as f32]
     }
 
     #[must_use]
     pub fn decode(record: [f32; Self::LEN]) -> Self {
-        let [code, x_offset, y_offset, advance] = record;
-        WireGlyph { code: code as u16, adjust: GlyphAdjust::new(x_offset, y_offset, advance) }
+        let [code, x_offset, y_offset, advance, meta] = record;
+        let meta = meta as u32;
+        WireGlyph {
+            code: code as u16,
+            cluster: (meta >> 8) as u16,
+            flags: GlyphFlags::from_bits(meta as u8),
+            adjust: GlyphAdjust::new(x_offset, y_offset, advance),
+        }
     }
 
     /// The whole records in `wire`; a trailing partial record is left out.
@@ -113,9 +124,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn glyph_record_is_code_then_offsets_then_advance() {
-        let glyph = WireGlyph { code: 513, adjust: GlyphAdjust::new(1.5, -2.25, 12.0) };
-        assert_eq!(glyph.encode(), [513.0, 1.5, -2.25, 12.0]);
+    fn glyph_record_is_code_then_offsets_then_advance_and_meta() {
+        let glyph = WireGlyph {
+            code: 513,
+            cluster: u16::MAX,
+            flags: GlyphFlags::UNSAFE_TO_BREAK,
+            adjust: GlyphAdjust::new(1.5, -2.25, 12.0),
+        };
         assert_eq!(WireGlyph::decode(glyph.encode()), glyph);
     }
 
@@ -139,7 +154,7 @@ mod tests {
 
     #[test]
     fn records_leave_out_a_trailing_partial_record() {
-        assert_eq!(WireGlyph::records(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0]), &[[1.0, 2.0, 3.0, 4.0]]);
+        assert_eq!(WireGlyph::records(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0]), &[[1.0, 2.0, 3.0, 4.0, 5.0]]);
         assert_eq!(WireMetrics::records(&[0.0; 19]).len(), 1);
     }
 

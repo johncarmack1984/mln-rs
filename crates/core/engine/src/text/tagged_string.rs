@@ -1,4 +1,5 @@
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::ops::Range;
 use std::sync::Arc;
 
 use mln_style::color::Color;
@@ -84,7 +85,16 @@ pub enum Section {
     /// holds U+FFFC OBJECT REPLACEMENT CHARACTER for each. Bidi reorders a
     /// section shaped right to left as one block, and the glyphs of one
     /// shaped top to bottom stand upright in a vertical line.
-    Shaped { options: SectionOptions, shaped: Arc<ShapedText>, direction: ShapeDirection },
+    Shaped {
+        options: SectionOptions,
+        shaped: Arc<ShapedText>,
+        direction: ShapeDirection,
+        /// Slice of `shaped.glyphs` that this section covers.
+        glyph_range: Range<u32>,
+        /// Slice of `TaggedString::unshaped_text` that produced `shaped`.
+        /// Empty when constructed without `unshaped_text`.
+        logical_range: Range<u32>,
+    },
     /// An inline image.
     Image { id: String, vertical_align: VerticalAlign },
 }
@@ -200,21 +210,50 @@ impl TaggedString {
     }
 
     /// Appends a section of glyphs that a font face shaped, in visual order,
-    /// from text that runs right to left if `rtl`.
-    pub fn add_shaped_section(&mut self, shaped: &Arc<ShapedText>, rtl: bool, options: SectionOptions) {
-        self.push_shaped_section(shaped, ShapeDirection::horizontal(rtl), options);
+    /// from `logical_range` in [`Self::logical_text`] (pass `0..0` when
+    /// constructed without logical text), running right to left if `rtl`.
+    pub fn add_shaped_section(
+        &mut self,
+        shaped: &Arc<ShapedText>,
+        rtl: bool,
+        logical_range: Range<usize>,
+        options: SectionOptions,
+    ) {
+        self.push_shaped_section(shaped, ShapeDirection::horizontal(rtl), logical_range, options);
     }
 
-    /// Appends a section of glyphs that a font face shaped top to bottom,
-    /// which stand upright in a vertical line.
-    pub fn add_upright_section(&mut self, shaped: &Arc<ShapedText>, options: SectionOptions) {
-        self.push_shaped_section(shaped, ShapeDirection::TopToBottom, options);
+    /// Appends a section of glyphs that a font face shaped top to bottom from
+    /// `logical_range` in [`Self::logical_text`], which stand upright in a
+    /// vertical line.
+    pub fn add_upright_section(
+        &mut self,
+        shaped: &Arc<ShapedText>,
+        logical_range: Range<usize>,
+        options: SectionOptions,
+    ) {
+        self.push_shaped_section(shaped, ShapeDirection::TopToBottom, logical_range, options);
     }
 
-    fn push_shaped_section(&mut self, shaped: &Arc<ShapedText>, direction: ShapeDirection, options: SectionOptions) {
-        let len = self.styled_text.text.len() + shaped.glyphs.len();
+    fn push_shaped_section(
+        &mut self,
+        shaped: &Arc<ShapedText>,
+        direction: ShapeDirection,
+        logical_range: Range<usize>,
+        options: SectionOptions,
+    ) {
+        let glyph_count = shaped.glyphs.len();
+        let len = self.styled_text.text.len() + glyph_count;
         self.styled_text.text.resize(len, SHAPED_GLYPH);
-        self.push_section(Section::Shaped { options, shaped: Arc::clone(shaped), direction });
+        let glyph_end = u32::try_from(glyph_count).unwrap_or(u32::MAX);
+        let logical_start = u32::try_from(logical_range.start).unwrap_or(u32::MAX);
+        let logical_end = u32::try_from(logical_range.end).unwrap_or(u32::MAX);
+        self.push_section(Section::Shaped {
+            options,
+            shaped: Arc::clone(shaped),
+            direction,
+            glyph_range: 0..glyph_end,
+            logical_range: logical_start..logical_end,
+        });
     }
 
     /// Appends an inline image. A label holds at most 6400; it logs a

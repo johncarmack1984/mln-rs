@@ -117,6 +117,10 @@ fn assert_glyphs_draw_in_circles(dem: fn() -> PremultipliedImage, pitch: Alignme
             glyph_offsets.first().copied().unwrap_or_default(),
             glyph_offsets.last().copied().unwrap_or_default(),
         ],
+        glyph_center_span: [
+            glyph_offsets.first().copied().unwrap_or_default(),
+            glyph_offsets.last().copied().unwrap_or_default(),
+        ],
         start_index: 0,
         angle: 0.0,
         height_offset: 0.0,

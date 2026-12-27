@@ -34,7 +34,7 @@ use crate::text::glyph_cache::GlyphCache;
 use crate::text::local_fonts::{FontChooser, LocalGlyphRasterizer, LocalGlyphs};
 use crate::text::tagged_string::font_stack_hash;
 use crate::text::tiny_sdf::transform_raster_to_sdf;
-use crate::text::{GlyphAdjust, ShapeDirection, ShapedText};
+use crate::text::{GlyphAdjust, GlyphFlags, ShapeDirection, ShapedGlyph, ShapedText};
 use crate::tile_store::inbox::{Inbox, TileEvent};
 
 /// A glyph PBF of range 0–255, with 'a', 'å', ' ', 'E' and others.
@@ -386,7 +386,11 @@ fn glyph(answer: &ResolvedGlyphs, c: char) -> Option<Arc<Glyph>> {
 
 /// The glyphs `text` was shaped as with fonts of `font` in `answer`.
 fn shaped(answer: &ResolvedGlyphs, font: GlyphFont, text: &[char]) -> Vec<GlyphID> {
-    answer.shaping[&test_stack()][&(font, TextOrientation::Horizontal)][&text.to_vec()].glyphs.clone()
+    answer.shaping[&test_stack()][&(font, TextOrientation::Horizontal)][&text.to_vec()]
+        .glyphs
+        .iter()
+        .map(|glyph| glyph.id)
+        .collect()
 }
 
 /// The range of the fixtures' 0–255 glyph PBFs.
@@ -1013,14 +1017,15 @@ struct LetterShaper {
 
 impl FontFaceShaper for LetterShaper {
     fn shape(&self, text: &[char], direction: ShapeDirection, language: Option<&str>, shaped: &mut ShapedText) {
-        let mut glyphs: Vec<GlyphID> = Vec::new();
-        for &c in text {
+        let mut glyphs: Vec<(GlyphID, u16)> = Vec::new();
+        for (cluster, &c) in text.iter().enumerate() {
             // In a language, a letter takes another form: the glyph 0x10
             // past its own.
             let form = if language.is_some() { 0x10 } else { 0 };
-            glyphs.push(GlyphID::with_type(c as u16 + form, self.font));
+            let cluster = cluster as u16;
+            glyphs.push((GlyphID::with_type(c as u16 + form, self.font), cluster));
             if self.splits {
-                glyphs.push(GlyphID::with_type(1, self.font));
+                glyphs.push((GlyphID::with_type(1, self.font), cluster));
             }
         }
         if direction == ShapeDirection::RightToLeft {
@@ -1028,8 +1033,12 @@ impl FontFaceShaper for LetterShaper {
         }
         // Upright glyphs advance an em down the line.
         let advance = if direction == ShapeDirection::TopToBottom { 24.0 } else { 10.0 };
-        shaped.adjusts.extend(glyphs.iter().map(|_| GlyphAdjust::new(0.0, 0.0, advance)));
-        shaped.glyphs.extend(glyphs);
+        shaped.glyphs.extend(glyphs.into_iter().map(|(id, cluster)| ShapedGlyph {
+            id,
+            cluster,
+            flags: GlyphFlags::NONE,
+            adjust: GlyphAdjust::new(0.0, 0.0, advance),
+        }));
     }
 
     fn glyph_of(&self, c: char) -> Option<GlyphID> {
@@ -1435,7 +1444,7 @@ fn upright_and_horizontal_shapings_of_a_text_stay_apart() {
 
     let advances = |orientation| -> Vec<f32> {
         let shaped = &answer.shaping[&test_stack()][&(font_face(), orientation)][&FACE_TEXT.to_vec()];
-        shaped.adjusts.iter().map(|adjust| adjust.advance).collect()
+        shaped.glyphs.iter().map(|glyph| glyph.adjust.advance).collect()
     };
     assert_eq!(advances(TextOrientation::Horizontal), [10.0, 10.0]);
     assert_eq!(advances(TextOrientation::Upright), [24.0, 24.0]);
@@ -1790,9 +1799,13 @@ struct ColorShaper {
 
 impl FontFaceShaper for ColorShaper {
     fn shape(&self, text: &[char], _: ShapeDirection, _: Option<&str>, shaped: &mut ShapedText) {
-        for &c in text {
-            shaped.glyphs.push(GlyphID::with_type(c as u16, self.font));
-            shaped.adjusts.push(GlyphAdjust::new(0.0, 0.0, 24.0));
+        for (cluster, &c) in text.iter().enumerate() {
+            shaped.glyphs.push(ShapedGlyph {
+                id: GlyphID::with_type(c as u16, self.font),
+                cluster: cluster as u16,
+                flags: GlyphFlags::NONE,
+                adjust: GlyphAdjust::new(0.0, 0.0, 24.0),
+            });
         }
     }
 
@@ -2028,9 +2041,13 @@ fn legacy_shaper_returning_color_bitmap_from_rasterize_packs_onto_rgba_page() {
     }
     impl FontFaceShaper for LegacyColorShaper {
         fn shape(&self, text: &[char], _: ShapeDirection, _: Option<&str>, shaped: &mut ShapedText) {
-            for &c in text {
-                shaped.glyphs.push(GlyphID::with_type(c as u16, self.font));
-                shaped.adjusts.push(GlyphAdjust::new(0.0, 0.0, 24.0));
+            for (cluster, &c) in text.iter().enumerate() {
+                shaped.glyphs.push(ShapedGlyph {
+                    id: GlyphID::with_type(c as u16, self.font),
+                    cluster: cluster as u16,
+                    flags: GlyphFlags::NONE,
+                    adjust: GlyphAdjust::new(0.0, 0.0, 24.0),
+                });
             }
         }
         fn glyph_of(&self, c: char) -> Option<GlyphID> {
@@ -2061,4 +2078,106 @@ fn legacy_shaper_returning_color_bitmap_from_rasterize_packs_onto_rgba_page() {
     assert!(pos.metrics.paint.is_color());
     assert!(pos.rect.w > 0 && pos.rect.h > 0);
     assert_eq!(image_page.lease.texture_handles().len(), 1);
+}
+
+#[test]
+fn missing_mark_in_primary_face_falls_back_whole_cluster_per_font_stack() {
+    struct MarkShaper {
+        font: GlyphFont,
+        has_marks: bool,
+    }
+    impl FontFaceShaper for MarkShaper {
+        fn shape(&self, text: &[char], _: ShapeDirection, _: Option<&str>, shaped: &mut ShapedText) {
+            let mut cluster = 0u16;
+            for (i, &c) in text.iter().enumerate() {
+                let is_mark = c == '\u{0301}';
+                if !is_mark {
+                    cluster = i as u16;
+                }
+                let code = if is_mark && !self.has_marks { 0 } else { c as u16 };
+                shaped.glyphs.push(ShapedGlyph {
+                    id: GlyphID::with_type(code, self.font),
+                    cluster,
+                    flags: GlyphFlags::NONE,
+                    adjust: GlyphAdjust::new(0.0, 0.0, if is_mark { 0.0 } else { 12.0 }),
+                });
+            }
+        }
+        fn glyph_of(&self, c: char) -> Option<GlyphID> {
+            (self.has_marks || c != '\u{0301}').then(|| GlyphID::with_type(c as u16, self.font))
+        }
+        fn rasterize(&self, glyph: GlyphID) -> Glyph {
+            stub_glyph(glyph)
+        }
+    }
+    struct MarkEngine {
+        primary: GlyphFont,
+    }
+    impl FontFaceEngine for MarkEngine {
+        fn prepare(&self, ready: Box<dyn FnOnce(Result<(), String>) + Send>) {
+            ready(Ok(()));
+        }
+        fn load(&self, font: GlyphFont, _: FontData, _: u16, _: bool) -> Option<Box<dyn FontFaceShaper>> {
+            Some(Box::new(MarkShaper { font, has_marks: font != self.primary }))
+        }
+    }
+
+    let primary = FontFace::new("Limited", "local://limited.ttf", vec![(0, 0x10_FFFF)]);
+    let fallback_a = FontFace::new("FallbackA", "local://fallback-a.ttf", vec![(0, 0x10_FFFF)]);
+    let fallback_b = FontFace::new("FallbackB", "local://fallback-b.ttf", vec![(0, 0x10_FFFF)]);
+    let (primary_font, fb_a_font, fb_b_font) = (primary.font, fallback_a.font, fallback_b.font);
+
+    let fixture = Fixture::with_all(
+        LocalGlyphs::default(),
+        ResponseType::Synchronous,
+        Arc::default(),
+        Arc::new(MarkEngine { primary: primary_font }),
+    );
+    fixture.glyphs().set_font_faces(Some(Arc::new(vec![primary, fallback_a, fallback_b])));
+    fixture.glyphs().set_url("");
+    fixture.respond(|_| Some(data(Arc::new(b"font".to_vec()))));
+
+    let text: Vec<char> = "HI\u{0301}".chars().collect();
+    let stack_a = vec!["Limited".to_owned(), "FallbackA".to_owned()];
+    let stack_b = vec!["Limited".to_owned(), "FallbackB".to_owned()];
+    let make_deps = |stack: &FontStack| GlyphDependencies {
+        glyphs: VecMap::from([(stack.clone(), BTreeMap::from([(GlyphID::with_type(0, primary_font), 0)]))]),
+        shapes: VecMap::from([(
+            stack.clone(),
+            VecMap::from([((primary_font, TextOrientation::Horizontal), BTreeMap::from([(text.clone(), 0)]))]),
+        )]),
+    };
+
+    let answer_a = fixture.answered(make_deps(&stack_a));
+    let glyphs_a: Vec<GlyphID> = answer_a.shaping[&stack_a][&(primary_font, TextOrientation::Horizontal)][&text]
+        .glyphs
+        .iter()
+        .map(|g| g.id)
+        .collect();
+    // 'H' stays on Limited, while 'I' and '\u{0301}' both come from FallbackA.
+    assert_eq!(
+        glyphs_a,
+        [
+            GlyphID::with_type(u16::from(b'H'), primary_font),
+            GlyphID::with_type(u16::from(b'I'), fb_a_font),
+            GlyphID::with_type(0x0301, fb_a_font),
+        ]
+    );
+
+    // A second stack sharing `Limited` but using `FallbackB` gets FallbackB's
+    // glyphs rather than reusing stack A's cached shaping.
+    let answer_b = fixture.answered(make_deps(&stack_b));
+    let glyphs_b: Vec<GlyphID> = answer_b.shaping[&stack_b][&(primary_font, TextOrientation::Horizontal)][&text]
+        .glyphs
+        .iter()
+        .map(|g| g.id)
+        .collect();
+    assert_eq!(
+        glyphs_b,
+        [
+            GlyphID::with_type(u16::from(b'H'), primary_font),
+            GlyphID::with_type(u16::from(b'I'), fb_b_font),
+            GlyphID::with_type(0x0301, fb_b_font),
+        ]
+    );
 }

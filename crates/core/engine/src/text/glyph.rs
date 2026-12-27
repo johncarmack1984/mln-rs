@@ -422,6 +422,11 @@ pub struct PositionedGlyph {
     pub metrics: GlyphLayout,
     /// The index of the glyph's section in its `TaggedString`.
     pub section_index: usize,
+    /// Placement group along a curved line: glyphs on the same line that
+    /// share a `group` share one curve anchor and rotation angle so combining
+    /// marks stay attached to their bases and joined cursive letters stay
+    /// connected.
+    pub group: u32,
 }
 
 /// A line of a shaped label.

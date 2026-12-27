@@ -28,6 +28,6 @@ fn text_takes_the_forms_the_font_draws_for_its_language() {
         let mut shaped = ShapedText::default();
         shaper.shape(&['б'], ShapeDirection::LeftToRight, language, &mut shaped);
         assert_eq!(shaped.glyphs.len(), 1, "{language:?}");
-        assert_eq!(shaped.glyphs[0] == default, is_default, "{language:?}");
+        assert_eq!(shaped.glyphs[0].id == default, is_default, "{language:?}");
     }
 }

@@ -469,7 +469,7 @@ fn with_shaping(
 ) -> TaggedString {
     let mut shaped_string = TaggedString::default();
     for (range, section_index, orientation) in runs {
-        let sub_string = &text.text()[range];
+        let sub_string = &text.text()[range.clone()];
         let section = match &text.sections()[usize::from(section_index)] {
             Section::Image { id, vertical_align } => {
                 shaped_string.add_image_section(id, *vertical_align);
@@ -487,9 +487,9 @@ fn with_shaping(
                 .unwrap_or(unshaped);
             match orientation {
                 TextOrientation::Horizontal => {
-                    shaped_string.add_shaped_section(shaped, starts_right_to_left(sub_string), section.clone());
+                    shaped_string.add_shaped_section(shaped, starts_right_to_left(sub_string), range, section.clone());
                 }
-                TextOrientation::Upright => shaped_string.add_upright_section(shaped, section.clone()),
+                TextOrientation::Upright => shaped_string.add_upright_section(shaped, range, section.clone()),
             }
         }
     }
