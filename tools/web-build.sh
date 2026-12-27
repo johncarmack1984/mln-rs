@@ -12,19 +12,17 @@
 #   does not unify into the main module;
 # - demo: the browser demo (examples/web) with WebGPU;
 # - demo-webgl: the browser demo with WebGL2, for browsers without WebGPU;
-# - demo-shaper: the demo's shared font-face shaper, without simd128.
+# - demo-shaper: the demo's shared font-face shaper.
 #
-# WebGPU builds (`c-webgpu`, `c-shaper-webgpu`, `demo`) enable wasm's 128-bit
-# SIMD (`simd128`), which every browser with WebGPU supports, shrinking the
-# module and offsetting `HOT_CRATES`'s size cost. WebGL2 fallback builds
-# (`c-gl`, `c-shaper-gl`, `demo-webgl`, and `demo-shaper`) leave `simd128` off
-# so older WebGL2 browsers such as Safari 15.0–16.3 can still instantiate them. Release builds optimize
-# std for size, strip caller location metadata (`-Z location-detail=none`), and
-# use opt-level "s" except for the leaf crates whose hot loops decode,
-# decompress and triangulate tiles (`HOT_CRATES`), which take opt-level 3. The
-# C library's release builds (`c-webgpu`, `c-gl`) also use immediate-abort
-# panics (`-C panic=immediate-abort`), while the browser demo keeps panic
-# messages.
+# All browser builds enable wasm's 128-bit SIMD (`simd128`): `OffscreenCanvas`
+# already requires Safari 16.4+, Chromium, or Firefox, all of which support
+# `simd128`, shrinking the modules and offsetting `HOT_CRATES`'s size cost.
+# Release builds optimize std for size, strip caller location metadata
+# (`-Z location-detail=none`), and use opt-level "s" except for the leaf crates
+# whose hot loops decode, decompress and triangulate tiles (`HOT_CRATES`),
+# which take opt-level 3. The C library's release builds (`c-webgpu`, `c-gl`)
+# also use immediate-abort panics (`-C panic=immediate-abort`), while the browser
+# demo keeps panic messages.
 #
 # `web_bind <target dir> <profile> <crate> <out dir> [flag]...` makes
 # wasm-bindgen's output for a crate's module into the out directory. In a
@@ -43,30 +41,23 @@ HOT_CRATES=(earcut fast-mvt zlib-rs)
 
 web_build() {
     local checkout="$1" target="$2" profile="$3" build="$4"
-    local packages cargo=(cargo) config=() crate simd=false immediate_abort=false
+    local packages cargo=(cargo) config=() crate immediate_abort=false
     shift 4
     case "$build" in
         c-webgpu)
             packages=(-p mln-rs-c --no-default-features --features "mln-rs-c/webgpu,mln-rs-c/mlt,mln-rs-c/layers,mln-rs-c/video,mln-rs-c/plugins")
-            simd=true
             immediate_abort=true
             ;;
         c-gl)
             packages=(-p mln-rs-c --no-default-features --features "mln-rs-c/gl,mln-rs-c/mlt,mln-rs-c/layers,mln-rs-c/video,mln-rs-c/plugins")
             immediate_abort=true
             ;;
-        c-shaper-webgpu)
-            packages=(-p mln-rs-web-shaper)
-            simd=true
-            immediate_abort=true
-            ;;
-        c-shaper-gl)
+        c-shaper-webgpu | c-shaper-gl)
             packages=(-p mln-rs-web-shaper)
             immediate_abort=true
             ;;
         demo)
             packages=(-p mln-rs-web)
-            simd=true
             ;;
         demo-webgl)
             packages=(-p mln-rs-web --no-default-features --features webgl)
@@ -81,7 +72,7 @@ web_build() {
     esac
     # With --target, RUSTFLAGS reach only the wasm32 code, not build scripts
     # and proc macros.
-    local -x RUSTFLAGS="${RUSTFLAGS:-}"
+    local -x RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-C target-feature=+simd128"
     if [[ "$profile" == release ]]; then
         # Fail before the build, not after it.
         command -v wasm-opt > /dev/null ||
@@ -93,13 +84,10 @@ web_build() {
         for crate in "${HOT_CRATES[@]}"; do
             config+=(--config "profile.release.package.\"$crate\".opt-level=3")
         done
-        RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-Z location-detail=none"
+        RUSTFLAGS="${RUSTFLAGS} -Z location-detail=none"
         if [[ "$immediate_abort" == true ]]; then
-            RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-Z unstable-options -C panic=immediate-abort"
+            RUSTFLAGS="${RUSTFLAGS} -Z unstable-options -C panic=immediate-abort"
         fi
-    fi
-    if [[ "$simd" == true ]]; then
-        RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-C target-feature=+simd128"
     fi
     "${cargo[@]}" build --profile "$profile" --target wasm32-unknown-unknown "${packages[@]}" ${config[@]+"${config[@]}"} "$@" \
         --manifest-path "$checkout/Cargo.toml" --target-dir "$target"
