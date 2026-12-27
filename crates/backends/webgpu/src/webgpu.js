@@ -272,16 +272,15 @@ export function write_buffer(queue, buffer, offset, data) {
 export function write_buffer_host(queue, buffer, offset, data, length) {
   objects[queue].writeBuffer(objects[buffer], offset, data, 0, length);
 }
-export function copy_buffers(encoder, staging, copies) {
-  const target = objects[encoder],
-    source = objects[staging];
-  for (let i = 0; i < copies.length; i += 4) {
-    target.copyBufferToBuffer(
-      source,
-      copies[i],
-      objects[copies[i + 1]],
-      copies[i + 2],
-      copies[i + 3],
+export function write_buffers(queue, data, writes) {
+  const q = objects[queue];
+  for (let i = 0; i < writes.length; i += 4) {
+    q.writeBuffer(
+      objects[writes[i + 1]],
+      writes[i + 2],
+      data,
+      writes[i],
+      writes[i + 3],
     );
   }
 }
@@ -753,15 +752,9 @@ export function end_pass(slot) {
   objects[slot].end();
   free(slot);
 }
-export function submit(queue, writes, commands) {
-  const buffers = [];
-  if (writes) {
-    buffers.push(objects[writes].finish());
-    free(writes);
-  }
+export function submit(queue, commands) {
   if (commands) {
-    buffers.push(objects[commands].finish());
+    objects[queue].submit([objects[commands].finish()]);
     free(commands);
   }
-  if (buffers.length) objects[queue].submit(buffers);
 }

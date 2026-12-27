@@ -796,14 +796,16 @@ impl Layer for RenderFillLayer {
     ) {
         let layer_id = cx.base.style.base().id.as_str();
         let layer = &*cx.values.evaluated;
-        let tile_clip = cx.res.caps().shader_tile_clip
-            && !cx.frame.is_drape()
-            && !cx.frame.view.is_globe()
-            && !cx.frame.terrain
-            && !cx.has_clip_occluders()
-            && crate::layers::tiles_are_disjoint(render_tiles.iter().map(|tile| tile.draw_id().to_unwrapped()));
+        let can_tile_clip =
+            cx.res.caps().shader_tile_clip && !cx.frame.is_drape() && !cx.frame.view.is_globe() && !cx.frame.terrain;
+        let all_tiles_shader_clipped =
+            can_tile_clip && render_tiles.iter().all(|tile| tile.mask().is_whole() || tile.mask().is_empty());
         for &tile in render_tiles {
+            if tile.mask().is_empty() {
+                continue;
+            }
             let tile_id = tile.draw_id();
+            let tile_clip = can_tile_clip && tile.mask().is_whole();
             let Some(render_data) = tile.data_for_pass(Pass::Translucent) else {
                 continue;
             };
@@ -838,9 +840,21 @@ impl Layer for RenderFillLayer {
                 let Some(blocks) = uniforms.blocks(draw, outline, &cx.res) else {
                     continue;
                 };
-                // The draws draw in the order their meshes were made.
+                // When every drawn tile clips in the shader rather than per-tile
+                // stencil masks, draw all fills before outlines so opaque fills
+                // and translucent outlines do not alternate viewport depth
+                // ranges or pipelines on every tile in the translucent pass.
+                // When any tile uses stencil clipping (partial masks, globe, or
+                // hardware-line outlines), keep each tile's fill and outline
+                // adjacent so they share one stencil reference and bundle run.
+                let group_fills_first = all_tiles_shader_clipped && !cached.hardware_line_outline;
+                let order = if group_fills_first && !outline {
+                    draw.mesh.seq().saturating_sub(i64::MAX)
+                } else {
+                    draw.mesh.seq()
+                };
                 let tile_draw = Draw {
-                    order: draw.mesh.seq(),
+                    order,
                     opaque,
                     depth: Depth::Layer { sub_layer: draw.sub_layer, mask: draw.depth },
                     clip: !draw_tile_clip,

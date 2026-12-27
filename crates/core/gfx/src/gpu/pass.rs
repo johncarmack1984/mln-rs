@@ -62,6 +62,13 @@ impl<G> PassState<G> {
         self.dynamic = None;
     }
 
+    /// The pass's current dynamic state, or `None` when unknown (as on a fresh
+    /// [`PassState::new`] pass or after [`PassState::forget`]).
+    #[must_use]
+    pub fn dynamic(&self) -> Option<DynamicState> {
+        self.dynamic
+    }
+
     /// Updates the bound pipeline and returns `true` if it changed.
     pub fn set_pipeline(&mut self, pipeline: PipelineId) -> bool {
         update(&mut self.pipeline, pipeline)

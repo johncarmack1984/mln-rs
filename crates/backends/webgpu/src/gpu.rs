@@ -1,7 +1,7 @@
 //! The [`Gpu`] interface directly on the browser's WebGPU API.
 
 use std::any::Any;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use mln_gfx::color_mode::BlendFunction;
 use mln_gfx::gfx_types::{AttributeDataType, DrawModeType};
@@ -22,6 +22,7 @@ use mln_gfx::types::{
     ColorBlendEquationType, ColorBlendFactorType, CompareFunction, CullFaceSideType, CullFaceWindingType,
     StencilOpType, TextureFilterType, TextureWrapType,
 };
+use mln_gfx::util_hash::HashMap;
 use mln_gfx::webgpu::bundles::{self, BundleCache, BundleDraw, BundleFormats, MIN_BUNDLE_DRAWS};
 use mln_gfx::webgpu::declaration::{self, BindingKind, DrawIndex, LayoutEntry};
 use mln_gfx::webgpu::{self, mipmaps};
@@ -36,8 +37,18 @@ use super::js::{
 use crate::index_table::IndexTable;
 use crate::writes::Writes;
 
-/// Shared page size for small buffers (uniform/storage and vertex/index).
-const PAGE: u32 = 16 << 10;
+/// Shared page size for small geometry (vertex/index) buffers.
+const GEOMETRY_PAGE: u32 = 16 << 10;
+
+/// Shared page size for uniform buffers so per-layer uniform slots coalesce.
+const UNIFORM_PAGE: u32 = 64 << 10;
+
+/// Shared page size for per-draw storage buffers (`PROJECTION_ID`, drawable
+/// blocks) so per-frame uploads coalesce into fewer `queue.writeBuffer` calls.
+const STORAGE_PAGE: u32 = 128 << 10;
+
+/// Minimum bind-group table length before pruning dead [`Weak`] entries.
+const BIND_GROUPS_GC_MIN: usize = 512;
 
 /// Storage+vertex usage for vertex buffers read as storage buffers.
 const VERTEX_USAGES: u32 = buffer_usage::VERTEX | buffer_usage::STORAGE;
@@ -215,11 +226,8 @@ fn topology_code(mode: DrawModeType) -> Option<u32> {
     })
 }
 
-fn layout(device: u32, entries: &[LayoutEntry]) -> Option<Handle> {
+fn pack_layout_words(entries: &[LayoutEntry]) -> Vec<u32> {
     use mln_gfx::shaders::program::Stages;
-    if entries.is_empty() {
-        return None;
-    }
     let mut words = Vec::with_capacity(entries.len() * 3);
     for entry in entries {
         let visibility = match entry.visibility {
@@ -239,7 +247,53 @@ fn layout(device: u32, entries: &[LayoutEntry]) -> Option<Handle> {
         };
         words.extend([entry.binding, visibility, kind]);
     }
-    Some(Handle::new(js::create_bind_group_layout(device, &words)))
+    words
+}
+
+fn cached_layout(
+    device: u32,
+    cache: &mut HashMap<Vec<u32>, Rc<Handle>>,
+    entries: &[LayoutEntry],
+) -> Option<Rc<Handle>> {
+    if entries.is_empty() {
+        return None;
+    }
+    let words = pack_layout_words(entries);
+    if let Some(existing) = cache.get(&words) {
+        return Some(Rc::clone(existing));
+    }
+    let handle = Rc::new(Handle::new(js::create_bind_group_layout(device, &words)));
+    cache.insert(words, Rc::clone(&handle));
+    Some(handle)
+}
+
+fn pipeline_uses_stencil_ref(desc: &PipelineDesc<'_>) -> bool {
+    let has_stencil = desc.targets.depth_stencil.is_some_and(TextureFormat::has_stencil);
+    if !has_stencil || desc.state.stencil.is_disabled() {
+        return false;
+    }
+    let stencil = desc.state.stencil;
+    let test_reads_ref = !matches!(stencil.test.func(), CompareFunction::Always | CompareFunction::Never);
+    let op_writes_ref = matches!(stencil.fail, StencilOpType::Replace)
+        || matches!(stencil.depth_fail, StencilOpType::Replace)
+        || matches!(stencil.pass, StencilOpType::Replace);
+    test_reads_ref || op_writes_ref
+}
+
+fn factor_uses_blend_constant(factor: ColorBlendFactorType) -> bool {
+    matches!(
+        factor,
+        ColorBlendFactorType::ConstantColor
+            | ColorBlendFactorType::OneMinusConstantColor
+            | ColorBlendFactorType::ConstantAlpha
+            | ColorBlendFactorType::OneMinusConstantAlpha
+    )
+}
+
+fn pipeline_uses_blend_constant(desc: &PipelineDesc<'_>) -> bool {
+    let blend = desc.state.blend;
+    blend != BlendFunction::Replace
+        && (factor_uses_blend_constant(blend.src_factor()) || factor_uses_blend_constant(blend.dst_factor()))
 }
 
 #[derive(Clone, Copy)]
@@ -307,8 +361,8 @@ struct Shader {
     program: &'static Program,
     vs: Handle,
     fs: Handle,
-    buffers: Option<Handle>,
-    textures: Option<Handle>,
+    buffers: Option<Rc<Handle>>,
+    textures: Option<Rc<Handle>>,
     buffer_count: usize,
     index: DrawIndex,
     pipeline_layout: Handle,
@@ -327,18 +381,18 @@ impl Shader {
 struct Pipeline {
     pipeline: Handle,
     tags: PipelineTags,
+    uses_stencil_ref: bool,
+    uses_blend_constant: bool,
 }
 
 struct BindGroup {
     slot: u32,
-    group: Handle,
-    /// Packed JS bind-group descriptors (`[binding, kind, handle, offset, size]`),
-    /// compared across draws to skip redundant `setBindGroup` calls.
-    data: Vec<u32>,
+    group: Rc<Handle>,
 }
 
 struct Bindings {
     groups: Vec<BindGroup>,
+    layouts: [u32; 2],
     index: DrawIndex,
     tags: BindingsTags,
 }
@@ -365,15 +419,25 @@ struct Readback {
 struct BoundResources {
     vertex_buffers: Vec<(u32, u32, u32)>,
     index_buffer: Option<u32>,
-    groups: [Option<BindingsId>; 2],
+    groups: [Option<Rc<Handle>>; 2],
+    layouts: [u32; 2],
 }
 
 impl BoundResources {
     fn clear(&mut self) {
         self.vertex_buffers.clear();
         self.index_buffer = None;
-        self.groups = [None; 2];
+        self.groups = [None, None];
+        self.layouts = [0; 2];
     }
+}
+
+#[derive(Clone, Copy)]
+struct PendingDynamic {
+    depth_range: (f32, f32),
+    scissor: Scissor,
+    stencil_reference: Option<u8>,
+    blend_constant: Option<Rgba>,
 }
 
 struct OpenPass {
@@ -383,7 +447,7 @@ struct OpenPass {
     depth_stencil_format: Option<TextureFormat>,
     sample_count: u8,
     bound: BoundResources,
-    pending_dynamic: Option<DynamicState>,
+    pending_dynamic: Option<PendingDynamic>,
     max_index: Option<u32>,
 }
 
@@ -416,6 +480,9 @@ pub struct WebGpu {
     textures: SlotMap<TextureId, Texture>,
     samplers: SlotMap<SamplerId, (Handle, bool)>,
     shaders: SlotMap<ShaderId, Shader>,
+    bind_group_layouts: HashMap<Vec<u32>, Rc<Handle>>,
+    bind_groups: HashMap<Box<[u32]>, Weak<Handle>>,
+    bind_groups_gc_threshold: usize,
     layout_tags: LayoutTags,
     pipelines: SlotMap<PipelineId, Pipeline>,
     bindings: SlotMap<BindingsId, Bindings>,
@@ -462,14 +529,17 @@ impl WebGpu {
             device: device.clone(),
             caps,
             buffers: SlotMap::with_key(),
-            uniform_pages: Pages::new(PAGE as usize),
-            storage_pages: Pages::new(PAGE as usize),
-            geometry_pages: Pages::new(PAGE as usize),
+            uniform_pages: Pages::new(UNIFORM_PAGE as usize),
+            storage_pages: Pages::new(STORAGE_PAGE as usize),
+            geometry_pages: Pages::new(GEOMETRY_PAGE as usize),
             storage_alignment: u64::from(limits.min_storage_buffer_offset_alignment).max(COPY_BUFFER_ALIGNMENT),
             writes: Writes::default(),
             textures: SlotMap::with_key(),
             samplers: SlotMap::with_key(),
             shaders: SlotMap::with_key(),
+            bind_group_layouts: HashMap::default(),
+            bind_groups: HashMap::default(),
+            bind_groups_gc_threshold: BIND_GROUPS_GC_MIN,
             layout_tags: LayoutTags::default(),
             pipelines: SlotMap::with_key(),
             bindings: SlotMap::with_key(),
@@ -558,9 +628,10 @@ impl WebGpu {
     }
 
     fn submit(&mut self) {
-        let enc = self.encoder.take().unwrap_or(0);
-        let write_enc = self.writes.encode(&self.device, &mut self.deferred_destroy).unwrap_or(0);
-        js::submit(self.device.queue_id(), write_enc, enc);
+        self.writes.flush(self.device.queue_id());
+        if let Some(enc) = self.encoder.take() {
+            js::submit(self.device.queue_id(), enc);
+        }
         self.writes.submitted();
         // Later writes on this queue now follow every copy of these images.
         self.image_sources.clear();
@@ -597,7 +668,21 @@ impl WebGpu {
             pending_draws.clear();
             return Ok(());
         };
-        if let Some(dynamic) = open.pending_dynamic.take() {
+        if let Some(pending) = open.pending_dynamic.take() {
+            let prev = open.state.dynamic();
+            let stencil_reference =
+                pending.stencil_reference.or_else(|| prev.map(|d| d.stencil_reference)).unwrap_or(0);
+            let blend_constant = pending
+                .blend_constant
+                .or_else(|| prev.map(|d| d.blend_constant))
+                .unwrap_or_else(|| Rgba::new(0.0, 0.0, 0.0, 0.0));
+            let dynamic = DynamicState {
+                depth_range: pending.depth_range,
+                scissor: pending.scissor,
+                stencil_reference,
+                blend_constant,
+                line_width: 1.0,
+            };
             let changes = open.state.update_dynamic(dynamic);
             if let Some((min, max)) = changes.depth_range {
                 let size = open.state.target.size;
@@ -732,13 +817,6 @@ impl Drop for WebGpu {
     }
 }
 
-fn same_webgpu_dynamic(a: DynamicState, b: DynamicState) -> bool {
-    a.depth_range == b.depth_range
-        && a.scissor == b.scissor
-        && a.stencil_reference == b.stencil_reference
-        && a.blend_constant == b.blend_constant
-}
-
 #[derive(Default)]
 struct DrawIds {
     pipeline: Option<PipelineId>,
@@ -768,16 +846,19 @@ fn encode_draw_run(
         }
         if ids.bindings != Some(draw.bindings) {
             ids.bindings = Some(draw.bindings);
-            // Each shader declares its buffers and textures in a fixed order.
-            for (i, group) in bindings.groups.iter().enumerate() {
+            if bound.layouts[0] != bindings.layouts[0] {
+                bound.groups = [None, None];
+                bound.layouts = bindings.layouts;
+            } else if bound.layouts[1] != bindings.layouts[1] {
+                bound.groups[1] = None;
+                bound.layouts[1] = bindings.layouts[1];
+            }
+            for group in &bindings.groups {
                 let slot = group.slot as usize;
-                let held = bound.groups[slot].replace(draw.bindings).and_then(|id| bindings_map.get(id));
-                let holds = held.is_some_and(|held| {
-                    held.tags.shader == bindings.tags.shader
-                        && held.groups.get(i).is_some_and(|held| held.data == group.data)
-                });
-                if !holds {
-                    emit(out, &[cmd::SET_BIND_GROUP, group.slot, group.group.id()]);
+                let id = group.group.id();
+                if bound.groups[slot].as_deref().map(Handle::id) != Some(id) {
+                    bound.groups[slot] = Some(Rc::clone(&group.group));
+                    emit(out, &[cmd::SET_BIND_GROUP, group.slot, id]);
                 }
             }
         }
@@ -932,34 +1013,38 @@ impl Gpu for WebGpu {
             .filter(|&n| n <= u64::from(self.device.limits().max_buffer_size))
             .ok_or_else(|| GpuError::Invalid(format!("{} exceeds the WebGPU buffer size limit", desc.label)))?;
         let dev = self.device.id();
-        let (kind, pages, alignment, usage) = match desc.usage {
+        let (kind, pages, page_size, alignment, usage) = match desc.usage {
             BufferUsage::Vertex => (
                 PageKind::Geometry,
                 &mut self.geometry_pages,
+                GEOMETRY_PAGE,
                 self.storage_alignment,
                 VERTEX_USAGES | buffer_usage::INDEX,
             ),
             BufferUsage::Index => (
                 PageKind::Geometry,
                 &mut self.geometry_pages,
+                GEOMETRY_PAGE,
                 COPY_BUFFER_ALIGNMENT,
                 VERTEX_USAGES | buffer_usage::INDEX,
             ),
             BufferUsage::Uniform => (
                 PageKind::Uniform,
                 &mut self.uniform_pages,
+                UNIFORM_PAGE,
                 u64::from(UNIFORM_ALIGNMENT),
                 buffer_usage::UNIFORM | buffer_usage::STORAGE,
             ),
             BufferUsage::Storage => (
                 PageKind::Storage,
                 &mut self.storage_pages,
+                STORAGE_PAGE,
                 self.storage_alignment,
                 buffer_usage::UNIFORM | buffer_usage::STORAGE,
             ),
         };
         let create = |bytes| js::create_buffer(dev, bytes, usage | buffer_usage::COPY_DST);
-        let (buffer, offset, written, slot) = if size <= u64::from(PAGE / 4) {
+        let (buffer, offset, written, slot) = if size <= u64::from(page_size / 4) {
             let bytes = match kind {
                 PageKind::Geometry => size.max(COPY_BUFFER_ALIGNMENT),
                 PageKind::Storage | PageKind::Uniform => size.max(4).next_multiple_of(alignment),
@@ -1007,7 +1092,7 @@ impl Gpu for WebGpu {
         let buf = entry.buffer;
         let at = entry.offset + offset;
         let aligned = len & !(COPY_BUFFER_ALIGNMENT - 1);
-        self.writes.write_from_host(&self.device, buf, at, data, aligned, &mut self.deferred_destroy)?;
+        self.writes.write_from_host(&self.device, buf, at, data, aligned)?;
         if aligned < len {
             let mut tail = [0u8; COPY_BUFFER_ALIGNMENT as usize];
             data.subarray(aligned as u32, len as u32).copy_to(&mut tail[..(len - aligned) as usize]);
@@ -1216,9 +1301,9 @@ impl Gpu for WebGpu {
         let webgpu::Shader { vertex, fragment, declaration } =
             webgpu::specialize(key, source, self.device.limits().immediates)?;
         let dev = self.device.id();
-        let buffers = layout(dev, &declaration.buffers);
-        let textures = layout(dev, &declaration.textures);
-        let mut layouts = [buffers.as_ref().map_or(0, Handle::id), textures.as_ref().map_or(0, Handle::id), 0];
+        let buffers = cached_layout(dev, &mut self.bind_group_layouts, &declaration.buffers);
+        let textures = cached_layout(dev, &mut self.bind_group_layouts, &declaration.textures);
+        let mut layouts = [buffers.as_deref().map_or(0, Handle::id), textures.as_deref().map_or(0, Handle::id), 0];
         let immediate_size = match declaration.index {
             DrawIndex::Immediate => 4,
             DrawIndex::Uniform(group) => {
@@ -1263,16 +1348,18 @@ impl Gpu for WebGpu {
         );
         let layout = self.layout_tags.tag(desc.shader, desc.vertex_buffers);
         let tags = PipelineTags { shader: desc.shader, layout, targets: desc.targets };
+        let uses_stencil_ref = pipeline_uses_stencil_ref(desc);
+        let uses_blend_constant = pipeline_uses_blend_constant(desc);
         Ok(self.dependents.insert_pipeline(
             &mut self.pipelines,
             desc.shader,
-            Pipeline { pipeline: Handle::new(pipeline), tags },
+            Pipeline { pipeline: Handle::new(pipeline), tags, uses_stencil_ref, uses_blend_constant },
         ))
     }
 
     fn create_bindings(&mut self, desc: &BindingsDesc<'_>) -> Result<BindingsId, GpuError> {
-        let shader = self.shaders.require(desc.shader)?;
         let elements = {
+            let shader = self.shaders.require(desc.shader)?;
             let (buffer, texture) = self.info();
             let sampler = |id| self.samplers.get(id).map(|&(_, compare)| SamplerInfo { compare });
             let lookup = Lookup { buffer: &buffer, texture: &texture, sampler: &sampler };
@@ -1284,22 +1371,40 @@ impl Gpu for WebGpu {
                 &lookup,
             )?
         };
-        let (buffers, textures) = shader.reads.split_at(shader.buffer_count);
+        let Self {
+            device,
+            buffers,
+            textures,
+            samplers,
+            shaders,
+            bind_groups,
+            bind_groups_gc_threshold,
+            bindings,
+            dependents,
+            ..
+        } = self;
+        let shader = shaders.require(desc.shader)?;
+        let (buf_reads, tex_reads) = shader.reads.split_at(shader.buffer_count);
         let mut groups = Vec::with_capacity(2);
+        let layouts =
+            [shader.buffers.as_deref().map_or(0, Handle::id), shader.textures.as_deref().map_or(0, Handle::id)];
+        let mut data = Vec::new();
         for (slot, layout, reads) in [
-            (declaration::BUFFER_GROUP, &shader.buffers, buffers),
-            (declaration::TEXTURE_GROUP, &shader.textures, textures),
+            (declaration::BUFFER_GROUP, shader.buffers.as_deref(), buf_reads),
+            (declaration::TEXTURE_GROUP, shader.textures.as_deref(), tex_reads),
         ] {
             let Some(layout) = layout else {
                 continue;
             };
-            let mut data = Vec::with_capacity(5 * reads.len());
+            let layout_id = layout.id();
+            data.clear();
+            data.push(layout_id);
             for &read in reads {
                 let missing = || GpuError::Invalid(format!("{} has no entry for {read:?}", shader.program.name));
                 match read {
                     ShaderBinding::Buffer { id, .. } => {
-                        let BufferRange { buffer, offset, size } = desc.buffer(id).ok_or_else(missing)?;
-                        let buffer = self.buffers.require(buffer)?;
+                        let BufferRange { buffer: buf_id, offset, size } = desc.buffer(id).ok_or_else(missing)?;
+                        let buffer = buffers.require(buf_id)?;
                         data.extend([
                             id.index() as u32,
                             0,
@@ -1309,20 +1414,30 @@ impl Gpu for WebGpu {
                         ]);
                     }
                     ShaderBinding::Texture { slot, .. } => {
-                        let (texture, sampler) = desc.texture(slot).ok_or_else(missing)?;
+                        let (tex_id, sampler_id) = desc.texture(slot).ok_or_else(missing)?;
                         let (sampler_binding, binding) = declaration::texture_bindings(slot);
                         if shader.program.textures[slot.index()].sampled() {
-                            data.extend([sampler_binding, 1, self.samplers.require(sampler)?.0.id(), 0, 0]);
+                            data.extend([sampler_binding, 1, samplers.require(sampler_id)?.0.id(), 0, 0]);
                         }
-                        data.extend([binding, 1, self.textures.require(texture)?.view, 0, 0]);
+                        data.extend([binding, 1, textures.require(tex_id)?.view, 0, 0]);
                     }
                 }
             }
-            let group = Handle::new(js::create_bind_group(self.device.id(), layout.id(), &data));
-            groups.push(BindGroup { slot, group, data });
+            let group = if let Some(existing) = bind_groups.get(data.as_slice()).and_then(Weak::upgrade) {
+                existing
+            } else {
+                if bind_groups.len() >= *bind_groups_gc_threshold {
+                    bind_groups.retain(|_, weak| weak.strong_count() > 0);
+                    *bind_groups_gc_threshold = (bind_groups.len() * 2).max(BIND_GROUPS_GC_MIN);
+                }
+                let created = Rc::new(Handle::new(js::create_bind_group(device.id(), layout_id, &data[1..])));
+                bind_groups.insert(data.as_slice().into(), Rc::downgrade(&created));
+                created
+            };
+            groups.push(BindGroup { slot, group });
         }
         let tags = BindingsTags { shader: desc.shader, elements };
-        Ok(self.dependents.insert_bindings(&mut self.bindings, desc, Bindings { groups, index: shader.index, tags }))
+        Ok(dependents.insert_bindings(bindings, desc, Bindings { groups, layouts, index: shader.index, tags }))
     }
 
     fn create_geometry(&mut self, desc: &GeometryDesc<'_>) -> Result<GeometryId, GpuError> {
@@ -1383,7 +1498,13 @@ impl Gpu for WebGpu {
             ResourceId::Sampler(id) => drop(self.samplers.remove(id)),
             ResourceId::Shader(id) => drop(self.shaders.remove(id)),
             ResourceId::Pipeline(id) => drop(self.pipelines.remove(id)),
-            ResourceId::Bindings(id) => drop(self.bindings.remove(id)),
+            ResourceId::Bindings(id) => {
+                if let Some(open) = &mut self.pass {
+                    open.state.bindings = None;
+                    open.bound.groups = [None, None];
+                }
+                drop(self.bindings.remove(id));
+            }
             ResourceId::Geometry(id) => drop(self.geometries.remove(id)),
             ResourceId::Readback(id) => {
                 if let Some(rb) = self.readbacks.remove(id) {
@@ -1487,29 +1608,47 @@ impl Gpu for WebGpu {
     }
 
     fn draw(&mut self, draw: &Draw) -> Result<(), GpuError> {
-        let (target, indexed) = {
+        let (target, indexed, uses_stencil_ref, uses_blend_constant) = {
             let open = self.pass.as_ref().ok_or_else(|| no_pass("a draw"))?;
             let pipeline = self.pipelines.require(draw.pipeline)?;
             let bindings = self.bindings.require(draw.bindings)?;
             let geometry = self.geometries.require(draw.geometry)?;
             validation::check_draw(draw, open.state.target.targets, &pipeline.tags, &bindings.tags, &geometry.tags)?;
-            (open.state.target, matches!(bindings.index, DrawIndex::Uniform(_)))
+            (
+                open.state.target,
+                matches!(bindings.index, DrawIndex::Uniform(_)),
+                pipeline.uses_stencil_ref,
+                pipeline.uses_blend_constant,
+            )
         };
         if indexed && !self.index_table.as_ref().is_some_and(|table| table.supports(draw.global_index)) {
             return Err(GpuError::Invalid(format!("draw index {} exceeds the device buffer limit", draw.global_index)));
         }
-        let dynamic = DynamicState { scissor: draw.dynamic.scissor.clamp(target.size), ..draw.dynamic };
+        let scissor = draw.dynamic.scissor.clamp(target.size);
+        let draw_stencil = uses_stencil_ref.then_some(draw.dynamic.stencil_reference);
+        let draw_blend = uses_blend_constant.then_some(draw.dynamic.blend_constant);
         let split = !self.pending_draws.is_empty()
-            && self
-                .pass
-                .as_ref()
-                .and_then(|open| open.pending_dynamic)
-                .is_some_and(|pending| !same_webgpu_dynamic(pending, dynamic));
+            && self.pass.as_ref().and_then(|open| open.pending_dynamic).is_some_and(|pending| {
+                pending.depth_range != draw.dynamic.depth_range
+                    || pending.scissor != scissor
+                    || (pending.stencil_reference.is_some()
+                        && draw_stencil.is_some()
+                        && pending.stencil_reference != draw_stencil)
+                    || (pending.blend_constant.is_some()
+                        && draw_blend.is_some()
+                        && pending.blend_constant != draw_blend)
+            });
         if split {
             self.flush_pending_draws()?;
         }
         let open = self.pass.as_mut().ok_or_else(|| no_pass("a draw"))?;
-        open.pending_dynamic = Some(dynamic);
+        let prev = open.pending_dynamic;
+        open.pending_dynamic = Some(PendingDynamic {
+            depth_range: draw.dynamic.depth_range,
+            scissor,
+            stencil_reference: draw_stencil.or(prev.and_then(|p| p.stencil_reference)),
+            blend_constant: draw_blend.or(prev.and_then(|p| p.blend_constant)),
+        });
         if indexed {
             open.max_index = Some(open.max_index.unwrap_or(0).max(draw.global_index));
         }

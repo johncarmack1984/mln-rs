@@ -612,10 +612,6 @@ pub struct PrepareCx<'a, 'f, L: Layer> {
     pub frame: &'a LayerFrame<'f>,
     /// The frame's shared targets, in the map's frame.
     pub(crate) targets: Option<&'a mut SharedTargets>,
-    /// Whether uncovered ideal regions overlap a rendered ancestor of this
-    /// layer's source, so draws must clip against the stencil buffer rather
-    /// than using disjoint shader-side tile clipping.
-    has_clip_occluders: bool,
     /// The renderer's placement participants, holding per-world-copy placement
     /// state for placing layer types.
     placements: &'a Placements,
@@ -635,14 +631,6 @@ impl<'a, L: Layer> PrepareCx<'a, '_, L> {
     #[must_use]
     pub fn pattern_texture(&self, lease: &PatternLease) -> Option<Texture> {
         self.atlas.page_texture(lease.page()).cloned()
-    }
-
-    /// Whether uncovered ideal regions overlap a rendered ancestor of this
-    /// layer's source, so draws cannot assume rendered tiles are disjoint and
-    /// must clip against the stencil buffer.
-    #[must_use]
-    pub fn has_clip_occluders(&self) -> bool {
-        self.has_clip_occluders
     }
 
     /// The texture of the frame's shared target `name`. Its texel at
@@ -1294,7 +1282,6 @@ impl<L: Layer> Hosted<L> {
                 res,
                 frame: &frame,
                 targets,
-                has_clip_occluders: !occluders.is_empty(),
                 placements: stores.placements,
                 atlas: stores.atlas,
             },

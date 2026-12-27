@@ -6,7 +6,6 @@ use wasm_bindgen::prelude::*;
 /// `GPUBufferUsage` bitflags (WebGPU spec).
 pub(crate) mod buffer_usage {
     pub(crate) const MAP_READ: u32 = 0x0001;
-    pub(crate) const COPY_SRC: u32 = 0x0004;
     pub(crate) const COPY_DST: u32 = 0x0008;
     pub(crate) const INDEX: u32 = 0x0010;
     pub(crate) const VERTEX: u32 = 0x0020;
@@ -126,14 +125,14 @@ extern "C" {
     pub(crate) fn create_sampler(dev: u32, flags: u32, anisotropy: u16, compare: u8) -> u32;
     pub(crate) fn create_command_encoder(dev: u32) -> u32;
     pub(crate) fn end_pass(pass: u32);
-    pub(crate) fn submit(queue: u32, writes: u32, commands: u32);
+    pub(crate) fn submit(queue: u32, commands: u32);
     pub(crate) fn start_readback(buf: u32) -> u32;
     pub(crate) fn poll_readback(rb: u32) -> u8;
     pub(crate) fn create_buffer(dev: u32, size: f64, usage: u32) -> u32;
     pub(crate) fn create_bind_group_layout(dev: u32, data: &[u32]) -> u32;
     pub(crate) fn create_pipeline_layout(dev: u32, layouts: &[u32], immediate_size: u32) -> u32;
     pub(crate) fn create_bind_group(dev: u32, layout: u32, data: &[u32]) -> u32;
-    pub(crate) fn copy_buffers(enc: u32, src: u32, data: &[u32]);
+    pub(crate) fn write_buffers(queue: u32, data: &[u8], writes: &[u32]);
     pub(crate) fn exec_cmds(pass: u32, cmds: &[u32]);
     pub(crate) fn record_bundle(dev: u32, color_fmt: u8, depth_fmt: u8, sample_count: u8, cmds: &[u32]) -> u32;
     pub(crate) fn copy_texture_to_buffer(enc: u32, tex: u32, x: u32, y: u32, w: u32, h: u32, buf: u32, bpr: u32);

@@ -554,15 +554,17 @@ impl Layer for RenderLineLayer {
         out.main().composite(composite.map(|c| Composite { frame_depth, ..c }));
 
         let passes = render_passes(cx.values);
-        let tile_clip = !raised
+        let can_tile_clip = !raised
             && cx.res.caps().shader_tile_clip
             && !cx.frame.is_drape()
             && !cx.frame.view.is_globe()
-            && !cx.frame.terrain
-            && !cx.has_clip_occluders()
-            && crate::layers::tiles_are_disjoint(render_tiles.iter().map(|tile| tile.draw_id().to_unwrapped()));
+            && !cx.frame.terrain;
         for tile in render_tiles {
+            if tile.mask().is_empty() {
+                continue;
+            }
             let tile_id = tile.draw_id();
+            let tile_clip = can_tile_clip && tile.mask().is_whole();
 
             let Some(render_data) = tile.data_for_any_pass(passes) else {
                 continue;

@@ -55,7 +55,6 @@ use glam::DVec2;
 use mln_engine::RegistryBuilder;
 use mln_engine::draw::{Depth, Draw, LayerFrame, SubLayer};
 use mln_engine::geo::constants::{EARTH_RADIUS_M, M2PI};
-use mln_engine::tile::UnwrappedTileID;
 use mln_gfx::gpu::Caps;
 use mln_gfx::projection_variant::ProjectionVariant;
 use mln_gfx::{ColorMode, DepthMaskType};
@@ -67,7 +66,6 @@ use mln_style::geometry::Point;
 use mln_style::interpolate::NO_NUMBER;
 use mln_style::sort;
 use mln_style::tile_id::CanonicalTileID;
-use smallvec::SmallVec;
 
 /// An explicit per-layer `*-lighting-mix` override, or `None` when unset
 /// ([`NO_NUMBER`]) so a draped layer inherits `light.ground-lighting-mix`.
@@ -166,33 +164,6 @@ pub(crate) fn shader_tile_clip(caps: &Caps, projection: ProjectionVariant) -> bo
     caps.shader_tile_clip && !projection.is_globe()
 }
 
-/// Whether `tiles` are pairwise disjoint in tile space (no duplicates and no
-/// ancestor/descendant pair within the same world copy). Flat 2D fill and line
-/// layers on backends with [`Caps::shader_tile_clip`](mln_gfx::gpu::Caps::shader_tile_clip)
-/// clip disjoint tiles in their shader rather than drawing per-tile stencil masks.
-pub(crate) fn tiles_are_disjoint(tiles: impl IntoIterator<Item = UnwrappedTileID>) -> bool {
-    let mut list: SmallVec<[UnwrappedTileID; 64]> = tiles.into_iter().collect();
-    if list.len() <= 1 {
-        return true;
-    }
-    let min_z = list.iter().map(|tile| tile.canonical.z).min().unwrap_or(0);
-    list.sort_unstable();
-    if list.windows(2).any(|pair| pair[0] == pair[1]) {
-        return false;
-    }
-    for &tile in &list {
-        let mut z = tile.canonical.z;
-        while z > min_z {
-            z -= 1;
-            let ancestor = UnwrappedTileID::with_wrap(tile.wrap, tile.canonical.scaled_to(z));
-            if list.binary_search(&ancestor).is_ok() {
-                return false;
-            }
-        }
-    }
-    true
-}
-
 /// Whether the segment `(a, b)` lies along or beyond one edge of the tile
 /// buffer, so it is a tile-cut boundary rather than a real feature edge.
 #[must_use]
@@ -220,26 +191,3 @@ pub(crate) fn tile_units_per_ground_meter(world: &WorldMapping, tile: &Canonical
 
 #[cfg(test)]
 mod test_support;
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn tile(wrap: i16, z: u8, x: u32, y: u32) -> UnwrappedTileID {
-        UnwrappedTileID::with_wrap(wrap, CanonicalTileID::new(z, x, y))
-    }
-
-    #[test]
-    fn tiles_are_disjoint_handles_uniform_mixed_wrap_and_overlap_cases() {
-        assert!(tiles_are_disjoint([]));
-        assert!(tiles_are_disjoint([tile(0, 14, 10, 20)]));
-        assert!(tiles_are_disjoint([tile(0, 14, 10, 20), tile(0, 14, 11, 20), tile(0, 14, 10, 21)]));
-        assert!(!tiles_are_disjoint([tile(0, 14, 10, 20), tile(0, 14, 10, 20)]));
-        assert!(tiles_are_disjoint([tile(0, 0, 0, 0), tile(1, 0, 0, 0)]));
-        assert!(tiles_are_disjoint([tile(0, 13, 5, 10), tile(0, 14, 12, 20), tile(0, 14, 13, 20)]));
-        // A tile overlaps its descendants, but not those in another world copy.
-        assert!(!tiles_are_disjoint([tile(0, 13, 5, 10), tile(0, 14, 10, 20)]));
-        assert!(!tiles_are_disjoint([tile(0, 12, 2, 5), tile(0, 14, 11, 23)]));
-        assert!(tiles_are_disjoint([tile(0, 13, 5, 10), tile(1, 14, 10, 20)]));
-    }
-}
