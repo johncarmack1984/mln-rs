@@ -248,15 +248,15 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
 #else
     let stroke_opacity = in.stroke_opacity;
 #endif
-    let antialiased_blur = -max(blur, antialiasblur);
+    let blur_radius = max(max(blur, antialiasblur), 1e-4);
 
-    let opacity_t = smoothstep(0.0, antialiased_blur, extrude_length - 1.0);
+    let opacity_t = smoothstep(0.0, blur_radius, 1.0 - extrude_length);
 
     var color_t: f32;
     if (stroke_width < 0.01) {
         color_t = 0.0;
     } else {
-        color_t = smoothstep(antialiased_blur, 0.0, extrude_length - radius / (radius + stroke_width));
+        color_t = smoothstep(-blur_radius, 0.0, extrude_length - radius / (radius + stroke_width));
     }
 
     let final_color = mix(color * opacity, stroke_color * stroke_opacity, color_t);

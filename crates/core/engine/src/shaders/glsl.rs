@@ -57,8 +57,8 @@ vec3 clip_color(vec3 c) {
     float l = lum(c);
     float n = min(min(c.r, c.g), c.b);
     float x = max(max(c.r, c.g), c.b);
-    if (n < 0.0) c = l + (c - l) * l / max(l - n, 1e-6);
-    if (x > 1.0) c = l + (c - l) * (1.0 - l) / max(x - l, 1e-6);
+    if (n < 0.0) c = l + (c - l) * l / max(l - n, 1e-4);
+    if (x > 1.0) c = l + (c - l) * (1.0 - l) / max(x - l, 1e-4);
     return c;
 }
 
@@ -251,10 +251,10 @@ vec4 scatter(vec3 direction, vec3 origin, vec3 sun) {
     sun = normalize(sun);
 
     vec2 bounds = ray_sphere_intersection(origin, direction, ATMOSPHERE_RADIUS);
-    if (bounds.x > bounds.y) return vec4(0.0, 0.0, 0.0, 1.0);
     bounds.x = max(bounds.x, 0.0);
     vec2 ground = ray_sphere_intersection(origin, direction, EARTH_RADIUS);
     if (ground.x <= ground.y && ground.x > 0.0) bounds.y = min(bounds.y, ground.x);
+    if (bounds.x >= bounds.y) return vec4(0.0, 0.0, 0.0, 1.0);
 
     float primary_step = (bounds.y - bounds.x) / float(PRIMARY_STEPS);
     float primary_time = bounds.x + primary_step * 0.5;
@@ -276,7 +276,7 @@ vec4 scatter(vec3 direction, vec3 origin, vec3 sun) {
         float mie_step = exp(-sample_height / mie_height) * primary_step;
         primary_rayleigh_depth += rayleigh_step;
         primary_mie_depth += mie_step;
-        float light_step = ray_sphere_intersection(sample_position, sun, ATMOSPHERE_RADIUS).y /
+        float light_step = max(ray_sphere_intersection(sample_position, sun, ATMOSPHERE_RADIUS).y, 0.0) /
             float(LIGHT_STEPS);
         float light_time = light_step * 0.5;
         float light_rayleigh_depth = 0.0;
@@ -376,7 +376,7 @@ void main() {
     fragment: r"
 
 void main() {
-    vec2 uv = gl_FragCoord.xy / props.size;
+    highp vec2 uv = gl_FragCoord.xy / props.size;
     vec4 plane0 = texture(u_plane0, uv);
     vec3 channels = plane0.rgb;
 #ifdef VIDEO_CHROMA

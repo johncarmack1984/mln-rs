@@ -222,10 +222,10 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS)
 #endif
 
     const float extrude_length = length(in.extrude);
-    const float antialiased_blur = -max(blur, in.antialiasblur);
-    const float opacity_t = smoothstep(0.0, antialiased_blur, extrude_length - 1.0);
+    const float blur_radius = max(max(blur, in.antialiasblur), 1e-4);
+    const float opacity_t = smoothstep(0.0, blur_radius, 1.0 - extrude_length);
     const float color_t = (stroke_width < 0.01) ? 0.0 :
-        smoothstep(antialiased_blur, 0.0, extrude_length - radius / (radius + stroke_width));
+        smoothstep(-blur_radius, 0.0, extrude_length - radius / (radius + stroke_width));
 
 #if defined(TERRAIN)
     const float4 shaded = float4(opacity_t * mix(color * opacity, stroke_color * stroke_opacity, color_t) * in.visibility);

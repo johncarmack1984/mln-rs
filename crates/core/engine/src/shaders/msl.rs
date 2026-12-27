@@ -52,14 +52,14 @@ float4 atmosphereScatter(float3 direction, float3 origin, float3 sun) {
     sun = normalize(sun);
 
     float2 bounds = atmosphereRaySphereIntersection(origin, direction, AtmosphereRadius);
-    if (bounds.x > bounds.y) {
-        return float4(0.0, 0.0, 0.0, 1.0);
-    }
     bounds.x = max(bounds.x, 0.0);
 
     const float2 ground = atmosphereRaySphereIntersection(origin, direction, EarthRadius);
     if (ground.x <= ground.y && ground.x > 0.0) {
         bounds.y = min(bounds.y, ground.x);
+    }
+    if (bounds.x >= bounds.y) {
+        return float4(0.0, 0.0, 0.0, 1.0);
     }
 
     const float primaryStep = (bounds.y - bounds.x) / float(AtmospherePrimarySteps);
@@ -84,7 +84,7 @@ float4 atmosphereScatter(float3 direction, float3 origin, float3 sun) {
         primaryRayleighDepth += rayleighStep;
         primaryMieDepth += mieStep;
 
-        const float lightStep = atmosphereRaySphereIntersection(samplePosition, sun, AtmosphereRadius).y /
+        const float lightStep = max(atmosphereRaySphereIntersection(samplePosition, sun, AtmosphereRadius).y, 0.0) /
             float(AtmosphereLightSteps);
         float lightTime = lightStep * 0.5;
         float lightRayleighDepth = 0.0;

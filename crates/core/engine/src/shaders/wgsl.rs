@@ -57,13 +57,13 @@ fn scatter(direction: vec3<f32>, origin: vec3<f32>, sun: vec3<f32>) -> vec4<f32>
     let sun_direction = normalize(sun);
 
     var bounds = ray_sphere_intersection(origin, ray, ATMOSPHERE_RADIUS);
-    if (bounds.x > bounds.y) {
-        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
-    }
     bounds.x = max(bounds.x, 0.0);
     let ground = ray_sphere_intersection(origin, ray, EARTH_RADIUS);
     if (ground.x <= ground.y && ground.x > 0.0) {
         bounds.y = min(bounds.y, ground.x);
+    }
+    if (bounds.x >= bounds.y) {
+        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
     }
 
     let primary_step = (bounds.y - bounds.x) / f32(PRIMARY_STEPS);
@@ -86,7 +86,7 @@ fn scatter(direction: vec3<f32>, origin: vec3<f32>, sun: vec3<f32>) -> vec4<f32>
         let mie_step = exp(-sample_height / mie_height) * primary_step;
         primary_rayleigh_depth += rayleigh_step;
         primary_mie_depth += mie_step;
-        let light_step = ray_sphere_intersection(sample_position, sun_direction, ATMOSPHERE_RADIUS).y /
+        let light_step = max(ray_sphere_intersection(sample_position, sun_direction, ATMOSPHERE_RADIUS).y, 0.0) /
             f32(LIGHT_STEPS);
         var light_time = light_step * 0.5;
         var light_rayleigh_depth = 0.0;

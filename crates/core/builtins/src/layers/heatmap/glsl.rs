@@ -63,7 +63,7 @@ void main() {
     // weight * intensity * GAUSS_COEF * exp(-0.5 * 3.0^2 * S^2) == ZERO
     // Which solves to:
     // S = sqrt(-2.0 * log(ZERO / (weight * intensity * GAUSS_COEF))) / 3.0
-    float S = sqrt(-2.0 * log(ZERO / (max(weight, ZERO) * max(props.intensity, ZERO) * GAUSS_COEF))) / 3.0;
+    float S = sqrt(max(-2.0 * log(ZERO / (max(weight, ZERO) * max(props.intensity, ZERO) * GAUSS_COEF)), 0.0)) / 3.0;
 
     // Pass the varying in units of radius
     vec2 extrude = S * unscaled_extrude;
@@ -120,7 +120,7 @@ void main() {
 #else
     weight = v_weight;
 #endif
-    float val = weight * props.intensity * GAUSS_COEF * exp(d);
+    highp float val = weight * props.intensity * GAUSS_COEF * exp(d);
 
     if (props.density_range > 0.0) {
         highp float scaled = val / props.density_range;
@@ -221,10 +221,11 @@ void main() {
     ),
 };
 
-/// The ground's depth is the bits of `f32`s, which only a `highp` sampler
-/// reads whole.
-pub(crate) const HEATMAP_TEXTURE_ES: GlslEsSource =
-    HEATMAP_TEXTURE.es(&GlslEsDeclarations { highp_samplers: &["ground_depth"], ..GlslEsDeclarations::DEFAULT });
+/// The ground's depth is the bits of `f32`s and the density target can be
+/// `Rgba16Float` with values past `lowp`'s `[-2, 2]` range and sub-`1/256`
+/// tails, so both samplers need `highp`.
+pub(crate) const HEATMAP_TEXTURE_ES: GlslEsSource = HEATMAP_TEXTURE
+    .es(&GlslEsDeclarations { highp_samplers: &["image", "ground_depth"], ..GlslEsDeclarations::DEFAULT });
 
 pub(crate) const HEATMAP_SHAPE: GlslSource = GlslSource {
     vertex: r"
@@ -347,7 +348,9 @@ void main() {
         // touches the circle of the strip's reach around the endpoint at
         // 60 degrees: the smallest such trapezoid that holds the circle's
         // quarter.
-        offset.x *= abs(corner.y) < 1.5 ? 1.1547005 : 0.5773503;
+        // Assign the whole vector rather than `offset.x *= ...`, which Adreno
+        // 3xx's GLSL ES compiler miscompiles on component compound assignment.
+        offset = vec2(offset.x * (abs(corner.y) < 1.5 ? 1.1547005 : 0.5773503), offset.y);
         if (isLine) { offset = vec2(corner.x - sign(corner.x), corner.y - 5.0) * (0.5 * reach); }
         shift = (axis * offset.x + vec2(-axis.y, axis.x) * offset.y) * (clampedRadius / 3.0);
         highp vec2 ends = max(sign(vec2(corner.x, -corner.x)), vec2(0.0, 0.0)) * len;

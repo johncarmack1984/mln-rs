@@ -43,7 +43,7 @@ fn main(in: VertexInput) -> VertexOutput {
             $extrude,
             r"
 
-    let S = sqrt(-2.0 * log(ZERO / (max(weight, ZERO) * max(props.intensity, ZERO) * GAUSS_COEF))) / 3.0;
+    let S = sqrt(max(-2.0 * log(ZERO / (max(weight, ZERO) * max(props.intensity, ZERO) * GAUSS_COEF)), 0.0)) / 3.0;
     let extrude = S * unscaled_extrude;
     let scaled_extrude = extrude * radius * drawable.extrude_scale;
 

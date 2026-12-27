@@ -90,7 +90,7 @@ void combined_hillshade(vec2 deriv, float exaggeration) {
     vec4 light = props.light_dirs[0];
 
     // Calculate the angle between the light vector and the surface normal
-    float cang = acos((light.z - dot(deriv, light.xy)) / sqrt(1.0 + dot(deriv, deriv)));
+    float cang = acos(clamp((light.z - dot(deriv, light.xy)) / sqrt(1.0 + dot(deriv, deriv)), -1.0, 1.0));
 
     cang = clamp(cang, 0.0, PI / 2.0);
 
@@ -200,14 +200,14 @@ void main() {
     // Blended as a + (b - a) t, which keeps a constant frame exact. North
     // turns around a pole, so only its direction is blended; the log2
     // stretches blend apart with the vertical midpoint curvature.
-    vec4 frame0 = MLN_ELEM(tilePropsVector).ground_frames[0];
-    vec4 frame1 = MLN_ELEM(tilePropsVector).ground_frames[1];
-    vec4 frame2 = MLN_ELEM(tilePropsVector).ground_frames[2];
-    vec4 frame3 = MLN_ELEM(tilePropsVector).ground_frames[3];
-    vec4 top = frame0 + (frame1 - frame0) * v_pos.x;
-    vec4 bottom = frame2 + (frame3 - frame2) * v_pos.x;
-    vec4 frame = top + (bottom - top) * row_t;
-    vec2 north = length(frame.xy) > 1e-6 ? normalize(frame.xy) : vec2(0.0, -1.0);
+    highp vec4 frame0 = MLN_ELEM(tilePropsVector).ground_frames[0];
+    highp vec4 frame1 = MLN_ELEM(tilePropsVector).ground_frames[1];
+    highp vec4 frame2 = MLN_ELEM(tilePropsVector).ground_frames[2];
+    highp vec4 frame3 = MLN_ELEM(tilePropsVector).ground_frames[3];
+    highp vec4 top = frame0 + (frame1 - frame0) * v_pos.x;
+    highp vec4 bottom = frame2 + (frame3 - frame2) * v_pos.x;
+    highp vec4 frame = top + (bottom - top) * row_t;
+    highp vec2 north = length(frame.xy) > 1e-6 ? normalize(frame.xy) : vec2(0.0, -1.0);
     vec2 east = vec2(-north.y, north.x);
     vec2 stretch = exp2(frame.zw + MLN_ELEM(tilePropsVector).scale_curve * (4.0 * row_t * (1.0 - row_t)));
     // South as -north, not the slope north negated: flat ground's slope
@@ -330,14 +330,14 @@ pub(crate) const TERRAIN_HILLSHADE: GlslSource = mln_engine::shaders::terrain::g
     int num_lights = MLN_ELEM(lightVector).num_lights;
     if (num_lights != 0 && color.a != 0.0) {
         float row_t = clamp(v_tile_pos.y, 0.0, 1.0);
-        vec4 frame0 = MLN_ELEM(lightVector).ground_frames[0];
-        vec4 frame1 = MLN_ELEM(lightVector).ground_frames[1];
-        vec4 frame2 = MLN_ELEM(lightVector).ground_frames[2];
-        vec4 frame3 = MLN_ELEM(lightVector).ground_frames[3];
-        vec4 top = frame0 + (frame1 - frame0) * v_tile_pos.x;
-        vec4 bottom = frame2 + (frame3 - frame2) * v_tile_pos.x;
-        vec4 frame = top + (bottom - top) * row_t;
-        vec2 north = length(frame.xy) > 1e-6 ? normalize(frame.xy) : vec2(0.0, -1.0);
+        highp vec4 frame0 = MLN_ELEM(lightVector).ground_frames[0];
+        highp vec4 frame1 = MLN_ELEM(lightVector).ground_frames[1];
+        highp vec4 frame2 = MLN_ELEM(lightVector).ground_frames[2];
+        highp vec4 frame3 = MLN_ELEM(lightVector).ground_frames[3];
+        highp vec4 top = frame0 + (frame1 - frame0) * v_tile_pos.x;
+        highp vec4 bottom = frame2 + (frame3 - frame2) * v_tile_pos.x;
+        highp vec4 frame = top + (bottom - top) * row_t;
+        highp vec2 north = length(frame.xy) > 1e-6 ? normalize(frame.xy) : vec2(0.0, -1.0);
         vec2 east = vec2(-north.y, north.x);
         vec2 stretch = exp2(frame.zw + MLN_ELEM(lightVector).scale_curve * (4.0 * row_t * (1.0 - row_t)));
         vec2 grid_slope = (color.rg / color.a - 128.0 / 255.0) * 8.0;

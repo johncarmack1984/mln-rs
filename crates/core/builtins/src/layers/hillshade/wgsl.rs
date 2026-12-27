@@ -74,7 +74,7 @@ fn combined_hillshade(deriv: vec2<f32>, tileProps: HillshadeTilePropsUBO) -> vec
     let scaled_deriv = deriv * tileProps.exaggeration * 2.0;
     let light = props.light_dirs[0];
 
-    let cang = acos((light.z - dot(scaled_deriv, light.xy)) / sqrt(1.0 + dot(scaled_deriv, scaled_deriv)));
+    let cang = acos(clamp((light.z - dot(scaled_deriv, light.xy)) / sqrt(1.0 + dot(scaled_deriv, scaled_deriv)), -1.0, 1.0));
     let clamped_cang = clamp(cang, 0.0, PI / 2.0);
 
     let shade = clamped_cang * atan(length(scaled_deriv)) * 4.0 / PI / PI;

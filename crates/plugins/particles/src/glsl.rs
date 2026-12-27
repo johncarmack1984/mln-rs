@@ -37,14 +37,15 @@ highp float particle_prefix(highp float goal, highp float rank, highp float coun
 // Deterministic 32-bit PCG3D hash.
 highp uvec3 particle_hash(highp uvec3 v) {
     v = v * 1664525u + 1013904223u;
-    v.x += v.y * v.z;
-    v.y += v.z * v.x;
-    v.z += v.x * v.y;
+    highp uint vx = v.x + v.y * v.z;
+    highp uint vy = v.y + v.z * vx;
+    highp uint vz = v.z + vx * vy;
+    v = uvec3(vx, vy, vz);
     v ^= v >> 16u;
-    v.x += v.y * v.z;
-    v.y += v.z * v.x;
-    v.z += v.x * v.y;
-    return v;
+    vx = v.x + v.y * v.z;
+    vy = v.y + v.z * vx;
+    vz = v.z + vx * vy;
+    return uvec3(vx, vy, vz);
 }
 
 // Uniform [0, 1) floats from top 24 bits so values never round up to 1.0.

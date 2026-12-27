@@ -138,10 +138,10 @@ float4 scatter(float3 direction, float3 origin, float3 sun) {
     sun = normalize(sun);
 
     float2 bounds = ray_sphere_intersection(origin, direction, ATMOSPHERE_RADIUS);
-    if (bounds.x > bounds.y) return float4(0.0, 0.0, 0.0, 1.0);
     bounds.x = max(bounds.x, 0.0);
     float2 ground = ray_sphere_intersection(origin, direction, EARTH_RADIUS);
     if (ground.x <= ground.y && ground.x > 0.0) bounds.y = min(bounds.y, ground.x);
+    if (bounds.x >= bounds.y) return float4(0.0, 0.0, 0.0, 1.0);
 
     float primary_step = (bounds.y - bounds.x) / float(PRIMARY_STEPS);
     float primary_time = bounds.x + primary_step * 0.5;
@@ -163,7 +163,7 @@ float4 scatter(float3 direction, float3 origin, float3 sun) {
         float mie_step = exp(-sample_height / mie_height) * primary_step;
         primary_rayleigh_depth += rayleigh_step;
         primary_mie_depth += mie_step;
-        float light_step = ray_sphere_intersection(sample_position, sun, ATMOSPHERE_RADIUS).y /
+        float light_step = max(ray_sphere_intersection(sample_position, sun, ATMOSPHERE_RADIUS).y, 0.0) /
             float(LIGHT_STEPS);
         float light_time = light_step * 0.5;
         float light_rayleigh_depth = 0.0;

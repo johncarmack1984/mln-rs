@@ -85,7 +85,7 @@ float4 combined_hillshade(float2 deriv, float exaggeration) {
     float4 light = props.light_dirs[0];
 
     // Calculate the angle between the light vector and the surface normal
-    float cang = acos((light.z - dot(deriv, light.xy)) / sqrt(1.0 + dot(deriv, deriv)));
+    float cang = acos(clamp((light.z - dot(deriv, light.xy)) / sqrt(1.0 + dot(deriv, deriv)), -1.0, 1.0));
 
     cang = clamp(cang, 0.0, PI / 2.0);
 
