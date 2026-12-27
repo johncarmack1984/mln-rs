@@ -95,6 +95,20 @@ impl<'a> Resources<'a> {
         self.context.add_indexes(Indexes::new(indexes.to_vec()))
     }
 
+    /// A dynamic index buffer sized for up to `capacity` indexes so
+    /// [`update_indexes`](Self::update_indexes) can update it in place without
+    /// reallocating GPU buffers or invalidating cached VAOs/render bundles.
+    #[must_use]
+    pub fn dynamic_indexes(&mut self, indexes: &[u16], capacity: usize) -> IndexBuffer {
+        self.context.add_indexes(Indexes::dynamic(indexes, capacity))
+    }
+
+    /// Replaces the indexes of `buffer` in place when `indexes` fits in its
+    /// capacity. Returns `false` if `buffer` is static or too small.
+    pub fn update_indexes(&mut self, buffer: &IndexBuffer, indexes: &[u16]) -> bool {
+        self.context.update_indexes(buffer, indexes)
+    }
+
     /// The indexes of as many quads as 16-bit indexes reach, four vertices
     /// apart, two triangles each, which every mesh that draws such quads
     /// shares.
@@ -313,7 +327,7 @@ impl Device {
 
     /// A buffer of `gpu` of `usage` and `size` bytes, at least `data`'s,
     /// holding `data` at its start.
-    fn buffer_of_size(
+    pub(crate) fn buffer_of_size(
         &mut self,
         gpu: &mut dyn Gpu,
         usage: BufferUsage,

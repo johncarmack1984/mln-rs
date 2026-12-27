@@ -27,10 +27,11 @@ enum IndexData {
 enum Place {
     Data(IndexData),
     Buffer(Buffer),
+    Dynamic { data: Vec<u16>, capacity: usize, buffer: Option<Buffer>, dirty: bool },
 }
 
-/// Indexes, which don't change once made: an upload moves them into their
-/// buffer.
+/// Indexes, static (freed after upload) or dynamic (updated in place within
+/// their initial capacity without reallocating their GPU buffer).
 pub(crate) struct Indexes {
     len: usize,
     place: Place,
@@ -41,6 +42,44 @@ impl Indexes {
     #[must_use]
     pub(crate) fn new(indexes: Vec<u16>) -> Indexes {
         Indexes { len: indexes.len(), place: Place::Data(IndexData::Vec(indexes)) }
+    }
+
+    /// Dynamic indexes holding `indexes` in a GPU buffer sized for up to
+    /// `capacity` indexes so subsequent updates write in place.
+    #[must_use]
+    pub(crate) fn dynamic(indexes: &[u16], capacity: usize) -> Indexes {
+        let capacity = capacity.max(indexes.len());
+        Indexes {
+            len: indexes.len(),
+            place: Place::Dynamic { data: indexes.to_vec(), capacity, buffer: None, dirty: !indexes.is_empty() },
+        }
+    }
+
+    /// Replaces dynamic indexes in place when `indexes` fits in the buffer's
+    /// capacity. Returns `false` if this buffer is static or too small.
+    pub(crate) fn update(&mut self, indexes: &[u16]) -> bool {
+        let Place::Dynamic { data, capacity, buffer, dirty } = &mut self.place else {
+            return false;
+        };
+        if indexes.len() > *capacity {
+            return false;
+        }
+        if data.as_slice() != indexes {
+            data.clear();
+            data.extend_from_slice(indexes);
+            *dirty = !data.is_empty();
+            self.len = data.len();
+        } else if buffer.is_none() && !data.is_empty() {
+            *dirty = true;
+        }
+        true
+    }
+
+    /// Marks uploaded dynamic indexes dirty after a failed GPU submission.
+    pub(crate) fn write_all_again(&mut self) {
+        if let Place::Dynamic { data, buffer: Some(_), dirty, .. } = &mut self.place {
+            *dirty = !data.is_empty();
+        }
     }
 
     /// Indexes holding the indexes in a JS array.
@@ -68,25 +107,51 @@ impl Indexes {
     #[must_use]
     fn buffer(&self) -> Option<BufferId> {
         match &self.place {
-            Place::Buffer(buffer) => Some(buffer.id()),
-            Place::Data(_) => None,
+            Place::Buffer(buffer) | Place::Dynamic { buffer: Some(buffer), .. } => Some(buffer.id()),
+            Place::Data(_) | Place::Dynamic { buffer: None, .. } => None,
         }
     }
 
     /// Writes the indexes to a buffer of `gpu` through `device`, unless
-    /// they have one, and frees them. Indexes that fail to upload stay for
-    /// the next try.
+    /// they have one, and frees static data. Indexes that fail to upload stay
+    /// for the next try.
     pub(crate) fn upload(&mut self, gpu: &mut dyn Gpu, device: &mut Device) -> Result<(), GpuError> {
-        let Place::Data(data) = &self.place else {
-            return Ok(());
-        };
-        let buffer = match data {
-            IndexData::Vec(indexes) => device.buffer(gpu, BufferUsage::Index, bytemuck::cast_slice(indexes))?,
-            #[cfg(target_family = "wasm")]
-            IndexData::Host(bytes) => device.buffer_from_host(gpu, BufferUsage::Index, bytes)?,
-        };
-        self.place = Place::Buffer(buffer);
-        Ok(())
+        match &mut self.place {
+            Place::Buffer(_) => Ok(()),
+            Place::Data(data) => {
+                let buffer = match data {
+                    IndexData::Vec(indexes) => device.buffer(gpu, BufferUsage::Index, bytemuck::cast_slice(indexes))?,
+                    #[cfg(target_family = "wasm")]
+                    IndexData::Host(bytes) => device.buffer_from_host(gpu, BufferUsage::Index, bytes)?,
+                };
+                self.place = Place::Buffer(buffer);
+                Ok(())
+            }
+            Place::Dynamic { data, capacity, buffer, dirty } => {
+                if let Some(existing) = buffer {
+                    if *dirty {
+                        if !data.is_empty() {
+                            device.write(gpu, existing, bytemuck::cast_slice(data))?;
+                        }
+                        *dirty = false;
+                    }
+                    return Ok(());
+                }
+                if *capacity == 0 {
+                    *dirty = false;
+                    return Ok(());
+                }
+                let created = device.buffer_of_size(
+                    gpu,
+                    BufferUsage::Index,
+                    bytemuck::cast_slice(data),
+                    *capacity * size_of::<u16>(),
+                )?;
+                *buffer = Some(created);
+                *dirty = false;
+                Ok(())
+            }
+        }
     }
 }
 

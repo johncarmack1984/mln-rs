@@ -355,13 +355,27 @@ impl SharedVertices {
         draw: &SymbolDrawData,
     ) -> (IndexBuffer, Vec<DrawRange>) {
         let slot = &mut self.indexes[usize::from(draw.map_aligned)];
-        let indexes = slot.get_or_insert_with(|| {
-            let triangles = buffer.triangles(draw.map_aligned);
-            let source = placed.map_or(&triangles.indexes[..], |p| p.indexes(buffer, draw.map_aligned));
-            let opacity = placed.map_or(&[][..], BufferPlacementState::opacity_attribute_data);
-            let (visible, ranges) = triangles.visible_indexes(source, opacity);
-            SymbolIndexes { buffer: res.indexes(&visible), ranges }
-        });
+        let indexes = match slot {
+            Some(existing) if !existing.dirty => existing,
+            _ => {
+                let triangles = buffer.triangles(draw.map_aligned);
+                let source = placed.map_or(&triangles.indexes[..], |p| p.indexes(buffer, draw.map_aligned));
+                let opacity = placed.map_or(&[][..], BufferPlacementState::opacity_attribute_data);
+                let (visible, ranges) = triangles.visible_indexes(source, opacity);
+                match slot {
+                    Some(existing) if res.update_indexes(&existing.buffer, &visible) => {
+                        existing.ranges = ranges;
+                        existing.dirty = false;
+                        existing
+                    }
+                    _ => slot.insert(SymbolIndexes {
+                        buffer: res.dynamic_indexes(&visible, source.len()),
+                        ranges,
+                        dirty: false,
+                    }),
+                }
+            }
+        };
         (indexes.buffer.clone(), draw.ranges(&indexes.ranges))
     }
 }
@@ -371,6 +385,7 @@ impl SharedVertices {
 struct SymbolIndexes {
     buffer: IndexBuffer,
     ranges: Vec<DrawRange>,
+    dirty: bool,
 }
 
 /// Puts a copy of `vertices`, which placement updates, into `placed`, the
@@ -469,10 +484,12 @@ impl SymbolTile {
         }
 
         // The triangles changed for the draws that show no symbols
-        // too, which take the new indices once they show some.
+        // too, which update the shared index buffer in place once they show some.
         if cx.refresh.sort {
             for shared in self.shared.iter_mut().flatten() {
-                shared.indexes = [None, None];
+                for slot in shared.indexes.iter_mut().flatten() {
+                    slot.dirty = true;
+                }
             }
         }
 

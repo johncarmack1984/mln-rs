@@ -321,6 +321,11 @@ impl Context {
         self.indexes.get(handle)
     }
 
+    /// Replaces dynamic indexes of `handle` in place when `data` fits.
+    pub(crate) fn update_indexes(&mut self, handle: &IndexBuffer, data: &[u16]) -> bool {
+        self.indexes.get_mut(handle).is_some_and(|indexes| indexes.update(data))
+    }
+
     /// Writes the indexes of `handle` to a buffer, unless they have one.
     pub(crate) fn upload_indexes(&mut self, gpu: &mut dyn Gpu, handle: &IndexBuffer) -> Result<(), GpuError> {
         let Context { device, indexes, .. } = self;
@@ -377,6 +382,7 @@ impl Context {
     /// [`VertexStore::write_dynamic_again`]: crate::draw::vertices::VertexStore::write_dynamic_again
     pub(crate) fn write_dynamic_vertices_again(&mut self) {
         self.vertices.write_dynamic_again();
+        self.indexes.values_mut().for_each(Indexes::write_all_again);
         self.device.invalidate_uniform_writes();
     }
 

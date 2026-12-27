@@ -223,6 +223,52 @@ fn stored_indexes_free_their_data_and_keep_their_count_once_uploaded() {
     });
 }
 
+// Dynamic indexes update in place within their initial capacity without
+// replacing their GPU buffer, skip unchanged writes, reject static or
+// over-capacity updates, and rewrite after a failed submission.
+#[test]
+fn dynamic_indexes_update_in_place_within_capacity() {
+    use mln_gfx::gpu::Gpu as _;
+
+    let mut gpu = crate::tests::fake_gpu::FakeGpu::default();
+    let mut context = crate::draw::context::Context::new(*gpu.caps());
+    let static_buf = context.add_indexes(crate::draw::indexes::Indexes::new(vec![0u16, 1, 2]));
+    assert!(!context.update_indexes(&static_buf, &[0, 1, 2]));
+
+    let dynamic = context.add_indexes(crate::draw::indexes::Indexes::dynamic(&[0u16, 1, 2], 6));
+    let mut draw = DrawIndexes::Shared(dynamic.clone());
+    draw.upload(&mut gpu, &mut context).expect("uploads initial dynamic indexes");
+    let buffer = draw.buffer(&context).expect("a buffer");
+    assert_eq!(draw.len(&context), 3);
+    assert_eq!(gpu.buffer_bytes(buffer).map(|b| &b[..6]), Some(bytemuck::cast_slice::<u16, u8>(&[0, 1, 2])));
+
+    // Over-capacity update is rejected.
+    assert!(!context.update_indexes(&dynamic, &[0, 1, 2, 3, 4, 5, 6]));
+
+    // Updating within capacity rewrites the same GPU buffer in place.
+    let before = context.rendering_stats().clone();
+    assert!(context.update_indexes(&dynamic, &[0, 1, 2, 2, 1, 3]));
+    draw.upload(&mut gpu, &mut context).expect("updates in place");
+    assert_eq!(draw.buffer(&context), Some(buffer));
+    assert_eq!(draw.len(&context), 6);
+    let after = context.rendering_stats().clone();
+    assert_eq!(after.buffer_updates, before.buffer_updates + 1);
+    assert_eq!(gpu.buffer_bytes(buffer), Some(bytemuck::cast_slice::<u16, u8>(&[0, 1, 2, 2, 1, 3])));
+
+    // An identical update performs no GPU write.
+    assert!(context.update_indexes(&dynamic, &[0, 1, 2, 2, 1, 3]));
+    draw.upload(&mut gpu, &mut context).expect("skips unchanged update");
+    assert_eq!(context.rendering_stats().buffer_updates, after.buffer_updates);
+
+    // After a failed submission, the next upload rewrites the buffer even
+    // without a new update.
+    context.write_dynamic_vertices_again();
+    draw.upload(&mut gpu, &mut context).expect("rewrites after failed submission");
+    assert_eq!(context.rendering_stats().buffer_updates, after.buffer_updates + 1);
+
+    context.tear_down(&mut gpu);
+}
+
 // A draw binds the buffer of the vertices it reads as a storage buffer,
 // writes dynamic updates to the same buffer, and clears the binding when unset.
 #[test]
