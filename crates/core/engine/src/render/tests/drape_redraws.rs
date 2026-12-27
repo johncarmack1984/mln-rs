@@ -1242,13 +1242,66 @@ fn pooled_drape_textures_are_counted_and_released_when_idle() {
     assert_eq!(0, map.renderer.renderer.terrain().drapes().pooled_count(), "pool cleared at deadline");
 }
 
-/// Changing the screen's pixel ratio does not redraw drapes whose size and
-/// projection are unchanged, because a drape derives its own pixel ratio from
-/// its texels per logical pixel.
+/// Changing the screen's pixel ratio only redraws drapes whose target side
+/// changes: a change within the same power-of-two bucket keeps the existing
+/// drapes without redrawing (each drape derives its own pixel ratio from its
+/// texel density), while crossing the high-DPI threshold grows them to 2048.
 #[test]
-fn changing_screen_pixel_ratio_does_not_redraw_drapes() {
-    let (mut map, _) = settled(Tiles::default());
+fn changing_screen_pixel_ratio_only_redraws_drapes_when_side_changes() {
+    let (mut map, drapes) = settled(Tiles::default());
+    assert!(map.sides().iter().all(|&(_, side)| side == 1024));
+
+    // At zoom 2.0 a 512 px tile spans 1024 physical px at 2× DPR (<= 1280),
+    // keeping 1024 drapes with no redraw.
+    map.pixel_ratio = 2.0;
+    map.renderer.renderer.set_pixel_ratio(2.0);
+    assert!(map.frame().1.is_empty());
+    assert!(map.sides().iter().all(|&(_, side)| side == 1024));
+
+    // At 3× DPR the span is 1536 physical px (> 1280), stepping drapes up to
+    // 2048 and redrawing them once.
     map.pixel_ratio = 3.0;
     map.renderer.renderer.set_pixel_ratio(3.0);
+    assert_eq!(drapes, map.frame().1);
+    assert!(map.sides().iter().all(|&(_, side)| side == 2048));
+
+    // Further pixel ratio increases stay capped at 2048 and do not redraw.
+    map.pixel_ratio = 3.5;
+    map.renderer.renderer.set_pixel_ratio(3.5);
     assert!(map.frame().1.is_empty());
+    assert!(map.sides().iter().all(|&(_, side)| side == 2048));
+}
+
+/// On a 2× display, drapes step from 1024 to 2048 once a tile's physical span
+/// exceeds 1280 px, hold 2048 across the hysteresis band, shrink back to 1024
+/// below 1126 px, and size near vs far pitched tiles independently.
+#[test]
+fn hidpi_drape_sizes_track_per_tile_screen_span_and_hysteresis() {
+    let (mut map, _) = settled(Tiles::default());
+    map.pixel_ratio = 2.0;
+    map.renderer.renderer.set_pixel_ratio(2.0);
+    map.frame();
+    assert!(map.sides().iter().all(|&(_, side)| side == 1024), "1024 px span at z=2.0");
+
+    // At z=2.40 a z2 tile spans 512 * 2^0.4 * 2 ≈ 1351 px (> 1280) -> 2048.
+    map.transform.jump_to(&CameraOptions { zoom: Some(2.40), ..Default::default() });
+    map.frame();
+    assert!(map.sides().iter().all(|&(_, side)| side == 2048), "grows to 2048 at z=2.40");
+
+    // At z=2.20 span ≈ 1193 px (inside hysteresis band 1126..=1280) -> stays 2048.
+    map.transform.jump_to(&CameraOptions { zoom: Some(2.20), ..Default::default() });
+    map.frame();
+    assert!(map.sides().iter().all(|&(_, side)| side == 2048), "holds 2048 in hysteresis band");
+
+    // At z=2.05 span ≈ 1060 px (<= 1126) -> shrinks back to 1024.
+    map.transform.jump_to(&CameraOptions { zoom: Some(2.05), ..Default::default() });
+    map.frame();
+    assert!(map.sides().iter().all(|&(_, side)| side == 1024), "shrinks back to 1024 below 1126 px");
+
+    // Pitched 2× view sizes near foreground tiles at 2048 and distant horizon tiles at 1024.
+    map.transform.jump_to(&CameraOptions { zoom: Some(8.4), pitch: Some(75.0), ..Default::default() });
+    map.settle();
+    let sides: Vec<u32> = map.sides().into_iter().map(|(_, side)| side).collect();
+    assert!(sides.contains(&2048), "expected 2048 for near pitched tiles: {sides:?}");
+    assert!(sides.contains(&1024), "expected 1024 for distant pitched tiles: {sides:?}");
 }

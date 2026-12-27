@@ -48,6 +48,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use glam::DMat4;
 use mln_gfx::gpu::{ColorAttachment, DepthStencilAttachment, Gpu, LoadOp, StoreOp, TargetFormats, TextureFormat};
 use mln_gfx::shaders::layer_ubo::GlobalPaintParamsUBO;
 use mln_gfx::texture2d::SamplerState;
@@ -99,6 +100,16 @@ const MAX_DRAPES_PER_FRAME: usize = 2;
 /// Maximum number of dropped drape textures kept in the recycle pool while
 /// terrain is actively panning or zooming.
 const MAX_POOLED_TEXTURES: usize = 6;
+/// Maximum drape side in texels. With terrain tiles capped at 512 px, 2048 px
+/// covers 2× displays at native density across a full zoom cycle and keeps 3×
+/// displays sharp without allocating 4096² textures.
+const MAX_DRAPE_SIZE: u32 = 2048;
+/// A drape steps up to the next power of two once the tile's physical screen
+/// span exceeds `side * DRAPE_GROW_RATIO` (keeping density ≥0.80× up to
+/// [`MAX_DRAPE_SIZE`]), and steps back down only once the span falls below
+/// `(side / 2) * DRAPE_SHRINK_RATIO` to avoid boundary thrashing.
+const DRAPE_GROW_RATIO: f64 = 1.25;
+const DRAPE_SHRINK_RATIO: f64 = 1.1;
 
 #[derive(Clone, Copy, PartialEq)]
 struct CameraStamp {
@@ -155,18 +166,107 @@ fn tile_distance_sq(tile: OverscaledTileID, center: (f64, f64), globe: bool) -> 
     dx * dx + dy * dy
 }
 
-/// The most texels a side of the drapes of terrain tiles of `tile_size`
-/// pixels, on a device whose textures have at most `max_texture_size`
-/// texels a side: twice as wide, whatever the pixel ratio, or the device's
-/// largest.
-pub(crate) fn drape_size(tile_size: u16, max_texture_size: u32) -> u32 {
-    (u32::from(tile_size) * 2).min(max_texture_size).max(1)
+/// The largest drape side allowed for terrain tiles of `tile_size` pixels at
+/// `pixel_ratio` on a device whose textures have at most `max_texture_size`
+/// texels a side: `2 × tile_size` on 1× displays, scaling up to `4 × tile_size`
+/// (capped at [`MAX_DRAPE_SIZE`]) on high-DPI displays.
+pub(crate) fn max_drape_size(tile_size: u16, pixel_ratio: f32, max_texture_size: u32) -> u32 {
+    let mult = if pixel_ratio > 1.0 { 4 } else { 2 };
+    u32::from(tile_size).saturating_mul(mult).min(MAX_DRAPE_SIZE).min(max_texture_size).max(1)
+}
+
+/// Physical screen span in device pixels of `tile` in `view` projected through
+/// `proj_matrix` at `pixel_ratio`.
+fn tile_physical_span_px(
+    view: &View,
+    proj_matrix: &DMat4,
+    pixel_ratio: f32,
+    tile: &crate::tile::UnwrappedTileID,
+) -> f64 {
+    let tile_matrix = view.tile_matrix(tile);
+    let ext = f64::from(mln_style::constants::EXTENT);
+    let base_lpx = tile_matrix.x_axis.x.abs() * ext;
+    if !base_lpx.is_finite() || base_lpx <= 0.0 {
+        return 0.0;
+    }
+
+    let t = view.projection_transition();
+    // On the globe, Mercator tiles shrink by cos(lat) relative to the map's
+    // center latitude.
+    let lat_scale = if t > 0.0 {
+        let tiles = f64::from(1u32 << tile.canonical.z);
+        let y0 = f64::from(tile.canonical.y) / tiles;
+        let y1 = (f64::from(tile.canonical.y) + 1.0) / tiles;
+        let max_cos_lat = if y0 <= 0.5 && y1 >= 0.5 {
+            1.0
+        } else {
+            let y = if y0 > 0.5 { y0 } else { y1 };
+            let lat = 2.0 * (std::f64::consts::PI * (1.0 - 2.0 * y)).exp().atan() - std::f64::consts::FRAC_PI_2;
+            lat.cos()
+        };
+        let center_cos_lat = view.center(mln_style::geo::WrapMode::Unwrapped).latitude().to_radians().cos().max(1e-6);
+        1.0 + t * (max_cos_lat / center_cos_lat - 1.0)
+    } else {
+        1.0
+    };
+
+    // In planar perspective views, scale by the tile center's clip-space w on
+    // the center-elevation plane (clamped to [0.5, 1.5], since terrain tile
+    // LOD already subdivides near tiles as scale doubles). At pitch 0,
+    // w == camera_to_center_distance everywhere on screen so panning and
+    // rotating never change the span.
+    let persp = if t < 1.0 {
+        let m = *proj_matrix * tile_matrix;
+        let base_w = m.w_axis.w + m.z_axis.w * view.center_altitude();
+        let center_w = base_w + (m.x_axis.w + m.y_axis.w) * (ext * 0.5);
+        let near = view.near_z().max(1e-6);
+        let mercator_persp =
+            if center_w <= near { 1.5 } else { (view.camera_to_center_distance() / center_w).clamp(0.5, 1.5) };
+        1.0 + (1.0 - t) * (mercator_persp - 1.0)
+    } else {
+        1.0
+    };
+
+    base_lpx * lat_scale * persp * f64::from(pixel_ratio.max(0.0))
+}
+
+/// Target power-of-two drape side for a tile whose physical screen span is
+/// `physical_px`, preserving `current_side` inside the hysteresis band to
+/// avoid boundary thrashing.
+fn drape_size_for_span(
+    tile_size: u16,
+    pixel_ratio: f32,
+    physical_px: f64,
+    current_side: Option<u32>,
+    max_texture_size: u32,
+) -> u32 {
+    let max_side = max_drape_size(tile_size, pixel_ratio, max_texture_size);
+    // Keep at least 2× `tile_size` as the baseline drape floor so bilinear
+    // resampling across 3D terrain slopes and globe curvature stays sharp on
+    // 1× displays.
+    let min_side = u32::from(tile_size).saturating_mul(2).min(max_side).max(1);
+    if !physical_px.is_finite() || physical_px <= 0.0 {
+        return min_side;
+    }
+    if let Some(current) = current_side {
+        let mut side = current.clamp(min_side, max_side);
+        while side < max_side && physical_px > f64::from(side) * DRAPE_GROW_RATIO {
+            side = side.saturating_mul(2).min(max_side);
+        }
+        while side > min_side && physical_px <= f64::from(side / 2) * DRAPE_SHRINK_RATIO {
+            side = (side / 2).max(min_side);
+        }
+        return side;
+    }
+    let mut side = min_side;
+    while side < max_side && physical_px > f64::from(side) * DRAPE_GROW_RATIO {
+        side = side.saturating_mul(2).min(max_side);
+    }
+    side
 }
 
 /// The most texels a side of a surface-lit hillshade drape of terrain tiles of
-/// `tile_size` pixels: `tile_size` (half of [`drape_size`], 4× fewer texels
-/// while keeping globe and pitched hillshade slopes sharp), capped to
-/// `max_texture_size`.
+/// `tile_size` pixels: `tile_size`, capped to `max_texture_size`.
 fn lit_drape_size(tile_size: u16, max_texture_size: u32) -> u32 {
     u32::from(tile_size).min(max_texture_size).max(1)
 }
@@ -444,7 +544,11 @@ struct StackDrape {
 struct Drape {
     tile: OverscaledTileID,
     transform: TransformParameters,
-    /// The side in texels of its drapes in the frame.
+    /// The uncapped target side in texels chosen from this tile's physical
+    /// screen span (with hysteresis).
+    target_size: u32,
+    /// The settled side in texels of its drapes in the frame, after any
+    /// `byte_cap` reduction.
     size: u32,
     clip_masks: ClipMasks,
     stacks: Vec<StackDrape>,
@@ -468,8 +572,6 @@ pub(crate) struct Drapes {
     /// Whether the frame's view is on the globe, where a drape draws the
     /// tiles over its own whatever their world copy.
     globe: bool,
-    /// The most texels a side of a drape ([`drape_size`]).
-    largest: u32,
     /// The most texels a side of a surface-lit hillshade drape
     /// ([`lit_drape_size`]).
     largest_lit: u32,
@@ -516,11 +618,12 @@ impl Drapes {
     pub(crate) fn begin(
         &mut self,
         view: &View,
+        proj_matrix: &DMat4,
+        pixel_ratio: f32,
         cover: &TerrainCover,
         stacks: usize,
         (byte_cap, max_texture_size): (u64, u32),
     ) {
-        self.largest = drape_size(cover.tile_size, max_texture_size);
         self.largest_lit = lit_drape_size(cover.tile_size, max_texture_size);
         self.globe = view.is_globe();
         self.byte_cap = byte_cap;
@@ -539,14 +642,22 @@ impl Drapes {
         for tile in &cover.tiles {
             let unwrapped = tile.id.to_unwrapped();
             let mut transform = TransformParameters::for_drape(&flat, pixel_scale, &unwrapped);
-            let mut drape = match kept.iter().position(|drape| drape.tile == tile.id) {
-                Some(index) => {
-                    let kept = kept.swap_remove(index);
-                    transform.tile_projections = kept.transform.tile_projections.recycle();
-                    Drape { transform, ..kept }
-                }
-                None => {
-                    Drape { tile: tile.id, transform, size: 0, clip_masks: ClipMasks::default(), stacks: Vec::new() }
+            let span = tile_physical_span_px(view, proj_matrix, pixel_ratio, &unwrapped);
+            let mut drape = if let Some(index) = kept.iter().position(|drape| drape.tile == tile.id) {
+                let kept = kept.swap_remove(index);
+                transform.tile_projections = kept.transform.tile_projections.recycle();
+                let current = (kept.target_size > 0).then_some(kept.target_size);
+                let target_size = drape_size_for_span(cover.tile_size, pixel_ratio, span, current, max_texture_size);
+                Drape { transform, target_size, ..kept }
+            } else {
+                let target_size = drape_size_for_span(cover.tile_size, pixel_ratio, span, None, max_texture_size);
+                Drape {
+                    tile: tile.id,
+                    transform,
+                    target_size,
+                    size: 0,
+                    clip_masks: ClipMasks::default(),
+                    stacks: Vec::new(),
                 }
             };
             drape.stacks.resize_with(stacks, StackDrape::default);
@@ -835,7 +946,7 @@ impl Drapes {
             live_plain[tile_idx] = tile_live_plain;
             live_lit[tile_idx] = tile_live_lit;
         }
-        let mut sizes: SmallVec<[u32; 16]> = smallvec::smallvec![self.largest; n];
+        let mut sizes: SmallVec<[u32; 16]> = self.drapes.iter().map(|drape| drape.target_size).collect();
         cap_sizes_with_lit(&mut sizes, &held_plain, &held_lit, self.largest_lit, self.byte_cap);
         // Prune retired stacks not referenced by any stand-in (recycling their
         // textures into `pool`), and drop all stand-ins only if the textures
@@ -874,6 +985,7 @@ impl Drapes {
         } else {
             self.retired.retain(|ancestor| ancestor.stacks.iter().any(Option::is_some));
         }
+        let under_cap = self.byte_cap < u64::MAX;
         let mut any_budget_deferred = false;
         let mut any_zoom_deferred = false;
         for &tile_idx in &order {
@@ -887,11 +999,11 @@ impl Drapes {
                     && side != stack_size
                     && !stack.updated
                 {
-                    // Shrinking must happen immediately to stay within
-                    // `byte_cap`, while growing a drape that moved closer to
-                    // the center can stagger behind the per-frame budget during
-                    // active motion.
-                    if side < stack_size && allow_defer && stagger {
+                    // Shrinking under a memory cap must happen immediately to
+                    // stay within `byte_cap`; growing (or shrinking
+                    // opportunistically when uncapped) staggers behind the
+                    // per-frame budget during active motion.
+                    if (side < stack_size || !under_cap) && allow_defer && stagger {
                         if budget > 0 {
                             budget -= 1;
                             stack.updated = true;
@@ -1514,7 +1626,8 @@ mod tests {
             full_globe: view.projection_transition() >= 1.0,
         };
         let mut drapes = Drapes::default();
-        drapes.begin(&view, &cover, 1, (u64::MAX, 4096));
+        let proj = TransformParameters::new(&view).proj_matrix;
+        drapes.begin(&view, &proj, 1.0, &cover, 1, (u64::MAX, 4096));
         let transform = &drapes.drapes[0].transform;
         assert!(!transform.view.is_globe());
         let tile = id.to_unwrapped();
@@ -1524,16 +1637,36 @@ mod tests {
         assert_eq!(0.0, projection.projection_transition);
     }
 
-    /// A drape is twice as wide as its tile, or as wide as the device's
-    /// largest texture where that is smaller: a DEM of 512 pixels makes
-    /// terrain tiles of 1024 and drapes of 2048, and one of 1024 or 2048
-    /// drapes of 4096 or 8192, larger than many devices take.
+    /// The largest drape side fits the device and caps at [`MAX_DRAPE_SIZE`];
+    /// per-tile sizing picks the smallest power of two meeting the tile's
+    /// physical screen span with hysteresis.
     #[test]
-    fn the_largest_drape_fits_the_device() {
-        assert_eq!(2048, drape_size(1024, 16384));
-        assert_eq!(2048, drape_size(2048, 2048));
-        assert_eq!(4096, drape_size(4096, 4096));
-        assert_eq!(1, drape_size(1024, 0));
+    fn drape_size_tracks_screen_span_with_hysteresis_and_device_cap() {
+        assert_eq!(1024, max_drape_size(512, 1.0, 16384));
+        assert_eq!(2048, max_drape_size(512, 2.0, 16384));
+        assert_eq!(512, max_drape_size(128, 2.0, 16384));
+        assert_eq!(1024, max_drape_size(512, 2.0, 1024));
+        assert_eq!(1, max_drape_size(512, 2.0, 0));
+
+        // 1× displays stay capped at 2× tile_size even if perspective span exceeds 1280 px.
+        assert_eq!(1024, drape_size_for_span(512, 1.0, 2000.0, None, 4096));
+
+        // Fresh high-DPI tiles keep the 2× tile_size floor (1024 for 512 px tiles) and
+        // step up to 2048 once physical span exceeds 1.25× (1280 px).
+        assert_eq!(1024, drape_size_for_span(512, 2.0, 512.0, None, 4096));
+        assert_eq!(1024, drape_size_for_span(512, 2.0, 1280.0, None, 4096));
+        assert_eq!(2048, drape_size_for_span(512, 2.0, 1281.0, None, 4096));
+        assert_eq!(2048, drape_size_for_span(512, 3.0, 3200.0, None, 4096));
+
+        // Existing 2048 tile stays 2048 in the deadband (1126..=1280), shrinks at <=1126.
+        assert_eq!(2048, drape_size_for_span(512, 2.0, 1200.0, Some(2048), 4096));
+        assert_eq!(2048, drape_size_for_span(512, 2.0, 1127.0, Some(2048), 4096));
+        assert_eq!(1024, drape_size_for_span(512, 2.0, 1126.0, Some(2048), 4096));
+
+        // Existing 1024 tile stays 1024 in the deadband, grows at >1280, never drops below floor.
+        assert_eq!(1024, drape_size_for_span(512, 2.0, 1200.0, Some(1024), 4096));
+        assert_eq!(2048, drape_size_for_span(512, 2.0, 1281.0, Some(1024), 4096));
+        assert_eq!(1024, drape_size_for_span(512, 2.0, 400.0, Some(1024), 4096));
     }
 
     /// The bytes of three tiles' two drapes each, of `sizes`, and of the
@@ -1683,7 +1816,8 @@ mod tests {
                 full_globe: view.projection_transition() >= 1.0,
             };
             let mut drapes = Drapes::default();
-            drapes.begin(&view, &cover, 1, (u64::MAX, 4096));
+            let proj = TransformParameters::new(&view).proj_matrix;
+            drapes.begin(&view, &proj, 1.0, &cover, 1, (u64::MAX, 4096));
             drapes.key_layer(0, layer, None, false, None);
             drapes.drapes[0].stacks[0].key.zoom = zoom;
             std::mem::take(&mut drapes.drapes[0].stacks[0].key)

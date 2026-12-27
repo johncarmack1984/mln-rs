@@ -392,6 +392,8 @@ impl RenderTerrain {
         let max_texture_size = parameters.context.caps().max_texture_size;
         self.drapes.begin(
             parameters.view(),
+            &parameters.transform_params.proj_matrix,
+            parameters.pixel_ratio,
             cover,
             stacks,
             (self.drape_memory_limit.unwrap_or(u64::MAX), max_texture_size),
