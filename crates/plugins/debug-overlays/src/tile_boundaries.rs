@@ -3,9 +3,9 @@
 use std::fmt::Write as _;
 
 use mln_plugin::{
-    Color, Draws, Error, EvaluateCx, EvaluatedLayer, Evaluation, Frame, Host, LayerDesc, LayerInput, LayerInstance,
-    LayerPlugin, PrepareCx, Program, PropertyDefault, PropertyDesc, RenderPasses, Result, TerrainMode, TileId,
-    TileOrder, Vec2,
+    Color, DrawTileId, Draws, Error, EvaluateCx, EvaluatedLayer, Evaluation, Frame, Host, LayerDesc, LayerInput,
+    LayerInstance, LayerPlugin, PrepareCx, Program, PropertyDefault, PropertyDesc, RenderPasses, Result, TerrainMode,
+    TileId, TileOrder, Vec2,
 };
 
 use crate::font;
@@ -116,7 +116,7 @@ impl LayerInstance for TileBoundariesInstance {
         let label_color = evaluated.paint_color(SLOT_LABEL_COLOR).unwrap_or_default();
         let label_background = evaluated.paint_color(SLOT_LABEL_BACKGROUND_COLOR).unwrap_or_default();
         let frame = cx.frame();
-        let tiles: Vec<TileId> = cx.tiles().map(|tile| tile.id()).collect();
+        let tiles: Vec<DrawTileId> = cx.tiles().map(|tile| tile.draw_id()).collect();
 
         self.quads.clear();
         if width > 0.0 {
@@ -126,7 +126,7 @@ impl LayerInstance for TileBoundariesInstance {
         }
         // The labels draw over every edge.
         for &tile in &tiles {
-            let text = label(tile);
+            let text = label(tile.tile_id());
             if let Some(at) = label_position(frame, tile, font::text_size(&text, LABEL_DOT)) {
                 let size = font::text_size(&text, LABEL_DOT);
                 let min = Vec2::new(at.x - LABEL_PADDING, at.y - LABEL_PADDING);
@@ -141,7 +141,7 @@ impl LayerInstance for TileBoundariesInstance {
 }
 
 /// Draws the edges of `tile`, `width` wide, where they show.
-fn edges(quads: &mut Quads, frame: Frame<'_>, tile: TileId, width: f32, color: Color) {
+fn edges(quads: &mut Quads, frame: Frame<'_>, tile: DrawTileId, width: f32, color: Color) {
     let corners = [[0.0, 0.0], [EXTENT, 0.0], [EXTENT, EXTENT], [0.0, EXTENT], [0.0, 0.0]];
     for edge in corners.windows(2) {
         let [[x0, y0], [x1, y1]] = [edge[0], edge[1]];
@@ -165,7 +165,7 @@ fn edges(quads: &mut Quads, frame: Frame<'_>, tile: TileId, width: f32, color: C
 /// past the view's top or left edge, by that edge. `None` where the corner
 /// doesn't show, or the label doesn't fit in the box the tile's corners
 /// span.
-fn label_position(frame: Frame<'_>, tile: TileId, size: Vec2) -> Option<Vec2> {
+fn label_position(frame: Frame<'_>, tile: DrawTileId, size: Vec2) -> Option<Vec2> {
     let corners =
         [[0.0, 0.0], [EXTENT, 0.0], [EXTENT, EXTENT], [0.0, EXTENT]].map(|[x, y]| to_screen(frame, tile, x, y));
     let corner = corners[0]?;
@@ -186,7 +186,7 @@ fn label_position(frame: Frame<'_>, tile: TileId, size: Vec2) -> Option<Vec2> {
 
 /// Where `(x, y)` of `tile`, on the ground, is in the view, in logical
 /// pixels from its top-left corner; `None` where it doesn't show.
-fn to_screen(frame: Frame<'_>, tile: TileId, x: f64, y: f64) -> Option<Vec2> {
+fn to_screen(frame: Frame<'_>, tile: DrawTileId, x: f64, y: f64) -> Option<Vec2> {
     let height = if frame.info().has_ground { f64::from(frame.ground_height(tile, x as f32, y as f32)) } else { 0.0 };
     let view = frame.view();
     let at = view.project_tile_point(tile, x, y, height).ok()?;

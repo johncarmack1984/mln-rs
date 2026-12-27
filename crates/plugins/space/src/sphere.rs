@@ -1,7 +1,7 @@
 //! The starfield and panorama use the same orientation at infinity.
 
 use glam::{Mat3, Mat4, Vec3};
-use mln_plugin::{Frame, LatLng, Result, TileId, TileTransform};
+use mln_plugin::{DrawTileId, Frame, LatLng, Result, TileId, TileTransform};
 
 // A direction has w = 0, dropping the camera and tile translations. On a flat
 // map express that same sphere in the local east, north, up frame at the center.
@@ -9,9 +9,8 @@ fn camera(frame: Frame<'_>) -> Result<Mat4> {
     let view = frame.view();
     let info = view.info();
     if info.is_globe {
-        return Ok(Mat4::from_cols_array(
-            &frame.tile_projection(TileId::from_canonical(0, 0, 0), TileTransform::default())?.matrix,
-        ));
+        let world = DrawTileId::new(TileId::from_canonical(0, 0, 0));
+        return Ok(Mat4::from_cols_array(&frame.tile_projection(world, TileTransform::default())?.matrix));
     }
     let m = Mat4::from_cols_array(&frame.camera_relative_projection([0.0; 3], false));
     let scale = Mat4::from_scale(Vec3::new(1.0, -1.0, view.height_meters_per_world_unit() as f32));

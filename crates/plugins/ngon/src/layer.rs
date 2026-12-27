@@ -7,8 +7,8 @@ use mln_plugin::{
     Alignment, AttributeFormat, Color, ColorMode, CullFaceMode, DrawMode, DrawOptions, DrawRange, Draws, Error,
     EvaluateCx, EvaluatedLayer, Evaluation, Frame, GroundHeights, Hit, HitCx, Host, IndexStreamId, LayerDesc,
     LayerInput, LayerInstance, LayerPlugin, MapMode, Mesh, MeshDesc, PointI16, PrepareCx, Program, ProjectionUbo,
-    PropertyDefault, PropertyDesc, RenderPass, RenderPasses, Result, TerrainMode, TextureSlot, TileBuildCx, TileCx,
-    TileGeometry, TileGeometryBuilder, TileId, TileOrder, TileTransform, Vec2, VertexAttribute, VertexBinding,
+    PropertyDefault, PropertyDesc, RenderPass, RenderPasses, Result, TerrainMode, TextureSlot, Tile, TileBuildCx,
+    TileCx, TileGeometry, TileGeometryBuilder, TileOrder, TileTransform, Vec2, VertexAttribute, VertexBinding,
     VertexStreamId,
 };
 
@@ -98,7 +98,7 @@ fn decode_centers(metadata: &[u8]) -> Vec<PointI16> {
 
 fn ngon_uniforms(
     evaluated: EvaluatedLayer<'_>,
-    tile_id: TileId,
+    tile: Tile<'_>,
     geometry: TileGeometry<'_>,
     frame: Frame<'_>,
 ) -> Result<(NgonDrawableUbo, ProjectionUbo)> {
@@ -110,10 +110,10 @@ fn ngon_uniforms(
     let translate_anchor = alignment_from_slot(evaluated, SLOT_TRANSLATE_ANCHOR);
     let pitch_with_map = evaluated.paint_enum(SLOT_PITCH_ALIGNMENT)? == 0;
     let projection = frame.tile_projection(
-        tile_id,
+        tile.draw_id(),
         TileTransform { translate: translate.into(), translate_anchor, ..TileTransform::default() },
     )?;
-    let pixels_to_tile_units = tile_id.pixels_to_tile_units(1.0, zoom);
+    let pixels_to_tile_units = tile.id().pixels_to_tile_units(1.0, zoom);
     let draw = NgonDrawableUbo {
         matrix: projection.fallback_matrix,
         extrude_scale: if pitch_with_map { [pixels_to_tile_units; 2] } else { frame_info.pixels_to_gl_units },
@@ -126,7 +126,7 @@ fn ngon_uniforms(
         stroke_width_t: geometry.binder_interpolation_factor(layer_id, SLOT_STROKE_WIDTH, zoom),
         stroke_color_t: geometry.binder_interpolation_factor(layer_id, SLOT_STROKE_COLOR, zoom),
         stroke_opacity_t: geometry.binder_interpolation_factor(layer_id, SLOT_STROKE_OPACITY, zoom),
-        globe_extrude_scale: view.globe_extrude_scale(tile_id),
+        globe_extrude_scale: view.globe_extrude_scale(tile.id()),
     };
     Ok((draw, projection))
 }
@@ -365,10 +365,10 @@ impl LayerInstance for NgonInstance {
             let centers = decode_centers(geometry.metadata());
             let _ = tile_res.ground_heights.apply(&tile_res.mesh, &mut res, frame, draw_id, "ground_height", &centers);
             let _ = tile_res.mesh.set_texture(&mut res, self.ground_depth_slot, ground_depth.as_ref());
-            if let Ok((draw_ubo, projection)) = ngon_uniforms(evaluated, draw_id, geometry, frame) {
+            if let Ok((draw_ubo, projection)) = ngon_uniforms(evaluated, tile, geometry, frame) {
                 let _ = main.push_at(
                     &tile_res.mesh,
-                    tile_id,
+                    draw_id,
                     &projection,
                     DrawOptions::default(),
                     &[bytemuck::bytes_of(&draw_ubo)],

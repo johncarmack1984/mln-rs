@@ -1,7 +1,7 @@
 //! Dual-octave world-locked 3D volume lattice and camera-relative clip-space
 //! basis for `org.maplibre.mlnrs.plugin.particle-overlay`.
 
-use mln_plugin::{Frame, TILE_EXTENT, TileId};
+use mln_plugin::{DrawTileId, Frame, TILE_EXTENT, TileId};
 
 use crate::schema::MAX_OCTAVE_COUNT;
 
@@ -72,7 +72,7 @@ pub(crate) fn camera_forward_enu(angle_rad: f64, pitch_rad: f64) -> [f32; 3] {
 /// parameters for `org.maplibre.mlnrs.plugin.particle-overlay`.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct CameraBasis {
-    pub(crate) center_tile: TileId,
+    pub(crate) center_tile: DrawTileId,
     pub(crate) c: [f32; 4],
     pub(crate) x: [f32; 4],
     pub(crate) y: [f32; 4],
@@ -175,7 +175,7 @@ pub(crate) fn overlay_camera_state(frame: Frame<'_>) -> (CameraBasis, VolumeLatt
     let last = tiles as u32 - 1;
     let cx = ((center_wx * tiles).max(0.0) as u32).min(last);
     let cy = ((center_wy * tiles).max(0.0) as u32).min(last);
-    let center_tile = TileId::unwrapped(wrap, zoom_u, cx, cy);
+    let center_tile = DrawTileId::new(TileId::unwrapped(wrap, zoom_u, cx, cy));
 
     let eye = view.eye_world();
     let world_size = TILE_SIZE * 2f64.powf(vinfo.zoom);

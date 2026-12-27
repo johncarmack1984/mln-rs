@@ -70,9 +70,9 @@ pub use transform::{
 pub use types::{
     Alignment, AmbientLight, CanonicalTileId, CollisionItem, CollisionShape, CollisionShapeKind, Color, ColorMode,
     CullFaceMode, CullFaceSide, CullFaceWinding, D3d12Encoder, D3d12Pass, DepthMode, DrawMode, DrawOptions, DrawRange,
-    FeatureId, FeatureType, FrameInfo, GpuEnd, GroundFrame, IndexStreamId, LatLng, LatLngBounds, LayerInput, LendAt,
-    LendEncoder, LendFrame, LendPass, LendStage, LightAnchor, LightInfo, MapMode, MetalEncoder, MetalPass,
-    OpenGlEncoder, OpenGlPass, OverlapMode, PlacementItemState, PlacementParams, PointI16, ProjectedPoint,
+    DrawTileId, FeatureId, FeatureType, FrameInfo, GpuEnd, GroundFrame, IndexStreamId, LatLng, LatLngBounds,
+    LayerInput, LendAt, LendEncoder, LendFrame, LendPass, LendStage, LightAnchor, LightInfo, MapMode, MetalEncoder,
+    MetalPass, OpenGlEncoder, OpenGlPass, OverlapMode, PlacementItemState, PlacementParams, PointI16, ProjectedPoint,
     ProjectionUbo, ProjectionVariant, RasterEncoding, RenderBackend, RenderPass, RenderPasses, SamplerState,
     ScreenPoint, ShadowFrameReceiver, ShadowParams, ShadowTileReceiver, SharedTargetInfo, StyleImageInfo, SubLayer,
     TILE_EXTENT, TerrainMode, TextureChannelType, TextureFilter, TextureFormat, TextureWrap, TileChanges, TileId,

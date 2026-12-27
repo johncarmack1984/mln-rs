@@ -903,9 +903,9 @@ impl LayerInstance for GltfInstance {
                 None
             };
 
-            let pixels_to_tile_units = draw_id.pixels_to_tile_units(1.0, zoom);
-            let globe_extrude_scale = view.globe_extrude_scale(draw_id);
-            let height_tile_units_per_meter = (f64::from(TILE_EXTENT) * 2.0f64.powi(draw_id.canonical_z as i32)
+            let pixels_to_tile_units = tile_id.pixels_to_tile_units(1.0, zoom);
+            let globe_extrude_scale = view.globe_extrude_scale(tile_id);
+            let height_tile_units_per_meter = (f64::from(TILE_EXTENT) * 2.0f64.powi(tile_id.canonical_z as i32)
                 / height_meters_per_world_unit) as f32;
 
             let interp_a = [
@@ -971,7 +971,7 @@ impl LayerInstance for GltfInstance {
                         depth: DepthMode::Volume { write: true },
                         clip: false,
                     };
-                    let _ = draws.main().push_at(dm, tile_id, dp, opts, &[bytes]);
+                    let _ = draws.main().push_at(dm, draw_id, dp, opts, &[bytes]);
                 }
 
                 let is_blend = p.alpha_mode == ALPHA_MODE_BLEND;
@@ -983,7 +983,7 @@ impl LayerInstance for GltfInstance {
                     depth,
                     clip: render_mode.use_depth_prepass && !is_blend,
                 };
-                let _ = draws.main().push_at(&d.mesh, tile_id, &color_proj, opts, &[bytes]);
+                let _ = draws.main().push_at(&d.mesh, draw_id, &color_proj, opts, &[bytes]);
 
                 if let (Some(sm), Some(cp)) = (&d.shadow_mesh, &caster_proj) {
                     let caster_opts = DrawOptions {
@@ -992,7 +992,7 @@ impl LayerInstance for GltfInstance {
                         depth: DepthMode::Volume { write: true },
                         clip: false,
                     };
-                    let _ = draws.shadow().push_at(sm, tile_id, cp, caster_opts, &[bytes]);
+                    let _ = draws.shadow().push_at(sm, draw_id, cp, caster_opts, &[bytes]);
                     cast_shadow = true;
                 }
             }

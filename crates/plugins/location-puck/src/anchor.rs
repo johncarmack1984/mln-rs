@@ -2,7 +2,7 @@
 //! copy that what draws around it can reach the view from, and where a
 //! point around one shows on the screen.
 
-use mln_plugin::{LatLng, ScreenPoint, TileId, View};
+use mln_plugin::{DrawTileId, LatLng, ScreenPoint, TileId, View};
 
 const EXTENT: f64 = 8192.0;
 const TILE_SIZE: f64 = 512.0;
@@ -12,7 +12,7 @@ const TILE_SIZE: f64 = 512.0;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Anchor {
     /// The tile, in the world copy.
-    pub(crate) tile: TileId,
+    pub(crate) tile: DrawTileId,
     /// The position, in the tile's units from its top left corner.
     pub(crate) point: [f64; 2],
     /// The height of the ground under the position, in meters.
@@ -31,7 +31,7 @@ pub(crate) struct Anchor {
 
 /// The anchors of `at` in `view`, standing on the ground whose height, in
 /// meters, `height` gives at a point of a tile.
-pub(crate) fn anchors(view: View<'_>, at: LatLng, height: impl Fn(TileId, [f64; 2]) -> f64) -> Vec<Anchor> {
+pub(crate) fn anchors(view: View<'_>, at: LatLng, height: impl Fn(DrawTileId, [f64; 2]) -> f64) -> Vec<Anchor> {
     let info = view.info();
     let zoom = u32::from(info.integer_zoom);
     let tiles = f64::from(1u32 << zoom);
@@ -66,7 +66,8 @@ pub(crate) fn anchors(view: View<'_>, at: LatLng, height: impl Fn(TileId, [f64; 
             let (x, y) = (px * tiles, py * tiles);
             let cx = (x as u32).min(last);
             let cy = (y.max(0.0) as u32).min(last);
-            let tile = TileId::unwrapped(wrap, zoom, cx, cy);
+            let tile_id = TileId::unwrapped(wrap, zoom, cx, cy);
+            let tile = DrawTileId::new(tile_id);
             let point = [(x - f64::from(cx)) * EXTENT, (y - f64::from(cy)) * EXTENT];
             let h = height(tile, point);
             let drawn = view.project_tile_point(tile, point[0], point[1], h).ok()?;
@@ -75,7 +76,7 @@ pub(crate) fn anchors(view: View<'_>, at: LatLng, height: impl Fn(TileId, [f64; 
                 return None;
             }
             let (east, north) = *cached_frame.get_or_insert_with(|| {
-                if let Ok(Some(frame)) = view.tile_ground_frame(tile, point[0], point[1]) {
+                if let Ok(Some(frame)) = view.tile_ground_frame(tile_id, point[0], point[1]) {
                     let east = [f64::from(frame.east.x), f64::from(frame.east.y)];
                     let north = [f64::from(frame.north.x), f64::from(frame.north.y)];
                     let footprint = east[0] * north[1] - east[1] * north[0];
@@ -96,8 +97,8 @@ pub(crate) fn anchors(view: View<'_>, at: LatLng, height: impl Fn(TileId, [f64; 
                 tile,
                 point,
                 height: h,
-                pixels_to_tile_units: pixels_to_tile_units * view.map_aligned_scale_at(tile, point[0], point[1]),
-                globe_extrude_scale: if info.is_globe { f64::from(view.globe_extrude_scale(tile)) } else { 0.0 },
+                pixels_to_tile_units: pixels_to_tile_units * view.map_aligned_scale_at(tile_id, point[0], point[1]),
+                globe_extrude_scale: if info.is_globe { f64::from(view.globe_extrude_scale(tile_id)) } else { 0.0 },
                 east,
                 north,
                 distance,
@@ -109,7 +110,7 @@ pub(crate) fn anchors(view: View<'_>, at: LatLng, height: impl Fn(TileId, [f64; 
 /// `point`, in the units of `tile`, `height` meters up, where it draws on
 /// `view`'s screen, in logical pixels from its top left; `None` where the
 /// globe hides it or it is behind the camera.
-pub(crate) fn to_screen(view: View<'_>, tile: TileId, point: [f64; 2], height: f64) -> Option<ScreenPoint> {
+pub(crate) fn to_screen(view: View<'_>, tile: DrawTileId, point: [f64; 2], height: f64) -> Option<ScreenPoint> {
     let at = view.project_tile_point(tile, point[0], point[1], height).ok()?;
     if at.occluded || at.signed_distance_from_camera <= 0.0 {
         return None;
@@ -176,7 +177,7 @@ mod tests {
             let anchors = flat(state.view(), at);
             assert!(!anchors.is_empty(), "{longitude}");
             for anchor in anchors {
-                assert_eq!(7, anchor.tile.canonical_x, "{longitude}");
+                assert_eq!(7, anchor.tile.tile_id().canonical_x, "{longitude}");
                 assert_eq!(EXTENT, anchor.point[0], "{longitude}");
             }
         }
@@ -187,11 +188,12 @@ mod tests {
         let state = camera(10.0, 20.0, 3.5, false);
         let view = state.view();
         let anchors = flat(view, LatLng::new(12.0, 21.0));
-        assert_eq!(vec![-1, 0, 1], anchors.iter().map(|anchor| anchor.tile.wrap).collect::<Vec<_>>());
+        assert_eq!(vec![-1, 0, 1], anchors.iter().map(|anchor| anchor.tile.tile_id().wrap).collect::<Vec<_>>());
         for anchor in &anchors {
-            assert_eq!((3, 4, 3), (anchor.tile.canonical_z, anchor.tile.canonical_x, anchor.tile.canonical_y));
+            let tile = anchor.tile.tile_id();
+            assert_eq!((3, 4, 3), (tile.canonical_z, tile.canonical_x, tile.canonical_y));
             assert!(anchor.point.iter().all(|v| (0.0..EXTENT).contains(v)), "{anchor:?}");
-            let copy = LatLng::new(12.0, 21.0 + 360.0 * f64::from(anchor.tile.wrap));
+            let copy = LatLng::new(12.0, 21.0 + 360.0 * f64::from(tile.wrap));
             let expected = screen(view, copy);
             let actual = with_view(view, |v| to_screen(v, anchor.tile, anchor.point, 0.0)).unwrap();
             assert_abs_diff_eq!(expected.x, actual.x, epsilon = 1e-6);
@@ -201,7 +203,7 @@ mod tests {
         assert_abs_diff_eq!(anchors[1].east[0], expected, epsilon = 1e-9);
         assert_abs_diff_eq!(anchors[1].north[1], -expected, epsilon = 1e-9);
         assert_abs_diff_eq!(anchors[1].distance, view.camera_to_center_distance(), epsilon = 1.0);
-        let tile_units = f64::from(anchors[1].tile.pixels_to_tile_units(1.0, view.zoom() as f32));
+        let tile_units = f64::from(anchors[1].tile.tile_id().pixels_to_tile_units(1.0, view.zoom() as f32));
         assert_abs_diff_eq!(anchors[1].pixels_to_tile_units, tile_units, epsilon = 1e-4);
     }
 
@@ -256,7 +258,7 @@ mod tests {
         let at = LatLng::new(22.5, 22.5);
         let anchors = flat(view, at);
         assert_eq!(1, anchors.len());
-        assert_eq!(TileId::unwrapped(0, 2, 2, 1), anchors[0].tile);
+        assert_eq!(TileId::unwrapped(0, 2, 2, 1), anchors[0].tile.tile_id());
         assert_eq!([4096.0, 4096.0], anchors[0].point);
         let expected = screen(view, at);
         let actual = with_view(view, |v| to_screen(v, anchors[0].tile, anchors[0].point, 0.0)).unwrap();

@@ -2,11 +2,11 @@
 
 use glam::Vec2 as GlamVec2;
 use mln_plugin::{
-    Alignment, AttributeFormat, Color, ColorMode, CullFaceMode, DrawMode, DrawOptions, DrawRange, Draws, Error,
-    EvaluateCx, EvaluatedLayer, Evaluation, FrameQueryCx, Host, IndexBuffer, LatLng, LayerDesc, LayerInput,
+    Alignment, AttributeFormat, Color, ColorMode, CullFaceMode, DrawMode, DrawOptions, DrawRange, DrawTileId, Draws,
+    Error, EvaluateCx, EvaluatedLayer, Evaluation, FrameQueryCx, Host, IndexBuffer, LatLng, LayerDesc, LayerInput,
     LayerInstance, LayerPlugin, Mesh, MeshDesc, PrepareCx, Program, ProjectionVariant, PropertyDefault, PropertyDesc,
-    RenderPasses, Resources, Result, TerrainMode, Texture, TextureSlot, TileId, TileOrder, TileTransform,
-    VertexAttribute, VertexBinding, VertexBuffer,
+    RenderPasses, Resources, Result, TerrainMode, Texture, TextureSlot, TileOrder, TileTransform, VertexAttribute,
+    VertexBinding, VertexBuffer,
 };
 
 use crate::anchor::{anchors, to_screen};
@@ -363,7 +363,7 @@ impl LayerInstance for LocationPuckInstance {
         }
 
         let position = evaluated.paint_lat_lng(SLOT_POSITION).unwrap_or_default();
-        let height = |tile: TileId, [x, y]: [f64; 2]| {
+        let height = |tile: DrawTileId, [x, y]: [f64; 2]| {
             if frame_info.has_ground { f64::from(frame.ground_height(tile, x as f32, y as f32)) } else { 0.0 }
         };
         let mut main = draws.main();
@@ -392,7 +392,7 @@ impl LayerInstance for LocationPuckInstance {
         let position = evaluated.paint_lat_lng(SLOT_POSITION).unwrap_or_default();
         let geometry: Vec<GlamVec2> = cx.geometry().iter().map(|p| GlamVec2::new(p.x as f32, p.y as f32)).collect();
         let has_ground = cx.has_ground();
-        let height = |tile: TileId, [x, y]: [f64; 2]| {
+        let height = |tile: DrawTileId, [x, y]: [f64; 2]| {
             if has_ground { f64::from(cx.ground_height(tile, x as f32, y as f32)) } else { 0.0 }
         };
         let images = ImageInputs {
@@ -423,7 +423,7 @@ impl LayerInstance for LocationPuckInstance {
                 }
                 let outline = if view.info().is_globe { subdivide_ring(&part.outline(), 4) } else { part.outline() };
                 let screen = |unit_pt: [f64; 2]| {
-                    let tile_pt = ground.part_point(part, anchor.tile, unit_pt);
+                    let tile_pt = ground.part_point(part, anchor.tile.tile_id(), unit_pt);
                     let s = to_screen(view, anchor.tile, tile_pt, anchor.height)?;
                     Some(GlamVec2::new(s.x as f32, s.y as f32))
                 };
