@@ -97,6 +97,8 @@ pub(crate) struct FakeGpu {
     buffer_bytes: HashMap<BufferId, Vec<u8>>,
     pub(crate) next_texture_creation_error: Option<GpuError>,
     pub(crate) next_texture_write_error: Option<GpuError>,
+    record_texture_writes: bool,
+    texture_writes: Vec<(TextureId, TextureRegion, Vec<u8>)>,
     textures: SlotMap<TextureId, TextureInfo>,
     /// How many times the mips of each texture with mips were generated.
     mip_generations: HashMap<TextureId, usize>,
@@ -223,6 +225,16 @@ impl FakeGpu {
     pub(crate) fn mip_generations(&self, texture: TextureId) -> Option<usize> {
         self.mip_generations.get(&texture).copied()
     }
+
+    /// Starts recording every successful [`Gpu::write_texture`] call.
+    pub(crate) fn record_texture_writes(&mut self) {
+        self.record_texture_writes = true;
+    }
+
+    /// Takes the texture writes recorded since the last call.
+    pub(crate) fn take_texture_writes(&mut self) -> Vec<(TextureId, TextureRegion, Vec<u8>)> {
+        std::mem::take(&mut self.texture_writes)
+    }
 }
 
 impl FakeGpu {
@@ -302,6 +314,9 @@ impl Gpu for FakeGpu {
         let expected = region.bytes_per_row(info.size, format)? * region.size.height as usize;
         if data.len() != expected {
             return Err(GpuError::Invalid(format!("{} bytes for a region of {expected}", data.len())));
+        }
+        if self.record_texture_writes {
+            self.texture_writes.push((texture, region, data.to_vec()));
         }
         Ok(())
     }
