@@ -1,4 +1,8 @@
 {
+  "runtime/terrain-shading/default": {
+    "allowed": 0.00035,
+    "reason": "On OpenHarmony's emulator (Mesa 22.2.5 llvmpipe), single pixels along far pitched ridges whose texels it samples a fraction of a texel apart from other GPUs: 68 of 250,000 pixels (0.000272)."
+  },
   "static/fill-extrusion-ambient-occlusion-wall/terrain": {
     "allowed": 0.0041,
     "reason": "On OpenHarmony's emulator, 968 of 262,144 pixels differ at the 0.02 threshold, mostly in the hillshade. The walls match."

@@ -97,12 +97,23 @@ fn terrain_zooms(style: Style, transform: &Transform, mode: MapMode) -> Option<V
 }
 
 #[test]
-fn terrain_tiles_are_twice_as_wide_as_the_dem_tiles() {
+fn terrain_tiles_cap_at_512_px_while_preserving_dem_zoom() {
     let transform = transform();
-    // Terrain tiles of 512 px cover zoom 10.5 at zoom 10, of 1024 px at 9.
+    // At zoom 10.5: 64 px DEM -> 128 px terrain tiles at z12; 256/512/1024 px
+    // DEMs all cap at 512 px terrain tiles at z10, reading progressively
+    // coarser DEM zooms (z9, z8, z7).
     let dem = |tile_size| crate::tests::ready(raster_dem_source("dem", None, tiles(), tile_size));
+    assert_eq!(Some(vec![12]), terrain_zooms(style_with(dem(64)), &transform, MapMode::Static));
     assert_eq!(Some(vec![10]), terrain_zooms(style_with(dem(256)), &transform, MapMode::Static));
-    assert_eq!(Some(vec![9]), terrain_zooms(style_with(dem(512)), &transform, MapMode::Continuous));
+    assert_eq!(Some(vec![10]), terrain_zooms(style_with(dem(512)), &transform, MapMode::Continuous));
+    assert_eq!(Some(vec![10]), terrain_zooms(style_with(dem(1024)), &transform, MapMode::Continuous));
+
+    let mut terrain = RenderTerrain::default();
+    let cover = update_terrain(&mut terrain, &update_parameters(style_with(dem(512)), &transform, MapMode::Static))
+        .expect("terrain");
+    assert_eq!(512, cover.tile_size);
+    let dem_zooms: BTreeSet<u8> = cover.dem_tiles.iter().map(|id| id.canonical.z).collect();
+    assert_eq!(BTreeSet::from([5, 8]), dem_zooms);
 }
 
 #[test]
@@ -223,13 +234,17 @@ impl TerrainLoad {
     /// A terrain exaggerated by `exaggeration`, over a Terrarium DEM of 256
     /// px tiles of the zoom levels `zooms`.
     fn new(zooms: (u8, u8), exaggeration: f32) -> Self {
+        Self::with_tile_size(zooms, exaggeration, 256)
+    }
+
+    fn with_tile_size(zooms: (u8, u8), exaggeration: f32, tile_size: u16) -> Self {
         let tileset = PartialTileset {
             min_zoom: Some(zooms.0),
             max_zoom: Some(zooms.1),
             raster_encoding: Some(RasterEncoding::Terrarium),
             ..tiles()
         };
-        let source = crate::tests::ready(raster_dem_source("dem", None, tileset, 256));
+        let source = crate::tests::ready(raster_dem_source("dem", None, tileset, tile_size));
         let mut style = style_with(source.clone());
         style.apply(Edit::SetTerrain(Some(Terrain { exaggeration, ..Terrain::new("dem") }))).unwrap();
         let pool = TaskGroup::new(&crate::tests::pool());
@@ -366,6 +381,27 @@ fn a_terrain_only_dem_source_loads_the_dem_tiles_the_terrain_reads() {
     assert!(load.is_loaded());
     assert_eq!(dem_tiles, load.tiles.requested(), "nothing else is requested");
     assert_eq!(0, load.errors);
+}
+
+/// A 512 px DEM source uses 512 px terrain tiles at z10 that each read a 1/16
+/// sub-rect of the DEM at z8 (the same DEM zoom as before, with 2× finer
+/// terrain tiles).
+#[test]
+fn a_512px_dem_binds_sub_rects_two_zooms_coarser() {
+    let mut load = TerrainLoad::with_tile_size((0, 14), 1.0, 512);
+    let cover = load.frame();
+    assert_eq!(512, cover.tile_size);
+    let tiles: Vec<OverscaledTileID> = cover.tiles.iter().map(|tile| tile.id).collect();
+    assert!(tiles.iter().all(|tile| tile.canonical.z == 10));
+    let expected_dems: BTreeSet<CanonicalTileID> =
+        tiles.iter().flat_map(|tile| [tile.scaled_to(8).canonical, tile.scaled_to(5).canonical]).collect();
+    assert_eq!(expected_dems, load.tiles.requested());
+
+    load.answer(|_| Some(terrarium_png(200)));
+    assert!(load.is_loaded());
+    let expected_bindings: Vec<_> = tiles.iter().map(|id| Some((8, sub_rect(id, 2)))).collect();
+    assert_eq!(expected_bindings, load.bindings());
+    assert_eq!(Some((200.0, 200.0)), load.frame().ranges.range(tiles[0].canonical));
 }
 
 /// A DEM tile the tileset doesn't have settles: the terrain loads, and the
@@ -703,16 +739,16 @@ fn the_ranges_forget_the_dem_tiles_let_go_past_their_bound() {
     let dem_zooms = data.description::<mln_style::tileset::Tileset>().unwrap().zoom_range;
 
     let mut ranges = ElevationRanges::default();
-    ranges.update(source, dem_zooms, None, 1.0);
+    ranges.update(source, dem_zooms, 1, None, 1.0);
     let held = ranges.len();
     let let_go = |i: usize| CanonicalTileID::new(14, i as u32, 0);
     for i in held..REMEMBERED_RANGES {
         ranges.insert(let_go(i), 0.0, 1.0);
     }
-    ranges.update(source, dem_zooms, None, 1.0);
+    ranges.update(source, dem_zooms, 1, None, 1.0);
     assert_eq!(REMEMBERED_RANGES, ranges.len(), "the ranges within their bound");
     ranges.insert(let_go(REMEMBERED_RANGES), 0.0, 1.0);
-    ranges.update(source, dem_zooms, None, 1.0);
+    ranges.update(source, dem_zooms, 1, None, 1.0);
     assert_eq!(held, ranges.len());
     assert_eq!(Some((425.0, 425.0)), ranges.range(tile));
     assert_eq!(None, ranges.range(CanonicalTileID::new(15, 0, 0)));

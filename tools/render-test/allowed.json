@@ -24,8 +24,8 @@
     "reason": "The pattern on its roof samples its texels a fraction of a pixel apart from GL JS's, as on static/terrain/fill-extrusion-vertical-gradient-pattern's roof: the dots' edges differ, the walls match."
   },
   "runtime/terrain/fill-extrusion-multipolygon": {
-    "allowed": 0.0004,
-    "reason": "Single pixels along the extrusions' edges, and the hillshade's ridges in the drapes, sampled with mips and anisotropy."
+    "allowed": 0.001,
+    "reason": "Single pixels along the extrusions' edges and the hillshade's ridges, where 512 px terrain tiles sample the 512 px DEM mesh twice as finely as GL JS's 1024 px tiles."
   },
   "runtime/terrain/fog-sky-blend-globe": {
     "allowed": 0.0014,
