@@ -517,6 +517,40 @@ impl<'a> PaintParameters<'a> {
         }
     }
 
+    /// Reborrows these parameters with `layer_composite` replacing the frame's
+    /// own, for a scaled shared target whose dimensions differ from the
+    /// frame's.
+    pub(crate) fn with_layer_composite<'b>(
+        &'b mut self,
+        layer_composite: &'b mut LayerComposite,
+    ) -> PaintParameters<'b> {
+        PaintParameters {
+            context: &mut *self.context,
+            transform_params: self.transform_params,
+            camera_moving: self.camera_moving,
+            time_point: self.time_point,
+            collision_shapes: self.collision_shapes,
+            light: self.light,
+            pixel_ratio: self.pixel_ratio,
+            renderable_size: self.renderable_size,
+            pixels_to_gl_units: self.pixels_to_gl_units,
+            frame_scissor: self.frame_scissor,
+            clip_masks: &mut *self.clip_masks,
+            layer_composite: Some(layer_composite),
+            composites_with_frame_depth: self.composites_with_frame_depth,
+            into: self.into,
+            shared_target_size: self.shared_target_size,
+            terrain: self.terrain,
+            ground: self.ground.clone(),
+            fog: self.fog,
+            shadow: self.shadow.clone(),
+            symbol_fade_change: self.symbol_fade_change,
+            pass_state: PassState::new(Pass::Opaque, LayerDepthLayout::default(), self.frame_scissor),
+            draw_epochs: self.draw_epochs,
+            lent_transform: self.lent_transform,
+        }
+    }
+
     /// A drape uses its own projection and leaves fog and ground lighting to the terrain surface.
     #[must_use]
     pub(crate) fn drape_paint_params(&self, transform: &TransformParameters, size: Size) -> GlobalPaintParamsUBO {

@@ -193,3 +193,84 @@ fn target_max_scale_above_pixel_ratio_does_not_supersample_at_1x() {
         "max-scale=2 at pixel_ratio=1.0 should clamp to 1.0 and match uncapped (mean abs diff {diff:.6})"
     );
 }
+
+#[test]
+fn scaled_shared_targets_preserve_distinct_layer_opacities_in_same_frame() {
+    let make_style = |max_scale: Option<&str>| {
+        let a = target_entry("a", max_scale);
+        let b = target_entry("b", max_scale);
+        format!(
+            r##"{{
+  "version": 8,
+  "center": [0.0, 0.0],
+  "zoom": 3,
+  "org.maplibre.mlnrs:targets": [ {a}, {b} ],
+  "sources": {{
+    "left": {{
+      "type": "geojson",
+      "data": {{
+        "type": "Feature",
+        "properties": {{}},
+        "geometry": {{ "type": "Polygon", "coordinates": [[[-18,-10],[-2,-10],[-2,10],[-18,10],[-18,-10]]] }}
+      }}
+    }},
+    "right": {{
+      "type": "geojson",
+      "data": {{
+        "type": "Feature",
+        "properties": {{}},
+        "geometry": {{ "type": "Polygon", "coordinates": [[[2,-10],[18,-10],[18,10],[2,10],[2,-10]]] }}
+      }}
+    }}
+  }},
+  "layers": [
+    {{ "id": "bg", "type": "background", "paint": {{ "background-color": "#000000" }} }},
+    {{
+      "id": "left",
+      "type": "fill",
+      "source": "left",
+      "org.maplibre.mlnrs:destination-target": "a",
+      "paint": {{ "fill-color": "#ffffff", "fill-layer-opacity": 0.25 }}
+    }},
+    {{
+      "id": "right",
+      "type": "fill",
+      "source": "right",
+      "org.maplibre.mlnrs:destination-target": "b",
+      "paint": {{ "fill-color": "#ffffff", "fill-layer-opacity": 0.75 }}
+    }},
+    {{
+      "id": "show-a",
+      "type": "org.maplibre.mlnrs.plugin.image-process",
+      "org.maplibre.mlnrs.plugin:source-target": "a",
+      "org.maplibre.mlnrs.plugin:operations": [{{ "type": "color", "color": "#ff8000" }}]
+    }},
+    {{
+      "id": "show-b",
+      "type": "org.maplibre.mlnrs.plugin.image-process",
+      "org.maplibre.mlnrs.plugin:source-target": "b",
+      "org.maplibre.mlnrs.plugin:operations": [{{ "type": "color", "color": "#ff8000" }}]
+    }}
+  ]
+}}"##
+        )
+    };
+    let logical = Size::new(160, 96);
+    let uncapped = render_still(&make_style(None), logical, 2.0);
+    let half = render_still(&make_style(Some("0.5")), logical, 2.0);
+    let diff = mean_abs_diff(&uncapped, &half);
+    let sample = |img: &PremultipliedImage, x: u32, y: u32| {
+        let i = ((y * img.size.width + x) * 4) as usize;
+        img.data[i]
+    };
+    let left_r = sample(&half, 80, 96);
+    let right_r = sample(&half, 240, 96);
+    assert!(
+        diff < 2.0,
+        "same-size scaled targets with distinct opacities drifted from uncapped (mean abs diff {diff:.3}, left_r={left_r}, right_r={right_r})"
+    );
+    assert!(
+        right_r > left_r.saturating_add(80),
+        "expected target b (opacity 0.75) to stay brighter than target a (opacity 0.25), got left_r={left_r}, right_r={right_r}"
+    );
+}
