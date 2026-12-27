@@ -685,6 +685,15 @@ pub struct TileCx<'a, 'f, L: Layer> {
     pub frame: &'a LayerFrame<'f>,
 }
 
+/// Frame-level environment that affects which shader variants a layer predicts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ShaderEnv {
+    pub(crate) globe: bool,
+    pub(crate) terrain: bool,
+    pub(crate) shadows: bool,
+    pub(crate) ground_lighting: bool,
+}
+
 /// What a layer's [`Layer::shaders`] reads, and the keys it adds.
 pub struct ShadersCx<'a, 'r, L: Layer> {
     pub base: &'a RenderLayerBase,
@@ -696,10 +705,35 @@ pub struct ShadersCx<'a, 'r, L: Layer> {
     /// terrain where the layer stands on it, or Mercator where it drapes
     /// over it.
     pub projection: ProjectionVariant,
+    env: ShaderEnv,
     keys: &'a mut Vec<ShaderKey>,
 }
 
 impl<L: Layer> ShadersCx<'_, '_, L> {
+    /// Whether the frame's projection is the globe.
+    #[must_use]
+    pub fn is_globe(&self) -> bool {
+        self.env.globe
+    }
+
+    /// Whether the frame draws over 3D terrain.
+    #[must_use]
+    pub fn has_terrain(&self) -> bool {
+        self.env.terrain
+    }
+
+    /// Whether directional shadows can draw in this frame.
+    #[must_use]
+    pub fn shadows(&self) -> bool {
+        self.env.shadows
+    }
+
+    /// Whether the style's light enables ground lighting (`ground-lighting-mix > 0`).
+    #[must_use]
+    pub fn ground_lighting(&self) -> bool {
+        self.env.ground_lighting
+    }
+
     /// Adds `key` to the shaders the renderer compiles ahead.
     pub fn add(&mut self, key: ShaderKey) {
         self.keys.push(key);
@@ -1062,9 +1096,9 @@ pub(crate) struct Hosted<L: Layer> {
     prepared_epochs: Option<DrawFrameEpochs>,
     /// The uncovered-region occluders last merged into `draws`'s stencil masks.
     clip_occluders: Vec<UnwrappedTileID>,
-    /// The projection whose shaders the layer added with its values
+    /// The shader environment whose shaders the layer added with its values
     /// ([`Layer::shaders`]), until a restyle.
-    shaders_added: Option<ProjectionVariant>,
+    shaders_added: Option<(ProjectionVariant, ShaderEnv)>,
     layer: L,
 }
 
@@ -1420,7 +1454,7 @@ pub trait RenderLayer {
     /// `terrain` ([`Layer::shaders`]): once the layer has values and draws
     /// in a pass, and again after a restyle or for another projection. None
     /// by default: the layer's draws compile their shaders as they draw.
-    fn add_shaders(&mut self, _res: Resources<'_>, _globe: bool, _terrain: bool, _keys: &mut Vec<ShaderKey>) {}
+    fn add_shaders(&mut self, _res: Resources<'_>, _env: ShaderEnv, _keys: &mut Vec<ShaderKey>) {}
 
     /// The encode's update of the layer's draws: picks the shader variant
     /// for the frame's projection, standing on the frame's ground where the
@@ -1739,18 +1773,18 @@ impl<L: Layer> RenderLayer for Hosted<L> {
         }
     }
 
-    fn add_shaders(&mut self, res: Resources<'_>, globe: bool, terrain: bool, keys: &mut Vec<ShaderKey>) {
-        let projection = if terrain && self.terrain().drapes() {
+    fn add_shaders(&mut self, res: Resources<'_>, env: ShaderEnv, keys: &mut Vec<ShaderKey>) {
+        let projection = if env.terrain && self.terrain().drapes() {
             ProjectionVariant::Mercator
         } else {
-            ProjectionVariant::new(globe, terrain && self.terrain().stands())
+            ProjectionVariant::new(env.globe, env.terrain && self.terrain().stands())
         };
-        if self.shaders_added == Some(projection) || self.values.evaluated.render_passes.is_empty() {
+        if self.shaders_added == Some((projection, env)) || self.values.evaluated.render_passes.is_empty() {
             return;
         }
-        self.shaders_added = Some(projection);
+        self.shaders_added = Some((projection, env));
         let Hosted { base, values, layer, .. } = self;
-        layer.shaders(&mut ShadersCx { base, values, res, projection, keys });
+        layer.shaders(&mut ShadersCx { base, values, res, projection, env, keys });
     }
 
     fn update_draws(

@@ -536,10 +536,66 @@ impl RenderOrchestrator {
         context: &mut Context,
         globe: bool,
         terrain: bool,
+        allow_shadows: bool,
         keys: &mut Vec<ShaderKey>,
     ) {
+        let light = self.render_light.evaluated();
+        let shadows = allow_shadows
+            && *light.shadow_intensity.uniform() > 0.0
+            && *light.intensity.uniform() > 0.0
+            && self.layers.iter().any(|layer| layer.is_renderable() && layer.casts_shadow());
+        let ground_lighting = *light.ground_lighting_mix.uniform() > 0.0;
+        let env = crate::layer::render_layer::ShaderEnv { globe, terrain, shadows, ground_lighting };
         for layer in self.layers.iter_mut().filter(|layer| layer.is_renderable()) {
-            layer.add_shaders(Resources::new(&mut *gpu, &mut *context), globe, terrain, keys);
+            layer.add_shaders(Resources::new(&mut *gpu, &mut *context), env, keys);
+        }
+        let frame_variant = if globe {
+            mln_gfx::projection_variant::ProjectionVariant::Globe
+        } else {
+            mln_gfx::projection_variant::ProjectionVariant::Mercator
+        };
+        let uniforms = crate::draw::Uniforms::default();
+        if globe {
+            keys.push(context.shader_key(
+                &crate::shaders::programs::GLOBE_DEPTH,
+                uniforms,
+                mln_gfx::projection_variant::ProjectionVariant::Globe,
+            ));
+        }
+        if shadows && !terrain {
+            keys.push(context.shader_key(&crate::render::shadow::programs::GROUND_SHADOW, uniforms, frame_variant));
+        }
+        if self.render_sky.is_some() {
+            keys.push(context.shader_key(
+                &crate::shaders::programs::SKY,
+                uniforms,
+                mln_gfx::projection_variant::ProjectionVariant::Mercator,
+            ));
+            if globe {
+                keys.push(context.shader_key(
+                    &crate::shaders::programs::ATMOSPHERE,
+                    uniforms,
+                    mln_gfx::projection_variant::ProjectionVariant::Globe,
+                ));
+            }
+        }
+        if terrain {
+            let lighting = *light.ground_lighting_mix.uniform() > 0.0;
+            if shadows || lighting {
+                let mut key = context.shader_key(&crate::render::terrain::programs::TERRAIN, uniforms, frame_variant);
+                if shadows {
+                    key = key.with_define(
+                        crate::render::terrain::programs::TERRAIN.define(crate::render::shadow::SHADOWS_DEFINE),
+                    );
+                }
+                if lighting {
+                    key = key.with_define(
+                        crate::render::terrain::programs::TERRAIN
+                            .define(crate::render::terrain::programs::LIGHTING_DEFINE),
+                    );
+                }
+                keys.push(key);
+            }
         }
     }
 

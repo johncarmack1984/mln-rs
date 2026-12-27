@@ -498,6 +498,9 @@ impl Layer for RenderLineLayer {
                 cx.projection,
                 shape,
             );
+            if cx.shadows() && shape == LineShape::Map {
+                cx.add(key.clone().with_define(programs::SHADOWS));
+            }
             cx.add(key);
         }
         if !cx.base.raised && !shader_tile_clip(cx.res.caps(), cx.projection) {

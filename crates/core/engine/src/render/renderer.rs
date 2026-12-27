@@ -311,7 +311,14 @@ impl Renderer {
         // update of a still image that isn't drawn yet makes too.
         let terrain = orchestrator.terrain().cover().is_some();
         if gpu.prepares_shaders() {
-            encoder.prepare_shaders(gpu, orchestrator, &self.compiles, update_parameters.view.is_globe(), terrain);
+            encoder.prepare_shaders(
+                gpu,
+                orchestrator,
+                &self.compiles,
+                update_parameters.view.is_globe(),
+                terrain,
+                update_parameters.mode != crate::MapMode::Tile,
+            );
         }
         let frame = frame?;
         Some(UpdatedFrame { frame, parameters: Arc::clone(update_parameters), updated: Instant::now() })
@@ -596,9 +603,10 @@ impl Encoder {
         compiles: &ShaderCompiles,
         globe: bool,
         terrain: bool,
+        allow_shadows: bool,
     ) {
         let Encoder { context, likely_shaders: keys, .. } = self;
-        orchestrator.add_shaders(gpu, context, globe, terrain, keys);
+        orchestrator.add_shaders(gpu, context, globe, terrain, allow_shadows, keys);
         context.prepare_shaders(gpu, keys.drain(..), &mut |job| compiles.spawn(job));
     }
 

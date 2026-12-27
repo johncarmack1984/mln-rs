@@ -342,6 +342,14 @@ impl Layer for RenderHeatmapLayer {
             cx.projection,
         );
         cx.add(kernels);
+        if cx.projection.is_globe() {
+            let grid = cx.res.shader_key(
+                if buffers { &programs::HEATMAP_GRID_BUFFER } else { &programs::HEATMAP_GRID },
+                uniforms,
+                cx.projection,
+            );
+            cx.add(grid);
+        }
         // Polygon mode draws line features as lines too.
         if uses_shapes(cx.values) {
             let shapes = cx.res.shader_key(

@@ -437,6 +437,19 @@ impl Layer for RenderHillshadeLayer {
         cx.add(prepare);
         let shade = cx.res.shader_key(&programs::HILLSHADE, Uniforms::default(), cx.projection);
         cx.add(shade);
+        if cx.has_terrain() && lit_by_bearing(&cx.values.evaluated) {
+            let terrain_variant = if cx.is_globe() { ProjectionVariant::Globe } else { ProjectionVariant::Mercator };
+            let mut key = cx.res.shader_key(&programs::TERRAIN_HILLSHADE, Uniforms::default(), terrain_variant);
+            if cx.shadows() {
+                key = key.with_define(programs::TERRAIN_HILLSHADE.define("SHADOWS"));
+            }
+            if draped_lighting_mix(*cx.values.evaluated.paint.hillshade_lighting_mix.uniform())
+                .map_or(cx.ground_lighting(), |mix| mix > 0.0)
+            {
+                key = key.with_define(programs::TERRAIN_HILLSHADE.define("LIGHTING"));
+            }
+            cx.add(key);
+        }
     }
 
     /// The draw that shades the slopes of a tile's DEM, with the DEM's

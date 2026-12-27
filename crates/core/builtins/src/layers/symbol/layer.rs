@@ -783,10 +783,10 @@ impl Layer for RenderSymbolLayer {
         }
     }
 
-    /// The text's shader and the icons', where the layer has them, of the
-    /// variants that read the constant paint values from uniforms; the
-    /// icons' of SDF icons too where the layer colors its icons. Not the
-    /// shader of text with icons in it, which a bucket's text tells.
+    /// The text's shaders (plain SDF and mixed text/icon for color fonts or
+    /// inline icons) and the icons', where the layer has them, of the variants
+    /// that read the constant paint values from uniforms; the icons' of SDF
+    /// icons too where the layer colors its icons.
     fn shaders(&self, cx: &mut ShadersCx<'_, '_, Self>) {
         let has_text = !cx.values.style.layout.text_field.is_undefined();
         let has_icon = !cx.values.style.layout.icon_image.is_undefined();
@@ -796,9 +796,13 @@ impl Layer for RenderSymbolLayer {
         let paint = &cx.values.evaluated.paint;
         let buffer = cx.res.caps().binds_vertex_buffers;
         if has_text {
-            let program = SymbolType::Text.program(false, buffer);
-            let key = cx.res.shader_key(program, SymbolTextBinders::uniforms(paint), projection);
-            cx.add(row_shader(key, SymbolTextBinders::source_rows_for(paint)));
+            let uniforms = SymbolTextBinders::uniforms(paint);
+            let source_only = SymbolTextBinders::source_rows_for(paint);
+            for mixed in [false, true] {
+                let program = SymbolType::Text.program(mixed, buffer);
+                let key = cx.res.shader_key(program, uniforms, projection);
+                cx.add(row_shader(key, source_only));
+            }
         }
         if has_icon {
             let uniforms = SymbolIconBinders::uniforms(paint);
