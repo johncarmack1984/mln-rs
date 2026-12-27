@@ -1135,8 +1135,10 @@ impl VulkanGpu {
     /// for them.
     fn collect_garbage(&mut self) {
         let device = self.device.shared.device();
-        // SAFETY: the fences are this backend's.
-        let signaled = |fence| unsafe { device.get_fence_status(fence) }.unwrap_or(false);
+        let signaled = |fence| {
+            // SAFETY: the fences are this backend's.
+            self.device.note_loss("checking a fence", unsafe { device.get_fence_status(fence) }).unwrap_or(false)
+        };
         while let Some(submission) = self.in_flight.pop_front_if(|submission| signaled(submission.fence)) {
             self.finished_serial = submission.serial;
             self.free_command_buffers.extend(submission.command_buffers);
@@ -1512,16 +1514,21 @@ impl VulkanGpu {
     fn submit_commands(&mut self, command_buffers: &[vk::CommandBuffer]) -> Result<vk::Fence, GpuError> {
         let fence = match self.free_fences.pop() {
             // SAFETY: the fence's submission has finished.
-            Some(fence) => unsafe { self.vk().reset_fences(&[fence]) }.map(|()| fence),
+            Some(fence) => {
+                self.device.note_loss("resetting a fence", unsafe { self.vk().reset_fences(&[fence]) }).map(|()| fence)
+            }
             // SAFETY: the create info is valid for the device.
-            None => unsafe { self.vk().create_fence(&vk::FenceCreateInfo::default(), None) },
+            None => self
+                .device
+                .note_loss("making a fence", unsafe { self.vk().create_fence(&vk::FenceCreateInfo::default(), None) }),
         }
         .map_err(vk_error("making a fence"))?;
         let device = self.device.shared.device();
         // SAFETY: the command buffers are recording, and their commands
         // name live resources.
-        let ended =
-            command_buffers.iter().try_for_each(|&command_buffer| unsafe { device.end_command_buffer(command_buffer) });
+        let ended = command_buffers.iter().try_for_each(|&command_buffer| {
+            self.device.note_loss("ending a command buffer", unsafe { device.end_command_buffer(command_buffer) })
+        });
         #[cfg(unix)]
         let video_waits = self.video.waits().map(|s| (s, 0, vk::PipelineStageFlags::ALL_COMMANDS));
         #[cfg(not(unix))]
@@ -2068,7 +2075,11 @@ impl Gpu for VulkanGpu {
                 })?;
             let vk_device = self.device.shared.device();
             // SAFETY: valid create info on `vk_device`.
-            let sem = unsafe { vk_device.create_semaphore(&vk::SemaphoreCreateInfo::default(), None) }
+            let sem = self
+                .device
+                .note_loss("creating a sync-fd semaphore", unsafe {
+                    vk_device.create_semaphore(&vk::SemaphoreCreateInfo::default(), None)
+                })
                 .map_err(vk_error("creating a sync-fd semaphore"))?;
             let raw = fd.into_raw_fd();
             let info = vk::ImportSemaphoreFdInfoKHR::default()
@@ -2077,7 +2088,9 @@ impl Gpu for VulkanGpu {
                 .handle_type(vk::ExternalSemaphoreHandleTypeFlags::SYNC_FD)
                 .fd(raw);
             // SAFETY: `sem` is new; Vulkan takes ownership of `raw` on success.
-            if let Err(err) = unsafe { loader.import_semaphore_fd(&info) } {
+            if let Err(err) =
+                self.device.note_loss("importing a sync file descriptor", unsafe { loader.import_semaphore_fd(&info) })
+            {
                 // SAFETY: import failed; we still own both `raw` and `sem`.
                 unsafe {
                     drop(OwnedFd::from_raw_fd(raw));

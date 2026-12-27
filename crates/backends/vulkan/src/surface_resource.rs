@@ -203,6 +203,7 @@ impl SurfaceResource {
         let surface = state.surface;
 
         let mut surface_error = |operation: &str, error: vk::Result| {
+            let _ = device.note_loss(operation, Err::<(), _>(error));
             state.lost |= error == vk::Result::ERROR_SURFACE_LOST_KHR;
             format!("{operation}: {error}")
         };

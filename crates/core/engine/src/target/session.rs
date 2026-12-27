@@ -260,12 +260,16 @@ impl TargetSession {
             return Ok(unrendered(FrameDisposition::TargetNotReady, StillProgress::Retry, slot, false, Vec::new()));
         }
         let handoff = self.local.render(&update.parameters);
-        let dropped = matches!(handoff, Some(Err(_)))
-            || (self.local.is_presenting() && matches!(handoff, Some(Ok(Handoff::Dropped))));
         let mut events = match queued_events {
             Some(queue) => queue.take(),
             None => self.take_events(),
         };
+        // Submitting or presenting a frame can discover a lost device or context.
+        if let Some(error) = self.device_lost() {
+            return Err(FrameBlock::DeviceLost(error));
+        }
+        let dropped = matches!(handoff, Some(Err(_)))
+            || (self.local.is_presenting() && matches!(handoff, Some(Ok(Handoff::Dropped))));
         let outcome = if !still_owner {
             StillOutcome::ForDemand
         } else if dropped {

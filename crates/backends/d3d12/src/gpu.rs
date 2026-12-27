@@ -558,16 +558,26 @@ impl D3d12Gpu {
         self.signals.push((fence, value));
     }
 
-    fn completed(&self) -> u64 {
+    /// The last submit serial the GPU has finished, or `None` when the device
+    /// was removed (`ID3D12Fence::GetCompletedValue` returns `u64::MAX`).
+    fn completed(&self) -> Option<u64> {
         // SAFETY: a plain query.
-        unsafe { self.fence.GetCompletedValue() }
+        let value = unsafe { self.fence.GetCompletedValue() };
+        (value != u64::MAX).then_some(value)
+    }
+
+    fn device_removed(&self, what: &str) -> GpuError {
+        match self.device.removed_reason() {
+            Some(reason) => GpuError::Invalid(format!("{what}: {reason}")),
+            None => GpuError::Invalid(format!("{what}: the D3D12 device was removed")),
+        }
     }
 
     /// Room for `size` bytes of upload memory, at a multiple of
     /// `alignment`, that the batch being recorded reads: the memory and
     /// the offset in it.
     fn stage(&mut self, size: u64, alignment: u64) -> Result<(&mut BufferMemory, u64), GpuError> {
-        let completed = self.completed();
+        let completed = self.completed().ok_or_else(|| self.device_removed("staging upload memory"))?;
         let memory = &mut self.memory;
         self.upload.take(self.serial, completed, size, alignment, |size| memory.buffer(MemoryLocation::CpuToGpu, size))
     }
@@ -757,7 +767,7 @@ impl D3d12Gpu {
 
     /// A command list to record into: a finished one's again, or a new one.
     fn recording(&mut self) -> Result<Recording, GpuError> {
-        let completed = self.completed();
+        let completed = self.completed().ok_or_else(|| self.device_removed("starting a command list"))?;
         while let Some((_, recording)) = self.in_flight.pop_front_if(|(serial, _)| *serial <= completed) {
             self.free_recordings.push(recording);
         }
@@ -881,7 +891,8 @@ impl D3d12Gpu {
 
     /// Blocks until the batch `serial` has finished.
     fn wait_for(&self, serial: u64) -> Result<(), GpuError> {
-        if self.completed() >= serial {
+        let completed = self.completed().ok_or_else(|| self.device_removed("waiting for the GPU"))?;
+        if completed >= serial {
             return Ok(());
         }
         // SAFETY: without an event, the call returns once the fence has
@@ -893,7 +904,9 @@ impl D3d12Gpu {
     /// Frees what destroyed resources left behind, once their work has
     /// finished.
     fn collect_garbage(&mut self) {
-        let completed = self.completed();
+        let Some(completed) = self.completed() else {
+            return;
+        };
         #[cfg(feature = "bench")]
         if let Some(timer) = &mut self.timer {
             timer.finished(completed);
@@ -1885,7 +1898,13 @@ impl Gpu for D3d12Gpu {
 
     fn take_readback(&mut self, readback: ReadbackId, wait: Wait) -> Result<Option<Vec<u8>>, GpuError> {
         let serial = self.readbacks.get(readback).ok_or(GpuError::UnknownId("readback"))?.serial;
-        if self.completed() < serial {
+        let Some(completed) = self.completed() else {
+            if let Some(readback) = self.readbacks.remove(readback) {
+                self.garbage.push((serial, Garbage::Buffer(readback.memory)));
+            }
+            return Err(self.device_removed("reading back a texture"));
+        };
+        if completed < serial {
             if wait == Wait::No {
                 return Ok(None);
             }

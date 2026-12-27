@@ -355,13 +355,16 @@ pub(crate) fn import_android_hardware_buffer(
         .initial_layout(vk::ImageLayout::UNDEFINED)
         .push_next(&mut external);
     // SAFETY: valid external image create info on a device with the extension.
-    let image = unsafe { vk_device.create_image(&info, None) }
+    let image = device
+        .note_loss("creating an AHardwareBuffer image", unsafe { vk_device.create_image(&info, None) })
         .map_err(|e| GpuError::Invalid(format!("creating AHardwareBuffer VkImage failed: {e}")))?;
 
     let mut props = vk::AndroidHardwareBufferPropertiesANDROID::default();
     let ahb_ptr = ahb.buffer() as *mut std::ffi::c_void;
     // SAFETY: `ahb` holds a live `AHardwareBuffer*`.
-    if let Err(e) = unsafe { loader.get_android_hardware_buffer_properties(ahb_ptr, &mut props) } {
+    if let Err(e) = device.note_loss("reading AHardwareBuffer properties", unsafe {
+        loader.get_android_hardware_buffer_properties(ahb_ptr, &mut props)
+    }) {
         // SAFETY: freshly created unused image.
         unsafe { vk_device.destroy_image(image, None) };
         return Err(GpuError::Invalid(format!("reading AHardwareBuffer properties failed: {e}")));
@@ -382,7 +385,9 @@ pub(crate) fn import_android_hardware_buffer(
         .push_next(&mut import)
         .push_next(&mut dedicated);
     // SAFETY: valid import info for a live AHardwareBuffer.
-    let memory = match unsafe { vk_device.allocate_memory(&allocate, None) } {
+    let memory = match device
+        .note_loss("importing AHardwareBuffer memory", unsafe { vk_device.allocate_memory(&allocate, None) })
+    {
         Ok(mem) => mem,
         Err(e) => {
             // SAFETY: freshly created unused image.
@@ -391,7 +396,9 @@ pub(crate) fn import_android_hardware_buffer(
         }
     };
     // SAFETY: binding freshly imported memory to freshly created image.
-    if let Err(e) = unsafe { vk_device.bind_image_memory(image, memory, 0) } {
+    if let Err(e) =
+        device.note_loss("binding AHardwareBuffer memory", unsafe { vk_device.bind_image_memory(image, memory, 0) })
+    {
         // SAFETY: nothing uses either object yet.
         unsafe {
             vk_device.destroy_image(image, None);

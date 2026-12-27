@@ -49,12 +49,16 @@ impl VideoSync {
     }
 }
 
-fn import_error(what: &str) -> impl Fn(vk::Result) -> GpuError + '_ {
-    move |error| match error {
-        vk::Result::ERROR_OUT_OF_HOST_MEMORY | vk::Result::ERROR_OUT_OF_DEVICE_MEMORY => {
-            GpuError::OutOfMemory(format!("{what}: {error}"))
+fn import_error<'a>(device: &'a Device, what: &'a str) -> impl Fn(vk::Result) -> GpuError + 'a {
+    move |error| {
+        let _ = device.note_loss(what, Err::<(), _>(error));
+        match error {
+            vk::Result::ERROR_OUT_OF_HOST_MEMORY | vk::Result::ERROR_OUT_OF_DEVICE_MEMORY => {
+                GpuError::OutOfMemory(format!("{what}: {error}"))
+            }
+            vk::Result::ERROR_DEVICE_LOST => GpuError::Invalid(format!("{what}: {error}")),
+            _ => GpuError::Unsupported(format!("{what}: {error}")),
         }
-        _ => GpuError::Unsupported(format!("{what}: {error}")),
     }
 }
 
@@ -131,7 +135,7 @@ pub(crate) fn import(
         for (plane, &fmt) in planes.iter().zip(formats) {
             imported.push(import_plane(gpu, memory_fd, plane, fmt, modifier, fmt.size(size))?);
         }
-        import_sync_semaphores(vk_device, semaphore_fd, &distinct_fds)
+        import_sync_semaphores(device, semaphore_fd, &distinct_fds)
     })();
     match result {
         Ok(semaphores) => Ok((layout, imported, semaphores)),
@@ -172,36 +176,39 @@ fn distinct_plane_fds(planes: &[DmaBufPlane]) -> Result<(Vec<RawFd>, bool), GpuE
 
 /// Imports one temporary `SYNC_FD` wait semaphore per distinct backing dmabuf.
 fn import_sync_semaphores(
-    vk_device: &ash::Device,
+    device: &Device,
     semaphore_fd: &ash::khr::external_semaphore_fd::Device,
     distinct_fds: &[RawFd],
 ) -> Result<Vec<vk::Semaphore>, GpuError> {
+    let vk_device = device.shared.device();
     let mut semaphores = Vec::with_capacity(distinct_fds.len());
-    let result =
-        (|| -> Result<(), GpuError> {
-            for &dmabuf_fd in distinct_fds {
-                let sync_file = export_sync_file(dmabuf_fd)?;
-                // SAFETY: the create info is valid for the device.
-                let semaphore = unsafe { vk_device.create_semaphore(&vk::SemaphoreCreateInfo::default(), None) }
-                    .map_err(|error| match error {
-                        vk::Result::ERROR_OUT_OF_HOST_MEMORY | vk::Result::ERROR_OUT_OF_DEVICE_MEMORY => {
-                            GpuError::OutOfMemory(format!("the video frame's semaphore: {error}"))
-                        }
-                        _ => GpuError::Invalid(format!("the video frame's semaphore: {error}")),
-                    })?;
-                semaphores.push(semaphore);
-                let import = vk::ImportSemaphoreFdInfoKHR::default()
-                    .semaphore(semaphore)
-                    .flags(vk::SemaphoreImportFlags::TEMPORARY)
-                    .handle_type(vk::ExternalSemaphoreHandleTypeFlags::SYNC_FD)
-                    .fd(sync_file.as_raw_fd());
-                // SAFETY: new unsignaled semaphore; import takes `sync_file` on success.
-                unsafe { semaphore_fd.import_semaphore_fd(&import) }
-                    .map_err(import_error("importing a dmabuf sync file"))?;
-                let _ = sync_file.into_raw_fd();
-            }
-            Ok(())
-        })();
+    let result = (|| -> Result<(), GpuError> {
+        for &dmabuf_fd in distinct_fds {
+            let sync_file = export_sync_file(dmabuf_fd)?;
+            // SAFETY: the create info is valid for the device.
+            let semaphore = device
+                .note_loss("creating a video frame's semaphore", unsafe {
+                    vk_device.create_semaphore(&vk::SemaphoreCreateInfo::default(), None)
+                })
+                .map_err(|error| match error {
+                    vk::Result::ERROR_OUT_OF_HOST_MEMORY | vk::Result::ERROR_OUT_OF_DEVICE_MEMORY => {
+                        GpuError::OutOfMemory(format!("the video frame's semaphore: {error}"))
+                    }
+                    _ => GpuError::Invalid(format!("the video frame's semaphore: {error}")),
+                })?;
+            semaphores.push(semaphore);
+            let import = vk::ImportSemaphoreFdInfoKHR::default()
+                .semaphore(semaphore)
+                .flags(vk::SemaphoreImportFlags::TEMPORARY)
+                .handle_type(vk::ExternalSemaphoreHandleTypeFlags::SYNC_FD)
+                .fd(sync_file.as_raw_fd());
+            // SAFETY: new unsignaled semaphore; import takes `sync_file` on success.
+            unsafe { semaphore_fd.import_semaphore_fd(&import) }
+                .map_err(import_error(device, "importing a dmabuf sync file"))?;
+            let _ = sync_file.into_raw_fd();
+        }
+        Ok(())
+    })();
     match result {
         Ok(()) => Ok(semaphores),
         Err(error) => {
@@ -288,7 +295,7 @@ fn import_plane(
         let mut properties = vk::ImageFormatProperties2::default().push_next(&mut external);
         // SAFETY: plain query with valid Vulkan structs.
         unsafe { instance.get_physical_device_image_format_properties2(physical, &format_info, &mut properties) }
-            .map_err(import_error("querying the dmabuf format"))?;
+            .map_err(import_error(device, "querying the dmabuf format"))?;
         if !external
             .external_memory_properties
             .external_memory_features
@@ -320,15 +327,15 @@ fn import_plane(
             .push_next(&mut external_create)
             .push_next(&mut explicit);
         // SAFETY: valid create info for a supported format and modifier.
-        out.image =
-            unsafe { vk_device.create_image(&image_info, None) }.map_err(import_error("creating a dmabuf image"))?;
+        out.image = unsafe { vk_device.create_image(&image_info, None) }
+            .map_err(import_error(device, "creating a dmabuf image"))?;
 
         let failed = |what: &str| GpuError::Unsupported(format!("importing a dmabuf plane's memory: {what}"));
         let fd = dmabuf.fd.try_clone().map_err(|e| failed(&e.to_string()))?;
         let mut fd_properties = vk::MemoryFdPropertiesKHR::default();
         // SAFETY: `fd` is an open dmabuf.
         unsafe { memory_fd.get_memory_fd_properties(handle, fd.as_raw_fd(), &mut fd_properties) }
-            .map_err(import_error("querying dmabuf memory types"))?;
+            .map_err(import_error(device, "querying dmabuf memory types"))?;
         // SAFETY: `out.image` belongs to `vk_device`.
         let requirements = unsafe { vk_device.get_image_memory_requirements(out.image) };
         let types = requirements.memory_type_bits & fd_properties.memory_type_bits;
@@ -341,12 +348,12 @@ fn import_plane(
             .push_next(&mut import)
             .push_next(&mut dedicated);
         // SAFETY: imports `fd` for `out.image` alone; Vulkan takes `fd` on success.
-        out.memory =
-            unsafe { vk_device.allocate_memory(&allocate, None) }.map_err(import_error("allocating dmabuf memory"))?;
+        out.memory = unsafe { vk_device.allocate_memory(&allocate, None) }
+            .map_err(import_error(device, "allocating dmabuf memory"))?;
         let _ = fd.into_raw_fd();
         // SAFETY: `out.memory` was imported for `out.image`.
         unsafe { vk_device.bind_image_memory(out.image, out.memory, 0) }
-            .map_err(import_error("binding dmabuf memory"))?;
+            .map_err(import_error(device, "binding dmabuf memory"))?;
 
         let view_info = vk::ImageViewCreateInfo::default()
             .image(out.image)
@@ -361,7 +368,7 @@ fn import_plane(
             );
         // SAFETY: `out.image` is bound to `out.memory`.
         out.view = unsafe { vk_device.create_image_view(&view_info, None) }
-            .map_err(import_error("creating a dmabuf image view"))?;
+            .map_err(import_error(device, "creating a dmabuf image view"))?;
         Ok(())
     })();
     if let Err(error) = result {
