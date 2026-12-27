@@ -1,6 +1,6 @@
 //! GLSL helpers shared by OpenGL and Vulkan. The backend supplies
 //! the precision and binding macros and, for programs with a projection,
-//! the expression `MLN_PROJECTION` that reads it.
+//! `MLN_PROJECTION` and per-field `MLN_PROJECTION_<member>` macros.
 
 /// Paint attribute decoding and projection into clip space.
 pub const VERTEX: &str = r"
@@ -93,28 +93,28 @@ vec2 globeTurn(vec2 sc, vec2 turn) {
 // pole sentinels in rawPos map to the poles.
 vec3 projectToSphere(vec2 translatedPos, vec2 rawPos) {
     vec2 d = translatedPos - GLOBE_ANCHOR;
-    vec4 anchor = MLN_PROJECTION.anchor_angles;
-    float d_lng = d.x * MLN_PROJECTION.tile_mercator_coords.z * (2.0 * GLOBE_PI);
+    vec4 anchor = MLN_PROJECTION_anchor_angles;
+    float d_lng = d.x * MLN_PROJECTION_tile_mercator_coords.z * (2.0 * GLOBE_PI);
     // The latitude is 2 atan(e^m) - pi/2 of the Mercator exponent m = pi - 2 pi y; the tangent of half its change from
     // the anchor's is rational in e^(m - m_anchor) - 1.
-    float e = globeExpm1(d.y * MLN_PROJECTION.tile_mercator_coords.w * (-2.0 * GLOBE_PI));
+    float e = globeExpm1(d.y * MLN_PROJECTION_tile_mercator_coords.w * (-2.0 * GLOBE_PI));
     float half_d_lat_tan = anchor.w * e / (2.0 + (1.0 + anchor.z) * e);
     vec2 lng = globeTurn(anchor.xy, globeSinVersin(d_lng));
     vec2 lat = globeTurn(anchor.zw, globeHalfTangentSinVersin(half_d_lat_tan));
     float cos_lat = anchor.w + lat.y;
     vec3 offset = vec3(lng.x * cos_lat + anchor.x * lat.y, lat.x, lng.y * cos_lat + anchor.y * lat.y);
     if (rawPos.y < GLOBE_POLE_NORTH_Y) {
-        offset = vec3(0.0, 1.0, 0.0) - MLN_PROJECTION.anchor.xyz;
+        offset = vec3(0.0, 1.0, 0.0) - MLN_PROJECTION_anchor.xyz;
     }
     if (rawPos.y > GLOBE_POLE_SOUTH_Y) {
-        offset = vec3(0.0, -1.0, 0.0) - MLN_PROJECTION.anchor.xyz;
+        offset = vec3(0.0, -1.0, 0.0) - MLN_PROJECTION_anchor.xyz;
     }
     return offset;
 }
 
 // The point `angles` (radians right and up) from a point on the unit sphere, both as offsets from the tile's anchor.
 vec3 globeRotateVector(vec3 offset, vec2 angles) {
-    vec3 vec = MLN_PROJECTION.anchor.xyz + offset;
+    vec3 vec = MLN_PROJECTION_anchor.xyz + offset;
     vec3 axisRight = vec3(vec.z, 0.0, -vec.x);
     vec3 axisUp = cross(axisRight, vec);
     axisRight = normalize(axisRight);
@@ -128,89 +128,89 @@ vec3 globeRotateVector(vec3 offset, vec2 angles) {
 
 // cos(latitude) at a tile Y, from the same exp() form as projectToSphere.
 float circumferenceRatioAtTileY(float tileY) {
-    float mercator_pos_y = MLN_PROJECTION.tile_mercator_coords.y + MLN_PROJECTION.tile_mercator_coords.w * tileY;
+    float mercator_pos_y = MLN_PROJECTION_tile_mercator_coords.y + MLN_PROJECTION_tile_mercator_coords.w * tileY;
     float t = exp(GLOBE_PI - (mercator_pos_y * GLOBE_PI * 2.0));
     return (2.0 * t) / (t * t + 1.0);
 }
 
 float projectLineThickness(float tileY) {
     float thickness = 1.0 / circumferenceRatioAtTileY(tileY);
-    if (MLN_PROJECTION.projection_transition < 0.999) {
-        return mix(1.0, thickness, MLN_PROJECTION.projection_transition);
+    if (MLN_PROJECTION_projection_transition < 0.999) {
+        return mix(1.0, thickness, MLN_PROJECTION_projection_transition);
     }
     return thickness;
 }
 
 // Signed distance to the horizon plane, positive on the visible side.
 float globeClipDistance(vec3 offset) {
-    return dot(offset, MLN_PROJECTION.clipping_plane.xyz) + MLN_PROJECTION.anchor.w;
+    return dot(offset, MLN_PROJECTION_clipping_plane.xyz) + MLN_PROJECTION_anchor.w;
 }
 
 // A point on the unit sphere, offset from the tile's anchor, raised by `elevation` meters.
 vec3 globeElevate(vec3 offset, float elevation) {
-    return offset + (MLN_PROJECTION.anchor.xyz + offset) * (elevation / GLOBE_RADIUS);
+    return offset + (MLN_PROJECTION_anchor.xyz + offset) * (elevation / GLOBE_RADIUS);
 }
 
 // sphereOffset is projectToSphere's.
 vec4 interpolateProjection(vec2 posInTile, vec3 sphereOffset, float elevation) {
     vec3 elevatedOffset = globeElevate(sphereOffset, elevation);
-    vec4 globePosition = MLN_PROJECTION.matrix * vec4(elevatedOffset, 1.0);
+    vec4 globePosition = MLN_PROJECTION_matrix * vec4(elevatedOffset, 1.0);
     // W - Z must keep the plane distance's sign even for corners behind the camera.
     // Otherwise clipping a triangle that crosses the eye can discard its visible end.
-    globePosition.z = globePosition.w - globeClipDistance(elevatedOffset) * abs(globePosition.w) - MLN_PROJECTION.depth_offset;
+    globePosition.z = globePosition.w - globeClipDistance(elevatedOffset) * abs(globePosition.w) - MLN_PROJECTION_depth_offset;
 
-    if (MLN_PROJECTION.projection_transition > 0.999) {
+    if (MLN_PROJECTION_projection_transition > 0.999) {
         return globePosition;
     }
 
-    vec4 flatPosition = MLN_PROJECTION.fallback_matrix * vec4(posInTile, elevation, 1.0);
+    vec4 flatPosition = MLN_PROJECTION_fallback_matrix * vec4(posInTile, elevation, 1.0);
     const float z_globeness_threshold = 0.2;
     vec4 result = globePosition;
-    result.z = mix(0.0, globePosition.z, clamp((MLN_PROJECTION.projection_transition - z_globeness_threshold) / (1.0 - z_globeness_threshold), 0.0, 1.0));
-    result.xyw = mix(flatPosition.xyw, globePosition.xyw, MLN_PROJECTION.projection_transition);
+    result.z = mix(0.0, globePosition.z, clamp((MLN_PROJECTION_projection_transition - z_globeness_threshold) / (1.0 - z_globeness_threshold), 0.0, 1.0));
+    result.xyw = mix(flatPosition.xyw, globePosition.xyw, MLN_PROJECTION_projection_transition);
     if ((posInTile.y < GLOBE_POLE_NORTH_Y) || (posInTile.y > GLOBE_POLE_SOUTH_Y)) {
         result = globePosition;
         const float poles_hidden_anim_percentage = 0.02;
-        result.z = mix(globePosition.z, 100.0, pow(max((1.0 - MLN_PROJECTION.projection_transition) / poles_hidden_anim_percentage, 0.0), 8.0));
+        result.z = mix(globePosition.z, 100.0, pow(max((1.0 - MLN_PROJECTION_projection_transition) / poles_hidden_anim_percentage, 0.0), 8.0));
     }
     return result;
 }
 
 // Keeps the matrix Z, for geometry that needs the depth buffer.
 vec4 interpolateProjectionFor3D(vec2 posInTile, vec3 sphereOffset, float elevation) {
-    vec4 globePosition = MLN_PROJECTION.matrix * vec4(globeElevate(sphereOffset, elevation), 1.0);
-    if (MLN_PROJECTION.projection_transition > 0.999) {
+    vec4 globePosition = MLN_PROJECTION_matrix * vec4(globeElevate(sphereOffset, elevation), 1.0);
+    if (MLN_PROJECTION_projection_transition > 0.999) {
         return globePosition;
     }
-    vec4 fallbackPosition = MLN_PROJECTION.fallback_matrix * vec4(posInTile, elevation, 1.0);
-    return mix(fallbackPosition, globePosition, MLN_PROJECTION.projection_transition);
+    vec4 fallbackPosition = MLN_PROJECTION_fallback_matrix * vec4(posInTile, elevation, 1.0);
+    return mix(fallbackPosition, globePosition, MLN_PROJECTION_projection_transition);
 }
 
 vec4 projectTile(vec2 pos) {
-    return interpolateProjection(pos, projectToSphere(pos + MLN_PROJECTION.translate, vec2(0.0, 0.0)), 0.0);
+    return interpolateProjection(pos, projectToSphere(pos + MLN_PROJECTION_translate, vec2(0.0, 0.0)), 0.0);
 }
 
 // The zoom 0 tile's buffer wraps around the planet onto the tile itself, so the line shaders discard the fragments
 // beyond its X extent; every other tile (a mercator width below the whole world's) hands on a value inside it.
 float antimeridianClipX(vec2 posInTile) {
-    return MLN_PROJECTION.tile_mercator_coords.z * 8192.0 >= 1.0 ? posInTile.x : 0.0;
+    return MLN_PROJECTION_tile_mercator_coords.z * 8192.0 >= 1.0 ? posInTile.x : 0.0;
 }
 
 // The variant for geometry that can carry pole vertices; rawPos is the untranslated position.
 vec4 projectTile(vec2 pos, vec2 rawPos) {
-    return interpolateProjection(pos, projectToSphere(pos + MLN_PROJECTION.translate, rawPos), 0.0);
+    return interpolateProjection(pos, projectToSphere(pos + MLN_PROJECTION_translate, rawPos), 0.0);
 }
 
 vec4 projectTileWithElevation(vec2 pos, float elevation) {
-    return interpolateProjection(pos, projectToSphere(pos + MLN_PROJECTION.translate, vec2(0.0, 0.0)), elevation);
+    return interpolateProjection(pos, projectToSphere(pos + MLN_PROJECTION_translate, vec2(0.0, 0.0)), elevation);
 }
 
 vec4 projectTileFor3D(vec2 pos, float elevation) {
-    return interpolateProjectionFor3D(pos, projectToSphere(pos + MLN_PROJECTION.translate, pos), elevation);
+    return interpolateProjectionFor3D(pos, projectToSphere(pos + MLN_PROJECTION_translate, pos), elevation);
 }
 
 highp vec3 globeSurfaceNormal(highp vec2 pos, highp vec2 rawPos) {
-    return MLN_PROJECTION.anchor.xyz + projectToSphere(pos + MLN_PROJECTION.translate, rawPos);
+    return MLN_PROJECTION_anchor.xyz + projectToSphere(pos + MLN_PROJECTION_translate, rawPos);
 }
 
 vec4 applyLayerDepth(vec4 position) {
@@ -229,13 +229,13 @@ vec4 applyLayerDepth(vec4 position) {
 // depth-writing layer with its own viewport range. Zero keeps the matrix Z.
 vec4 applyLayerDepth(vec4 position) {
 #ifdef CLIP_LAYER_DEPTH
-    if (MLN_PROJECTION.depth_offset > 0.0) {
+    if (MLN_PROJECTION_depth_offset > 0.0) {
 #ifdef MLN_GL
-        position.z = (MLN_PROJECTION.depth_offset * 2.0 - 1.0) * position.w;
+        position.z = (MLN_PROJECTION_depth_offset * 2.0 - 1.0) * position.w;
 #else
-        position.z = MLN_PROJECTION.depth_offset * position.w;
+        position.z = MLN_PROJECTION_depth_offset * position.w;
 #endif
-    } else if (MLN_PROJECTION.depth_offset < 0.0) {
+    } else if (MLN_PROJECTION_depth_offset < 0.0) {
         position.z = 0.0;
     }
 #endif
@@ -243,12 +243,12 @@ vec4 applyLayerDepth(vec4 position) {
 }
 
 vec4 projectTile(vec2 pos) {
-    return applyLayerDepth(MLN_PROJECTION.matrix * vec4(pos, 0.0, 1.0));
+    return applyLayerDepth(MLN_PROJECTION_matrix * vec4(pos, 0.0, 1.0));
 }
 
 // Pole vertices only exist on the globe; put them behind the near plane so their triangles are clipped.
 vec4 projectTile(vec2 pos, vec2 rawPos) {
-    vec4 result = applyLayerDepth(MLN_PROJECTION.matrix * vec4(pos, 0.0, 1.0));
+    vec4 result = applyLayerDepth(MLN_PROJECTION_matrix * vec4(pos, 0.0, 1.0));
     if (rawPos.y < GLOBE_POLE_NORTH_Y || rawPos.y > GLOBE_POLE_SOUTH_Y) {
         result.z = -10000000.0;
     }
@@ -256,11 +256,11 @@ vec4 projectTile(vec2 pos, vec2 rawPos) {
 }
 
 vec4 projectTileWithElevation(vec2 pos, float elevation) {
-    return MLN_PROJECTION.matrix * vec4(pos, elevation, 1.0);
+    return MLN_PROJECTION_matrix * vec4(pos, elevation, 1.0);
 }
 
 vec4 projectTileFor3D(vec2 pos, float elevation) {
-    return MLN_PROJECTION.matrix * vec4(pos, elevation, 1.0);
+    return MLN_PROJECTION_matrix * vec4(pos, elevation, 1.0);
 }
 
 #endif

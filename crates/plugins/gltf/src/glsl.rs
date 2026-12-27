@@ -51,38 +51,38 @@ void main() {
 #if defined(HAS_UNIFORM_u_heading)
     heading_deg = props.heading;
 #else
-    heading_deg = unpack_mix_float(a_heading, MLN_ELEM(drawableVector).interp_a.x);
+    heading_deg = unpack_mix_float(a_heading, MLN_drawableVector_interp_a.x);
 #endif
     highp float pitch_deg;
 #if defined(HAS_UNIFORM_u_pitch)
     pitch_deg = props.pitch;
 #else
-    pitch_deg = unpack_mix_float(a_pitch, MLN_ELEM(drawableVector).interp_a.y);
+    pitch_deg = unpack_mix_float(a_pitch, MLN_drawableVector_interp_a.y);
 #endif
     highp float roll_deg;
 #if defined(HAS_UNIFORM_u_roll)
     roll_deg = props.roll;
 #else
-    roll_deg = unpack_mix_float(a_roll, MLN_ELEM(drawableVector).interp_a.z);
+    roll_deg = unpack_mix_float(a_roll, MLN_drawableVector_interp_a.z);
 #endif
     highp float scale_val;
 #if defined(HAS_UNIFORM_u_scale)
     scale_val = props.scale;
 #else
-    scale_val = unpack_mix_float(a_scale, MLN_ELEM(drawableVector).interp_a.w);
+    scale_val = unpack_mix_float(a_scale, MLN_drawableVector_interp_a.w);
 #endif
     highp float altitude_m;
 #if defined(HAS_UNIFORM_u_altitude)
     altitude_m = props.altitude;
 #else
-    altitude_m = unpack_mix_float(a_altitude, MLN_ELEM(drawableVector).interp_b.x);
+    altitude_m = unpack_mix_float(a_altitude, MLN_drawableVector_interp_b.x);
 #endif
 #ifndef DEPTH_ONLY
     highp vec4 tint_premul;
 #if defined(HAS_UNIFORM_u_color)
     tint_premul = props.color;
 #else
-    tint_premul = unpack_mix_color(a_color, MLN_ELEM(drawableVector).interp_b.y);
+    tint_premul = unpack_mix_color(a_color, MLN_drawableVector_interp_b.y);
 #endif
 #endif
 
@@ -113,27 +113,27 @@ void main() {
     // and what a meter of height spans in the frame's projection matrix.
     highp vec2 frame_east = a_ground_frame.xy;
     highp vec2 frame_north = a_ground_frame.zw;
-    highp float ground_up = max(MLN_ELEM(drawableVector).interp_b.w, 1e-12);
+    highp float ground_up = max(MLN_drawableVector_interp_b.w, 1e-12);
 
 #ifdef PROJECTION_GLOBE
-    highp vec3 anchor_offset = projectToSphere(anchor + MLN_PROJECTION.translate, anchor);
-    highp vec3 up = normalize(MLN_PROJECTION.anchor.xyz + anchor_offset);
+    highp vec3 anchor_offset = projectToSphere(anchor + MLN_PROJECTION_translate, anchor);
+    highp vec3 up = normalize(MLN_PROJECTION_anchor.xyz + anchor_offset);
     highp vec3 east_raw = vec3(up.z, 0.0, -up.x);
     highp float east_len = length(east_raw);
     highp vec3 east = east_len > 1e-6 ? east_raw / east_len : vec3(1.0, 0.0, 0.0);
     highp vec3 south = cross(east, up);
     highp vec3 north = -south;
-    highp vec4 anchor_globe = MLN_PROJECTION.matrix * vec4(anchor_offset + up * (base_elev / GLTF_GLOBE_RADIUS), 1.0);
-    highp vec4 anchor_clip = MLN_PROJECTION.projection_transition > 0.999
+    highp vec4 anchor_globe = MLN_PROJECTION_matrix * vec4(anchor_offset + up * (base_elev / GLTF_GLOBE_RADIUS), 1.0);
+    highp vec4 anchor_clip = MLN_PROJECTION_projection_transition > 0.999
         ? anchor_globe
-        : mix(MLN_PROJECTION.fallback_matrix * vec4(anchor, base_elev, 1.0), anchor_globe, MLN_PROJECTION.projection_transition);
+        : mix(MLN_PROJECTION_fallback_matrix * vec4(anchor, base_elev, 1.0), anchor_globe, MLN_PROJECTION_projection_transition);
 #ifndef DEPTH_ONLY
     highp vec3 light_globe = props.globe_light_dir.xyz;
     highp vec3 light_turned = vec3(dot(light_globe, east), dot(light_globe, south), dot(light_globe, up));
-    highp vec3 light_dir = normalize(mix(props.light_dir.xyz, light_turned, MLN_PROJECTION.projection_transition));
+    highp vec3 light_dir = normalize(mix(props.light_dir.xyz, light_turned, MLN_PROJECTION_projection_transition));
 #endif
 #else
-    highp vec4 anchor_clip = MLN_PROJECTION.matrix * vec4(anchor, base_elev, 1.0);
+    highp vec4 anchor_clip = MLN_PROJECTION_matrix * vec4(anchor, base_elev, 1.0);
 #ifndef DEPTH_ONLY
     highp vec3 light_dir = props.light_dir.xyz;
 #endif
@@ -146,10 +146,10 @@ void main() {
     highp float meters_per_unit = scale_val;
     if (props.scale_mode != 0) {
         highp float persp = max(anchor_clip.w, 1e-4) / max(paintParams.camera_to_center_distance, 1e-4);
-        highp float flat_m_per_px = MLN_ELEM(drawableVector).pixels_to_tile_units / ground_up;
+        highp float flat_m_per_px = MLN_drawableVector_pixels_to_tile_units / ground_up;
 #ifdef PROJECTION_GLOBE
-        highp float globe_m_per_px = MLN_ELEM(drawableVector).interp_b.z * GLTF_GLOBE_RADIUS;
-        meters_per_unit = scale_val * mix(flat_m_per_px, globe_m_per_px, MLN_PROJECTION.projection_transition) * persp;
+        highp float globe_m_per_px = MLN_drawableVector_interp_b.z * GLTF_GLOBE_RADIUS;
+        meters_per_unit = scale_val * mix(flat_m_per_px, globe_m_per_px, MLN_PROJECTION_projection_transition) * persp;
 #else
         meters_per_unit = scale_val * flat_m_per_px * persp;
 #endif
@@ -170,15 +170,15 @@ void main() {
 
 #ifdef PROJECTION_GLOBE
     highp vec3 sphere_offset = anchor_offset + (east * enu_m.x + north * enu_m.y + up * elev_m) / GLTF_GLOBE_RADIUS;
-    highp vec4 globe_pos = MLN_PROJECTION.matrix * vec4(sphere_offset, 1.0);
-    if (MLN_PROJECTION.projection_transition > 0.999) {
+    highp vec4 globe_pos = MLN_PROJECTION_matrix * vec4(sphere_offset, 1.0);
+    if (MLN_PROJECTION_projection_transition > 0.999) {
         gl_Position = globe_pos;
     } else {
-        highp vec4 flat_pos = MLN_PROJECTION.fallback_matrix * vec4(tile_pos, elev_m, 1.0);
-        gl_Position = mix(flat_pos, globe_pos, MLN_PROJECTION.projection_transition);
+        highp vec4 flat_pos = MLN_PROJECTION_fallback_matrix * vec4(tile_pos, elev_m, 1.0);
+        gl_Position = mix(flat_pos, globe_pos, MLN_PROJECTION_projection_transition);
     }
 #else
-    gl_Position = MLN_PROJECTION.matrix * vec4(tile_pos, elev_m, 1.0);
+    gl_Position = MLN_PROJECTION_matrix * vec4(tile_pos, elev_m, 1.0);
 #endif
 
 #ifndef DEPTH_ONLY
@@ -196,7 +196,7 @@ void main() {
     highp vec3 flat_normal = vec3(normal_tile, normal_enu.z);
 #ifdef PROJECTION_GLOBE
     highp vec3 globe_normal = vec3(normal_enu.x, -normal_enu.y, normal_enu.z);
-    v_normal_esu = mix(normalize(flat_normal), globe_normal, MLN_PROJECTION.projection_transition);
+    v_normal_esu = mix(normalize(flat_normal), globe_normal, MLN_PROJECTION_projection_transition);
 #else
     v_normal_esu = flat_normal;
 #endif
@@ -204,23 +204,23 @@ void main() {
     highp vec3 bias_enu = normal_enu * props.shadow_params.y;
     highp vec2 biased_tile_pos = tile_pos + frame_east * bias_enu.x + frame_north * bias_enu.y;
     highp float biased_elev_m = elev_m + bias_enu.z;
-    highp vec4 s_flat = MLN_ELEM(drawableVector).shadow_flat;
+    highp vec4 s_flat = MLN_drawableVector_shadow_flat;
 #ifdef PROJECTION_GLOBE
     highp vec3 biased_sphere_offset = anchor_offset
         + (east * (enu_m.x + bias_enu.x) + north * (enu_m.y + bias_enu.y) + up * biased_elev_m) / GLTF_GLOBE_RADIUS;
-    highp vec3 shadow_globe = MLN_ELEM(drawableVector).shadow_globe.xyz + vec3(
+    highp vec3 shadow_globe = MLN_drawableVector_shadow_globe.xyz + vec3(
         dot(props.shadow_globe_row0.xyz, biased_sphere_offset),
         dot(props.shadow_globe_row1.xyz, biased_sphere_offset),
         dot(props.shadow_globe_row2.xyz, biased_sphere_offset)
     );
-    if (MLN_PROJECTION.projection_transition > 0.999) {
+    if (MLN_PROJECTION_projection_transition > 0.999) {
         v_shadow_coord = shadow_globe;
     } else {
         highp vec3 shadow_flat = vec3(
             s_flat.xy + biased_tile_pos * s_flat.zw + props.shadow_flat_z.xy * biased_elev_m,
             props.shadow_flat_z.w + props.shadow_flat_z.z * biased_elev_m
         );
-        v_shadow_coord = mix(shadow_flat, shadow_globe, MLN_PROJECTION.projection_transition);
+        v_shadow_coord = mix(shadow_flat, shadow_globe, MLN_PROJECTION_projection_transition);
     }
 #else
     v_shadow_coord = vec3(
@@ -233,9 +233,9 @@ void main() {
 #ifdef HAS_TEXTURE
     v_uv = vec2(a_pos_u.w, a_normal_v.w);
 #endif
-    highp vec4 mat_factor = MLN_ELEM(drawableVector).base_color_factor;
+    highp vec4 mat_factor = MLN_drawableVector_base_color_factor;
 #if !defined(HAS_UNIFORM_u_material_color)
-    highp float mat_t = MLN_ELEM(drawableVector).shadow_globe.w;
+    highp float mat_t = MLN_drawableVector_shadow_globe.w;
     bool has_mat_color = (mat_t >= 1.0 || a_material_color.x >= 0.0)
         && (mat_t <= 0.0 || a_material_color.z >= 0.0);
     if (has_mat_color) {
@@ -297,9 +297,9 @@ MLN_LOC(4) in highp vec3 v_shadow_coord;
 #endif
 
 void main() {
-    highp vec4 emissive_cutoff = MLN_ELEM(drawableVector).emissive_and_cutoff;
-    int alpha_mode = MLN_ELEM(drawableVector).alpha_mode;
-    int unlit = MLN_ELEM(drawableVector).unlit;
+    highp vec4 emissive_cutoff = MLN_drawableVector_emissive_and_cutoff;
+    int alpha_mode = MLN_drawableVector_alpha_mode;
+    int unlit = MLN_drawableVector_unlit;
 
     highp vec3 base_rgb = v_color_lin.rgb;
     highp float base_alpha = v_color_lin.a;

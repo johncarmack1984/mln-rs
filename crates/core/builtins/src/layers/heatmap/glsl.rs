@@ -37,14 +37,14 @@ void main() {
 #if defined(HAS_UNIFORM_u_weight)
     weight = props.weight;
 #else
-    weight = unpack_mix_float(ROW_QUAD(uint(a_feature)).zw, MLN_ELEM(drawableVector).weight_t);
+    weight = unpack_mix_float(ROW_QUAD(uint(a_feature)).zw, MLN_drawableVector_weight_t);
 #endif
 
     highp float radius;
 #if defined(HAS_UNIFORM_u_radius)
     radius = props.radius;
 #else
-    radius = unpack_mix_float(ROW_QUAD(uint(a_feature)).xy, MLN_ELEM(drawableVector).radius_t);
+    radius = unpack_mix_float(ROW_QUAD(uint(a_feature)).xy, MLN_drawableVector_radius_t);
 #endif
     radius = min(radius, 2048.0);
 
@@ -70,7 +70,7 @@ void main() {
 
     // Scale by radius and the zoom-based scale factor to produce actual
     // mesh position
-    vec2 scaled_extrude = extrude * radius * MLN_ELEM(drawableVector).extrude_scale;
+    vec2 scaled_extrude = extrude * radius * MLN_drawableVector_extrude_scale;
 
     // multiply a_pos by 0.5, since we had it * 2 in order to sneak
     // in extrusion data
@@ -84,11 +84,11 @@ void main() {
     highp float ele = 0.0;
 #endif
 #ifdef PROJECTION_GLOBE
-    vec3 center_vector = projectToSphere(circle_center + MLN_PROJECTION.translate, vec2(0.0, 0.0));
-    vec3 corner_vector = globeRotateVector(center_vector, extrude * radius * MLN_ELEM(drawableVector).globe_extrude_scale);
+    vec3 center_vector = projectToSphere(circle_center + MLN_PROJECTION_translate, vec2(0.0, 0.0));
+    vec3 corner_vector = globeRotateVector(center_vector, extrude * radius * MLN_drawableVector_globe_extrude_scale);
     gl_Position = interpolateProjection(circle_center + scaled_extrude, corner_vector, ele);
 #else
-    gl_Position = MLN_PROJECTION.matrix * vec4(circle_center + scaled_extrude, ele, 1.0);
+    gl_Position = MLN_PROJECTION_matrix * vec4(circle_center + scaled_extrude, ele, 1.0);
 #endif
 
 #if !defined(HAS_UNIFORM_u_weight)
@@ -250,13 +250,13 @@ void main() {
 #if defined(HAS_UNIFORM_u_weight)
     weight = props.weight;
 #else
-    weight = unpack_mix_float(ROW_QUAD(uint(a_feature)).zw, MLN_ELEM(drawableVector).weight_t);
+    weight = unpack_mix_float(ROW_QUAD(uint(a_feature)).zw, MLN_drawableVector_weight_t);
 #endif
     highp float radius;
 #if defined(HAS_UNIFORM_u_radius)
     radius = props.radius;
 #else
-    radius = unpack_mix_float(ROW_QUAD(uint(a_feature)).xy, MLN_ELEM(drawableVector).radius_t);
+    radius = unpack_mix_float(ROW_QUAD(uint(a_feature)).xy, MLN_drawableVector_radius_t);
 #endif
     highp vec2 corner = vec2(a_corner);
     highp vec2 startPos = vec2(a_start_pos);
@@ -329,11 +329,11 @@ void main() {
         }
 #endif
         highp vec2 axis = normalize(delta);
-        highp float scale = MLN_ELEM(drawableVector).extrude_scale;
+        highp float scale = MLN_drawableVector_extrude_scale;
 #ifdef PROJECTION_GLOBE
         highp float midY = 0.5 * (startPos.y + endPos.y);
-        highp float radiansPerUnit = 6.28318530718 * MLN_PROJECTION.tile_mercator_coords.z * circumferenceRatioAtTileY(midY);
-        scale = mix(scale, MLN_ELEM(drawableVector).globe_extrude_scale / radiansPerUnit, MLN_PROJECTION.projection_transition);
+        highp float radiansPerUnit = 6.28318530718 * MLN_PROJECTION_tile_mercator_coords.z * circumferenceRatioAtTileY(midY);
+        scale = mix(scale, MLN_drawableVector_globe_extrude_scale / radiansPerUnit, MLN_PROJECTION_projection_transition);
 #endif
         highp float clampedRadius = clamp(radius, 1.0, 2048.0);
         highp float sigma = clampedRadius * scale / 3.0;
@@ -364,11 +364,11 @@ void main() {
 #endif
         }
     }
-    highp vec2 flatPos = pos + shift * MLN_ELEM(drawableVector).extrude_scale;
+    highp vec2 flatPos = pos + shift * MLN_drawableVector_extrude_scale;
 #ifdef PROJECTION_GLOBE
-    highp vec3 sphere = projectToSphere(pos + MLN_PROJECTION.translate, pos);
+    highp vec3 sphere = projectToSphere(pos + MLN_PROJECTION_translate, pos);
     if (corner.y != 0.0) {
-        sphere = globeRotateVector(sphere, shift * MLN_ELEM(drawableVector).globe_extrude_scale);
+        sphere = globeRotateVector(sphere, shift * MLN_drawableVector_globe_extrude_scale);
     }
     gl_Position = interpolateProjection(flatPos, sphere, ele);
 #else

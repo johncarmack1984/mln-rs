@@ -7,12 +7,15 @@
 // - Each uniform block has an instance of the buffer's name, so shared GLSL
 //   reads `<buffer>.<member>` across OpenGL and Vulkan without member-name
 //   collisions. A program reads the engine's projection through
-//   `MLN_PROJECTION`, which only a program with a projection defines.
-// - A storage buffer's block is a window of its elements ([`ElementArray`]):
-//   an array of structs of the block's members, which the buffer's name, a
-//   macro, indexes at the draw's element. A draw binds the window that holds
-//   its element and sets `mln_global_index`, the draw's global index, and
-//   `mln_<buffer>_offset`, the element of the window at global index 0.
+//   `MLN_PROJECTION_<member>` (and `#ifdef MLN_PROJECTION`), which only a
+//   program with a projection defines, and each storage buffer's fields
+//   through `MLN_<buffer>_<member>` (or `MLN_<buffer>_<member>(i)` for
+//   `Vec4Array`).
+// - On packed windows ([`ElementArray`]), a storage buffer's block is a flat
+//   `vec4`/`uvec4` array and each per-field macro indexes only that member's
+//   slot directly at `mln_global_index + mln_<buffer>_offset`, avoiding both
+//   per-member active uniform blowup on link and whole-struct unpacking. On
+//   single-element blocks, each per-field macro expands to `<buffer>.<member>`.
 // - The blocks that both stages read come first, in both stages: SwiftShader
 //   misreads a fragment stage whose blocks shared with the vertex stage
 //   don't come first, in the vertex stage's order
@@ -36,7 +39,7 @@ use mln_gfx::shaders::program::{
 use mln_gfx::shaders::source::GlslEsDeclarations;
 
 use super::precision;
-use super::shader_source::ElementArray;
+use super::shader_source::{ElementArray, StorageWindows};
 use crate::enums::attribute_format;
 
 /// The uniform that holds a draw's global index, in a stage that reads
@@ -52,11 +55,16 @@ pub(crate) fn element_offset(buffer: &str) -> String {
 /// The engine's declarations that `stage`'s prelude reads: in a stage that
 /// reads elements of storage buffers, the draw's global index, and in the
 /// vertex stage of a program with a projection, its block and
-/// `MLN_PROJECTION`. GL binds windows of storage buffers at multiples of
-/// `alignment` bytes.
-pub(crate) fn engine(program: &Program, stage: Stage, alignment: usize, packed: bool) -> Result<String, String> {
+/// `MLN_PROJECTION` / `MLN_PROJECTION_<member>`. GL binds windows of storage
+/// buffers at multiples of `alignment` bytes.
+pub(crate) fn engine(
+    program: &Program,
+    stage: Stage,
+    alignment: usize,
+    windows: StorageWindows,
+) -> Result<String, String> {
     let mut out = String::new();
-    if reads_windowed_elements(program, stage, alignment, packed)? {
+    if reads_windowed_elements(program, stage, alignment, windows)? {
         let _ = writeln!(out, "uniform highp int {GLOBAL_INDEX};");
     }
     if stage == Stage::Vertex {
@@ -69,19 +77,21 @@ pub(crate) fn engine(program: &Program, stage: Stage, alignment: usize, packed: 
                 for member in block.members {
                     declare_member(&mut out, declarations, block, member);
                 }
-                out.push_str("} projection;\n#define MLN_PROJECTION projection\n");
+                out.push_str("} projection;\n#define MLN_PROJECTION\n");
+                declare_direct_member_macros(&mut out, "MLN_PROJECTION", "projection", block);
             }
             Projection::PerDraw => {
-                let elements = ElementArray::for_context(block.size, alignment, packed)?;
+                let elements = ElementArray::for_context(block.size, alignment, windows)?;
                 if elements.is_window() {
-                    declare_elements(&mut out, declarations, block, PROJECTION.name, elements);
-                    let _ = writeln!(out, "#define MLN_PROJECTION {}", PROJECTION.name);
+                    declare_elements(&mut out, block, PROJECTION.name, "MLN_PROJECTION", elements);
+                    out.push_str("#define MLN_PROJECTION\n");
                 } else {
                     let _ = writeln!(out, "layout(std140) uniform {} {{", block.name);
                     for member in block.members {
                         declare_member(&mut out, declarations, block, member);
                     }
-                    out.push_str("} projection;\n#define MLN_PROJECTION projection\n");
+                    out.push_str("} projection;\n#define MLN_PROJECTION\n");
+                    declare_direct_member_macros(&mut out, "MLN_PROJECTION", "projection", block);
                 }
             }
         }
@@ -91,20 +101,22 @@ pub(crate) fn engine(program: &Program, stage: Stage, alignment: usize, packed: 
 
 /// Whether `stage` of `program` indexes any storage buffer through a packed
 /// window (requiring `mln_global_index`).
-fn reads_windowed_elements(program: &Program, stage: Stage, alignment: usize, packed: bool) -> Result<bool, String> {
-    if !packed {
-        return Ok(false);
-    }
+fn reads_windowed_elements(
+    program: &Program,
+    stage: Stage,
+    alignment: usize,
+    windows: StorageWindows,
+) -> Result<bool, String> {
     if stage == Stage::Vertex
         && program.projection == Projection::PerDraw
-        && ElementArray::for_context(ProjectionUBO::BLOCK.size, alignment, true)?.is_window()
+        && ElementArray::for_context(ProjectionUBO::BLOCK.size, alignment, windows)?.is_window()
     {
         return Ok(true);
     }
     for (buffer, stages) in blocks(program) {
         if stage.reads(stages)
             && let BufferKind::Storage { stride, .. } = buffer.kind
-            && ElementArray::for_context(stride, alignment, true)?.is_window()
+            && ElementArray::for_context(stride, alignment, windows)?.is_window()
         {
             return Ok(true);
         }
@@ -123,7 +135,7 @@ pub(crate) fn program(
     declarations: &GlslEsDeclarations,
     stage: Stage,
     alignment: usize,
-    packed: bool,
+    windows: StorageWindows,
     external: &dyn Fn(&str) -> bool,
 ) -> Result<String, String> {
     let mut out = String::new();
@@ -140,22 +152,27 @@ pub(crate) fn program(
     let own = blocks(program).filter(|&(_, stages)| stages != Stages::Both && stage.reads(stages));
     for (buffer, _) in shared.chain(own) {
         let block = block(buffer)?;
+        let is_storage = matches!(buffer.kind, BufferKind::Storage { .. });
         let elements = match buffer.kind {
             BufferKind::Storage { stride, .. } => {
-                let array = ElementArray::for_context(stride, alignment, packed)?;
+                let array = ElementArray::for_context(stride, alignment, windows)?;
                 array.is_window().then_some(array)
             }
             _ => None,
         };
         write_conditional(&mut out, program.variant_condition(buffer.variants).as_deref(), |out| {
+            let prefix = format!("MLN_{}", buffer.name);
             if let Some(elements) = elements {
-                declare_elements(out, declarations, block, buffer.name, elements);
+                declare_elements(out, block, buffer.name, &prefix, elements);
             } else {
                 let _ = writeln!(out, "layout(std140) uniform {} {{", block.name);
                 for member in block.members {
                     declare_member(out, declarations, block, member);
                 }
                 let _ = writeln!(out, "}} {};", buffer.name);
+                if is_storage {
+                    declare_direct_member_macros(out, &prefix, buffer.name, block);
+                }
             }
         });
     }
@@ -192,33 +209,119 @@ fn block(buffer: &ProgramBuffer) -> Result<&'static Block, String> {
     buffer.block().ok_or_else(|| format!("GL ES binds vertex buffer {} as attributes", buffer.name))
 }
 
-/// Writes the declarations of the storage buffer `name` of elements of
-/// `block`, a window of `elements` of them: the struct of an element, padded
-/// to the elements' stride, the block of the window, the uniform of the
-/// window's offset, and `name`, which reads the draw's element.
-fn declare_elements(
-    out: &mut String,
-    declarations: &GlslEsDeclarations,
-    block: &Block,
-    name: &str,
-    elements: ElementArray,
-) {
-    let _ = writeln!(out, "struct {}Element {{", block.name);
+/// Writes per-field macros (`{prefix}_{member}` and `{prefix}_{member}(mln_i)`
+/// for `Vec4Array`) reading non-padding members of `block` from the single-element
+/// uniform block instance `instance`.
+fn declare_direct_member_macros(out: &mut String, prefix: &str, instance: &str, block: &Block) {
     for member in block.members {
-        declare_member(out, declarations, block, member);
+        if precision::is_pad(member) {
+            continue;
+        }
+        let field = member.name;
+        if matches!(member.ty, MemberType::Vec4Array(_)) {
+            let _ = writeln!(out, "#define {prefix}_{field}(mln_i) {instance}.{field}[mln_i]");
+        } else {
+            let _ = writeln!(out, "#define {prefix}_{field} {instance}.{field}");
+        }
     }
-    // `ElementArray::new` makes the stride a multiple of 16 past the block.
-    let padding = elements.stride.saturating_sub(block.size) / 16;
-    if padding > 0 {
-        let _ = writeln!(out, "    highp vec4 mln_padding[{padding}];");
-    }
+}
+
+/// Writes the declarations of the storage buffer `name` of elements of
+/// `block`, a window of `elements` of them.
+///
+/// The uniform block is backed by a flat `vec4`/`uvec4` array rather than an
+/// array of structs so each window registers a single active uniform instead
+/// of `elements.len * block.members.len` entries (which causes super-linear
+/// program link stalls on drivers such as Firefox's OpenGL backend). Each
+/// non-padding member gets a direct macro `{prefix}_{field}` that loads only
+/// its own slot(s) from `{name}_window.data`. Blocks with integer members use
+/// `uvec4` and `uintBitsToFloat` so small integers are never flushed as
+/// subnormal floats on FTZ hardware.
+fn declare_elements(out: &mut String, block: &Block, name: &str, prefix: &str, elements: ElementArray) {
+    let members: Vec<&Member> = block.members.iter().filter(|member| !precision::is_pad(member)).collect();
+    let has_integers = members.iter().any(|member| matches!(member.ty, MemberType::Int | MemberType::Uint));
+    let vec_ty = if has_integers { "uvec4" } else { "vec4" };
+    let stride_vecs = elements.stride / 16;
+    let total_vecs = elements.len * stride_vecs;
     let offset = element_offset(name);
-    let _ = writeln!(out, "}};");
+
     let _ = writeln!(out, "layout(std140) uniform {} {{", block.name);
-    let _ = writeln!(out, "    {}Element elements[{}];", block.name, elements.len);
+    let _ = writeln!(out, "    highp {vec_ty} data[{total_vecs}];");
     let _ = writeln!(out, "}} {name}_window;");
     let _ = writeln!(out, "uniform highp int {offset};");
-    let _ = writeln!(out, "#define {name} {name}_window.elements[{GLOBAL_INDEX} + {offset}]");
+
+    let base = format!("({GLOBAL_INDEX} + {offset}) * {stride_vecs}");
+    for member in &members {
+        declare_packed_member_macro(out, name, prefix, &base, member, has_integers);
+    }
+}
+
+/// Emits a macro (and a tiny helper for `Mat4`) reading `member` directly from
+/// `{name}_window.data` at element base vector index `base`.
+fn declare_packed_member_macro(
+    out: &mut String,
+    name: &str,
+    prefix: &str,
+    base: &str,
+    member: &Member,
+    has_integers: bool,
+) {
+    let slot = member.offset / 16;
+    let lane = (member.offset % 16) / 4;
+    let swizzle = match lane {
+        0 => "x",
+        1 => "y",
+        2 => "z",
+        _ => "w",
+    };
+    // `Vec2` is 8-byte aligned, so `lane` is always 0 or 2.
+    let pair = if lane == 0 { "xy" } else { "zw" };
+    let field = member.name;
+    let float_expr = |raw: &str| {
+        if has_integers { format!("uintBitsToFloat({raw})") } else { raw.to_owned() }
+    };
+    let vec_at = |index_expr: String| format!("{name}_window.data[{index_expr}]");
+    let slot_idx = if slot == 0 { base.to_owned() } else { format!("{base} + {slot}") };
+    match member.ty {
+        MemberType::Float => {
+            let expr = float_expr(&format!("{}.{swizzle}", vec_at(slot_idx)));
+            let _ = writeln!(out, "#define {prefix}_{field} {expr}");
+        }
+        MemberType::Int => {
+            let _ = writeln!(out, "#define {prefix}_{field} int({}.{swizzle})", vec_at(slot_idx));
+        }
+        MemberType::Uint => {
+            let _ = writeln!(out, "#define {prefix}_{field} {}.{swizzle}", vec_at(slot_idx));
+        }
+        MemberType::Vec2 => {
+            let expr = float_expr(&format!("{}.{pair}", vec_at(slot_idx)));
+            let _ = writeln!(out, "#define {prefix}_{field} {expr}");
+        }
+        MemberType::Vec3 => {
+            let expr = float_expr(&format!("{}.xyz", vec_at(slot_idx)));
+            let _ = writeln!(out, "#define {prefix}_{field} {expr}");
+        }
+        MemberType::Vec4 => {
+            let expr = float_expr(&vec_at(slot_idx));
+            let _ = writeln!(out, "#define {prefix}_{field} {expr}");
+        }
+        MemberType::Vec4Array(_) => {
+            let expr = float_expr(&vec_at(format!("{slot_idx} + int(mln_i)")));
+            let _ = writeln!(out, "#define {prefix}_{field}(mln_i) {expr}");
+        }
+        MemberType::Mat4 => {
+            let col = |c: usize| {
+                let idx = if slot + c == 0 { "mln_b".to_owned() } else { format!("mln_b + {}", slot + c) };
+                float_expr(&vec_at(idx))
+            };
+            let (c0, c1, c2, c3) = (col(0), col(1), col(2), col(3));
+            let _ = writeln!(
+                out,
+                "highp mat4 mln_mat4_{name}_{field}(highp int mln_b) {{\n    return mat4({c0}, {c1}, {c2}, {c3});\n}}"
+            );
+            let _ = writeln!(out, "#define {prefix}_{field} mln_mat4_{name}_{field}({base})");
+        }
+    }
 }
 
 /// Writes the declaration of `member` of `block`, of a program of

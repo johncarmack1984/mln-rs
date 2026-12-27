@@ -71,19 +71,19 @@ void main() {
 #if defined(HAS_UNIFORM_u_radius)
     radius = props.radius;
 #else
-    radius = row_number(uint(a_feature), MLN_ELEM(drawableVector).row_layout, 20u, MLN_ELEM(drawableVector).radius_t);
+    radius = row_number(uint(a_feature), MLN_drawableVector_row_layout, 20u, MLN_drawableVector_radius_t);
 #endif
 
     mediump float stroke_width;
 #if defined(HAS_UNIFORM_u_stroke_width)
     stroke_width = props.stroke_width;
 #else
-    stroke_width = row_number(uint(a_feature), MLN_ELEM(drawableVector).row_layout, 28u, MLN_ELEM(drawableVector).stroke_width_t);
+    stroke_width = row_number(uint(a_feature), MLN_drawableVector_row_layout, 28u, MLN_drawableVector_stroke_width_t);
 #endif
 
     vec2 circle_center = vec2(a_pos);
     vec2 extrude = a_extrude;
-    vec2 scaled_extrude = extrude * MLN_ELEM(drawableVector).extrude_scale;
+    vec2 scaled_extrude = extrude * MLN_drawableVector_extrude_scale;
 
     // Over terrain, the circle stands on the ground under its center.
 #ifdef TERRAIN
@@ -92,21 +92,21 @@ void main() {
     highp float ele = 0.0;
 #endif
 #ifdef PROJECTION_GLOBE
-    vec3 center_vector = projectToSphere(circle_center + MLN_PROJECTION.translate, vec2(0.0, 0.0));
+    vec3 center_vector = projectToSphere(circle_center + MLN_PROJECTION_translate, vec2(0.0, 0.0));
 #endif
 #ifdef TERRAIN
     highp float view_height = paintParams.world_size.y / paintParams.pixel_ratio;
 #ifdef PROJECTION_GLOBE
     vec4 projected_center = interpolateProjection(circle_center, center_vector, ele);
 #else
-    vec4 projected_center = MLN_PROJECTION.matrix * vec4(circle_center, ele, 1.0);
+    vec4 projected_center = MLN_PROJECTION_matrix * vec4(circle_center, ele, 1.0);
 #endif
     v_visibility = ground_visibility(projected_center, view_height);
 #endif
     vec4 clip_pos;
     if (props.pitch_with_map != 0) {
 #ifdef PROJECTION_GLOBE
-        float angle_scale = MLN_ELEM(drawableVector).globe_extrude_scale;
+        float angle_scale = MLN_drawableVector_globe_extrude_scale;
 #endif
         vec2 corner_position = circle_center;
         if (props.scale_with_map != 0) {
@@ -122,7 +122,7 @@ void main() {
 #ifdef PROJECTION_GLOBE
             vec4 projected_center = interpolateProjection(circle_center, center_vector, ele);
 #else
-            vec4 projected_center = MLN_PROJECTION.matrix * vec4(circle_center, ele, 1.0);
+            vec4 projected_center = MLN_PROJECTION_matrix * vec4(circle_center, ele, 1.0);
 #endif
 #endif
             float scale_factor = projected_center.w / paintParams.camera_to_center_distance;
@@ -135,9 +135,9 @@ void main() {
 #ifdef PROJECTION_GLOBE
         vec3 corner_vector = globeRotateVector(center_vector, extrude * angle_scale);
         clip_pos = interpolateProjection(corner_position, corner_vector, ele);
-        v_globe_normal = MLN_PROJECTION.anchor.xyz + corner_vector;
+        v_globe_normal = MLN_PROJECTION_anchor.xyz + corner_vector;
 #else
-        clip_pos = MLN_PROJECTION.matrix * vec4(corner_position, ele, 1.0);
+        clip_pos = MLN_PROJECTION_matrix * vec4(corner_position, ele, 1.0);
 #endif
     } else {
 #ifdef TERRAIN
@@ -146,11 +146,11 @@ void main() {
 #ifdef PROJECTION_GLOBE
         clip_pos = interpolateProjection(circle_center, center_vector, ele);
 #else
-        clip_pos = MLN_PROJECTION.matrix * vec4(circle_center, ele, 1.0);
+        clip_pos = MLN_PROJECTION_matrix * vec4(circle_center, ele, 1.0);
 #endif
 #endif
 #ifdef PROJECTION_GLOBE
-        v_globe_normal = MLN_PROJECTION.anchor.xyz + center_vector;
+        v_globe_normal = MLN_PROJECTION_anchor.xyz + center_vector;
         if (clip_pos.z / clip_pos.w > 1.0) {
             clip_pos = vec4(10000.0, 10000.0, clip_pos.zw);
         }
@@ -178,7 +178,7 @@ void main() {
     v_extrude = extrude;
 
 #if !defined(HAS_UNIFORM_u_color)
-    v_color = row_color(uint(a_feature), MLN_ELEM(drawableVector).row_layout, 4u, MLN_ELEM(drawableVector).color_t);
+    v_color = row_color(uint(a_feature), MLN_drawableVector_row_layout, 4u, MLN_drawableVector_color_t);
 #endif
 
 #if !defined(HAS_UNIFORM_u_radius)
@@ -186,15 +186,15 @@ void main() {
 #endif
 
 #if !defined(HAS_UNIFORM_u_blur)
-    v_blur = row_number(uint(a_feature), MLN_ELEM(drawableVector).row_layout, 12u, MLN_ELEM(drawableVector).blur_t);
+    v_blur = row_number(uint(a_feature), MLN_drawableVector_row_layout, 12u, MLN_drawableVector_blur_t);
 #endif
 
 #if !defined(HAS_UNIFORM_u_opacity)
-    v_opacity = row_number(uint(a_feature), MLN_ELEM(drawableVector).row_layout, 16u, MLN_ELEM(drawableVector).opacity_t);
+    v_opacity = row_number(uint(a_feature), MLN_drawableVector_row_layout, 16u, MLN_drawableVector_opacity_t);
 #endif
 
 #if !defined(HAS_UNIFORM_u_stroke_color)
-    v_stroke_color = row_color(uint(a_feature), MLN_ELEM(drawableVector).row_layout, 8u, MLN_ELEM(drawableVector).stroke_color_t);
+    v_stroke_color = row_color(uint(a_feature), MLN_drawableVector_row_layout, 8u, MLN_drawableVector_stroke_color_t);
 #endif
 
 #if !defined(HAS_UNIFORM_u_stroke_width)
@@ -202,7 +202,7 @@ void main() {
 #endif
 
 #if !defined(HAS_UNIFORM_u_stroke_opacity)
-    v_stroke_opacity = row_number(uint(a_feature), MLN_ELEM(drawableVector).row_layout, 24u, MLN_ELEM(drawableVector).stroke_opacity_t);
+    v_stroke_opacity = row_number(uint(a_feature), MLN_drawableVector_row_layout, 24u, MLN_drawableVector_stroke_opacity_t);
 #endif
 }
 ",

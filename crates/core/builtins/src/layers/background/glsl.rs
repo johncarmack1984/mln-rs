@@ -48,15 +48,15 @@ MLN_LOC(2) out highp vec3 v_globe_normal;
 #endif
 
 void main() {
-    v_pos_a = get_pattern_pos(MLN_ELEM(drawableVector).pixel_coord_upper,
-                              MLN_ELEM(drawableVector).pixel_coord_lower,
+    v_pos_a = get_pattern_pos(MLN_drawableVector_pixel_coord_upper,
+                              MLN_drawableVector_pixel_coord_lower,
                               props.scale_a * props.pattern_size_a,
-                              MLN_ELEM(drawableVector).tile_units_to_pixels,
+                              MLN_drawableVector_tile_units_to_pixels,
                               vec2(a_pos));
-    v_pos_b = get_pattern_pos(MLN_ELEM(drawableVector).pixel_coord_upper,
-                              MLN_ELEM(drawableVector).pixel_coord_lower,
+    v_pos_b = get_pattern_pos(MLN_drawableVector_pixel_coord_upper,
+                              MLN_drawableVector_pixel_coord_lower,
                               props.scale_b * props.pattern_size_b,
-                              MLN_ELEM(drawableVector).tile_units_to_pixels,
+                              MLN_drawableVector_tile_units_to_pixels,
                               vec2(a_pos));
 
     gl_Position = projectTile(vec2(a_pos), vec2(a_pos));

@@ -182,7 +182,7 @@ void main() {
     highp vec2 dim = vec2(textureSize(u_image, 0));
     highp vec2 sample_pos = (v_pos * (dim - 2.0) + 1.0) / dim;
     vec4 pixel = texture(u_image, sample_pos);
-    int num_lights = MLN_ELEM(tilePropsVector).num_lights;
+    int num_lights = MLN_tilePropsVector_num_lights;
     // Without lights, the slopes as they were prepared, which the terrain's
     // surface shades.
     if (num_lights == 0) {
@@ -200,16 +200,16 @@ void main() {
     // Blended as a + (b - a) t, which keeps a constant frame exact. North
     // turns around a pole, so only its direction is blended; the log2
     // stretches blend apart with the vertical midpoint curvature.
-    highp vec4 frame0 = MLN_ELEM(tilePropsVector).ground_frames[0];
-    highp vec4 frame1 = MLN_ELEM(tilePropsVector).ground_frames[1];
-    highp vec4 frame2 = MLN_ELEM(tilePropsVector).ground_frames[2];
-    highp vec4 frame3 = MLN_ELEM(tilePropsVector).ground_frames[3];
+    highp vec4 frame0 = MLN_tilePropsVector_ground_frames(0);
+    highp vec4 frame1 = MLN_tilePropsVector_ground_frames(1);
+    highp vec4 frame2 = MLN_tilePropsVector_ground_frames(2);
+    highp vec4 frame3 = MLN_tilePropsVector_ground_frames(3);
     highp vec4 top = frame0 + (frame1 - frame0) * v_pos.x;
     highp vec4 bottom = frame2 + (frame3 - frame2) * v_pos.x;
     highp vec4 frame = top + (bottom - top) * row_t;
     highp vec2 north = length(frame.xy) > 1e-6 ? normalize(frame.xy) : vec2(0.0, -1.0);
     vec2 east = vec2(-north.y, north.x);
-    vec2 stretch = exp2(frame.zw + MLN_ELEM(tilePropsVector).scale_curve * (4.0 * row_t * (1.0 - row_t)));
+    vec2 stretch = exp2(frame.zw + MLN_tilePropsVector_scale_curve * (4.0 * row_t * (1.0 - row_t)));
     // South as -north, not the slope north negated: flat ground's slope
     // stays +0, whose aspect is the same on every GPU.
 
@@ -222,14 +222,14 @@ void main() {
         deriv = vec2(0.0);
     }
 
-    highp vec2 curve = vec2(MLN_ELEM(tilePropsVector).curve_rate, MLN_ELEM(tilePropsVector).curve_scale);
-    hillshade(deriv, MLN_ELEM(tilePropsVector).exaggeration, curve, num_lights, MLN_ELEM(tilePropsVector).method);
+    highp vec2 curve = vec2(MLN_tilePropsVector_curve_rate, MLN_tilePropsVector_curve_scale);
+    hillshade(deriv, MLN_tilePropsVector_exaggeration, curve, num_lights, MLN_tilePropsVector_method);
 #ifdef PROJECTION_GLOBE
     highp float ndotl = mln_globe_ndotl(v_globe_normal);
 #else
     highp float ndotl = paintParams.light_ambient.w;
 #endif
-    fragColor = mln_fog(mln_light(fragColor, ndotl, MLN_ELEM(tilePropsVector).lighting_mix), gl_FragCoord.w);
+    fragColor = mln_fog(mln_light(fragColor, ndotl, MLN_tilePropsVector_lighting_mix), gl_FragCoord.w);
 }
 "
     ),
@@ -327,26 +327,26 @@ pub(crate) const HILLSHADE_PREPARE_ES: GlslEsSource = HILLSHADE_PREPARE.es(&HILL
 pub(crate) const TERRAIN_HILLSHADE: GlslSource = mln_engine::shaders::terrain::glsl::surface!(
     hillshade_shading!(),
     r"
-    int num_lights = MLN_ELEM(lightVector).num_lights;
+    int num_lights = MLN_lightVector_num_lights;
     if (num_lights != 0 && color.a != 0.0) {
         float row_t = clamp(v_tile_pos.y, 0.0, 1.0);
-        highp vec4 frame0 = MLN_ELEM(lightVector).ground_frames[0];
-        highp vec4 frame1 = MLN_ELEM(lightVector).ground_frames[1];
-        highp vec4 frame2 = MLN_ELEM(lightVector).ground_frames[2];
-        highp vec4 frame3 = MLN_ELEM(lightVector).ground_frames[3];
+        highp vec4 frame0 = MLN_lightVector_ground_frames(0);
+        highp vec4 frame1 = MLN_lightVector_ground_frames(1);
+        highp vec4 frame2 = MLN_lightVector_ground_frames(2);
+        highp vec4 frame3 = MLN_lightVector_ground_frames(3);
         highp vec4 top = frame0 + (frame1 - frame0) * v_tile_pos.x;
         highp vec4 bottom = frame2 + (frame3 - frame2) * v_tile_pos.x;
         highp vec4 frame = top + (bottom - top) * row_t;
         highp vec2 north = length(frame.xy) > 1e-6 ? normalize(frame.xy) : vec2(0.0, -1.0);
         vec2 east = vec2(-north.y, north.x);
-        vec2 stretch = exp2(frame.zw + MLN_ELEM(lightVector).scale_curve * (4.0 * row_t * (1.0 - row_t)));
+        vec2 stretch = exp2(frame.zw + MLN_lightVector_scale_curve * (4.0 * row_t * (1.0 - row_t)));
         vec2 grid_slope = (color.rg / color.a - 128.0 / 255.0) * 8.0;
         vec2 deriv = vec2(dot(grid_slope, east) * stretch.x, dot(grid_slope, -north) * stretch.y);
         if (v_cap > 0.0) {
             deriv = vec2(0.0);
         }
-        highp vec2 curve = vec2(MLN_ELEM(lightVector).curve_rate, MLN_ELEM(lightVector).curve_scale);
-        hillshade(deriv, MLN_ELEM(lightVector).exaggeration, curve, num_lights, MLN_ELEM(lightVector).method);
+        highp vec2 curve = vec2(MLN_lightVector_curve_rate, MLN_lightVector_curve_scale);
+        hillshade(deriv, MLN_lightVector_exaggeration, curve, num_lights, MLN_lightVector_method);
         shaded = fragColor * color.a;
     }
 "

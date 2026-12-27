@@ -43,7 +43,7 @@ use crate::enums::{self, AttributeFormat};
 use crate::log_target;
 use crate::renderer_backend::GlContext;
 use crate::shaders::declarations::{GLOBAL_INDEX, Stage, element_offset};
-use crate::shaders::shader_source::{ElementArray, compose, uniform_block};
+use crate::shaders::shader_source::{ElementArray, StorageWindows, compose, uniform_block};
 use crate::state::State;
 #[cfg(not(target_family = "wasm"))]
 use crate::types::FenceID;
@@ -405,6 +405,68 @@ fn log_gpu_identifier(renderer: &str) {
     LOGGED.call_once(|| tracing::info!(target: log_target::GENERAL, renderer, "GPU identified"));
 }
 
+/// Whether `renderer` names an Adreno 3xx GPU, either directly
+/// (`"Adreno (TM) 308"`) or wrapped by ANGLE
+/// (`"ANGLE (Qualcomm, Adreno (TM) 308, OpenGL ES 3.0 ...)"`).
+fn is_adreno_3xx(renderer: &str) -> bool {
+    let mut rest = renderer;
+    while let Some((_, after)) = rest.split_once("Adreno") {
+        let digits = after.trim_start();
+        let digits = digits.strip_prefix("(TM)").unwrap_or(digits).trim_start();
+        let bytes = digits.as_bytes();
+        if bytes.len() >= 3
+            && bytes[0] == b'3'
+            && bytes[1].is_ascii_digit()
+            && bytes[2].is_ascii_digit()
+            && !bytes.get(3).is_some_and(u8::is_ascii_digit)
+        {
+            return true;
+        }
+        rest = after;
+    }
+    false
+}
+
+/// Selects the packed `std140` UBO window size for a WebGL2 `renderer`.
+///
+/// Adreno 3xx drivers silently drop draws whose vertex stage indexes more than
+/// 7,680 bytes (480 `vec4`) of uniform block arrays, so cap them to 2 KiB.
+/// Fall back to 2 KiB when the renderer stays masked (`"WebKit WebGL"`,
+/// `"Mozilla"`) or empty so unidentified Adreno 3xx contexts never drop draws
+/// silently.
+fn webgl_storage_windows(renderer: &str) -> StorageWindows {
+    if is_adreno_3xx(renderer) || renderer.is_empty() || renderer == "WebKit WebGL" || renderer == "Mozilla" {
+        StorageWindows::ADRENO_3XX
+    } else {
+        StorageWindows::STANDARD
+    }
+}
+
+/// Returns the best available GPU renderer identifier for `context`.
+///
+/// On WebGL2, Chrome and Safari mask `GL_RENDERER` to `"WebKit WebGL"` (or
+/// empty) and expose the GPU through `WEBGL_debug_renderer_info`. Query
+/// `UNMASKED_RENDERER_WEBGL` only for those placeholders so Firefox (including
+/// Resist Fingerprinting, which reports `"Mozilla"`) avoids triggering the
+/// deprecated extension warning.
+fn renderer_string(context: &GlContext) -> String {
+    // SAFETY: the context is current.
+    let renderer = unsafe { context.gl().get_parameter_string(glow::RENDERER) };
+    #[cfg(target_family = "wasm")]
+    if renderer.is_empty() || renderer == "WebKit WebGL" {
+        const UNMASKED_RENDERER_WEBGL: u32 = 0x9246;
+        let webgl2 = context.webgl2();
+        if webgl2.get_extension("WEBGL_debug_renderer_info").ok().flatten().is_some()
+            && let Ok(value) = webgl2.get_parameter(UNMASKED_RENDERER_WEBGL)
+            && let Some(unmasked) = value.as_string()
+            && !unmasked.is_empty()
+        {
+            return unmasked;
+        }
+    }
+    renderer
+}
+
 /// Driver-specific workarounds derived once from `GL_RENDERER` and
 /// `GL_VERSION` when a [`GlGpu`] starts.
 #[derive(Clone, Copy, Debug)]
@@ -451,7 +513,7 @@ impl GlQuirks {
     fn from_driver(renderer: &str, vendor_info: &str) -> Self {
         let coarse_anisotropy =
             renderer.contains("llvmpipe") && mesa_version(vendor_info).is_some_and(|version| version < (25, 1));
-        let flushes_after_link = renderer.starts_with("Adreno (TM) 3");
+        let flushes_after_link = is_adreno_3xx(renderer);
         let finish_before_readback =
             cfg!(target_os = "macos") && (renderer.contains("ANGLE") || renderer.contains("Paravirt"));
         let keeps_loaded_depth_stencil = renderer.starts_with("Adreno");
@@ -543,9 +605,10 @@ pub struct GlGpu {
     pass: Option<OpenPass>,
     /// The texels each readback read.
     readbacks: SlotMap<ReadbackId, Vec<u8>>,
-    /// Whether storage buffers pack elements into `std140` UBO windows
-    /// (WebGL2) instead of binding one element per uniform block (native GL/GLES).
-    packed_storage_windows: bool,
+    /// How storage buffers bind as `std140` uniform blocks: packed 16 KiB
+    /// windows on modern WebGL2 (capped to 2 KiB on Adreno 3xx), or one
+    /// element per uniform block on native OpenGL / OpenGL ES.
+    storage_windows: StorageWindows,
     /// Driver-specific workarounds detected at context creation.
     quirks: GlQuirks,
     /// The share-group device, when created from one, used to drain textures
@@ -855,7 +918,7 @@ impl GlGpu {
             let invalidates = !desktop || (version.major, version.minor) >= (4, 3) || has("ARB_invalidate_subdata");
             // Mesa's software rasterizers, also under zink, whose renderer
             // names the Vulkan device it runs on.
-            let renderer = gl.get_parameter_string(glow::RENDERER);
+            let renderer = renderer_string(&context);
             let quirks = GlQuirks::from_driver(&renderer, &gl.version().vendor_info);
             let max_anisotropy = if has("EXT_texture_filter_anisotropic") && !quirks.coarse_anisotropy {
                 gl.get_parameter_f32(MAX_TEXTURE_MAX_ANISOTROPY).max(1.0)
@@ -914,6 +977,8 @@ impl GlGpu {
         #[cfg(feature = "bench")]
         let timer = crate::bench::Timer::new(gl, caps.cpu_rasterizer);
         context.done_current();
+        let storage_windows =
+            if cfg!(target_family = "wasm") { webgl_storage_windows(&renderer) } else { StorageWindows::Single };
         GlGpu {
             context,
             renderer,
@@ -942,7 +1007,7 @@ impl GlGpu {
             resolve_scratch: None,
             pass: None,
             readbacks: SlotMap::with_key(),
-            packed_storage_windows: cfg!(target_family = "wasm"),
+            storage_windows,
             quirks,
             #[cfg(not(target_family = "wasm"))]
             device: None,
@@ -957,10 +1022,10 @@ impl GlGpu {
         }
     }
 
-    /// Overrides packed `std140` storage windows for unit tests.
+    /// Overrides storage window layout for unit tests.
     #[cfg(test)]
-    pub(crate) fn set_packed_storage_windows(&mut self, packed: bool) {
-        self.packed_storage_windows = packed;
+    pub(crate) fn set_storage_windows(&mut self, windows: StorageWindows) {
+        self.storage_windows = windows;
     }
 
     /// Has the context current until the returned guard drops.
@@ -1300,10 +1365,10 @@ impl GlGpu {
             key.define_values().iter().flat_map(|(name, value)| ["#define ", name, " ", value, "\n"]).collect();
         let fragment_defines = if highp_fragment { "#define HIGHP_FRAGMENT\n" } else { "" };
         let alignment = self.caps.buffer_offset_alignment as usize;
-        let packed = self.packed_storage_windows;
+        let windows = self.storage_windows;
         let gl = self.context.gl();
         let shader = |stage, stage_defines| {
-            let text = compose(source, key, stage, &[version, &defines, stage_defines].concat(), alignment, packed)
+            let text = compose(source, key, stage, &[version, &defines, stage_defines].concat(), alignment, windows)
                 .map_err(|error| GpuError::Invalid(format!("{name}: {error}")))?;
             let stage = match stage {
                 Stage::Vertex => glow::VERTEX_SHADER,
@@ -1381,7 +1446,7 @@ impl GlGpu {
         let declared = key.program();
         let name = declared.name;
         let alignment = self.caps.buffer_offset_alignment as usize;
-        let packed = self.packed_storage_windows;
+        let windows = self.storage_windows;
         let (gl, state) = self.context.parts();
         let mut program = Program {
             name,
@@ -1402,7 +1467,7 @@ impl GlGpu {
                 let block_count = gl.get_program_parameter_i32(object, glow::ACTIVE_UNIFORM_BLOCKS).max(0) as u32;
                 (0..block_count).try_for_each(|index| {
                     let block_name = gl.get_active_uniform_block_name(object, index);
-                    let info = uniform_block(declared, &block_name, alignment, packed).ok_or_else(|| {
+                    let info = uniform_block(declared, &block_name, alignment, windows).ok_or_else(|| {
                         GpuError::Invalid(format!("{name}'s uniform block {block_name} has no buffer"))
                     })?;
                     let size = gl.get_active_uniform_block_parameter_i32(object, index, glow::UNIFORM_BLOCK_DATA_SIZE);
@@ -1420,8 +1485,12 @@ impl GlGpu {
                     program.blocks.push(Block { id: info.id, size: block_size, elements });
                     Ok(())
                 })?;
-                program.global_index =
-                    packed.then(|| gl.get_uniform_location(object, GLOBAL_INDEX)).flatten().map(IntUniform::new);
+                let has_windowed_blocks =
+                    program.blocks.iter().any(|block| block.elements.as_ref().is_some_and(|e| e.windows.is_window()));
+                program.global_index = has_windowed_blocks
+                    .then(|| gl.get_uniform_location(object, GLOBAL_INDEX))
+                    .flatten()
+                    .map(IntUniform::new);
 
                 state.use_program(gl, Some(object));
                 for (slot, texture) in
@@ -2963,5 +3032,39 @@ mod video_tests {
         let errors = [glow::INVALID_OPERATION, glow::OUT_OF_MEMORY, glow::INVALID_VALUE];
         assert!(matches!(texture_error(errors.into_iter()), Some(GpuError::OutOfMemory(_))));
         assert!(matches!(texture_error([glow::INVALID_OPERATION].into_iter()), Some(GpuError::Unsupported(_))));
+    }
+}
+
+#[cfg(test)]
+mod storage_window_tests {
+    use super::*;
+
+    #[test]
+    fn detects_adreno_3xx_renderers_directly_and_under_angle() {
+        assert!(is_adreno_3xx("Adreno (TM) 308"));
+        assert!(is_adreno_3xx("Adreno (TM) 330"));
+        assert!(is_adreno_3xx("Adreno 306"));
+        assert!(is_adreno_3xx("ANGLE (Qualcomm, Adreno (TM) 308, OpenGL ES 3.0 V@0502.0)"));
+        assert!(!is_adreno_3xx("Adreno (TM) 619"));
+        assert!(!is_adreno_3xx("ANGLE (Qualcomm, Adreno (TM) 830, OpenGL ES 3.2)"));
+        assert!(!is_adreno_3xx("Adreno (TM) 3000"));
+        assert!(!is_adreno_3xx("ANGLE (Apple, ANGLE Metal Renderer: Apple M5 Pro, Unspecified Version)"));
+        assert!(!is_adreno_3xx("Apple M1, or similar"));
+        assert!(!is_adreno_3xx("WebKit WebGL"));
+    }
+
+    #[test]
+    fn selects_adreno_3xx_windows_for_adreno_3xx_and_masked_webgl_renderers() {
+        assert_eq!(webgl_storage_windows("Adreno (TM) 308"), StorageWindows::ADRENO_3XX);
+        assert_eq!(
+            webgl_storage_windows("ANGLE (Qualcomm, Adreno (TM) 308, OpenGL ES 3.0 V@0502.0)"),
+            StorageWindows::ADRENO_3XX
+        );
+        assert_eq!(webgl_storage_windows("WebKit WebGL"), StorageWindows::ADRENO_3XX);
+        assert_eq!(webgl_storage_windows("Mozilla"), StorageWindows::ADRENO_3XX);
+        assert_eq!(webgl_storage_windows(""), StorageWindows::ADRENO_3XX);
+        assert_eq!(webgl_storage_windows("Apple GPU"), StorageWindows::STANDARD);
+        assert_eq!(webgl_storage_windows("Adreno (TM) 619"), StorageWindows::STANDARD);
+        assert_eq!(webgl_storage_windows("Apple M1, or similar"), StorageWindows::STANDARD);
     }
 }

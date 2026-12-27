@@ -50,69 +50,69 @@ void main() {
 #if defined(HAS_UNIFORM_u_radius)
     radius = props.radius;
 #else
-    radius = unpack_mix_float(a_radius, MLN_ELEM(drawableVector).radius_t);
+    radius = unpack_mix_float(a_radius, MLN_drawableVector_radius_t);
     v_radius = radius;
 #endif
     highp float corners;
 #if defined(HAS_UNIFORM_u_corners)
     corners = props.corners;
 #else
-    corners = unpack_mix_float(a_corners, MLN_ELEM(drawableVector).corners_t);
+    corners = unpack_mix_float(a_corners, MLN_drawableVector_corners_t);
     v_corners = corners;
 #endif
     highp float rotate;
 #if defined(HAS_UNIFORM_u_rotate)
     rotate = props.rotate;
 #else
-    rotate = unpack_mix_float(a_rotate, MLN_ELEM(drawableVector).rotate_t);
+    rotate = unpack_mix_float(a_rotate, MLN_drawableVector_rotate_t);
     v_rotate = rotate;
 #endif
     highp vec4 color;
 #if defined(HAS_UNIFORM_u_color)
     color = props.color;
 #else
-    color = unpack_mix_color(a_color, MLN_ELEM(drawableVector).color_t);
+    color = unpack_mix_color(a_color, MLN_drawableVector_color_t);
     v_color = color;
 #endif
     highp float blur;
 #if defined(HAS_UNIFORM_u_blur)
     blur = props.blur;
 #else
-    blur = unpack_mix_float(a_blur, MLN_ELEM(drawableVector).blur_t);
+    blur = unpack_mix_float(a_blur, MLN_drawableVector_blur_t);
     v_blur = blur;
 #endif
     highp float opacity;
 #if defined(HAS_UNIFORM_u_opacity)
     opacity = props.opacity;
 #else
-    opacity = unpack_mix_float(a_opacity, MLN_ELEM(drawableVector).opacity_t);
+    opacity = unpack_mix_float(a_opacity, MLN_drawableVector_opacity_t);
     v_opacity = opacity;
 #endif
     highp float stroke_width;
 #if defined(HAS_UNIFORM_u_stroke_width)
     stroke_width = props.stroke_width;
 #else
-    stroke_width = unpack_mix_float(a_stroke_width, MLN_ELEM(drawableVector).stroke_width_t);
+    stroke_width = unpack_mix_float(a_stroke_width, MLN_drawableVector_stroke_width_t);
     v_stroke_width = stroke_width;
 #endif
     highp vec4 stroke_color;
 #if defined(HAS_UNIFORM_u_stroke_color)
     stroke_color = props.stroke_color;
 #else
-    stroke_color = unpack_mix_color(a_stroke_color, MLN_ELEM(drawableVector).stroke_color_t);
+    stroke_color = unpack_mix_color(a_stroke_color, MLN_drawableVector_stroke_color_t);
     v_stroke_color = stroke_color;
 #endif
     highp float stroke_opacity;
 #if defined(HAS_UNIFORM_u_stroke_opacity)
     stroke_opacity = props.stroke_opacity;
 #else
-    stroke_opacity = unpack_mix_float(a_stroke_opacity, MLN_ELEM(drawableVector).stroke_opacity_t);
+    stroke_opacity = unpack_mix_float(a_stroke_opacity, MLN_drawableVector_stroke_opacity_t);
     v_stroke_opacity = stroke_opacity;
 #endif
 
     vec2 pos = vec2(a_pos);
     vec2 extrude = mod(pos, 2.0) * 2.0 - 1.0;
-    vec2 scaled_extrude = extrude * MLN_ELEM(drawableVector).extrude_scale;
+    vec2 scaled_extrude = extrude * MLN_drawableVector_extrude_scale;
     vec2 center = floor(pos * 0.5);
 
     // The distance from the center to the stroke's corners.
@@ -125,7 +125,7 @@ void main() {
 #ifdef PROJECTION_GLOBE
     v_visibility = ground_visibility(projectTileWithElevation(center, ele), view_height);
 #else
-    v_visibility = ground_visibility(MLN_ELEM(drawableVector).matrix * vec4(center, ele, 1.0), view_height);
+    v_visibility = ground_visibility(MLN_drawableVector_matrix * vec4(center, ele, 1.0), view_height);
 #endif
 #else
     highp float ele = 0.0;
@@ -133,8 +133,8 @@ void main() {
     vec4 clip_pos;
     if (props.pitch_with_map != 0) {
 #ifdef PROJECTION_GLOBE
-        vec3 center_vector = projectToSphere(center + MLN_PROJECTION.translate, vec2(0.0, 0.0));
-        float angle_scale = MLN_ELEM(drawableVector).globe_extrude_scale;
+        vec3 center_vector = projectToSphere(center + MLN_PROJECTION_translate, vec2(0.0, 0.0));
+        float angle_scale = MLN_drawableVector_globe_extrude_scale;
 #endif
         vec2 corner_position = center;
         if (props.scale_with_map != 0) {
@@ -148,7 +148,7 @@ void main() {
             vec4 projected_center = interpolateProjection(center, center_vector, ele);
             angle_scale *= size * (projected_center.w / paintParams.camera_to_center_distance);
 #else
-            vec4 projected_center = MLN_ELEM(drawableVector).matrix * vec4(center, ele, 1.0);
+            vec4 projected_center = MLN_drawableVector_matrix * vec4(center, ele, 1.0);
 #endif
             corner_position += scaled_extrude * size * (projected_center.w / paintParams.camera_to_center_distance);
         }
@@ -156,7 +156,7 @@ void main() {
         vec3 corner_vector = globeRotateVector(center_vector, extrude * angle_scale);
         clip_pos = interpolateProjection(corner_position, corner_vector, ele);
 #else
-        clip_pos = MLN_ELEM(drawableVector).matrix * vec4(corner_position, ele, 1.0);
+        clip_pos = MLN_drawableVector_matrix * vec4(corner_position, ele, 1.0);
 #endif
     } else {
 #ifdef PROJECTION_GLOBE
@@ -165,7 +165,7 @@ void main() {
             clip_pos = vec4(10000.0, 10000.0, clip_pos.zw);
         }
 #else
-        clip_pos = MLN_ELEM(drawableVector).matrix * vec4(center, ele, 1.0);
+        clip_pos = MLN_drawableVector_matrix * vec4(center, ele, 1.0);
 #endif
         float factor = props.scale_with_map != 0 ? paintParams.camera_to_center_distance : clip_pos.w;
         clip_pos = vec4(clip_pos.xy + scaled_extrude * size * factor, clip_pos.zw);

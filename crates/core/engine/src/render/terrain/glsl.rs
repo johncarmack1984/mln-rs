@@ -144,14 +144,14 @@ void main() {
     vec2 pos = vec2(a_pos.xy);
     float skirt = float(a_pos.z);
     vec2 tile_pos = clamp(pos / 8192.0, vec2(0.0), vec2(1.0));
-    float height = surface_height(pos, MLN_ELEM(drawableVector).dem_coords);
+    float height = surface_height(pos, MLN_drawableVector_dem_coords);
 #ifdef LIGHTING
-    highp vec2 slope = surface_slope(pos, MLN_ELEM(drawableVector).dem_coords, MLN_ELEM(drawableVector).dem_scale, tile_pos.y);
+    highp vec2 slope = surface_slope(pos, MLN_drawableVector_dem_coords, MLN_drawableVector_dem_scale, tile_pos.y);
     highp vec3 normal = normalize(vec3(slope, 1.0));
 #endif
     float elev = height - skirt * terrain.skirt_length;
     gl_Position = projectTileFor3D(pos, elev);
-    vec2 drape_pos = tile_pos * MLN_ELEM(drawableVector).drape_coords.x + MLN_ELEM(drawableVector).drape_coords.yz;
+    vec2 drape_pos = tile_pos * MLN_drawableVector_drape_coords.x + MLN_drawableVector_drape_coords.yz;
 #ifdef MLN_GL
     v_drape_pos = vec2(drape_pos.x, 1.0 - drape_pos.y);
 #else
@@ -163,9 +163,9 @@ void main() {
     v_shadow_coord = shadow_coord_3d(
         pos,
         elev,
-        MLN_ELEM(drawableVector).shadow_flat,
+        MLN_drawableVector_shadow_flat,
         terrain.shadow_flat_z,
-        MLN_ELEM(drawableVector).shadow_globe.xyz,
+        MLN_drawableVector_shadow_globe.xyz,
         terrain.shadow_globe_row0.xyz,
         terrain.shadow_globe_row1.xyz,
         terrain.shadow_globe_row2.xyz
@@ -173,7 +173,7 @@ void main() {
 #endif
 #ifdef LIGHTING
 #ifdef PROJECTION_GLOBE
-    highp vec3 up = normalize(MLN_PROJECTION.anchor.xyz + projectToSphere(pos + MLN_PROJECTION.translate, pos));
+    highp vec3 up = normalize(MLN_PROJECTION_anchor.xyz + projectToSphere(pos + MLN_PROJECTION_translate, pos));
     highp vec3 east_raw = vec3(up.z, 0.0, -up.x);
     highp float east_len = length(east_raw);
     highp vec3 east = east_len > 1e-6 ? east_raw / east_len : vec3(1.0, 0.0, 0.0);
@@ -260,7 +260,7 @@ MLN_LOC(0) out highp float v_distance;
 void main() {
     vec2 pos = vec2(a_pos.xy);
     float skirt = float(a_pos.z);
-    float height = surface_height(pos, MLN_ELEM(drawableVector).dem_coords);
+    float height = surface_height(pos, MLN_drawableVector_dem_coords);
     gl_Position = projectTileFor3D(pos, height - skirt * terrain.skirt_length);
     v_distance = gl_Position.w;
 }

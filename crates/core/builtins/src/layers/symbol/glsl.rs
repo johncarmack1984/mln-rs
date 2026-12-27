@@ -78,7 +78,7 @@ void main() {
 #if defined(HAS_UNIFORM_u_opacity)
     invisible = base_fade == 0.0 || a_projected_pos.x < -1e30;
 #else
-    opacity = row_number(uint(a_feature), MLN_ELEM(drawableVector).row_layout, 12u, MLN_ELEM(drawableVector).opacity_t);
+    opacity = row_number(uint(a_feature), MLN_drawableVector_row_layout, 12u, MLN_drawableVector_opacity_t);
     invisible = base_fade == 0.0 || opacity == 0.0 || a_projected_pos.x < -1e30;
 #endif
     // A quad that draws nothing goes to one point off screen, so it's never
@@ -90,11 +90,11 @@ void main() {
 
     vec4 pos_offset = vec4(a_pos_offset);
     vec2 a_pos = pos_offset.xy;
-    vec2 translation = MLN_ELEM(drawableVector).translation;
-    int pitch_with_map = MLN_ELEM(drawableVector).pitch_with_map;
+    vec2 translation = MLN_drawableVector_translation;
+    int pitch_with_map = MLN_drawableVector_pitch_with_map;
     vec2 translated_a_pos = a_pos + translation;
 #ifdef PROJECTION_GLOBE
-    highp vec3 sphere_offset = projectToSphere(translated_a_pos + MLN_PROJECTION.translate, vec2(0.0));
+    highp vec3 sphere_offset = projectToSphere(translated_a_pos + MLN_PROJECTION_translate, vec2(0.0));
     vec4 projectedPoint = interpolateProjection(translated_a_pos, sphere_offset, a_height_offset);
 #else
     vec4 projectedPoint = projectTileWithElevation(translated_a_pos, a_height_offset);
@@ -143,19 +143,19 @@ void main() {
 
 
     float size;
-    if (MLN_ELEM(drawableVector).size_stops == 2) {
-        size = mix(a_size_min, a_size.y, MLN_ELEM(drawableVector).size_t) / 128.0;
-    } else if (MLN_ELEM(drawableVector).size_stops == 1) {
+    if (MLN_drawableVector_size_stops == 2) {
+        size = mix(a_size_min, a_size.y, MLN_drawableVector_size_t) / 128.0;
+    } else if (MLN_drawableVector_size_stops == 1) {
         size = a_size_min / 128.0;
     } else {
-        size = MLN_ELEM(drawableVector).size;
+        size = MLN_drawableVector_size;
     }
     highp float camera_to_anchor_distance = projectedPoint.w;
     // Fog and lighting are constant across a glyph or icon. The anchor's
     // sphere offset also gives its normal, before elevation and projection.
     highp float ndotl = paintParams.light_ambient.w;
 #ifdef PROJECTION_GLOBE
-    highp vec3 normal = normalize(MLN_PROJECTION.anchor.xyz + sphere_offset);
+    highp vec3 normal = normalize(MLN_PROJECTION_anchor.xyz + sphere_offset);
     ndotl = mix(ndotl, max(dot(normal, paintParams.light_globe_dir.xyz), 0.0), paintParams.light_globe_dir.w);
 #endif
     v_anchor = vec2(1.0 / camera_to_anchor_distance, ndotl);
@@ -173,15 +173,15 @@ void main() {
             0.0, // Prevents oversized near-field symbols in pitched/overzoomed tiles
             4.0);
 
-    if (MLN_ELEM(drawableVector).is_offset == 0) {
+    if (MLN_drawableVector_is_offset == 0) {
         size *= perspective_ratio;
     }
 
-    int is_text_prop = MLN_ELEM(drawableVector).is_text_prop;
+    int is_text_prop = MLN_drawableVector_is_text_prop;
     float fontScale = is_text_prop != 0 ? size / 24.0 : size;
 
     highp float symbol_rotation = 0.0;
-    if (MLN_ELEM(drawableVector).rotate_symbol != 0) {
+    if (MLN_drawableVector_rotate_symbol != 0) {
         // Point labels with 'rotation-alignment: map' are horizontal with respect to tile units
         // To figure out that angle in projected space, we draw a short horizontal line in tile
         // space, project it, and measure its angle in projected space.
@@ -197,27 +197,27 @@ void main() {
     mat2 rotation_matrix = mat2(angle_cos, -1.0 * angle_sin, angle_sin, angle_cos);
 
     vec2 projected_pos_xy = a_projected_pos.xy;
-    int is_along_line = MLN_ELEM(drawableVector).is_along_line;
+    int is_along_line = MLN_drawableVector_is_along_line;
     vec4 projected_pos;
-    if (is_along_line != 0 || MLN_ELEM(drawableVector).is_variable_anchor != 0) {
+    if (is_along_line != 0 || MLN_drawableVector_is_variable_anchor != 0) {
         // A glyph along a line stands at its own height, which the label's
         // layout gives it; a label at a variable anchor at its anchor's.
         float height = is_along_line != 0 ? a_projected_pos.w : a_height_offset;
         projected_pos = vec4(projected_pos_xy, height, 1.0);
     } else if (pitch_with_map != 0) {
-        projected_pos = MLN_ELEM(drawableVector).label_plane_matrix * vec4(projected_pos_xy + translation, a_height_offset, 1.0);
+        projected_pos = MLN_drawableVector_label_plane_matrix * vec4(projected_pos_xy + translation, a_height_offset, 1.0);
     } else if (projected_pos_xy == a_pos) {
-        projected_pos = MLN_ELEM(drawableVector).label_plane_matrix * projectedPoint;
+        projected_pos = MLN_drawableVector_label_plane_matrix * projectedPoint;
     } else {
-        projected_pos = MLN_ELEM(drawableVector).label_plane_matrix * projectTileWithElevation(projected_pos_xy + translation, a_height_offset);
+        projected_pos = MLN_drawableVector_label_plane_matrix * projectTileWithElevation(projected_pos_xy + translation, a_height_offset);
     }
     float z = float(pitch_with_map) * projected_pos.z / projected_pos.w;
 
     float projectionScaling = 1.0;
 #ifdef PROJECTION_GLOBE
     if (pitch_with_map != 0) {
-        float anchor_pos_tile_y = (MLN_ELEM(drawableVector).coord_matrix * vec4(projected_pos.xy / projected_pos.w, z, 1.0)).y;
-        projectionScaling = mix(projectionScaling, 1.0 / circumferenceRatioAtTileY(anchor_pos_tile_y) * MLN_ELEM(drawableVector).pitched_scale, MLN_PROJECTION.projection_transition);
+        float anchor_pos_tile_y = (MLN_drawableVector_coord_matrix * vec4(projected_pos.xy / projected_pos.w, z, 1.0)).y;
+        projectionScaling = mix(projectionScaling, 1.0 / circumferenceRatioAtTileY(anchor_pos_tile_y) * MLN_drawableVector_pitched_scale, MLN_PROJECTION_projection_transition);
     }
 #endif
     vec2 posOffset = ",
@@ -225,7 +225,7 @@ void main() {
             r";
     // Write `gl_Position` once: Intel HD 4000/4600 ANGLE drivers miscompile
     // multiple assignments to `gl_Position`.
-    vec4 pos = MLN_ELEM(drawableVector).coord_matrix * vec4(projected_pos.xy / projected_pos.w + rotation_matrix * posOffset * projectionScaling, z, 1.0);
+    vec4 pos = MLN_drawableVector_coord_matrix * vec4(projected_pos.xy / projected_pos.w + rotation_matrix * posOffset * projectionScaling, z, 1.0);
     if (pitch_with_map != 0) {
         pos = projectTileWithElevation(pos.xy, pos.z);
     }
@@ -255,7 +255,7 @@ macro_rules! symbol_sdf_instance {
 #else
     uint instance = uint(gl_InstanceIndex);
 #endif
-    bool is_halo = MLN_ELEM(drawableVector).draws_halo != 0 && instance == 0u;
+    bool is_halo = MLN_drawableVector_draws_halo != 0 && instance == 0u;
 "
     };
 }
@@ -269,25 +269,25 @@ macro_rules! symbol_sdf_vertex_tail {
 #if defined(HAS_UNIFORM_u_halo_width)
     halo_width = is_text_prop != 0 ? props.text_halo_width : props.icon_halo_width;
 #else
-    halo_width = row_number(uint(a_feature), MLN_ELEM(drawableVector).row_layout, 16u, MLN_ELEM(drawableVector).halo_width_t);
+    halo_width = row_number(uint(a_feature), MLN_drawableVector_row_layout, 16u, MLN_drawableVector_halo_width_t);
 #endif
     lowp float halo_blur;
 #if defined(HAS_UNIFORM_u_halo_blur)
     halo_blur = is_text_prop != 0 ? props.text_halo_blur : props.icon_halo_blur;
 #else
-    halo_blur = row_number(uint(a_feature), MLN_ELEM(drawableVector).row_layout, 20u, MLN_ELEM(drawableVector).halo_blur_t);
+    halo_blur = row_number(uint(a_feature), MLN_drawableVector_row_layout, 20u, MLN_drawableVector_halo_blur_t);
 #endif
     float EDGE_GAMMA = 0.105 / paintParams.pixel_ratio;
     v_is_halo = is_halo ? 1 : 0;
     float haloBlurGamma = is_halo ? halo_blur * 1.19 / SDF_PX : 0.0;
-    v_gamma_scaled = (haloBlurGamma + EDGE_GAMMA) / (fontScale * MLN_ELEM(drawableVector).gamma_scale) * pos.w;
+    v_gamma_scaled = (haloBlurGamma + EDGE_GAMMA) / (fontScale * MLN_drawableVector_gamma_scale) * pos.w;
     v_halo_edge = (6.0 - halo_width / fontScale) / SDF_PX;
 
 #if !defined(HAS_UNIFORM_u_fill_color)
-    v_fill_color = row_color(uint(a_feature), MLN_ELEM(drawableVector).row_layout, 4u, MLN_ELEM(drawableVector).fill_color_t);
+    v_fill_color = row_color(uint(a_feature), MLN_drawableVector_row_layout, 4u, MLN_drawableVector_fill_color_t);
 #endif
 #if !defined(HAS_UNIFORM_u_halo_color)
-    v_halo_color = row_color(uint(a_feature), MLN_ELEM(drawableVector).row_layout, 8u, MLN_ELEM(drawableVector).halo_color_t);
+    v_halo_color = row_color(uint(a_feature), MLN_drawableVector_row_layout, 8u, MLN_drawableVector_halo_color_t);
 #endif
 ",
             $($extra,)?
@@ -306,7 +306,7 @@ macro_rules! symbol_sdf_fragment {
             $decls,
             r"
 void main() {
-    int is_text = MLN_ELEM(drawableVector).is_text_prop;
+    int is_text = MLN_drawableVector_is_text_prop;
     int is_halo = v_is_halo;
 
     highp vec4 fill_color;
@@ -434,7 +434,7 @@ pub(crate) const SYMBOL_ICON: GlslSource = GlslSource {
         decls: symbol_icon_decls!(),
         early_cull: "",
         pos_offset: "a_offset * max(vec4(a_pixeloffset).zw / 256.0, fontScale) / 32.0 + vec4(a_pixeloffset).xy / 16.0",
-        texsize: "MLN_ELEM(drawableVector).texsize",
+        texsize: "MLN_drawableVector_texsize",
         tail: "",
     },
     fragment: r"
@@ -450,7 +450,7 @@ MLN_LOC(2) flat in highp vec2 v_tex_origin;
 void main() {
     lowp float opacity;
 #if defined(HAS_UNIFORM_u_opacity)
-    opacity = (MLN_ELEM(drawableVector).is_text_prop != 0 ? props.text_opacity : props.icon_opacity) * v_fade_opacity;
+    opacity = (MLN_drawableVector_is_text_prop != 0 ? props.text_opacity : props.icon_opacity) * v_fade_opacity;
 #else
     opacity = v_fade_opacity; // fade_opacity is baked in for this case
 #endif
@@ -467,7 +467,7 @@ pub(crate) const SYMBOL_SDF: GlslSource = GlslSource {
         decls: concat!("#define SDF_PX 8.0\n", symbol_sdf_varyings!("out")),
         early_cull: symbol_sdf_instance!(),
         pos_offset: "a_offset / 32.0 * fontScale + vec2(a_pixeloffset.xy)",
-        texsize: "MLN_ELEM(drawableVector).texsize",
+        texsize: "MLN_drawableVector_texsize",
         tail: symbol_sdf_vertex_tail!(),
     },
     fragment: symbol_sdf_fragment! {
@@ -486,7 +486,7 @@ pub(crate) const SYMBOL_TEXT_AND_ICON: GlslSource = GlslSource {
         ),
         early_cull: text_and_icon_cull!(),
         pos_offset: "a_offset / 32.0 * fontScale",
-        texsize: "is_icon ? MLN_ELEM(drawableVector).texsize_icon : MLN_ELEM(drawableVector).texsize",
+        texsize: "is_icon ? MLN_drawableVector_texsize_icon : MLN_drawableVector_texsize",
         tail: symbol_sdf_vertex_tail!("    v_planes = is_icon ? max(1u, uint(a_pixeloffset.x) | (uint(a_pixeloffset.y) << 15u)) : 0u;\n    v_plane_step = float(a_pixeloffset.z) / texsize.y;\n"),
     },
     fragment: symbol_sdf_fragment! {

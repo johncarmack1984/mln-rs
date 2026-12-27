@@ -47,10 +47,10 @@ void main() {
     float weight = mix(1.0 / denominator, 1.0, props.image_warp.z);
     v_pos0 = vec3(position0 * weight, weight);
 #ifdef RASTER_FADE
-    vec2 position1 = (position0 * MLN_ELEM(drawableVector).scale_parent) + MLN_ELEM(drawableVector).tl_parent;
+    vec2 position1 = (position0 * MLN_drawableVector_scale_parent) + MLN_drawableVector_tl_parent;
     v_pos1 = vec3(position1 * weight, weight);
 #endif
-    v_fade = vec2(MLN_ELEM(drawableVector).fade_t, MLN_ELEM(drawableVector).fade_opacity);
+    v_fade = vec2(MLN_drawableVector_fade_t, MLN_drawableVector_fade_opacity);
 }
 ",
     fragment: r"

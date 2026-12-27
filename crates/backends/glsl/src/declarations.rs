@@ -27,8 +27,8 @@ use mln_gfx::shaders::block::{Block, MemberType, UniformBlock};
 use mln_gfx::shaders::layer_ubo::ProjectionUBO;
 use mln_gfx::shaders::layout::{DescriptorSetType, buffer_binding, image_sampler_binding, image_texture_binding};
 use mln_gfx::shaders::program::{
-    Attribute, BufferKind, PAINT_PARAMS, Program, ProgramBuffer, Projection, Stage, VertexWord, try_write_conditional,
-    write_conditional,
+    Attribute, BufferKind, PAINT_PARAMS, PROJECTION, Program, ProgramBuffer, Projection, Stage, VertexWord,
+    try_write_conditional, write_conditional,
 };
 
 /// What `stage` reads of the engine's declarations, which the stage's
@@ -80,8 +80,17 @@ pub(crate) fn program(program: &Program, stage: Stage) -> Result<String, String>
             Projection::None => {}
             Projection::PerDraw => {
                 out.push_str("#define MLN_PROJECTION projectionVector.elements[constant.ubo_index]\n");
+                emit_member_macros(
+                    &mut out,
+                    "MLN_PROJECTION",
+                    "projectionVector.elements[constant.ubo_index]",
+                    ProjectionUBO::BLOCK,
+                );
             }
-            Projection::Own => out.push_str("#define MLN_PROJECTION projection\n"),
+            Projection::Own => {
+                out.push_str("#define MLN_PROJECTION projection\n");
+                emit_member_macros(&mut out, "MLN_PROJECTION", "projection", ProjectionUBO::BLOCK);
+            }
         }
     }
     let image_set = DescriptorSetType::DrawableImage.set_index();
@@ -159,11 +168,14 @@ fn declare_buffer(out: &mut String, buffer: &ProgramBuffer, structs: &[&str]) ->
             if !structs.contains(&block.name) {
                 declare_struct(out, block, stride);
             }
-            let block = block.name;
+            let block_name = block.name;
             let _ = writeln!(
                 out,
-                "layout(std140, set = {set}, binding = {binding}) readonly buffer {block}Vector {{\n    {block} elements[];\n}} {name};"
+                "layout(std140, set = {set}, binding = {binding}) readonly buffer {block_name}Vector {{\n    {block_name} elements[];\n}} {name};"
             );
+            if name != PROJECTION.name {
+                emit_member_macros(out, &format!("MLN_{name}"), &format!("{name}.elements[constant.ubo_index]"), block);
+            }
         }
         BufferKind::Vertices(word) => {
             let word = match word {
@@ -178,6 +190,22 @@ fn declare_buffer(out: &mut String, buffer: &ProgramBuffer, structs: &[&str]) ->
         }
     }
     Ok(())
+}
+
+/// Writes per-field macros (`{prefix}_{member}` and `{prefix}_{member}(mln_i)`
+/// for `Vec4Array`) reading non-padding members of `block` from `access`.
+fn emit_member_macros(out: &mut String, prefix: &str, access: &str, block: &Block) {
+    for member in block.members {
+        if member.name.starts_with("pad") {
+            continue;
+        }
+        let field = member.name;
+        if matches!(member.ty, MemberType::Vec4Array(_)) {
+            let _ = writeln!(out, "#define {prefix}_{field}(mln_i) {access}.{field}[mln_i]");
+        } else {
+            let _ = writeln!(out, "#define {prefix}_{field} {access}.{field}");
+        }
+    }
 }
 
 /// Writes the struct of `block`, padded to `stride` bytes.

@@ -15,13 +15,14 @@ use mln_gfx::gpu::{
 };
 use mln_gfx::shaders::bindings::{BufferBinding, PAINT_PARAMS_ID, PROJECTION_ID};
 use mln_gfx::shaders::layer_ubo::{GlobalPaintParamsUBO, ProjectionUBO};
-use mln_gfx::shaders::program::{Program, Projection};
+use mln_gfx::shaders::program::{Attribute, Program, ProgramBuffer, Projection, Stages, Variants};
 use mln_gfx::shaders::source::{GlslEsDeclarations, GlslEsSource, Sources};
 use mln_gfx::stencil_mode::StencilMode;
 use mln_gfx::types::CompareFunction;
 use mln_gfx::{Rgba, Size};
 
 use crate::gpu::GlGpu;
+use crate::shaders::shader_source::StorageWindows;
 use crate::{Api, Device, DeviceOptions};
 
 /// The API that `MLN_RENDER_BACKEND` asks for: desktop OpenGL for
@@ -253,11 +254,11 @@ fn draws_read_only_what_is_bound() {
 /// reaches the next draw that reads it.
 #[test]
 fn draws_read_the_element_at_their_global_index() {
-    for packed in [false, true] {
+    for windows in [StorageWindows::Single, StorageWindows::ADRENO_3XX, StorageWindows::STANDARD] {
         let Some(mut gpu) = gpu() else {
             return;
         };
-        gpu.set_packed_storage_windows(packed);
+        gpu.set_storage_windows(windows);
         let size = Size { width: 4, height: 4 };
         let color = gpu
             .create_texture(&TextureDesc {
@@ -298,9 +299,182 @@ fn draws_read_the_element_at_their_global_index() {
             let at = (shown * element) as u64;
             gpu.write_buffer(background.projection_buffer, at, bytemuck::bytes_of(&SHOWN)).unwrap();
             let others: Vec<usize> = (0..count).filter(|&index| index != shown).collect();
-            assert_eq!(drawn(&mut gpu, &others), [0, 0, 0, 255], "the draws but at {shown} (packed={packed})");
-            assert_eq!(drawn(&mut gpu, &[shown]), [255, 0, 0, 255], "the draw at {shown} (packed={packed})");
+            assert_eq!(drawn(&mut gpu, &others), [0, 0, 0, 255], "the draws but at {shown} ({windows:?})");
+            assert_eq!(drawn(&mut gpu, &[shown]), [255, 0, 0, 255], "the draw at {shown} ({windows:?})");
             gpu.write_buffer(background.projection_buffer, at, bytemuck::bytes_of(&ProjectionUBO::default())).unwrap();
+        }
+    }
+}
+
+mln_gfx::uniform_block! {
+    /// A storage block mixing signed/unsigned integers, floats, vectors, a
+    /// matrix, a `Vec4Array`, and a trailing pad to exercise `uvec4` +
+    /// `uintBitsToFloat` + `int(...)` per-field macro unpacking.
+    struct MixedStorageUBO {
+        pub matrix: [f32; 16],
+        pub color: [f32; 3],
+        pub signed_val: i32,
+        pub pair_lo: [f32; 2],
+        pub pair_hi: [f32; 2],
+        pub unsigned_val: u32,
+        pub scalar: f32,
+        pub pad1: [f32; 2],
+        pub frames: [[f32; 4]; 2],
+    }
+}
+
+static MIXED_STORAGE: Program = Program {
+    name: "MixedStorageShader",
+    buffers: &[ProgramBuffer::storage::<MixedStorageUBO>("mixed", Stages::Both)],
+    paint_params: None,
+    projection: Projection::None,
+    clip_layer_depth: false,
+    attributes: &[Attribute { name: "pos", format: AttributeDataType::Short2, variants: Variants::All }],
+    instance_attributes: &[],
+    textures: &[],
+    properties: &[],
+    defines: &[],
+    sources: Sources::NONE.glsl_es(&GlslEsSource {
+        vertex: "
+void main() {
+    gl_Position = MLN_mixed_matrix * vec4(a_pos, 0.0, 1.0);
+}
+",
+        fragment: "
+void main() {
+    bool floats_ok =
+        abs(MLN_mixed_matrix[2][2] - 0.5) < 0.001
+        && all(lessThan(abs(MLN_mixed_color - vec3(0.2, 0.4, 0.6)), vec3(0.001)))
+        && all(lessThan(abs(MLN_mixed_pair_lo - vec2(0.25, 0.5)), vec2(0.001)))
+        && all(lessThan(abs(MLN_mixed_pair_hi - vec2(0.125, 0.875)), vec2(0.001)))
+        && abs(MLN_mixed_scalar - 0.75) < 0.001
+        && all(lessThan(abs(MLN_mixed_frames(0) - vec4(1.0, 2.0, 3.0, 4.0)), vec4(0.001)))
+        && all(lessThan(abs(MLN_mixed_frames(1) - vec4(5.0, 6.0, 7.0, 8.0)), vec4(0.001)));
+    highp uint expected_large = 67890u;
+    if (floats_ok && MLN_mixed_signed_val == -7 && MLN_mixed_unsigned_val == 7u) {
+        fragColor = vec4(0.0, 1.0, 0.0, 1.0);
+    } else if (floats_ok && MLN_mixed_signed_val == -12345 && MLN_mixed_unsigned_val == expected_large) {
+        fragColor = vec4(0.0, 0.0, 1.0, 1.0);
+    } else {
+        fragColor = vec4(1.0, 0.0, 0.0, 1.0);
+    }
+}
+",
+        declarations: &GlslEsDeclarations::DEFAULT,
+    }),
+};
+
+/// A packed storage block with integer and float members unpacks `Int`
+/// (including negative values), `Uint`, `Float`, `Vec2`, `Vec3`, `Mat4`, and
+/// `Vec4Array` accurately through `uvec4` + `uintBitsToFloat` + `int(...)` at
+/// non-zero global indices across window boundaries.
+#[test]
+fn packed_uvec4_storage_windows_unpack_integers_and_floats_accurately() {
+    // Maps `[0, 2] x [0, 2]` to `[-1, 1] x [-1, 1]` and puts `0.5` in column 2
+    // so all four `Mat4` columns are verified.
+    const MATRIX: [f32; 16] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.5, 0.0, -1.0, -1.0, 0.0, 1.0];
+    let make_entry = |signed_val: i32, unsigned_val: u32| MixedStorageUBO {
+        matrix: MATRIX,
+        color: [0.2, 0.4, 0.6],
+        signed_val,
+        pair_lo: [0.25, 0.5],
+        pair_hi: [0.125, 0.875],
+        unsigned_val,
+        scalar: 0.75,
+        pad1: [99.0, -99.0],
+        frames: [[1.0, 2.0, 3.0, 4.0], [5.0, 6.0, 7.0, 8.0]],
+    };
+
+    for windows in [StorageWindows::Single, StorageWindows::ADRENO_3XX, StorageWindows::STANDARD] {
+        let Some(mut gpu) = gpu() else {
+            return;
+        };
+        gpu.set_storage_windows(windows);
+        let size = Size { width: 4, height: 4 };
+        let color = gpu
+            .create_texture(&TextureDesc {
+                label: "color",
+                size,
+                format: TextureFormat::Rgba8Unorm,
+                usage: TextureUsage { render_target: true, copy_src: true, ..TextureUsage::default() },
+                mipmapped: false,
+                sample_count: 1,
+            })
+            .unwrap();
+        let shader = gpu.create_shader(&ShaderKey::new(&MIXED_STORAGE)).unwrap();
+        let quad = buffer(&mut gpu, BufferUsage::Vertex, bytemuck::cast_slice(&[[0i16, 0], [2, 0], [0, 2], [2, 2]]));
+        let indices = buffer(&mut gpu, BufferUsage::Index, bytemuck::cast_slice(&[0u16, 1, 2, 1, 2, 3]));
+        let count = 160;
+        let mut entries = vec![MixedStorageUBO::default(); count];
+        let checked = [0usize, 1, 13, 14, 15, 112, 113, 114, count - 1];
+        for (case, &index) in checked.iter().enumerate() {
+            entries[index] = if case % 2 == 0 { make_entry(-7, 7) } else { make_entry(-12345, 67890) };
+        }
+        let storage_bytes = bytemuck::cast_slice(&entries);
+        let storage_buffer = buffer(&mut gpu, BufferUsage::Storage, storage_bytes);
+        let bindings = gpu
+            .create_bindings(&BindingsDesc {
+                label: "mixed storage",
+                shader,
+                entries: &[whole(const { MIXED_STORAGE.buffer_id("mixed") }, storage_buffer, storage_bytes)],
+            })
+            .unwrap();
+        let layouts = [VertexBufferLayout {
+            stride: 4,
+            step: VertexStep::Vertex,
+            attributes: vec![VertexAttribute {
+                location: const { MIXED_STORAGE.location("pos") as u32 },
+                format: AttributeDataType::Short2,
+                offset: 0,
+            }],
+        }];
+        let geometry = gpu
+            .create_geometry(&GeometryDesc {
+                shader,
+                vertex_buffers: &[VertexBufferBinding {
+                    layout: &layouts[0],
+                    slice: BufferSlice { buffer: quad, offset: 0 },
+                }],
+                index_buffer: indices,
+            })
+            .unwrap();
+        let targets = TargetFormats::single(Some(TextureFormat::Rgba8Unorm), None);
+        let pipeline = gpu
+            .create_pipeline(&PipelineDesc { shader, vertex_buffers: &layouts, state: background_state(), targets })
+            .unwrap();
+        let pass = PassDesc {
+            label: "mixed",
+            color: Some(ColorAttachment::stored(color, LoadOp::Clear(Rgba::new(0.0, 0.0, 0.0, 1.0)))),
+            depth_stencil: None,
+        };
+        let base_draw = Draw {
+            pipeline,
+            bindings,
+            geometry,
+            first_index: 0,
+            index_count: 6,
+            base_vertex: 0,
+            first_instance: 0,
+            instance_count: 1,
+            global_index: 0,
+            dynamic: DynamicState {
+                depth_range: (0.0, 1.0),
+                scissor: Scissor { x: 0, y: 0, width: size.width, height: size.height },
+                stencil_reference: 0,
+                blend_constant: Rgba::new(0.0, 0.0, 0.0, 1.0),
+                line_width: 1.0,
+            },
+        };
+        for (case, &index) in checked.iter().enumerate() {
+            gpu.begin_pass(&pass).unwrap();
+            gpu.draw(&Draw { global_index: index as u32, ..base_draw }).unwrap();
+            gpu.end_pass().unwrap();
+            let expected = if case % 2 == 0 { [0, 255, 0, 255] } else { [0, 0, 255, 255] };
+            assert_eq!(
+                read_texels(&mut gpu, color, TextureRegion::whole(size)).unwrap()[..4],
+                expected,
+                "mixed storage draw at index {index} ({windows:?})"
+            );
         }
     }
 }

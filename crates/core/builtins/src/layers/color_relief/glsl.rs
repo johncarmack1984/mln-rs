@@ -22,7 +22,7 @@ void main() {
     v_globe_normal = globeSurfaceNormal(vec2(a_pos), vec2(a_pos));
 #endif
 
-    vec2 dimension = MLN_ELEM(tilePropsVector).dimension;
+    vec2 dimension = MLN_tilePropsVector_dimension;
     highp vec2 epsilon = 2.0 / dimension;
     float scale = (dimension.x - 4.0) / dimension.x;
     v_pos = (vec2(a_pos) / 8192.0) * scale + epsilon;

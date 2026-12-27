@@ -17,16 +17,37 @@ use super::declarations::{self, Stage};
 use super::prelude;
 
 /// The most bytes of a uniform block that holds a window of a storage
-/// buffer's elements.
+/// buffer's elements: the most that OpenGL ES 3.0 and WebGL2 guarantee every
+/// context's blocks hold (`GL_MAX_UNIFORM_BLOCK_SIZE`).
+pub(crate) const STANDARD_WINDOW_SIZE: usize = 16384;
+
+/// The reduced uniform block window cap for Adreno 3xx GPUs.
 ///
-/// Kept this small as a workaround for a driver bug on Adreno 3xx phones,
-/// seen on an Adreno 308 in Chrome, where maps came out blank. The driver
-/// skips a draw, without a GL error, when the arrays its vertex shader
-/// indexes in uniform blocks total more than 7,680 bytes. A vertex shader
-/// reads at most three windows, so 2 KiB each stays under that. Every
-/// WebGL2 context gets the small windows rather than a list of GPUs: which
-/// drivers have the bug isn't known, and smaller windows cost little.
-const WINDOW_SIZE: usize = 2048;
+/// Adreno 3xx drivers (seen on an Adreno 308 in Chrome) drop a draw, without
+/// a GL error, when the arrays its vertex shader indexes in uniform blocks
+/// total more than 7,680 bytes (480 `vec4`). A vertex shader reads at most
+/// three windows, so 2 KiB each stays under that limit.
+pub(crate) const ADRENO_3XX_WINDOW_SIZE: usize = 2048;
+
+/// How a GL context binds storage buffers as `std140` uniform blocks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StorageWindows {
+    /// One element per uniform block (native OpenGL / OpenGL ES, where
+    /// per-draw `glBindBufferRange` is cheap and dynamic UBO array indexing
+    /// inhibits shader constant-register promotion).
+    Single,
+    /// Multiple elements packed into `std140` uniform block windows of at
+    /// most `max_bytes` bytes (WebGL2, where JS/IPC binding overhead
+    /// dominates).
+    Packed(usize),
+}
+
+impl StorageWindows {
+    /// Standard 16 KiB packed `std140` windows for modern WebGL2 contexts.
+    pub(crate) const STANDARD: Self = Self::Packed(STANDARD_WINDOW_SIZE);
+    /// Reduced 2 KiB packed `std140` windows for Adreno 3xx WebGL2 contexts.
+    pub(crate) const ADRENO_3XX: Self = Self::Packed(ADRENO_3XX_WINDOW_SIZE);
+}
 
 /// How a uniform block holds a window of a storage buffer's elements, which
 /// the GL buffer holds `stride` bytes apart: `len` of them, from an element
@@ -49,16 +70,17 @@ pub(crate) struct ElementArray {
 
 impl ElementArray {
     /// The windows of elements of `element_size` bytes, a multiple of 16,
-    /// that GL binds at multiples of `alignment` bytes. Fails for an element
-    /// of another size, or one larger than a window.
-    pub(crate) fn new(element_size: usize, alignment: usize) -> Result<ElementArray, String> {
+    /// packed into blocks of at most `window_size` bytes that GL binds at
+    /// multiples of `alignment` bytes. Fails for an element of another size,
+    /// or one larger than a window.
+    pub(crate) fn new(element_size: usize, alignment: usize, window_size: usize) -> Result<ElementArray, String> {
         if element_size == 0 || !element_size.is_multiple_of(16) {
             return Err(format!("a storage buffer of elements of {element_size} bytes, which std140 doesn't lay out"));
         }
         let alignment = alignment.max(1);
         let spaced = element_size.next_multiple_of(alignment / gcd(alignment, 16) * 16);
         for stride in [element_size, spaced] {
-            let len = WINDOW_SIZE / stride;
+            let len = window_size / stride;
             // The elements between offsets that are multiples of both the
             // stride and the alignment.
             let period = alignment / gcd(alignment, stride);
@@ -84,12 +106,17 @@ impl ElementArray {
         Ok(ElementArray { stride, len: 1, step: 1 })
     }
 
-    /// Packed windows when `packed` is true (WebGL2), or one element
-    /// per uniform block when false (native OpenGL / OpenGL ES, where
-    /// per-draw `glBindBufferRange` is cheap and dynamic UBO array indexing
-    /// inhibits shader constant-register promotion).
-    pub(crate) fn for_context(element_size: usize, alignment: usize, packed: bool) -> Result<ElementArray, String> {
-        if packed { Self::new(element_size, alignment) } else { Self::single(element_size, alignment) }
+    /// Packed windows for `StorageWindows::Packed`, or one element per uniform
+    /// block for `StorageWindows::Single`.
+    pub(crate) fn for_context(
+        element_size: usize,
+        alignment: usize,
+        windows: StorageWindows,
+    ) -> Result<ElementArray, String> {
+        match windows {
+            StorageWindows::Single => Self::single(element_size, alignment),
+            StorageWindows::Packed(window_size) => Self::new(element_size, alignment, window_size),
+        }
     }
 
     /// Whether draws bind a multi-element array window indexed by uniforms,
@@ -134,7 +161,7 @@ pub(crate) fn compose(
     stage: Stage,
     header: &str,
     alignment: usize,
-    packed: bool,
+    windows: StorageWindows,
 ) -> Result<String, String> {
     let (prefix, helpers, text) = match stage {
         Stage::Vertex => (prelude::VERTEX, glsl::VERTEX, source.vertex),
@@ -143,8 +170,8 @@ pub(crate) fn compose(
     let program = key.program();
     let defines = key.define_values();
     let external = |name: &str| defines.iter().any(|(define, _)| define.strip_prefix("EXTERNAL_u_") == Some(name));
-    let engine = declarations::engine(program, stage, alignment, packed)?;
-    let declarations = declarations::program(program, source.declarations, stage, alignment, packed, &external)?;
+    let engine = declarations::engine(program, stage, alignment, windows)?;
+    let declarations = declarations::program(program, source.declarations, stage, alignment, windows, &external)?;
     // An extension goes before anything but the preprocessor's lines.
     let samples_external = program
         .textures
@@ -180,7 +207,12 @@ pub(crate) struct UniformBlockInfo {
 /// buffer of them or, for a projection of the draw's own, a uniform buffer
 /// of one. `None` for a block of no buffer, or of elements that no window
 /// holds.
-pub(crate) fn uniform_block(program: &Program, name: &str, alignment: usize, packed: bool) -> Option<UniformBlockInfo> {
+pub(crate) fn uniform_block(
+    program: &Program,
+    name: &str,
+    alignment: usize,
+    windows: StorageWindows,
+) -> Option<UniformBlockInfo> {
     let (buffer, block, element_size) = if name == ProjectionUBO::BLOCK.name {
         let block = ProjectionUBO::BLOCK;
         let element_size = (program.projection == Projection::PerDraw).then_some(block.size);
@@ -199,7 +231,21 @@ pub(crate) fn uniform_block(program: &Program, name: &str, alignment: usize, pac
     let Some(element_size) = element_size else {
         return Some(UniformBlockInfo { id, buffer: name, size: block.size, elements: None });
     };
-    let elements = ElementArray::for_context(element_size, alignment, packed).ok()?;
+    let elements = ElementArray::for_context(element_size, alignment, windows).ok()?;
     let size = if elements.is_window() { elements.len * elements.stride } else { block.size };
     Some(UniformBlockInfo { id, buffer: name, size, elements: Some((element_size, elements)) })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn projection_packs_without_padding_in_standard_windows_and_pads_in_adreno_3xx_windows() {
+        let standard = ElementArray::for_context(208, 256, StorageWindows::STANDARD).expect("16 KiB window");
+        assert_eq!(standard, ElementArray { stride: 208, len: 78, step: 64 });
+
+        let adreno = ElementArray::for_context(208, 256, StorageWindows::ADRENO_3XX).expect("2 KiB window");
+        assert_eq!(adreno, ElementArray { stride: 256, len: 8, step: 8 });
+    }
 }

@@ -27,28 +27,28 @@ void main() {
 #endif
     // Over terrain, every part stands on the ground under the anchor.
 #ifdef TERRAIN
-    highp float height = MLN_ELEM(drawableVector).ground.z;
+    highp float height = MLN_drawableVector_ground.z;
     highp float view_height = paintParams.world_size.y / paintParams.pixel_ratio;
-    v_visibility = ground_visibility(projectTileWithElevation(MLN_ELEM(drawableVector).ground.xy, height), view_height);
+    v_visibility = ground_visibility(projectTileWithElevation(MLN_drawableVector_ground.xy, height), view_height);
 #else
     highp float height = 0.0;
 #endif
-    if (MLN_ELEM(drawableVector).ground.w > 0.5) {
-        highp vec4 pos = projectTileWithElevation(MLN_ELEM(drawableVector).center, height);
+    if (MLN_drawableVector_ground.w > 0.5) {
+        highp vec4 pos = projectTileWithElevation(MLN_drawableVector_center, height);
         gl_Position = vec4(
-            pos.xy + (MLN_ELEM(drawableVector).axis_x * point.x + MLN_ELEM(drawableVector).axis_y * point.y) * pos.w,
+            pos.xy + (MLN_drawableVector_axis_x * point.x + MLN_drawableVector_axis_y * point.y) * pos.w,
             pos.zw
         );
     } else {
-        highp vec2 ground = MLN_ELEM(drawableVector).center + MLN_ELEM(drawableVector).axis_x * point.x + MLN_ELEM(drawableVector).axis_y * point.y;
+        highp vec2 ground = MLN_drawableVector_center + MLN_drawableVector_axis_x * point.x + MLN_drawableVector_axis_y * point.y;
 #ifdef PROJECTION_GLOBE
-        highp vec3 center_offset = projectToSphere(MLN_ELEM(drawableVector).center + MLN_PROJECTION.translate, vec2(0.0, 0.0));
-        highp vec3 unit_center = MLN_PROJECTION.anchor.xyz + center_offset;
+        highp vec3 center_offset = projectToSphere(MLN_drawableVector_center + MLN_PROJECTION_translate, vec2(0.0, 0.0));
+        highp vec3 unit_center = MLN_PROJECTION_anchor.xyz + center_offset;
         highp vec3 raw_east = vec3(unit_center.z, 0.0, -unit_center.x);
         highp float east_len = length(raw_east);
         highp vec3 axis_east = east_len > 1e-6 ? raw_east / max(east_len, 1e-6) : vec3(1.0, 0.0, 0.0);
         highp vec3 axis_south = normalize(cross(axis_east, unit_center));
-        highp vec4 globe_axes = MLN_ELEM(drawableVector).globe_axes;
+        highp vec4 globe_axes = MLN_drawableVector_globe_axes;
         highp vec2 ang = globe_axes.xy * point.x + globe_axes.zw * point.y;
         highp vec3 tangent = axis_east * ang.x + axis_south * ang.y;
         highp float theta = length(ang);
@@ -61,9 +61,9 @@ void main() {
 #endif
     }
     v_point = point;
-    v_style = MLN_ELEM(drawableVector).style;
-    v_fill = MLN_ELEM(drawableVector).fill;
-    v_border = MLN_ELEM(drawableVector).border;
+    v_style = MLN_drawableVector_style;
+    v_fill = MLN_drawableVector_fill;
+    v_border = MLN_drawableVector_border;
 }
 ";
 
