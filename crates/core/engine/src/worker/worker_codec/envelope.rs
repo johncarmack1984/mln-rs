@@ -79,6 +79,14 @@ pub(crate) fn read_job_id(bytes: &[u8]) -> Option<(JobId, &[u8])> {
     }
 }
 
+/// Reads a job frame's header: its id, and the exact header prefix bytes.
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) fn job_header(bytes: &[u8]) -> Option<(JobId, &[u8])> {
+    let (id, rest) = read_job_id(bytes)?;
+    let len = bytes.len() - rest.len();
+    Some((id, &bytes[..len]))
+}
+
 /// Appends a reply's header: the job's id and how long its stages took.
 pub(crate) fn write_reply_header(bytes: &mut Vec<u8>, id: &JobId, times: &JobTimes) {
     write_job_header(bytes, id);

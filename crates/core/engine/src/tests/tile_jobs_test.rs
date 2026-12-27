@@ -679,6 +679,19 @@ impl Instances {
         state.sink.as_ref().expect("a sink").lost(instance);
     }
 
+    /// Ends `instance` while executing the oldest queued frame on it,
+    /// attributing the crash to that frame's job id.
+    fn kill_on_first_job(&self, instance: usize, error: &str) -> JobId {
+        let mut state = self.0.borrow_mut();
+        let frame = state.queued[instance].pop_front().expect("a queued job");
+        let (job_id, header) = crate::worker::worker_codec::job_header(&frame.bytes).expect("a job header");
+        assert_eq!(crate::worker::worker_codec::read_job_id(header), Some((job_id, [].as_slice())));
+        state.hosts[instance] = None;
+        state.queued[instance].clear();
+        state.sink.as_ref().expect("a sink").lost_on_job(instance, job_id, error.to_owned());
+        job_id
+    }
+
     fn queued(&self, instance: usize) -> usize {
         self.0.borrow().queued[instance].len()
     }
@@ -732,6 +745,63 @@ fn a_job_whose_worker_is_lost_runs_again_on_a_new_worker() {
         instances.step(0);
         test.update();
     }
+    assert!(test.shows_layout() && test.is_complete());
+}
+
+/// When a worker traps while executing a tile's job, only that tile fails
+/// instead of re-queuing in a crash loop, while another tile pipelined on
+/// the same lane retries and completes on the replacement worker.
+#[test]
+fn a_worker_trap_fails_only_the_attributed_tile_and_retries_its_sibling() {
+    let instances = Instances::new(1);
+    let mut test = Test::new(instances.workers(), &[]);
+    let other = DataTileID::from_zxy(1, 1, 0);
+    test.tile.add(other);
+    let dots = style(&[layer(json!({"id": "dots", "type": "circle"}))]);
+    let params = test.tile.params();
+    test.tile.set_style(&dots);
+    test.tile.set_data(Some(points()));
+    test.tile.with_at(&other, |tile| {
+        tile.set_style(&dots, params.pixel_ratio, params.subdivision_granularity);
+        tile.take_data(Some(points()));
+    });
+    test.update();
+    assert_eq!(instances.queued(0), 2, "both tiles are pipelined on lane 0");
+
+    let JobId::Tile { tile: crashed, .. } = instances.kill_on_first_job(0, "worker trapped") else {
+        panic!("expected a tile job");
+    };
+    let survivor = if crashed.id == test.tile.id { other } else { test.tile.id };
+    test.update();
+    assert_eq!(instances.0.borrow().started, 2, "a replacement worker started");
+    assert_eq!(instances.queued(0), 1, "only the sibling tile re-queued onto the replacement worker");
+    assert!(!test.tile.tile_at(&crashed.id).has_work(), "the crashing tile is quarantined");
+
+    instances.step(0);
+    test.update();
+    assert!(test.tile.tile_at(&survivor).contents().is_some(), "the sibling tile completed");
+    assert!(test.tile.tile_at(&crashed.id).contents().is_none(), "the crashing tile stayed failed");
+    assert_eq!(instances.queued(0), 0, "the crashing tile is not re-submitted");
+}
+
+/// If a worker traps on a job that was already superseded by a newer
+/// generation, the newer generation still runs on the replacement worker.
+#[test]
+fn a_worker_trap_on_a_superseded_job_still_runs_the_newer_generation() {
+    let instances = Instances::new(1);
+    let mut test = Test::new(instances.workers(), &[]);
+    let dots = [layer(json!({"id": "dots", "type": "circle"}))];
+    test.load(&dots);
+    test.update();
+    assert_eq!(instances.queued(0), 1);
+
+    // Supersede the in-flight job with fresh data before the worker traps.
+    test.tile.set_data(Some(points()));
+    instances.kill_on_first_job(0, "stale trap");
+    test.update();
+    assert_eq!(instances.queued(0), 1, "the newer generation re-queues on the replacement worker");
+    instances.step(0);
+    test.update();
     assert!(test.shows_layout() && test.is_complete());
 }
 

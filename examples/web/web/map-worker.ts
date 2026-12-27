@@ -456,7 +456,13 @@ async function run({
           replies += data[1].length;
         } else if (typeof data === "object" && data !== null) {
           if ("fatal" in data) {
-            fatal(`tile worker ${i}`, data.fatal);
+            const tile = data.activeJob?.tile;
+            fatal(
+              tile !== undefined
+                ? `tile worker ${i} (${tile})`
+                : `tile worker ${i}`,
+              data.fatal,
+            );
           } else if ("type" in data && data.type === "clockAck") {
             if (
               liveTileWorkers.get(i) === worker &&

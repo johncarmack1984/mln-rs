@@ -22,7 +22,8 @@ use parking_lot::Mutex;
 use wasm_bindgen::prelude::*;
 
 use super::{frames, tile_worker};
-use crate::worker::worker_codec::{Encoded, RemoteWorkers, ReplySink, WorkerInstances, read_reply_header};
+use crate::worker::job::JobId;
+use crate::worker::worker_codec::{Encoded, RemoteWorkers, ReplySink, WorkerInstances, read_job_id, read_reply_header};
 use crate::{Registry, log_target};
 
 /// A standalone WebAssembly plugin to instantiate in each tile worker Web
@@ -172,6 +173,30 @@ impl Handlers {
             self.sink.lost(instance);
         }
     }
+
+    /// Reports instance `instance` lost while executing `job`, once for this
+    /// session.
+    fn lose_on_job(&self, instance: usize, lost: &Cell<bool>, job: JobId, error: String) {
+        if !lost.replace(true) {
+            self.sink.lost_on_job(instance, job, error);
+        }
+    }
+}
+
+/// Decodes the optional `activeJob` metadata attached to a worker `{fatal}`
+/// message (`{ session, header, tile? }`).
+fn read_active_job(data: &JsValue) -> Option<(u32, JobId, Option<String>)> {
+    let active = get_prop(data, "activeJob")?;
+    let session_id = get_u32(&active, "session")?;
+    let header = get_prop(&active, "header")?.dyn_into::<js_sys::Uint8Array>().ok()?;
+    let mut bytes = vec![0u8; header.length() as usize];
+    header.copy_to(&mut bytes);
+    let (job_id, rest) = read_job_id(&bytes)?;
+    if !rest.is_empty() {
+        return None;
+    }
+    let tile = get_prop(&active, "tile").and_then(|value| value.as_string());
+    Some((session_id, job_id, tile))
 }
 
 /// A Web Worker owned by a pool generation, demultiplexing replies, pings, and
@@ -252,9 +277,22 @@ impl WorkerHandle {
             return;
         }
         if let Some(message) = get_prop(data, "fatal") {
+            let active = read_active_job(data);
+            let error_text = message.as_string().unwrap_or_else(|| format!("{message:?}"));
             for session in self.live_sessions() {
-                (session.handlers.on_fatal)(session.instance, message.clone());
-                session.lose();
+                if let Some((active_session, job_id, ref tile)) = active
+                    && active_session == session.id
+                {
+                    let detail = match tile {
+                        Some(tile) => format!("tile {tile}: {error_text}"),
+                        None => error_text.clone(),
+                    };
+                    (session.handlers.on_fatal)(session.instance, JsValue::from_str(&detail));
+                    session.lose_on_job(job_id, detail);
+                } else {
+                    (session.handlers.on_fatal)(session.instance, message.clone());
+                    session.lose();
+                }
             }
         }
     }
@@ -374,6 +412,10 @@ impl Session {
 
     fn lose(&self) {
         self.handlers.lose(self.instance, &self.lost);
+    }
+
+    fn lose_on_job(&self, job: JobId, error: String) {
+        self.handlers.lose_on_job(self.instance, &self.lost, job, error);
     }
 
     fn disconnect(&self) {

@@ -48,7 +48,9 @@ mod transport;
 mod worker_side;
 
 pub use envelope::Encoded;
-#[cfg(feature = "bench")]
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) use envelope::job_header;
+#[cfg(any(feature = "bench", target_arch = "wasm32", test))]
 pub(crate) use envelope::read_job_id;
 #[cfg(any(feature = "bench", target_arch = "wasm32"))]
 pub(crate) use envelope::read_reply_header;

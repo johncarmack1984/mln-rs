@@ -23,7 +23,8 @@ use parking_lot::Mutex;
 use wasm_bindgen::prelude::*;
 
 use super::{frames, pump};
-use crate::worker::worker_codec::{Encoded, TileWorkerHost};
+use crate::worker::job::JobId;
+use crate::worker::worker_codec::{Encoded, TileWorkerHost, job_header};
 use crate::{Registry, log_target};
 
 /// The tile workers of one map session.
@@ -114,6 +115,39 @@ pub fn serve_with_cache_bytes(
     });
 }
 
+/// Records the job currently executing on `self.mlnActiveJob` and clears it
+/// when the job finishes normally. On a wasm32 trap/abort `Drop` does not run,
+/// leaving `self.mlnActiveJob` intact for the worker's error handler to report
+/// back to the map side.
+struct ActiveJobGuard {
+    active: bool,
+}
+
+impl ActiveJobGuard {
+    fn set(session_id: u32, bytes: &[u8]) -> Self {
+        let Some((id, header)) = job_header(bytes) else {
+            return Self { active: false };
+        };
+        let entry = js_sys::Object::new();
+        let _ = js_sys::Reflect::set(&entry, &JsValue::from_str("session"), &JsValue::from(session_id));
+        let header = js_sys::Uint8Array::from(header);
+        let _ = js_sys::Reflect::set(&entry, &JsValue::from_str("header"), &header);
+        if let JobId::Tile { tile, .. } = id {
+            let _ = js_sys::Reflect::set(&entry, &JsValue::from_str("tile"), &JsValue::from_str(&tile.id.to_string()));
+        }
+        let _ = js_sys::Reflect::set(&js_sys::global(), &JsValue::from_str("mlnActiveJob"), &entry);
+        Self { active: true }
+    }
+}
+
+impl Drop for ActiveJobGuard {
+    fn drop(&mut self) {
+        if self.active {
+            let _ = js_sys::Reflect::set(&js_sys::global(), &JsValue::from_str("mlnActiveJob"), &JsValue::UNDEFINED);
+        }
+    }
+}
+
 /// Handles a multiplexed session message (`[session, frame]` or
 /// `[session, null]`) or liveness ping (`{ping: token}`) received on a tile
 /// worker's `onmessage`.
@@ -137,8 +171,9 @@ pub fn on_message(data: &JsValue) {
         };
         // A malformed request gets the reply of a frame without a header: the
         // map side then takes this instance as lost.
-        let request = frames::read(&payload, false).and_then(|mut frames| frames.pop());
-        session.host.handle(request.unwrap_or_default());
+        let request = frames::read(&payload, false).and_then(|mut frames| frames.pop()).unwrap_or_default();
+        let _active = ActiveJobGuard::set(session_id, &request.bytes);
+        session.host.handle(request);
         pump::wake();
         return;
     }

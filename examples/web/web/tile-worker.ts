@@ -37,8 +37,14 @@ export function serve({
   function fatal(error: unknown) {
     if (dead !== null) return;
     dead = self.mlnPanic ?? String(error);
+    const activeJob = self.mlnActiveJob;
+    self.mlnActiveJob = undefined;
     pending.length = 0;
-    postMessage({ fatal: dead } satisfies FromTileWorker);
+    postMessage(
+      (activeJob !== undefined
+        ? { fatal: dead, activeJob }
+        : { fatal: dead }) satisfies FromTileWorker,
+    );
   }
 
   function call(f: () => void) {

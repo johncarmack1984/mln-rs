@@ -29,7 +29,14 @@ function fatal(error) {
   if (dead) return;
   dead = true;
   pending.length = 0;
-  postMessage({ fatal: self.mlnPanic ?? String(error) });
+  const activeJob = self.mlnActiveJob;
+  self.mlnActiveJob = undefined;
+  const message = self.mlnPanic ?? String(error);
+  postMessage(
+    activeJob !== undefined
+      ? { fatal: message, activeJob }
+      : { fatal: message },
+  );
 }
 
 addEventListener("error", (event) => fatal(event.error ?? event.message));

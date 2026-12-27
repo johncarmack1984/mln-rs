@@ -383,14 +383,23 @@ export type ToTileWorker =
   | { type: "syncClock"; unixSeconds: number; seq: number }
   | { type: "panic"; message: string };
 
+/** The job a tile worker was executing when a trap aborted its instance. */
+export interface ActiveTileWorkerJob {
+  session: number;
+  header: Uint8Array;
+  tile?: string;
+}
+
 /** Messages sent back by a tile worker over `Worker.postMessage`. */
 export type FromTileWorker =
   | [number, (Uint8Array | ImageBitmap)[][]]
   | { pong: number }
   | { type: "clockAck"; seq: number }
-  | { fatal: string };
+  | { fatal: string; activeJob?: ActiveTileWorkerJob };
 
 declare global {
   /** The message of the panic that aborted this instance (src/lib.rs). */
   var mlnPanic: string | undefined;
+  /** The job executing when a tile worker instance trapped. */
+  var mlnActiveJob: ActiveTileWorkerJob | undefined;
 }

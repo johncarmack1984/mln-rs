@@ -62,16 +62,26 @@ pub struct ReplySink {
 impl ReplySink {
     /// Delivers a reply of instance `instance`.
     pub fn send(&self, instance: usize, reply: Encoded) {
-        self.deliver(instance, Some(reply));
+        self.deliver(instance, RemotePayload::Reply(reply));
     }
 
     /// Reports that instance `instance` is gone, with every job it had.
     pub fn lost(&self, instance: usize) {
-        self.deliver(instance, None);
+        self.deliver(instance, RemotePayload::Lost);
     }
 
-    fn deliver(&self, instance: usize, reply: Option<Encoded>) {
-        let event = RemoteEvent { origin: self.origin.clone(), lane: Lane(instance), reply };
+    /// Reports that instance `instance` died while running `job`: delivers a
+    /// `Failed` reply for `job` ahead of the lane loss so only that job is
+    /// failed (unless already superseded) while every other in-flight job on
+    /// the lane re-queues on the replacement instance.
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(crate) fn lost_on_job(&self, instance: usize, job: JobId, error: String) {
+        self.deliver(instance, RemotePayload::Failed(job, error));
+        self.lost(instance);
+    }
+
+    fn deliver(&self, instance: usize, payload: RemotePayload) {
+        let event = RemoteEvent { origin: self.origin.clone(), lane: Lane(instance), payload };
         self.inbox.send(TileEvent::Remote(event));
     }
 }
@@ -87,12 +97,19 @@ impl Origin {
     }
 }
 
-/// What a worker instance sent its `RemoteWorkers`: a reply, or `None` when
-/// the instance is lost.
+/// What a worker instance sent its `RemoteWorkers`.
+enum RemotePayload {
+    Reply(Encoded),
+    #[cfg(any(target_arch = "wasm32", test))]
+    Failed(JobId, String),
+    Lost,
+}
+
+/// What a worker instance sent its `RemoteWorkers`.
 pub(crate) struct RemoteEvent {
     origin: Origin,
     lane: Lane,
-    reply: Option<Encoded>,
+    payload: RemotePayload,
 }
 
 /// Makes the worker instances, given the sink for their replies.
@@ -226,8 +243,18 @@ impl TileWorkers for RemoteWorkers {
             return None;
         }
         let lane = event.lane;
-        let Some(reply) = event.reply else {
-            return self.lose(lane);
+        let reply = match event.payload {
+            RemotePayload::Reply(reply) => reply,
+            #[cfg(any(target_arch = "wasm32", test))]
+            RemotePayload::Failed(id, error) => {
+                let remote = self.lanes.get_mut(lane.0)?;
+                if !remote.in_flight.remove(&id) {
+                    return None;
+                }
+                let body = ReplyBody::Result(Box::new(JobResult::Failed(mln_style::error::Error::failed(error))));
+                return Some(TileEvent::Reply { lane, id, body, times: JobTimes::default() });
+            }
+            RemotePayload::Lost => return self.lose(lane),
         };
         match envelope::read_reply_header(&reply.bytes) {
             Some((id, times, body)) => {
