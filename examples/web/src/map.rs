@@ -497,6 +497,18 @@ impl WebMap {
         self.resize_target()
     }
 
+    /// Processes arrived fetches, style replies, and tile worker results
+    /// without rendering a frame, so multi-step loads advance immediately
+    /// rather than waiting for the next animation frame at each step.
+    pub fn pump(&mut self) {
+        self.tasks += pump::take_pool_time().as_secs_f64() * 1000.0;
+        self.process_map_events();
+        if std::mem::take(&mut self.style_loaded) {
+            let requests = self.app.finish_style(self.gestures.camera_mut(), self.projection.as_deref());
+            self.handle_requests(requests);
+        }
+    }
+
     /// One animation frame at `now` (milliseconds, the clock of the input
     /// methods' `time`): drains map events, ticks the gesture recognizer and
     /// active demo, and renders a frame if the map has something new to
@@ -592,11 +604,11 @@ impl WebMap {
         }
     }
 
-    /// Calls `wake()` when the map has new work for [`frame`](Self::frame)
-    /// that [`next_frame`](Self::next_frame) didn't foresee: finished fetches,
-    /// tile worker replies, or glyph loads. It runs on this thread, possibly
-    /// inside a call into the map, so it must not call into the map itself,
-    /// only ask for an animation frame.
+    /// Calls `wake()` when the map has new work for [`pump`](Self::pump) and
+    /// [`frame`](Self::frame) that [`next_frame`](Self::next_frame) didn't
+    /// foresee: finished fetches, tile worker replies, or glyph loads. It runs
+    /// on this thread, possibly inside a call into the map, so it must not
+    /// call into the map itself, only schedule a turn or animation frame.
     pub fn set_wake(&self, wake: js_sys::Function) {
         ON_WAKE.with(|wakes| wakes.borrow_mut().insert(self.wake_key, wake));
     }

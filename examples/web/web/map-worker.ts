@@ -526,9 +526,22 @@ async function run({
   let frameTimer: { at: number; id: ReturnType<typeof setTimeout> } | null =
     null;
   let ready = false;
+  let pumpScheduled = false;
+  const pumpChannel = new MessageChannel();
+  stopPump = () => {
+    mlnWebStopPump();
+    pumpChannel.port1.onmessage = null;
+    pumpChannel.port1.close();
+    pumpChannel.port2.close();
+  };
   function requestFrame() {
     if (stopped || frameRequest !== null || !ready) return;
     frameRequest = requestAnimationFrame(frame);
+  }
+  function wake() {
+    if (stopped || !ready || pumpScheduled) return;
+    pumpScheduled = true;
+    pumpChannel.port2.postMessage(null);
   }
   // Asks for an animation frame at `time`, on performance.now()'s clock.
   function requestFrameAt(time: number) {
@@ -564,7 +577,15 @@ async function run({
   }
   ready = true;
   clockMap = map;
-  map.set_wake(requestFrame);
+  pumpChannel.port1.onmessage = () => {
+    pumpScheduled = false;
+    guard(() => {
+      map.pump();
+      syncApp();
+      scheduleFrame();
+    });
+  };
+  map.set_wake(wake);
   let publishedAppRev = -1n;
   let syncingApp = false;
   const syncApp = () => {
