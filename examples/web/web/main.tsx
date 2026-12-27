@@ -872,14 +872,20 @@ const move = (e: PointerEvent) =>
   });
 if (raw) {
   canvas.addEventListener("pointerrawupdate", (e) => {
-    if (e instanceof PointerEvent && e.pointerType !== "touch") move(e);
+    if (e instanceof PointerEvent && e.pointerType !== "touch" && !hovering(e))
+      move(e);
   });
 }
 canvas.addEventListener("pointermove", (e) => {
-  if (!raw || e.pointerType === "touch") move(e);
-  // Move the tooltip on coalesced events even when its content hasn't changed.
   const app = bridge.getSnapshot().app;
-  if (hovering(e) && app?.tools.inspect && !app.popup) {
+  const inspectHover = hovering(e) && Boolean(app?.tools.inspect && !app.popup);
+  if (hovering(e)) {
+    if (inspectHover) move(e);
+  } else if (!raw || e.pointerType === "touch") {
+    move(e);
+  }
+  // Move the tooltip on coalesced events even when its content hasn't changed.
+  if (inspectHover) {
     const below = e.clientY < window.innerHeight / 2;
     uiRoot.style.setProperty("--inspect-x", `${e.clientX}px`);
     uiRoot.style.setProperty(
