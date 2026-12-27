@@ -490,3 +490,35 @@ fn io_surface_image_copies_a_subregion_and_releases_after_gpu_use() {
     gpu.flush(Wait::UntilDone).unwrap();
     assert!(released.load(Ordering::Acquire));
 }
+
+#[test]
+fn fatal_command_buffer_errors_are_classified_as_device_loss() {
+    // SAFETY: `MTLCommandBufferErrorDomain` is an immutable framework constant.
+    let metal_domain = unsafe { MTLCommandBufferErrorDomain };
+    let make_error = |domain: &NSString, code: usize| {
+        // SAFETY: creating an NSError with a valid domain and no userInfo is sound.
+        unsafe { NSError::errorWithDomain_code_userInfo(domain, code as isize, None) }
+    };
+
+    for code in [
+        MTLCommandBufferError::NotPermitted,
+        MTLCommandBufferError::PageFault,
+        MTLCommandBufferError::AccessRevoked,
+        MTLCommandBufferError::DeviceRemoved,
+    ] {
+        assert!(is_device_loss(&make_error(metal_domain, code.0)), "expected {code:?} to be device loss");
+    }
+
+    for code in [
+        MTLCommandBufferError::None,
+        MTLCommandBufferError::Internal,
+        MTLCommandBufferError::Timeout,
+        MTLCommandBufferError::OutOfMemory,
+        MTLCommandBufferError::InvalidResource,
+    ] {
+        assert!(!is_device_loss(&make_error(metal_domain, code.0)), "expected {code:?} not to be device loss");
+    }
+
+    let other_domain = NSString::from_str("org.maplibre.test");
+    assert!(!is_device_loss(&make_error(&other_domain, MTLCommandBufferError::DeviceRemoved.0)));
+}

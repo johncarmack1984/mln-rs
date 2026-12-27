@@ -380,12 +380,26 @@ fn encode_uploads(command_buffer: &ProtocolObject<dyn MTLCommandBuffer>, copies:
     blit.endEncoding();
 }
 
-/// Whether `error` is Metal rejecting a command buffer, which it does to one
-/// committed while an iOS app is in the background.
-fn is_rejection(error: &NSError) -> bool {
+/// Whether `error` indicates a Metal command buffer failure that leaves the
+/// device unusable or missing uploaded state: background rejection
+/// (`NotPermitted`), GPU removal (`DeviceRemoved`), revoked GPU access
+/// (`AccessRevoked`), or a GPU memory fault (`PageFault`).
+fn is_device_loss(error: &NSError) -> bool {
     // SAFETY: an immutable string that Metal defines.
     let domain = unsafe { MTLCommandBufferErrorDomain };
-    error.domain().isEqualToString(domain) && usize::try_from(error.code()) == Ok(MTLCommandBufferError::NotPermitted.0)
+    if !error.domain().isEqualToString(domain) {
+        return false;
+    }
+    let Ok(code) = usize::try_from(error.code()) else {
+        return false;
+    };
+    matches!(
+        MTLCommandBufferError(code),
+        MTLCommandBufferError::NotPermitted
+            | MTLCommandBufferError::PageFault
+            | MTLCommandBufferError::AccessRevoked
+            | MTLCommandBufferError::DeviceRemoved
+    )
 }
 
 /// Whether a committed command buffer has finished, which its completed
@@ -774,11 +788,11 @@ impl MetalGpu {
                                 || "Metal command buffer failed".to_owned(),
                                 |error| error.localizedDescription().to_string(),
                             );
-                            // A rejected command buffer, such as one iOS rejects in
-                            // the background, did none of its uploads, which the
-                            // device's objects then lack.
-                            if error.is_some_and(|error| is_rejection(&error)) {
-                                let _ = loss.set(format!("Metal rejected a command buffer: {message}"));
+                            // A rejected or faulted command buffer (background rejection,
+                            // device removal, revoked access, or GPU page fault) leaves
+                            // the device unusable or missing uploaded state.
+                            if error.is_some_and(|error| is_device_loss(&error)) {
+                                let _ = loss.set(format!("Metal command buffer device loss: {message}"));
                             }
                             message
                         })
