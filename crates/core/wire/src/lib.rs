@@ -1007,6 +1007,32 @@ mod tests {
         }
     }
 
+    #[derive(Debug, PartialEq, Wire)]
+    #[wire(default)]
+    struct Defaulted {
+        a: u32,
+        #[wire(skip)]
+        b: u8,
+        #[wire(skip, default = "value")]
+        c: u8,
+    }
+
+    impl Default for Defaulted {
+        fn default() -> Self {
+            Self { a: 1, b: 2, c: 3 }
+        }
+    }
+
+    fn value() -> u8 {
+        9
+    }
+
+    #[test]
+    fn a_skipped_fields_own_default_replaces_the_structs() {
+        let bytes = to_vec(&Defaulted { a: 300, b: 0, c: 0 }).unwrap();
+        assert_eq!(from_slice::<Defaulted>(&bytes), Ok(Defaulted { a: 300, b: 2, c: 9 }));
+    }
+
     #[test]
     fn truncated_input_is_an_error() {
         let bytes = to_vec(&Shape::Named { name: "abc".into(), sides: vec![1, 2] }).unwrap();

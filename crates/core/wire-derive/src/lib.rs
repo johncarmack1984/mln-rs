@@ -13,19 +13,21 @@
 //! - `#[wire(default)]` on a struct that implements `Default` reads it into
 //!   its default, one field after another. A struct literal of the fields
 //!   read drops those read so far at each place reading can fail, which
-//!   for a struct of many fields compiles to much more code. Its skipped
-//!   fields keep the struct's default.
+//!   for a struct of many fields compiles to much more code.
+//!   Skipped fields keep the struct's default, unless they set their own `default`.
 //! - `#[wire(with = "path")]` on a field writes it with `path::write(&field,
 //!   writer)` and reads it with `path::read(reader)`.
 //! - `#[wire(skip)]` on a field leaves it out; it reads as its `Default`, or
 //!   with `#[wire(skip, default = "path")]` as what `path()` returns.
+//!
+//! Repeating an attribute on a field, or combining ones that conflict, is a compile error.
 
 #![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #![cfg_attr(not(test), warn(clippy::unreachable, clippy::print_stdout, clippy::print_stderr))]
 
 use proc_macro::TokenStream;
 use proc_macro_crate::{FoundCrate, crate_name};
-use proc_macro2::{Span, TokenStream as TokenStream2};
+use proc_macro2::{Ident, Span, TokenStream as TokenStream2};
 use quote::{format_ident, quote};
 use syn::{Data, DeriveInput, Fields, Index, LitStr, Path, WherePredicate, parse_macro_input, parse_quote};
 
@@ -38,34 +40,42 @@ pub fn derive_wire(input: TokenStream) -> TokenStream {
     }
 }
 
-#[derive(Default)]
-struct FieldAttrs {
-    with: Option<Path>,
-    skip: bool,
-    default: Option<Path>,
+/// How to write and read a field.
+enum FieldMode {
+    /// With the field type's own `Wire` impl.
+    Wire,
+    /// With the `write` and `read` functions at this path.
+    With(Path),
+    /// The field is never written.
+    /// When reading, `default` provides its value, if given.
+    Skip { default: Option<Path> },
 }
 
-fn field_attrs(attrs: &[syn::Attribute]) -> syn::Result<FieldAttrs> {
-    let mut result = FieldAttrs::default();
+fn field_mode(attrs: &[syn::Attribute]) -> syn::Result<FieldMode> {
+    let mut with: Option<Path> = None;
+    let mut skip = false;
+    let mut default: Option<Path> = None;
     for attr in attrs.iter().filter(|attr| attr.path().is_ident("wire")) {
         attr.parse_nested_meta(|meta| {
-            if meta.path.is_ident("with") {
-                let path: LitStr = meta.value()?.parse()?;
-                result.with = Some(path.parse()?);
-                Ok(())
+            let repeated = if meta.path.is_ident("with") {
+                with.replace(meta.value()?.parse::<LitStr>()?.parse()?).is_some()
             } else if meta.path.is_ident("skip") {
-                result.skip = true;
-                Ok(())
+                std::mem::replace(&mut skip, true)
             } else if meta.path.is_ident("default") {
-                let path: LitStr = meta.value()?.parse()?;
-                result.default = Some(path.parse()?);
-                Ok(())
+                default.replace(meta.value()?.parse::<LitStr>()?.parse()?).is_some()
             } else {
-                Err(meta.error("expected `with`, `skip` or `default`"))
-            }
+                return Err(meta.error("expected `with`, `skip` or `default`"));
+            };
+            if repeated { Err(meta.error("repeated attribute")) } else { Ok(()) }
         })?;
     }
-    Ok(result)
+    match (with, skip, default) {
+        (None, false, None) => Ok(FieldMode::Wire),
+        (Some(with), false, None) => Ok(FieldMode::With(with)),
+        (None, true, default) => Ok(FieldMode::Skip { default }),
+        (Some(with), true, _) => Err(syn::Error::new_spanned(with, "`with` has no effect on a field with `skip`")),
+        (_, false, Some(default)) => Err(syn::Error::new_spanned(default, "`default` has no effect without `skip`")),
+    }
 }
 
 #[derive(Default)]
@@ -131,30 +141,21 @@ fn wire_path() -> syn::Result<TokenStream2> {
 }
 
 /// How a field is written, given an expression that borrows it.
-fn write_field(wire: &TokenStream2, attrs: &FieldAttrs, field: &TokenStream2) -> TokenStream2 {
-    if attrs.skip {
-        return quote! {};
-    }
-    if let Some(path) = &attrs.with {
-        quote! { #path::write(#field, w); }
-    } else {
-        quote! { #wire::Wire::write(#field, w); }
+fn write_field(wire: &TokenStream2, mode: &FieldMode, field: &TokenStream2) -> TokenStream2 {
+    match mode {
+        FieldMode::Wire => quote! { #wire::Wire::write(#field, w); },
+        FieldMode::With(path) => quote! { #path::write(#field, w); },
+        FieldMode::Skip { .. } => quote! {},
     }
 }
 
 /// How a field is read: an expression of its value.
-fn read_field(wire: &TokenStream2, attrs: &FieldAttrs) -> TokenStream2 {
-    if attrs.skip {
-        return if let Some(default) = &attrs.default {
-            quote! { #default() }
-        } else {
-            quote! { ::core::default::Default::default() }
-        };
-    }
-    if let Some(path) = &attrs.with {
-        quote! { #path::read(r)? }
-    } else {
-        quote! { #wire::Wire::read(r)? }
+fn read_field(wire: &TokenStream2, mode: &FieldMode) -> TokenStream2 {
+    match mode {
+        FieldMode::Wire => quote! { #wire::Wire::read(r)? },
+        FieldMode::With(path) => quote! { #path::read(r)? },
+        FieldMode::Skip { default: Some(default) } => quote! { #default() },
+        FieldMode::Skip { default: None } => quote! { ::core::default::Default::default() },
     }
 }
 
@@ -168,9 +169,9 @@ fn fields_code(
     let mut writes = Vec::new();
     let mut reads = Vec::new();
     for (field, binding) in fields.iter().zip(bindings) {
-        let attrs = field_attrs(&field.attrs)?;
-        writes.push(write_field(wire, &attrs, binding));
-        let read = read_field(wire, &attrs);
+        let mode = field_mode(&field.attrs)?;
+        writes.push(write_field(wire, &mode, binding));
+        let read = read_field(wire, &mode);
         reads.push(match &field.ident {
             Some(name) => quote! { #name: #read },
             None => read,
@@ -184,11 +185,11 @@ fn fields_code(
     Ok((quote! { #(#writes)* }, read))
 }
 
-fn bindings(fields: &Fields) -> Vec<syn::Ident> {
+fn bindings(fields: &Fields) -> Vec<Ident> {
     fields.iter().enumerate().map(|(i, field)| field.ident.clone().unwrap_or_else(|| format_ident!("f{i}"))).collect()
 }
 
-fn pattern(fields: &Fields, bindings: &[syn::Ident]) -> TokenStream2 {
+fn pattern(fields: &Fields, bindings: &[Ident]) -> TokenStream2 {
     match fields {
         Fields::Named(_) => quote! { { #(#bindings,)* } },
         Fields::Unnamed(_) => quote! { ( #(#bindings,)* ) },
@@ -232,29 +233,29 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
                 .collect();
             let (write, read) = fields_code(&wire, &data.fields, &bindings)?;
             if container.default {
+                // `mixed_site` keeps this from hiding a user's `default` function named `value`.
+                let value = Ident::new("value", Span::mixed_site());
                 let mut reads = Vec::new();
                 for (i, field) in data.fields.iter().enumerate() {
-                    let attrs = field_attrs(&field.attrs)?;
-                    if attrs.skip {
-                        continue;
-                    }
                     let member = if let Some(name) = &field.ident {
                         quote! { #name }
                     } else {
                         let index = Index::from(i);
                         quote! { #index }
                     };
-                    reads.push(if attrs.with.is_some() {
-                        let read = read_field(&wire, &attrs);
-                        quote! { value.#member = #read; }
-                    } else {
-                        quote! { #wire::read_into(&mut value.#member, r)?; }
+                    reads.push(match field_mode(&field.attrs)? {
+                        FieldMode::Wire => quote! { #wire::read_into(&mut #value.#member, r)?; },
+                        FieldMode::Skip { default: None } => continue,
+                        mode => {
+                            let read = read_field(&wire, &mode);
+                            quote! { #value.#member = #read; }
+                        }
                     });
                 }
                 let read = quote! {
-                    let mut value: Self = ::core::default::Default::default();
+                    let mut #value: Self = ::core::default::Default::default();
                     #(#reads)*
-                    ::core::option::Option::Some(value)
+                    ::core::option::Option::Some(#value)
                 };
                 (write, read)
             } else {
@@ -334,4 +335,35 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
             }
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn error(attr: syn::Attribute) -> Option<String> {
+        field_mode(&[attr]).err().map(|error| error.to_string())
+    }
+
+    #[test]
+    fn field_attributes_without_an_effect_are_errors() {
+        let with = Some("`with` has no effect on a field with `skip`".to_owned());
+        assert_eq!(error(parse_quote!(#[wire(with = "a", skip)])), with);
+        assert_eq!(error(parse_quote!(#[wire(skip, default = "b", with = "a")])), with);
+
+        let default = Some("`default` has no effect without `skip`".to_owned());
+        assert_eq!(error(parse_quote!(#[wire(default = "b")])), default);
+        assert_eq!(error(parse_quote!(#[wire(with = "a", default = "b")])), default);
+    }
+
+    #[test]
+    fn repeated_field_attributes_are_errors() {
+        let repeated = Some("repeated attribute".to_owned());
+        assert_eq!(error(parse_quote!(#[wire(with = "a", with = "b")])), repeated);
+        assert_eq!(error(parse_quote!(#[wire(skip, skip)])), repeated);
+        assert_eq!(error(parse_quote!(#[wire(skip, default = "a", default = "b")])), repeated);
+
+        let attrs = [parse_quote!(#[wire(with = "a")]), parse_quote!(#[wire(with = "b")])];
+        assert_eq!(field_mode(&attrs).err().map(|error| error.to_string()), repeated);
+    }
 }
