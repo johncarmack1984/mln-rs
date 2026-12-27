@@ -1129,7 +1129,6 @@ MLN_LOC(1) flat out highp vec2 v_wall;
 #endif
 
 void main() {
-    gl_Position = vec4(0.0);
 #ifndef OCCLUSION_RESOLVE
     v_from_wall = vec2(0.0);
     v_wall = vec2(0.0);
@@ -1137,6 +1136,7 @@ void main() {
 
     // An instance that ends a ring has no wall.
     if (mod(float(a_decimals_ed.x), 2.0) > 0.0) {
+        gl_Position = vec4(0.0);
         return;
     }
 
@@ -1168,6 +1168,7 @@ void main() {
     highp float lifted = 1.0 - clamp(base / radius, 0.0, 1.0);
     highp float strength = MLN_ELEM(drawableVector).ground_occlusion_intensity * opacity * lifted * sqrt(lifted) * clamp((height - base) / radius, 0.0, 1.0);
     if (strength <= 0.0) {
+        gl_Position = vec4(0.0);
         return;
     }
 

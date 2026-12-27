@@ -103,6 +103,7 @@ void main() {
 #endif
     v_visibility = ground_visibility(projected_center, view_height);
 #endif
+    vec4 clip_pos;
     if (props.pitch_with_map != 0) {
 #ifdef PROJECTION_GLOBE
         float angle_scale = MLN_ELEM(drawableVector).globe_extrude_scale;
@@ -133,40 +134,41 @@ void main() {
 
 #ifdef PROJECTION_GLOBE
         vec3 corner_vector = globeRotateVector(center_vector, extrude * angle_scale);
-        gl_Position = interpolateProjection(corner_position, corner_vector, ele);
+        clip_pos = interpolateProjection(corner_position, corner_vector, ele);
         v_globe_normal = MLN_PROJECTION.anchor.xyz + corner_vector;
 #else
-        gl_Position = MLN_PROJECTION.matrix * vec4(corner_position, ele, 1.0);
+        clip_pos = MLN_PROJECTION.matrix * vec4(corner_position, ele, 1.0);
 #endif
     } else {
 #ifdef TERRAIN
-        gl_Position = projected_center;
+        clip_pos = projected_center;
 #else
 #ifdef PROJECTION_GLOBE
-        gl_Position = interpolateProjection(circle_center, center_vector, ele);
+        clip_pos = interpolateProjection(circle_center, center_vector, ele);
 #else
-        gl_Position = MLN_PROJECTION.matrix * vec4(circle_center, ele, 1.0);
+        clip_pos = MLN_PROJECTION.matrix * vec4(circle_center, ele, 1.0);
 #endif
 #endif
 #ifdef PROJECTION_GLOBE
         v_globe_normal = MLN_PROJECTION.anchor.xyz + center_vector;
-        if (gl_Position.z / gl_Position.w > 1.0) {
-            gl_Position.xy = vec2(10000.0);
+        if (clip_pos.z / clip_pos.w > 1.0) {
+            clip_pos = vec4(10000.0, 10000.0, clip_pos.zw);
         }
 #endif
 
-        float factor = props.scale_with_map != 0 ? paintParams.camera_to_center_distance : gl_Position.w;
-        gl_Position.xy += scaled_extrude * (radius + stroke_width) * factor;
+        float factor = props.scale_with_map != 0 ? paintParams.camera_to_center_distance : clip_pos.w;
+        clip_pos = vec4(clip_pos.xy + scaled_extrude * (radius + stroke_width) * factor, clip_pos.zw);
     }
 #ifdef MLN_GL
-    if (props.pitch_with_map != 0 || (gl_Position.z >= -gl_Position.w && gl_Position.z <= gl_Position.w)) {
-        gl_Position = applyLayerDepth(gl_Position);
+    if (props.pitch_with_map != 0 || (clip_pos.z >= -clip_pos.w && clip_pos.z <= clip_pos.w)) {
+        clip_pos = applyLayerDepth(clip_pos);
     }
 #else
-    if (props.pitch_with_map != 0 || (gl_Position.z >= 0.0 && gl_Position.z <= gl_Position.w)) {
-        gl_Position = applyLayerDepth(gl_Position);
+    if (props.pitch_with_map != 0 || (clip_pos.z >= 0.0 && clip_pos.z <= clip_pos.w)) {
+        clip_pos = applyLayerDepth(clip_pos);
     }
 #endif
+    gl_Position = clip_pos;
 
     // This is a minimum blur distance that serves as a faux-antialiasing for
     // the circle. since blur is a ratio of the circle's size and the intent is

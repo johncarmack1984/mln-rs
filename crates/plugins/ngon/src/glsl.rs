@@ -130,6 +130,7 @@ void main() {
 #else
     highp float ele = 0.0;
 #endif
+    vec4 clip_pos;
     if (props.pitch_with_map != 0) {
 #ifdef PROJECTION_GLOBE
         vec3 center_vector = projectToSphere(center + MLN_PROJECTION.translate, vec2(0.0, 0.0));
@@ -153,22 +154,23 @@ void main() {
         }
 #ifdef PROJECTION_GLOBE
         vec3 corner_vector = globeRotateVector(center_vector, extrude * angle_scale);
-        gl_Position = interpolateProjection(corner_position, corner_vector, ele);
+        clip_pos = interpolateProjection(corner_position, corner_vector, ele);
 #else
-        gl_Position = MLN_ELEM(drawableVector).matrix * vec4(corner_position, ele, 1.0);
+        clip_pos = MLN_ELEM(drawableVector).matrix * vec4(corner_position, ele, 1.0);
 #endif
     } else {
 #ifdef PROJECTION_GLOBE
-        gl_Position = projectTileWithElevation(center, ele);
-        if (gl_Position.z / gl_Position.w > 1.0) {
-            gl_Position.xy = vec2(10000.0);
+        clip_pos = projectTileWithElevation(center, ele);
+        if (clip_pos.z / clip_pos.w > 1.0) {
+            clip_pos = vec4(10000.0, 10000.0, clip_pos.zw);
         }
 #else
-        gl_Position = MLN_ELEM(drawableVector).matrix * vec4(center, ele, 1.0);
+        clip_pos = MLN_ELEM(drawableVector).matrix * vec4(center, ele, 1.0);
 #endif
-        float factor = props.scale_with_map != 0 ? paintParams.camera_to_center_distance : gl_Position.w;
-        gl_Position.xy += scaled_extrude * size * factor;
+        float factor = props.scale_with_map != 0 ? paintParams.camera_to_center_distance : clip_pos.w;
+        clip_pos = vec4(clip_pos.xy + scaled_extrude * size * factor, clip_pos.zw);
     }
+    gl_Position = clip_pos;
 
     v_local = extrude * size;
 }

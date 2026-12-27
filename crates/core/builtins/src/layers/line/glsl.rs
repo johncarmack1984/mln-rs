@@ -179,24 +179,25 @@ vec3 line_right(vec4 at, vec4 before, vec4 after, vec2 units, float side, float 
 #ifdef PROJECTION_GLOBE
     float adjustedThickness = projectLineThickness(pos.y);
     vec2 extrudedPos = pos + (offset2 + dist) / ratio * adjustedThickness;
+    vec4 clip_pos;
 #ifdef LINE_HEIGHT
     vec4 projected_no_extrude = projectTileFor3D(pos + offset2 / ratio * adjustedThickness, a_height);
-    gl_Position = projectTileFor3D(extrudedPos, a_height);
+    clip_pos = projectTileFor3D(extrudedPos, a_height);
 #else
     vec4 projected_no_extrude = projectTile(pos + offset2 / ratio * adjustedThickness);
-    gl_Position = projectTile(extrudedPos);
+    clip_pos = projectTile(extrudedPos);
 #endif
     v_tile_x = antimeridianClipX(extrudedPos);
     v_globe_normal = globeSurfaceNormal(extrudedPos, vec2(0.0, 0.0));
-    vec4 projected_extrude = gl_Position - projected_no_extrude;
+    vec4 projected_extrude = clip_pos - projected_no_extrude;
 #else
     highp float adjustedThickness = 1.0;
     vec4 projected_extrude = MLN_PROJECTION.matrix * vec4(dist / ratio, 0.0, 0.0);
 #ifdef LINE_HEIGHT
     vec2 extrudedPos = pos + (offset2 + dist) / ratio;
-    gl_Position = MLN_PROJECTION.matrix * vec4(pos + offset2 / ratio, a_height, 1.0) + projected_extrude;
+    vec4 clip_pos = MLN_PROJECTION.matrix * vec4(pos + offset2 / ratio, a_height, 1.0) + projected_extrude;
 #else
-    gl_Position = applyLayerDepth(MLN_PROJECTION.matrix * vec4(pos + offset2 / ratio, 0.0, 1.0) + projected_extrude);
+    vec4 clip_pos = applyLayerDepth(MLN_PROJECTION.matrix * vec4(pos + offset2 / ratio, 0.0, 1.0) + projected_extrude);
 #endif
 #endif
 "
@@ -214,7 +215,7 @@ vec3 line_right(vec4 at, vec4 before, vec4 after, vec2 units, float side, float 
     vec2 dist = outset * (-normal.y * right + vec2(right.y, -right.x) * (float(a_join_data.z) - 1.0));
     vec2 to_clip = paintParams.camera_to_center_distance / paintParams.units_to_pixels;
     vec4 projected_extrude = vec4(dist * to_clip, 0.0, 0.0);
-    gl_Position = center + vec4(-offset * right * to_clip, 0.0, 0.0) + projected_extrude;
+    vec4 clip_pos = center + vec4(-offset * right * to_clip, 0.0, 0.0) + projected_extrude;
     vec2 extrudedPos = pos;
 #ifdef PROJECTION_GLOBE
     v_tile_x = antimeridianClipX(pos);
@@ -226,7 +227,8 @@ vec3 line_right(vec4 at, vec4 before, vec4 after, vec2 units, float side, float 
 
 macro_rules! project_line {
     ($kind:ident) => {
-        concat!(r"
+        concat!(
+            r"
 
     // x is 1 if it's a round cap, 0 otherwise
     // y is 1 if the normal points up, and -1 if it points down
@@ -246,17 +248,18 @@ macro_rules! project_line {
 #ifdef LINE_HEIGHT
     v_tile_at = (extrudedPos - MLN_ELEM(drawableVector).tile_part.xy) * MLN_ELEM(drawableVector).tile_part.zw;
 #ifdef PROJECTION_GLOBE
-    gl_Position.z = min(gl_Position.z, gl_Position.w * 0.999999);
+    clip_pos = vec4(clip_pos.xy, min(clip_pos.z, clip_pos.w * 0.999999), clip_pos.w);
 #endif
     // Preserve the projected footprint of casters above the shadow volume.
     if (props.line_pass == 2u) {
 #ifdef MLN_GL
-        gl_Position.z = max(gl_Position.z, -gl_Position.w);
+        clip_pos = vec4(clip_pos.xy, max(clip_pos.z, -clip_pos.w), clip_pos.w);
 #else
-        gl_Position.z = max(gl_Position.z, 0.0);
+        clip_pos = vec4(clip_pos.xy, max(clip_pos.z, 0.0), clip_pos.w);
 #endif
     }
 #endif
+    gl_Position = clip_pos;
 #ifdef SHADOWS
     v_shadow_coord = shadow_coord_3d(
 #ifdef LINE_HEIGHT
@@ -270,14 +273,15 @@ macro_rules! project_line {
 
     // calculate how much the perspective view squishes or stretches the extrude
     float extrude_length_without_perspective = length(dist);
-    float extrude_length_with_perspective = length(projected_extrude.xy / gl_Position.w * paintParams.units_to_pixels);
+    float extrude_length_with_perspective = length(projected_extrude.xy / clip_pos.w * paintParams.units_to_pixels);
     if (props.line_pass == 2u) {
         extrude_length_with_perspective = extrude_length_without_perspective;
     }
     v_gamma_scale = extrude_length_without_perspective / extrude_length_with_perspective;
 
     v_width2 = vec2(outset, inset);
-")
+"
+        )
     };
 }
 
