@@ -344,7 +344,6 @@ impl DrapeKey {
         let same_non_zoom_paint = match (&self.paint, &drawn.paint) {
             (Some(a), Some(b)) => {
                 a.aspect_ratio.to_bits() == b.aspect_ratio.to_bits()
-                    && a.pixel_ratio.to_bits() == b.pixel_ratio.to_bits()
                     && a.camera_to_center_distance.to_bits() == b.camera_to_center_distance.to_bits()
                     && a.symbol_fade_change.to_bits() == b.symbol_fade_change.to_bits()
                     && a.shows_horizon == b.shows_horizon
@@ -751,10 +750,8 @@ impl Drapes {
         let mut live_lit: SmallVec<[usize; 16]> = smallvec::smallvec![0; n];
         for &tile_idx in &order {
             let Drape { tile, transform, stacks, .. } = &mut self.drapes[tile_idx];
-            let paint = stacks
-                .iter()
-                .any(|drape| drape.by_zoom)
-                .then(|| parameters.drape_paint_params(transform, Size::new(0, 0)));
+            let paint =
+                stacks.iter().any(|drape| drape.by_zoom).then(|| PaintParameters::drape_paint_params(transform));
             let mut tile_held_plain = 0;
             let mut tile_held_lit = 0;
             let mut tile_live_plain = 0;

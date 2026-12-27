@@ -173,6 +173,8 @@ struct DrapedMap {
     still_image: Option<StillImageId>,
     /// The held frame clock carried in updates, if any.
     time_point: Option<Instant>,
+    /// The screen pixel ratio carried in updates.
+    pixel_ratio: f32,
     work: TileWork,
     /// The pool of the renderer's background work, which runs between its
     /// frames.
@@ -208,6 +210,7 @@ impl DrapedMap {
             camera_moving: false,
             still_image: None,
             time_point: None,
+            pixel_ratio: 1.0,
             work: TileWork::default(),
             pool,
             queued,
@@ -226,6 +229,7 @@ impl DrapedMap {
             camera_moving: self.camera_moving,
             still_image: self.still_image,
             time_point: self.time_point,
+            pixel_ratio: self.pixel_ratio,
             ..update_parameters(Arc::clone(&self.style), self.transform.view().clone(), MapMode::Continuous)
         };
         let mut full = false;
@@ -1236,4 +1240,15 @@ fn pooled_drape_textures_are_counted_and_released_when_idle() {
     assert_eq!(Repaint::Idle, map.renderer.renderer.terrain().drapes().repaint());
     assert_eq!(None, repaint_at_done);
     assert_eq!(0, map.renderer.renderer.terrain().drapes().pooled_count(), "pool cleared at deadline");
+}
+
+/// Changing the screen's pixel ratio does not redraw drapes whose size and
+/// projection are unchanged, because a drape derives its own pixel ratio from
+/// its texels per logical pixel.
+#[test]
+fn changing_screen_pixel_ratio_does_not_redraw_drapes() {
+    let (mut map, _) = settled(Tiles::default());
+    map.pixel_ratio = 3.0;
+    map.renderer.renderer.set_pixel_ratio(3.0);
+    assert!(map.frame().1.is_empty());
 }

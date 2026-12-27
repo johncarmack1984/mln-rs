@@ -787,7 +787,9 @@ pub struct PlacementItemState {
     pub placed: bool,
 }
 
-/// Snapshot of frame-level parameters (sizes in device pixels).
+/// Snapshot of frame-level parameters (sizes in render-target pixels;
+/// `pixel_ratio` is target pixels per logical pixel, including in terrain
+/// drapes).
 #[derive(Clone, Copy, Debug)]
 pub struct FrameInfo {
     pub width: u32,

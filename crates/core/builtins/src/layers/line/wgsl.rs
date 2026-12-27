@@ -421,15 +421,15 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
     let pattern_tl_b = pattern_to.xy;
     let pattern_br_b = pattern_to.zw;
 
-    let pixelRatio = tileProps.scale.x;
-    let tileZoomRatio = max(tileProps.scale.y, 1e-6);
-    let fromScale = tileProps.scale.z;
-    let toScale = tileProps.scale.w;
+    let tileZoomRatio = max(tileProps.scale.x, 1e-6);
+    let fromScale = tileProps.scale.y;
+    let toScale = tileProps.scale.z;
+    let fade = tileProps.scale.w;
 
-    let display_size_a = vec2<f32>((pattern_br_a.x - pattern_tl_a.x) / pixelRatio,
-                                   (pattern_br_a.y - pattern_tl_a.y) / pixelRatio);
-    let display_size_b = vec2<f32>((pattern_br_b.x - pattern_tl_b.x) / pixelRatio,
-                                   (pattern_br_b.y - pattern_tl_b.y) / pixelRatio);
+    // A line pattern stretches its height to `floorwidth` and keeps its aspect
+    // ratio along the line, so any image pixel ratio cancels out.
+    let display_size_a = pattern_br_a - pattern_tl_a;
+    let display_size_b = pattern_br_b - pattern_tl_b;
 
     let pattern_size_a = vec2<f32>(display_size_a.x * fromScale / tileZoomRatio, display_size_a.y);
     let pattern_size_b = vec2<f32>(display_size_b.x * toScale / tileZoomRatio, display_size_b.y);
@@ -451,7 +451,7 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
     let half_texel = 0.5 * texel_size;
     // A crossfade at 0 or 1 shows one pattern, so skip the other.
     var color_a = vec4<f32>(0.0);
-    if (tileProps.fade < 1.0) {
+    if (fade < 1.0) {
         let phase_a = line_phase(in.v_blocks, patternSizeAX / max(aspect_a, 1e-6));
         let x_a = glMod(in.v_linesofar / patternSizeAX * aspect_a + phase_a, 1.0);
         var pos_a = atlas_pos((pattern_tl_a - 1.0) * texel_size, (pattern_br_a - pattern_tl_a + 2.0) * texel_size * vec2<f32>(x_a, y));
@@ -459,7 +459,7 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
         color_a = textureSample(image, image_sampler, pos_a);
     }
     var color_b = vec4<f32>(0.0);
-    if (tileProps.fade > 0.0) {
+    if (fade > 0.0) {
         let phase_b = line_phase(in.v_blocks, patternSizeBX / max(aspect_b, 1e-6));
         let x_b = glMod(in.v_linesofar / patternSizeBX * aspect_b + phase_b, 1.0);
         var pos_b = atlas_pos((pattern_tl_b - 1.0) * texel_size, (pattern_br_b - pattern_tl_b + 2.0) * texel_size * vec2<f32>(x_b, y));
@@ -467,7 +467,7 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
         color_b = textureSample(image, image_sampler, pos_b);
     }
 
-    let color = mix(color_a, color_b, tileProps.fade);
+    let color = mix(color_a, color_b, fade);
 
 #ifndef PROJECTION_GLOBE",
                 clip_line_to_tile!(),

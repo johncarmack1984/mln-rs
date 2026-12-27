@@ -1079,14 +1079,14 @@ impl RenderLineLayer {
                     pattern_from: tlbr(pattern.from.id()),
                     pattern_to: tlbr(pattern.to.id()),
                     scale: [
-                        frame.pixel_ratio,
                         1.0 / tile_id.pixels_to_tile_units(1.0, f32::from(int_zoom)),
                         crossfade.from_scale,
                         crossfade.to_scale,
+                        crossfade.t,
                     ],
                     texsize: [texture_size.width as f32, texture_size.height as f32],
-                    fade: crossfade.t,
                     pad1: 0.0,
+                    pad2: 0.0,
                 };
                 LineBlocks::Pattern(drawable, tile_props)
             }

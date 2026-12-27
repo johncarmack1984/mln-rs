@@ -493,6 +493,11 @@ impl<'a> PaintParameters<'a> {
         into: DrawsInto,
     ) -> PaintParameters<'b> {
         let proj_matrix = &transform.proj_matrix;
+        let pixels_to_gl_units = [
+            (proj_matrix.x_axis.x / transform.pixel_scale) as f32,
+            (proj_matrix.y_axis.y / transform.pixel_scale) as f32,
+        ];
+        let pixel_ratio = drape_pixel_ratio(pixels_to_gl_units, size);
         let scissor = Scissor::whole(size);
         PaintParameters {
             context: &mut *self.context,
@@ -501,12 +506,9 @@ impl<'a> PaintParameters<'a> {
             time_point: self.time_point,
             collision_shapes: self.collision_shapes,
             light: self.light,
-            pixel_ratio: self.pixel_ratio,
+            pixel_ratio,
             renderable_size: size,
-            pixels_to_gl_units: [
-                (proj_matrix.x_axis.x / transform.pixel_scale) as f32,
-                (proj_matrix.y_axis.y / transform.pixel_scale) as f32,
-            ],
+            pixels_to_gl_units,
             frame_scissor: scissor,
             clip_masks,
             layer_composite,
@@ -559,13 +561,16 @@ impl<'a> PaintParameters<'a> {
         }
     }
 
-    /// A drape uses its own projection and leaves fog and ground lighting to the terrain surface.
+    /// The size-independent global paint parameters of a drape, for keying
+    /// drape reuse before a tile's side is settled (`world_size` and
+    /// `pixel_ratio` are zeroed because both derive from the drape's side and
+    /// `pixels_to_gl_units`).
     #[must_use]
-    pub(crate) fn drape_paint_params(&self, transform: &TransformParameters, size: Size) -> GlobalPaintParamsUBO {
+    pub(crate) fn drape_paint_params(transform: &TransformParameters) -> GlobalPaintParamsUBO {
         let proj = &transform.proj_matrix;
         let pixels_to_gl_units =
             [(proj.x_axis.x / transform.pixel_scale) as f32, (proj.y_axis.y / transform.pixel_scale) as f32];
-        global_paint_params_ubo(&transform.view, size, pixels_to_gl_units, self.pixel_ratio, 1.0, &Fog::NONE, None)
+        global_paint_params_ubo(&transform.view, Size::new(0, 0), pixels_to_gl_units, 0.0, 1.0, &Fog::NONE, None)
     }
 
     /// The frame as a layer reads it, to make its draws.
@@ -1121,6 +1126,15 @@ impl<'a> PaintParameters<'a> {
     }
 }
 
+/// Texels of a drape of `size` per logical pixel of the view.
+///
+/// A drape projects its tile square onto `[-1, 1]` NDC, so `size.width / 2`
+/// texels span 1 NDC unit while `pixels_to_gl_units[0]` NDC units span 1
+/// logical pixel.
+pub(crate) fn drape_pixel_ratio(pixels_to_gl_units: [f32; 2], size: Size) -> f32 {
+    (size.width as f32 * 0.5 * pixels_to_gl_units[0].abs()).max(1e-6)
+}
+
 fn global_paint_params_ubo(
     view: &View,
     size: Size,
@@ -1381,5 +1395,48 @@ mod tests {
             },
         );
         assert_eq!(passes.len(), 2);
+    }
+
+    #[test]
+    fn drape_pixel_ratio_tracks_drape_texels_per_logical_pixel() {
+        use approx::assert_relative_eq;
+
+        let mut gpu = FakeGpu::default();
+        let mut context = Context::new(*gpu.caps());
+        let (mut clip_masks, mut layer_composite) = (ClipMasks::default(), LayerComposite::default());
+        let frame = test_frame();
+        let target = PaintTarget { pixel_ratio: 3.0, ..test_target() };
+        let mut params = PaintParameters::new(&mut context, &mut clip_masks, &mut layer_composite, &frame, target);
+
+        let tile = UnwrappedTileID::new(3, 0, 0);
+        let mut drape_masks = ClipMasks::default();
+
+        let mut check = |params: &mut PaintParameters<'_>, zoom: f64, pixel_scale: f64, side: u32, expected: f32| {
+            let mut transform = Transform::new(ConstrainMode::HeightOnly);
+            transform.resize(mln_style::size::Size::new(512, 512)).unwrap();
+            transform.jump_to(&crate::camera::CameraOptions { zoom: Some(zoom), ..Default::default() });
+            let drape_transform = TransformParameters::for_drape(transform.view(), pixel_scale, &tile);
+            let drape = params.drape(
+                &drape_transform,
+                &mut drape_masks,
+                None,
+                Size::new(side, side),
+                DrawsInto::Drape { lit: false },
+            );
+            assert_relative_eq!(drape.frame().pixel_ratio(), expected, epsilon = 1e-5);
+            assert_relative_eq!(drape.global_paint_params().pixel_ratio, expected, epsilon = 1e-5);
+        };
+
+        // At z=3.0 a z3 tile is 512 CSS px wide: a 1024 px drape is 2.0 texels/CSS px regardless of 3x screen DPR.
+        check(&mut params, 3.0, 1.0, 1024, 2.0);
+        // Half a zoom deeper the tile spans 512 * sqrt(2) CSS px, so the same drape is sqrt(2) texels/CSS px.
+        check(&mut params, 3.5, 1.0, 1024, std::f32::consts::SQRT_2);
+        // Shrinking the drape halves its texel density.
+        check(&mut params, 3.0, 1.0, 512, 1.0);
+        // Non-unit pixel scale (globe) scales logical pixels inversely.
+        check(&mut params, 3.0, 0.5, 1024, 4.0);
+
+        drop((drape_masks, clip_masks, layer_composite));
+        context.tear_down(&mut gpu);
     }
 }

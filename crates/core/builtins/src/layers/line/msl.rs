@@ -367,13 +367,15 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS)
     const float2 pattern_tl_b = pattern_to.xy;
     const float2 pattern_br_b = pattern_to.zw;
 
-    const float pixelRatio = tileProps.scale.x;
-    const float tileZoomRatio = tileProps.scale.y;
-    const float fromScale = tileProps.scale.z;
-    const float toScale = tileProps.scale.w;
+    const float tileZoomRatio = tileProps.scale.x;
+    const float fromScale = tileProps.scale.y;
+    const float toScale = tileProps.scale.z;
+    const float fade = tileProps.scale.w;
 
-    const float2 display_size_a = float2((pattern_br_a.x - pattern_tl_a.x) / pixelRatio, (pattern_br_a.y - pattern_tl_a.y) / pixelRatio);
-    const float2 display_size_b = float2((pattern_br_b.x - pattern_tl_b.x) / pixelRatio, (pattern_br_b.y - pattern_tl_b.y) / pixelRatio);
+    // A line pattern stretches its height to `floorwidth` and keeps its aspect
+    // ratio along the line, so any image pixel ratio cancels out.
+    const float2 display_size_a = pattern_br_a - pattern_tl_a;
+    const float2 display_size_b = pattern_br_b - pattern_tl_b;
 
     const float2 pattern_size_a = float2(display_size_a.x * fromScale / tileZoomRatio, display_size_a.y);
     const float2 pattern_size_b = float2(display_size_b.x * toScale / tileZoomRatio, display_size_b.y);
@@ -401,7 +403,7 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS)
     const float2 half_texel = 0.5 * texel_size;
     // A crossfade at 0 or 1 shows one pattern, so skip the other.
     float4 color_a = float4(0.0);
-    if (tileProps.fade < 1.0) {
+    if (fade < 1.0) {
         const float phase_a = line_phase(in.blocks, pattern_size_a.x / max(aspect_a, 1e-6));
         const float x_a = glMod(in.linesofar / pattern_size_a.x * aspect_a + phase_a, 1.0);
         float2 pos_a = atlas_pos((pattern_tl_a - 1.0) * texel_size, (pattern_br_a - pattern_tl_a + 2.0) * texel_size * float2(x_a, y));
@@ -409,7 +411,7 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS)
         color_a = image.sample(image_sampler, pos_a);
     }
     float4 color_b = float4(0.0);
-    if (tileProps.fade > 0.0) {
+    if (fade > 0.0) {
         const float phase_b = line_phase(in.blocks, pattern_size_b.x / max(aspect_b, 1e-6));
         const float x_b = glMod(in.linesofar / pattern_size_b.x * aspect_b + phase_b, 1.0);
         float2 pos_b = atlas_pos((pattern_tl_b - 1.0) * texel_size, (pattern_br_b - pattern_tl_b + 2.0) * texel_size * float2(x_b, y));
@@ -417,7 +419,7 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS)
         color_b = image.sample(image_sampler, pos_b);
     }
 
-    const float4 color = mix(color_a, color_b, tileProps.fade);
+    const float4 color = mix(color_a, color_b, fade);
 
 ",
                 finish_raised_line!(),

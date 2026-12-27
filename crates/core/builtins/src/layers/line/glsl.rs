@@ -665,13 +665,15 @@ void main() {
     vec2 pattern_br_b = pattern_to.zw;
 
     vec4 tile_scale = MLN_ELEM(tilePropsVector).scale;
-    float pixelRatio = tile_scale.x;
-    float tileZoomRatio = tile_scale.y;
-    float fromScale = tile_scale.z;
-    float toScale = tile_scale.w;
+    float tileZoomRatio = tile_scale.x;
+    float fromScale = tile_scale.y;
+    float toScale = tile_scale.z;
+    float fade = tile_scale.w;
 
-    vec2 display_size_a = vec2((pattern_br_a.x - pattern_tl_a.x) / pixelRatio, (pattern_br_a.y - pattern_tl_a.y) / pixelRatio);
-    vec2 display_size_b = vec2((pattern_br_b.x - pattern_tl_b.x) / pixelRatio, (pattern_br_b.y - pattern_tl_b.y) / pixelRatio);
+    // A line pattern stretches its height to `floorwidth` and keeps its aspect
+    // ratio along the line, so any image pixel ratio cancels out.
+    vec2 display_size_a = pattern_br_a - pattern_tl_a;
+    vec2 display_size_b = pattern_br_b - pattern_tl_b;
 
     vec2 pattern_size_a = vec2(display_size_a.x * fromScale / tileZoomRatio, display_size_a.y);
     vec2 pattern_size_b = vec2(display_size_b.x * toScale / tileZoomRatio, display_size_b.y);
@@ -698,7 +700,6 @@ void main() {
 
     vec2 texel_size = 1.0 / MLN_ELEM(tilePropsVector).texsize;
     vec2 half_texel = 0.5 * texel_size;
-    float fade = MLN_ELEM(tilePropsVector).fade;
     // A crossfade at 0 or 1 shows one pattern, so skip the other.
     vec4 color_a = vec4(0.0);
     if (fade < 1.0) {

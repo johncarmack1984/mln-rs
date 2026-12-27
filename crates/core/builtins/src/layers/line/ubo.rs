@@ -63,10 +63,11 @@ uniform_block! {
     pub struct LinePatternTilePropsUBO {
         pub pattern_from: [f32; 4],
         pub pattern_to: [f32; 4],
+        /// `[tile_zoom_ratio, from_scale, to_scale, fade]`.
         pub scale: [f32; 4],
         pub texsize: [f32; 2],
-        pub fade: f32,
         pub pad1: f32,
+        pub pad2: f32,
     }
 }
 
