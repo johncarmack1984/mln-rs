@@ -1086,6 +1086,7 @@ unsafe extern "C" fn frame_layer_entry(
         buffers: Vec::new(),
         paint_params: Some(ShaderStagesJson::Vertex),
         projection: ProjectionModeJson::None,
+        clip_layer_depth: false,
         attributes: vec![
             AttributeDescJson {
                 name: "pos".into(),
@@ -2058,6 +2059,7 @@ unsafe extern "C" fn owner_a_entry(
         buffers: Vec::new(),
         paint_params: Some(ShaderStagesJson::Vertex),
         projection: ProjectionModeJson::None,
+        clip_layer_depth: false,
         attributes: vec![
             AttributeDescJson {
                 name: "pos".into(),
@@ -2361,6 +2363,7 @@ fn test_drain_program_desc() -> ProgramDescJson {
         buffers: Vec::new(),
         paint_params: Some(ShaderStagesJson::Vertex),
         projection: ProjectionModeJson::None,
+        clip_layer_depth: false,
         attributes: vec![
             AttributeDescJson {
                 name: "pos".into(),

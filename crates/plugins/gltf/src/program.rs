@@ -258,6 +258,7 @@ pub(crate) fn create_programs(host: &Host<'_>) -> Result<GltfPrograms> {
         buffers: &buffers,
         paint_params: Some(ShaderStages::Both),
         projection: ProjectionUniforms::PerDraw,
+        clip_layer_depth: false,
         attributes: &attributes,
         instance_attributes: &instance_attributes,
         textures: &textures,

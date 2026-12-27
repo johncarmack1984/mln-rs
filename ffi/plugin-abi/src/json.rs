@@ -418,6 +418,8 @@ pub struct ProgramDescJson {
     #[serde(default)]
     pub projection: ProjectionModeJson,
     #[serde(default)]
+    pub clip_layer_depth: bool,
+    #[serde(default)]
     pub attributes: Vec<AttributeDescJson>,
     #[serde(default)]
     pub instance_attributes: Vec<AttributeDescJson>,

@@ -91,6 +91,7 @@ pub(crate) fn create_program(host: &Host<'_>, name: &str) -> Result<Program> {
         buffers: &[],
         paint_params: Some(ShaderStages::Vertex),
         projection: ProjectionUniforms::None,
+        clip_layer_depth: false,
         attributes: &attributes,
         instance_attributes: &[],
         textures: &[],

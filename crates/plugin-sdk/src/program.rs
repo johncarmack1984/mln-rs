@@ -268,6 +268,11 @@ pub struct ProgramDesc<'a> {
     /// reads them in the fragment stage.
     pub paint_params: Option<ShaderStages>,
     pub projection: ProjectionUniforms,
+    /// Whether the vertex stage honors `projection.depth_offset` in
+    /// `applyLayerDepth` on non-globe projections (positive for a fixed `[0, 1]`
+    /// viewport sublayer depth, negative to flatten clip Z to `0.0` under a
+    /// per-layer viewport depth range). Requires `projection != ProjectionUniforms::None`.
+    pub clip_layer_depth: bool,
     pub attributes: &'a [AttributeDesc<'a>],
     pub instance_attributes: &'a [AttributeDesc<'a>],
     pub textures: &'a [TextureDesc<'a>],

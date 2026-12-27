@@ -147,6 +147,7 @@ impl LayerPlugin for DynamicLayerPlugin {
             buffers: &[],
             paint_params: Some(mln_plugin::ShaderStages::Vertex),
             projection: ProjectionUniforms::None,
+            clip_layer_depth: false,
             attributes: &attributes,
             instance_attributes: &[],
             textures: &[],

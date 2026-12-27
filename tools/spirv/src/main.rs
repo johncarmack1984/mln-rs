@@ -156,6 +156,7 @@ fn plugins(root: &Path, generate: bool) -> mln_plugin::Result<()> {
         buffers: &[],
         paint_params: Some(mln_plugin::ShaderStages::Vertex),
         projection: mln_plugin::ProjectionUniforms::None,
+        clip_layer_depth: false,
         attributes: &[
             mln_plugin::AttributeDesc::new("pos", mln_plugin::AttributeFormat::Float2),
             mln_plugin::AttributeDesc::new("color", mln_plugin::AttributeFormat::Float4),

@@ -891,6 +891,7 @@ pub(crate) fn program_desc_to_json(desc: &ProgramDesc<'_>) -> ProgramDescJson {
             ProjectionUniforms::PerDraw => ProjectionModeJson::PerDraw,
             ProjectionUniforms::Own => ProjectionModeJson::Own,
         },
+        clip_layer_depth: desc.clip_layer_depth,
         attributes: desc.attributes.iter().map(attribute_desc_to_json).collect(),
         instance_attributes: desc.instance_attributes.iter().map(attribute_desc_to_json).collect(),
         textures: desc.textures.iter().map(texture_desc_to_json).collect(),

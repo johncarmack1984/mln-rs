@@ -129,6 +129,7 @@ fn create(
         }],
         paint_params: None,
         projection: ProjectionUniforms::None,
+        clip_layer_depth: false,
         attributes: &[AttributeDesc::new("corner", AttributeFormat::Short2)],
         instance_attributes: instances,
         textures,
