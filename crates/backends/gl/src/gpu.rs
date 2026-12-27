@@ -1269,10 +1269,13 @@ impl GlGpu {
     /// shader defaults to highp floats if `highp_fragment`, and to mediump
     /// otherwise.
     fn compile(&mut self, key: &ShaderKey, highp_fragment: bool) -> Result<Program, GpuError> {
-        // Errors recorded before the build belong to other calls: they're
-        // logged, so that a failed build's (`build_error`) are its own.
-        for error in take_errors(self.context.gl()) {
-            tracing::error!(target: log_target::GRAPHICS_BACKEND, error = %format_args!("{error:#x}"), "OpenGL error before a shader build");
+        // In debug builds, drain any errors recorded before the build so
+        // `build_error` attributes only this build's errors. Skip the
+        // synchronous `glGetError` round-trip in release builds.
+        if cfg!(debug_assertions) {
+            for error in take_errors(self.context.gl()) {
+                tracing::error!(target: log_target::GRAPHICS_BACKEND, error = %format_args!("{error:#x}"), "OpenGL error before a shader build");
+            }
         }
         let build = self.start_build(key, highp_fragment)?;
         let object = self.linked(key, build).map_err(|message| build_error(self.context.gl(), message))?;

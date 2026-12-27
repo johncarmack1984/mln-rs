@@ -801,6 +801,10 @@ impl Layer for RenderFillExtrusionLayer {
         // A pattern draws over the color.
         let by_elevation = !has_pattern && reads_elevation(&cx.values.evaluated.paint.fill_extrusion_color);
         let shadows = cx.shadows();
+        let add_with_partial = |cx: &mut ShadersCx<'_, '_, Self>, key: ShaderKey| {
+            cx.add(key.clone());
+            cx.add(key.with_define(programs::PARTIAL_TILE));
+        };
         for pitched in roof_variants(cx.values) {
             let shaders = ExtrusionShaders {
                 source_only,
@@ -813,15 +817,15 @@ impl Layer for RenderFillExtrusionLayer {
                 projection: cx.projection,
             };
             let (roofs, walls) = shaders.keys(&mut cx.res, uniforms);
-            cx.add(roofs);
-            cx.add(walls);
+            add_with_partial(cx, roofs);
+            add_with_partial(cx, walls);
             if shadows || by_elevation {
                 let wall_occlusion = shaders.wall_occlusion && shaders.walls == Walls::Pulled && cx.projection.stands();
                 let (depth_roofs, depth_walls) =
                     ExtrusionShaders { shadows: false, wall_occlusion, by_elevation: false, ..shaders }
                         .keys(&mut cx.res, uniforms);
-                cx.add(depth_roofs);
-                cx.add(depth_walls);
+                add_with_partial(cx, depth_roofs);
+                add_with_partial(cx, depth_walls);
             }
         }
         // Where the frame's depth composites, as `composite` says.
@@ -834,8 +838,8 @@ impl Layer for RenderFillExtrusionLayer {
         if occludes.ground || drapes {
             let projection = if drapes { ProjectionVariant::Mercator } else { cx.projection };
             let (occluded, resolve) = ground_occlusion_keys(&mut cx.res, uniforms, source_only, projection);
-            cx.add(occluded);
-            cx.add(resolve);
+            add_with_partial(cx, occluded);
+            add_with_partial(cx, resolve);
         }
     }
 
