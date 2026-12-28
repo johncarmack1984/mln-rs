@@ -122,6 +122,24 @@ impl BufferMemory {
         unsafe { std::slice::from_raw_parts(self.mapped, self.size as usize).to_vec() }
     }
 
+    /// Zeroes the first `len` bytes of the range in place, in upload memory.
+    ///
+    /// # Safety
+    ///
+    /// No GPU work that runs during the call reads those bytes, and nothing
+    /// else writes them.
+    pub(crate) unsafe fn zero(&self, len: usize) {
+        let in_bounds = !self.mapped.is_null() && len <= self.size as usize;
+        debug_assert!(in_bounds, "a zero past upload memory");
+        if !in_bounds {
+            tracing::error!(target: log_target::RENDER, len, size = self.size, "upload memory zero out of bounds");
+            return;
+        }
+        // SAFETY: `self.mapped` covers `len` writable bytes and the caller
+        // keeps them from the GPU.
+        unsafe { std::ptr::write_bytes(self.mapped, 0, len) };
+    }
+
     /// Copies `data` to `at` bytes into the range, in upload memory.
     ///
     /// # Safety

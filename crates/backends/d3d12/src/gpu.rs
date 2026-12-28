@@ -1048,7 +1048,7 @@ impl Gpu for D3d12Gpu {
                 // Every window holds the contents, zeros, as reused memory
                 // holds another buffer's bytes.
                 // SAFETY: no work reads the new memory.
-                unsafe { memory.write(0, &vec![0; total as usize]) };
+                unsafe { memory.zero(total as usize) };
                 (memory, Some(windows))
             }
             BufferUsage::Vertex | BufferUsage::Index => (self.memory.buffer(MemoryLocation::GpuOnly, size)?, None),
