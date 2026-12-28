@@ -94,24 +94,21 @@ export async function load(context, view) {
     const backend = await session.evaluate("window.mln.backend");
     if (backend !== context.backend)
       throw new Error(`the page drew with ${backend}, not ${context.backend}`);
+    if (view.interaction) await interact(session, view.interaction);
+    // Let label fades and deferred terrain drapes finish before capture.
+    const camera = await session.evaluate(
+      `Promise.race([
+        window.mln.idle(),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('not idle after 60 s')), 60000)),
+      ])`,
+    );
     let interaction;
     if (view.interaction) {
-      await interact(session, view.interaction);
-      const camera = await session.evaluate(
-        `Promise.race([
-          window.mln.idle(),
-          new Promise((_, reject) => setTimeout(() => reject(new Error('not idle after 60 s')), 60000)),
-        ])`,
-      );
       interaction = {
         camera,
         fetches: await session.evaluate("window.mln.fetches()"),
       };
     }
-    // Let the labels fade in, then draw the frame again and read it back.
-    await session.evaluate(
-      "new Promise((resolve) => setTimeout(resolve, 1500))",
-    );
     const pixels = await session.evaluate(
       `(async () => {
         const { width, height, pixels } = await window.mln.readPixels();
@@ -244,7 +241,6 @@ export async function checkLostDevice(context, view) {
         ]);
         await within(window.mln.loaded, 'not loaded');
         await within(window.mln.idle(), 'not idle');
-        await new Promise((resolve) => setTimeout(resolve, 1500));
         const { pixels } = await within(window.mln.readPixels(), 'no frame');
         let binary = '';
         for (let i = 0; i < pixels.length; i += 0x8000) {

@@ -120,8 +120,6 @@ const bindings: Promise<
 
 type Handle = (message: ToMap) => void;
 
-// Frames without a camera change after which the map has stopped moving.
-const IDLE_FRAMES = 10;
 // Extra animation frames to run after the last one that drew. They draw
 // nothing.
 //
@@ -710,7 +708,6 @@ async function run({
   let idle = 0; // `idle` requests to answer
   let nextFrames = 0; // `nextFrame` requests to answer
   let gpuChecks = 0; // `checkGpu` requests to answer
-  let stillFrames = 0;
   let settleFrames = 0; // extra frames still to run (`SETTLE_FRAMES`)
   let reported = 0;
   let attribution = "";
@@ -815,10 +812,9 @@ async function run({
   function scheduleFrame() {
     const next = map.next_frame();
     const now = performance.now();
-    // `idle` counts still frames, the page's other requests answer with a
-    // frame, and a frame that drew is followed by `SETTLE_FRAMES` more.
+    // An idle request waits for the map's own frames. A frame that drew
+    // is followed by `SETTLE_FRAMES` more.
     if (
-      idle > 0 ||
       nextFrames > 0 ||
       gpuChecks > 0 ||
       readPixels > 0 ||
@@ -900,14 +896,11 @@ async function run({
     const camera: Camera = [lat, lon, zoom, bearing, pitch];
     if (next !== shownCamera) {
       shownCamera = next;
-      stillFrames = 0;
       post({ type: "camera", camera, full, northDirection });
-    } else {
-      stillFrames++;
     }
-    // Stopped: the camera hasn't moved for a few frames, past any ease the
-    // last gesture started.
-    if (idle > 0 && stillFrames >= IDLE_FRAMES && map.is_fully_loaded()) {
+    // Even with all tiles loaded the map can have more frames to draw,
+    // for example to finish terrain drapes or fade in labels.
+    if (idle > 0 && map.is_fully_loaded() && map.next_frame() === undefined) {
       for (; idle > 0; idle--) post({ type: "idle", camera });
     }
     for (; nextFrames > 0; nextFrames--) post({ type: "nextFrame" });
