@@ -8,8 +8,10 @@
 //! A job that answers `NeedsDeps` waits until the stores have its glyphs and
 //! images, packed into the atlas, and runs again with their positions.
 
+use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 use mln_style::collections::VecMap;
 use mln_style::error::Error;
@@ -18,6 +20,7 @@ use mln_style::range::Range;
 use mln_style::sort;
 use mln_style::tile_id::CanonicalTileID;
 use mln_style::tileset::RasterEncoding;
+use mln_style::time::Instant;
 
 use crate::Registry;
 use crate::draw::context::Context;
@@ -47,8 +50,50 @@ use crate::tile_store::loading::Load;
 use crate::tile_store::pipeline::{LayoutWork, LoadedGeometry, Pipeline, ResolvedAuxTile, Resume, Waiting};
 use crate::tile_store::source_tiles::{Slot, SourceTiles};
 use crate::tile_store::tile::{Tile, TileLoadOrder, TileOperation};
-use crate::worker::job::{DataKey, JobId, SourceKey, SourceStyle, TileKey};
-use crate::worker::tile_workers::{Jobs, TileWorkers};
+use crate::worker::job::{DataKey, JobId, JobResult, JobTimes, SourceKey, SourceStyle, TileKey};
+use crate::worker::tile_workers::{Jobs, Lane, ReplyBody, TileWorkers};
+
+const CONTINUOUS_INGEST_BUDGET: Duration = Duration::from_millis(2);
+const CONTINUOUS_UPLOAD_BUDGET: usize = 32;
+
+struct PendingReply {
+    lane: Lane,
+    id: JobId,
+    body: ReplyBody,
+    times: JobTimes,
+}
+
+#[derive(Default)]
+struct IngestBudget {
+    enabled: bool,
+    replies: usize,
+    upload_units: usize,
+    elapsed: Duration,
+    used_in_update: bool,
+    notified_backlog: bool,
+}
+
+impl IngestBudget {
+    fn reset(&mut self) {
+        self.replies = 0;
+        self.upload_units = 0;
+        self.elapsed = Duration::ZERO;
+        self.used_in_update = false;
+        self.notified_backlog = false;
+    }
+
+    fn exhausted(&self) -> bool {
+        self.enabled
+            && self.replies > 0
+            && (self.elapsed >= CONTINUOUS_INGEST_BUDGET || self.upload_units >= CONTINUOUS_UPLOAD_BUDGET)
+    }
+
+    fn record(&mut self, elapsed: Duration, upload_units: usize) {
+        self.replies += 1;
+        self.elapsed += elapsed;
+        self.upload_units = self.upload_units.saturating_add(upload_units);
+    }
+}
 
 enum AuxResolution {
     Pending,
@@ -290,6 +335,8 @@ pub(crate) struct TileStore {
     next_source: u64,
     cache_enabled: bool,
     inbox: Inbox,
+    pending_replies: VecDeque<PendingReply>,
+    ingest_budget: IngestBudget,
     ctx: StoreContext,
 }
 
@@ -319,7 +366,16 @@ impl TileStore {
             events: Vec::new(),
             resource_events: Vec::new(),
         };
-        TileStore { sources: HashMap::default(), order: Vec::new(), next_source: 0, cache_enabled: true, inbox, ctx }
+        TileStore {
+            sources: HashMap::default(),
+            order: Vec::new(),
+            next_source: 0,
+            cache_enabled: true,
+            inbox,
+            pending_replies: VecDeque::new(),
+            ingest_budget: IngestBudget::default(),
+            ctx,
+        }
     }
 
     pub(crate) fn glyphs(&mut self) -> &mut GlyphStore {
@@ -369,6 +425,7 @@ impl TileStore {
 
     /// Runs the tiles' jobs in `workers`, where those in flight run again.
     pub(crate) fn set_workers(&mut self, workers: Box<dyn TileWorkers>) {
+        self.drop_pending_replies();
         self.ctx.jobs.set_workers(workers, &self.ctx.inbox);
         self.ctx.layer_resources.workers_replaced();
         for source in self.sources.values_mut() {
@@ -389,6 +446,7 @@ impl TileStore {
     /// as an abandoned target that keeps its GPU objects).
     #[cfg(target_family = "wasm")]
     pub(crate) fn release_workers(&mut self) {
+        self.drop_pending_replies();
         self.ctx.jobs.set_workers(Box::new(crate::worker::tile_workers::InlineWorkers), &self.ctx.inbox);
     }
 
@@ -412,6 +470,7 @@ impl TileStore {
     }
 
     pub(crate) fn clear(&mut self) {
+        self.drop_pending_replies();
         for key in std::mem::take(&mut self.order) {
             self.remove_source(key);
         }
@@ -461,12 +520,80 @@ impl TileStore {
         std::mem::take(&mut self.ctx.resource_events)
     }
 
+    pub(crate) fn begin_update_ingest(&mut self, enabled: bool) {
+        self.ingest_budget.enabled = enabled;
+        if !enabled || self.ingest_budget.used_in_update {
+            self.ingest_budget.reset();
+        }
+    }
+
+    pub(crate) fn mark_update_ingested(&mut self) {
+        self.ingest_budget.used_in_update = true;
+    }
+
+    pub(crate) fn reset_ingest_budget(&mut self) {
+        self.ingest_budget.reset();
+    }
+
+    pub(crate) fn has_pending_replies(&self) -> bool {
+        !self.pending_replies.is_empty()
+    }
+
+    fn drop_pending_replies(&mut self) {
+        for reply in self.pending_replies.drain(..) {
+            let _ = self.ctx.jobs.replied(&reply.id, reply.times);
+            drop_on_workers(&self.ctx.pool, reply.body);
+        }
+    }
+
+    fn apply_tile_reply(&mut self, reply: PendingReply, account_budget: bool) {
+        if !self.ctx.jobs.replied(&reply.id, reply.times) {
+            drop_on_workers(&self.ctx.pool, reply.body);
+            return;
+        }
+        let JobId::Tile { tile, .. } = reply.id else {
+            drop_on_workers(&self.ctx.pool, reply.body);
+            return;
+        };
+        let running = |t: &Tile| t.pipeline.in_flight().is_some_and(|job| job.id == reply.id);
+        match find(&mut self.sources, tile, running) {
+            Some(source) => {
+                let in_cover = source.is_in_cover(&tile.id);
+                let started = (account_budget && self.ingest_budget.enabled).then(Instant::now);
+                let upload_units = source
+                    .update(&tile.id, &mut self.ctx, |tile| {
+                        tile.apply_reply(reply.lane, reply.id, reply.body);
+                        if in_cover && !tile.tile().pipeline.is_active() {
+                            tile.refresh_if_stale();
+                        }
+                        tile.installed_upload_units()
+                    })
+                    .unwrap_or(0);
+                if let Some(started) = started {
+                    self.ingest_budget.record(started.elapsed(), upload_units);
+                }
+            }
+            None => drop_on_workers(&self.ctx.pool, reply.body),
+        }
+    }
+
     /// Takes in what arrived for the tiles.
     pub(crate) fn receive(&mut self) {
         self.ctx.glyphs.update();
         self.ctx.collect_resource_events();
         while let Some(event) = self.inbox.next() {
             self.take(event);
+        }
+        while !self.ingest_budget.exhausted()
+            && let Some(reply) = self.pending_replies.pop_front()
+        {
+            self.apply_tile_reply(reply, true);
+        }
+        if !self.pending_replies.is_empty() && !self.ingest_budget.notified_backlog {
+            self.ingest_budget.notified_backlog = true;
+            if !self.ctx.events.iter().any(|event| matches!(event, StoreEvent::Changed)) {
+                self.ctx.changed();
+            }
         }
         self.ctx.layer_resources.sweep();
         self.glyphs_recovered();
@@ -510,37 +637,25 @@ impl TileStore {
                     source.update(&tile.id, &mut self.ctx, |tile| tile.receive(reply));
                 }
             }
-            TileEvent::Reply { lane, id, body, times } => {
+            TileEvent::Reply { lane, id: id @ JobId::Tile { .. }, body, times } => {
+                if matches!(&body, ReplyBody::Result(result) if matches!(**result, JobResult::Failed(_))) {
+                    self.apply_tile_reply(PendingReply { lane, id, body, times }, false);
+                } else {
+                    self.pending_replies.push_back(PendingReply { lane, id, body, times });
+                }
+            }
+            TileEvent::Reply { lane, id: id @ JobId::Resource(job_id), body, times } => {
                 if !self.ctx.jobs.replied(&id, times) {
                     drop_on_workers(&self.ctx.pool, body);
                     return;
                 }
-                match id {
-                    JobId::Tile { tile, .. } => {
-                        let running = |tile: &Tile| tile.pipeline.in_flight().is_some_and(|job| job.id == id);
-                        match find(&mut self.sources, tile, running) {
-                            Some(source) => {
-                                let in_cover = source.is_in_cover(&tile.id);
-                                source.update(&tile.id, &mut self.ctx, |tile| {
-                                    tile.apply_reply(lane, id, body);
-                                    if in_cover && !tile.tile().pipeline.is_active() {
-                                        tile.refresh_if_stale();
-                                    }
-                                });
-                            }
-                            None => drop_on_workers(&self.ctx.pool, body),
-                        }
-                    }
-                    JobId::Resource(job_id) => {
-                        let Some(result) = self.ctx.jobs.decode(lane, body) else {
-                            return;
-                        };
-                        let settled = self.ctx.layer_resources.take_decoded(job_id, result);
-                        self.ctx.collect_resource_events();
-                        if settled {
-                            self.ctx.changed();
-                        }
-                    }
+                let Some(result) = self.ctx.jobs.decode(lane, body) else {
+                    return;
+                };
+                let settled = self.ctx.layer_resources.take_decoded(job_id, result);
+                self.ctx.collect_resource_events();
+                if settled {
+                    self.ctx.changed();
                 }
             }
             TileEvent::LaneLost(lane) => {
@@ -837,7 +952,7 @@ impl TileStore {
 
     #[cfg(test)]
     pub(crate) fn is_idle(&self) -> bool {
-        self.ctx.jobs.is_idle()
+        self.ctx.jobs.is_idle() && self.pending_replies.is_empty()
     }
 }
 

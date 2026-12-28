@@ -996,11 +996,12 @@ impl RenderOrchestrator {
         frame.placement_changed = placed.changed;
         frame.symbol_fade_change = placed.fade;
         if update_parameters.mode == MapMode::Continuous {
-            frame.repaint = if self.has_transitions(update_parameters.time_point) {
-                Repaint::Now
-            } else {
-                placed.repaint_at.map_or(Repaint::Idle, Repaint::At).merge(self.layer_repaint())
-            };
+            frame.repaint =
+                if self.has_transitions(update_parameters.time_point) || self.tile_store.has_pending_replies() {
+                    Repaint::Now
+                } else {
+                    placed.repaint_at.map_or(Repaint::Idle, Repaint::At).merge(self.layer_repaint())
+                };
         }
         placed.changed
     }

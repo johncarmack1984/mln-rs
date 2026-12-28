@@ -37,6 +37,9 @@ use crate::worker::job::{
 };
 use crate::worker::tile_workers::{InlineWorkers, Lane, ReplyBody};
 
+/// Upload budget weight assigned to one decoded raster or DEM tile.
+const RASTER_UPLOAD_WEIGHT: usize = 8;
+
 /// A tile, its source and the store, borrowed for a transition.
 pub(crate) struct TileMut<'a> {
     source: &'a mut SourceInfo,
@@ -46,6 +49,9 @@ pub(crate) struct TileMut<'a> {
     was_active: bool,
     /// The tile showed new contents.
     pub(super) installed: bool,
+    /// Estimated GPU upload units (geometry buckets or raster weight) installed
+    /// during this transition.
+    pub(super) upload_units: usize,
 }
 
 impl<'a> TileMut<'a> {
@@ -58,10 +64,14 @@ impl<'a> TileMut<'a> {
         f: impl FnOnce(&mut TileMut<'a>) -> R,
     ) -> (R, bool) {
         let was_active = tile.pipeline.is_active();
-        let mut tile = TileMut { source, tile, store, was_active, installed: false };
+        let mut tile = TileMut { source, tile, store, was_active, installed: false, upload_units: 0 };
         let result = f(&mut tile);
         tile.report();
         (result, tile.installed)
+    }
+
+    pub(crate) fn installed_upload_units(&self) -> usize {
+        self.upload_units
     }
 
     pub(crate) fn tile(&self) -> &Tile {
@@ -517,6 +527,11 @@ impl<'a> TileMut<'a> {
 
     /// Shows `contents`, with the source's feature state applied.
     fn install(&mut self, contents: Option<Contents>) {
+        let upload_units = match &contents {
+            Some(Contents::Geometry(geometry)) => geometry.result.layer_render_data.bucket_count(),
+            Some(Contents::Raster(_) | Contents::Dem(_)) => RASTER_UPLOAD_WEIGHT,
+            Some(Contents::Empty) | None => 0,
+        };
         let shown = contents.map(|mut contents| {
             self.store.hold_contents_resources(&mut contents);
             let mut version = 0;
@@ -539,6 +554,7 @@ impl<'a> TileMut<'a> {
         self.action(TileOperation::EndParse);
         self.was_active = self.tile.pipeline.is_active();
         self.installed = true;
+        self.upload_units = self.upload_units.saturating_add(upload_units);
         self.store.changed();
     }
 

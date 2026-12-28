@@ -117,6 +117,7 @@ pub(crate) struct RenderOrchestrator {
     /// The center's longitude at the last update, which tells a wrap jump.
     longitude: f32,
     tile_cache_enabled: bool,
+    initial_load_complete: bool,
 
     filtered_layers_for_source: Vec<Arc<dyn ErasedEvaluatedLayer>>,
     /// The indexes in `layers` of each source's layers, by the source's
@@ -237,6 +238,7 @@ impl RenderOrchestrator {
             background_layer_as_color,
             longitude: 0.0,
             tile_cache_enabled: true,
+            initial_load_complete: false,
             filtered_layers_for_source: Vec::new(),
             layers_by_source: Vec::new(),
             tile_projections: TileProjections::default(),
@@ -289,6 +291,7 @@ impl RenderOrchestrator {
             Frame::new(&update_parameters.view, update_parameters.camera_moving, update_parameters.time_point);
         frame.background_color = update_parameters.clear_color;
         frame.transform.tile_projections = std::mem::take(&mut self.tile_projections);
+        let camera_changed = self.last_camera.is_some_and(|prev| prev != update_parameters.view.camera_context());
         let mut clock = self.advance_clock(update_parameters);
         let style = &update_parameters.style;
 
@@ -298,7 +301,12 @@ impl RenderOrchestrator {
 
         // What arrived for the tiles before the sources update, so that a
         // tile laid out since the last update renders in this one.
+        let budget_ingest = clock.continuous
+            && update_parameters.still_image.is_none()
+            && (self.initial_load_complete || update_parameters.camera_moving || camera_changed);
+        self.tile_store.begin_update_ingest(budget_ingest);
         self.receive_tiles();
+        self.tile_store.mark_update_ingested();
 
         self.update_light_and_sky(style, &mut clock);
         frame.light = self.render_light.evaluated().clone();
@@ -458,8 +466,15 @@ impl RenderOrchestrator {
         // A frame whose camera would move on the terrain's current ground
         // isn't complete: the map answers the new ground with an update, and
         // a still image draws only the frame of an update that stands on it.
-        frame.loaded =
-            update_parameters.style_loaded && !answered && grounded && paint_resources_settled && self.is_loaded();
+        frame.loaded = update_parameters.style_loaded
+            && !answered
+            && !self.tile_store.has_pending_replies()
+            && grounded
+            && paint_resources_settled
+            && self.is_loaded();
+        if frame.loaded {
+            self.initial_load_complete = true;
+        }
         if !clock.continuous && !frame.loaded {
             return None;
         }
@@ -507,6 +522,7 @@ impl RenderOrchestrator {
         // global state, light and sky stay, so the next update doesn't
         // transition them again.
         self.style = None;
+        self.initial_load_complete = false;
         self.sources_by_id.clear();
         self.routing = Routing::default();
         self.transform_plan = TransformPlanning::default();
@@ -646,6 +662,11 @@ impl RenderOrchestrator {
         self.tile_store.receive();
         self.tile_store.drive();
         self.forward_store_events();
+    }
+
+    /// Resets the per-frame tile ingestion budget after a frame finishes.
+    pub(crate) fn reset_ingest_budget(&mut self) {
+        self.tile_store.reset_ingest_budget();
     }
 
     /// Turns what the tile store and its image and glyph stores reported

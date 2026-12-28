@@ -452,6 +452,7 @@ impl Renderer {
         if frame.still_image.is_some() {
             self.orchestrator.wait_for_drops();
         }
+        self.orchestrator.reset_ingest_budget();
         self.encoder.finish(
             gpu,
             &mut self.orchestrator,
