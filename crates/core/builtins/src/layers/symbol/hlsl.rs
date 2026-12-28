@@ -180,11 +180,16 @@ Varyings main(",
     float2 projected_pos_xy = input.a_projected_pos.xy;
     int is_along_line = drawableVector[ubo_index].is_along_line;
     float4 projected_pos;
-    if (is_along_line != 0 || drawableVector[ubo_index].is_variable_anchor != 0) {
+    float2 variable_shift = float2(0.0, 0.0);
+    if (is_along_line != 0 || drawableVector[ubo_index].is_variable_anchor == 1) {
         // A glyph along a line stands at its own height, which the label's
         // layout gives it; a label at a variable anchor at its anchor's.
         float height = is_along_line != 0 ? input.a_projected_pos.w : input.a_height_offset;
         projected_pos = float4(projected_pos_xy, height, 1.0);
+    } else if (drawableVector[ubo_index].is_variable_anchor == 2) {
+        projected_pos = mul(drawableVector[ubo_index].label_plane_matrix, projectedPoint);
+        float variable_scale = drawableVector[ubo_index].is_offset != 0 ? fontScale * perspective_ratio : fontScale;
+        variable_shift = projected_pos_xy * variable_scale;
     } else if (pitch_with_map != 0) {
         projected_pos = mul(drawableVector[ubo_index].label_plane_matrix, float4(projected_pos_xy + translation, input.a_height_offset, 1.0));
     } else if (all(projected_pos_xy == a_pos)) {
@@ -204,7 +209,7 @@ Varyings main(",
     float2 posOffset = ",
             $pos_offset,
             r";
-    float4 pos = mul(drawableVector[ubo_index].coord_matrix, float4(projected_pos.xy / projected_pos.w + mul(rotation_matrix, posOffset) * projectionScaling, z, 1.0));
+    float4 pos = mul(drawableVector[ubo_index].coord_matrix, float4(projected_pos.xy / projected_pos.w + variable_shift + mul(rotation_matrix, posOffset) * projectionScaling, z, 1.0));
     if (pitch_with_map != 0) {
         pos = projectTileWithElevation(pos.xy, pos.z);
     }

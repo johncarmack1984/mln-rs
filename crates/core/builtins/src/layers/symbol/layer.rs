@@ -161,6 +161,24 @@ pub(crate) fn text_property_values(layout: &SymbolLayoutProperties<PossiblyEvalu
     }
 }
 
+/// Whether `bucket`'s variable-anchor text shifts can be applied directly in
+/// the vertex shader rather than re-projecting dynamic vertices on the CPU
+/// every moving frame.
+#[must_use]
+pub(crate) fn uses_gpu_variable_anchors(bucket: &SymbolBucket) -> bool {
+    let layout = &*bucket.layout;
+    if *layout.symbol_placement.uniform() != SymbolPlacementType::Point
+        || !bucket.has_variable_text_anchors()
+        || !bucket.has_text_data()
+    {
+        return false;
+    }
+    let alignment = LabelAlignment::text(layout);
+    let fit_icons = *layout.icon_text_fit.uniform() != IconTextFitType::None
+        && (bucket.has_icon_data() || bucket.has_sdf_icon_data());
+    alignment.pitch == Alignment::Viewport && alignment.rotation == Alignment::Viewport && !fit_icons
+}
+
 /// The attributes of the layout vertices ([`SymbolLayoutVertex`]).
 ///
 /// [`SymbolLayoutVertex`]: crate::layers::symbol::bucket::SymbolLayoutVertex
@@ -611,7 +629,8 @@ impl RenderSymbolLayer {
         let along_line = data.along_line;
         let has_variable_placement =
             data.bucket_variable_placement && (is_text || data.text_fit != IconTextFitType::None);
-        let label_plane_matrix = if along_line || has_variable_placement {
+        let gpu_variable_placement = has_variable_placement && is_text && uses_gpu_variable_anchors(bucket);
+        let label_plane_matrix = if along_line || (has_variable_placement && !gpu_variable_placement) {
             DMat4::IDENTITY
         } else {
             label_plane_matrix(alignment, state, pixels_to_tile_units)
@@ -678,7 +697,7 @@ impl RenderSymbolLayer {
             halo_width_t,
             halo_blur_t,
             is_along_line: i32::from(along_line),
-            is_variable_anchor: i32::from(has_variable_placement),
+            is_variable_anchor: if gpu_variable_placement { 2 } else { i32::from(has_variable_placement) },
             pitched_scale: state.projection().map_aligned_scale(state) as f32,
             translation: tile_translation,
             gamma_scale,

@@ -23,6 +23,7 @@ use super::{
 use crate::layers::symbol::alignment::{Alignment, LabelAlignment};
 use crate::layers::symbol::bucket::{Buffer, SymbolBucket, SymbolOpacityVertex};
 use crate::layers::symbol::instance::{Justification, TextPart};
+use crate::layers::symbol::layer::uses_gpu_variable_anchors;
 use crate::layers::symbol::pool::PoolRange;
 use crate::layers::symbol::projection::{
     LabelPlaneProjector, LineHistory, LineLabelAlignment, LineLabelProjection, LinePlacerScratch, SymbolHeights,
@@ -254,6 +255,8 @@ impl Shown<'_> {
         let along_line = *layout.symbol_placement.uniform() != mln_style::types::SymbolPlacementType::Point;
         let has_text = bucket.has_text_data();
         let has_variable_anchors = bucket.has_variable_text_anchors() && has_text;
+        let gpu_variable_anchors = !along_line && uses_gpu_variable_anchors(bucket);
+        let cpu_variable_anchors = has_variable_anchors && !gpu_variable_anchors;
         let text_translation = translation(&tile.id, text_translate, view);
         let icon_translation = translation(&tile.id, icon_translate, view);
         match layer_id {
@@ -264,7 +267,7 @@ impl Shown<'_> {
             Some(layer_id) => {
                 let moved = text_translation != state.dynamic_text_translation
                     || icon_translation != state.dynamic_icon_translation;
-                if (!along_line && !has_variable_anchors)
+                if (!along_line && !cpu_variable_anchors)
                     || (!state.has_layer_dynamic_attribute_data(layer_id) && !moved)
                 {
                     return false;
@@ -272,9 +275,10 @@ impl Shown<'_> {
             }
         }
 
-        // Labels at their anchors that turn upright follow only what
-        // placement shows; the others follow the camera too.
-        let follows_view = along_line || has_variable_anchors;
+        // Labels at their anchors that turn upright and viewport-aligned
+        // variable anchors follow only what placement shows; the others follow
+        // the camera too.
+        let follows_view = along_line || cpu_variable_anchors;
         let cross_tile_ids_revision = state.cross_tile_ids_revision;
         let stamp = PositionsStamp {
             placement: self.stamps.placement,
@@ -425,13 +429,61 @@ impl Shown<'_> {
             }
             laid_out
         } else if has_variable_anchors {
-            self.lay_out_variable_anchors(bucket, state, view, tile, layer_id, &tile_projector, text_translation);
+            if uses_gpu_variable_anchors(bucket) {
+                self.lay_out_gpu_variable_anchors(bucket, state, layer_id);
+            } else {
+                self.lay_out_variable_anchors(bucket, state, view, tile, layer_id, &tile_projector, text_translation);
+            }
             true
         } else if bucket.allow_vertical_placement && has_text {
             self.lay_out_orientations(bucket, state, layer_id);
             true
         } else {
             false
+        }
+    }
+
+    /// Records each label's per-em variable-anchor shift so the vertex shader
+    /// projects and shifts the anchor on the GPU without per-frame CPU updates.
+    fn lay_out_gpu_variable_anchors(
+        &self,
+        bucket: &SymbolBucket,
+        state: &mut SymbolPlacementState,
+        layer_id: Option<&str>,
+    ) {
+        let allow_vertical = bucket.allow_vertical_placement;
+        let symbols = &bucket.symbol_instances;
+        let SymbolPlacementState { cross_tile_ids, text: text_state, has_variable_placement, .. } = state;
+        let mut placed_any = false;
+        let (positions, hidden, _) = text_state.positions_and_hidden_mut(layer_id, bucket.text.attribute_data.len());
+        let runs = &bucket.text.placed_symbols;
+        for (index, symbol) in symbols.iter().enumerate() {
+            let Some(text) = &symbol.text else {
+                continue;
+            };
+            let id = cross_tile_ids.get(index).copied().flatten();
+            let offset = id.and_then(|id| self.symbols.variable_offsets.get(&id));
+            for (run_index, orientation) in text.runs.all() {
+                let Some(run) = runs.get(run_index) else {
+                    continue;
+                };
+                let glyphs = run.glyph_offsets.len();
+                let is_hidden = hidden.get(run_index).copied().unwrap_or(false);
+                let Some(offset) =
+                    offset.filter(|_| !is_hidden && self.shows_run(allow_vertical, text, id, run_index, orientation))
+                else {
+                    hide_glyphs(glyphs, positions);
+                    continue;
+                };
+                placed_any = true;
+                let shift_per_em = offset.render_shift(1.0);
+                for _ in 0..glyphs {
+                    add_dynamic_attributes(shift_per_em, run.angle, 0.0, positions);
+                }
+            }
+        }
+        if layer_id.is_none() {
+            *has_variable_placement = placed_any;
         }
     }
 

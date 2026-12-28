@@ -199,11 +199,16 @@ void main() {
     vec2 projected_pos_xy = a_projected_pos.xy;
     int is_along_line = MLN_drawableVector_is_along_line;
     vec4 projected_pos;
-    if (is_along_line != 0 || MLN_drawableVector_is_variable_anchor != 0) {
+    vec2 variable_shift = vec2(0.0);
+    if (is_along_line != 0 || MLN_drawableVector_is_variable_anchor == 1) {
         // A glyph along a line stands at its own height, which the label's
         // layout gives it; a label at a variable anchor at its anchor's.
         float height = is_along_line != 0 ? a_projected_pos.w : a_height_offset;
         projected_pos = vec4(projected_pos_xy, height, 1.0);
+    } else if (MLN_drawableVector_is_variable_anchor == 2) {
+        projected_pos = MLN_drawableVector_label_plane_matrix * projectedPoint;
+        float variable_scale = MLN_drawableVector_is_offset != 0 ? fontScale * perspective_ratio : fontScale;
+        variable_shift = projected_pos_xy * variable_scale;
     } else if (pitch_with_map != 0) {
         projected_pos = MLN_drawableVector_label_plane_matrix * vec4(projected_pos_xy + translation, a_height_offset, 1.0);
     } else if (projected_pos_xy == a_pos) {
@@ -225,7 +230,7 @@ void main() {
             r";
     // Write `gl_Position` once: Intel HD 4000/4600 ANGLE drivers miscompile
     // multiple assignments to `gl_Position`.
-    vec4 pos = MLN_drawableVector_coord_matrix * vec4(projected_pos.xy / projected_pos.w + rotation_matrix * posOffset * projectionScaling, z, 1.0);
+    vec4 pos = MLN_drawableVector_coord_matrix * vec4(projected_pos.xy / projected_pos.w + variable_shift + rotation_matrix * posOffset * projectionScaling, z, 1.0);
     if (pitch_with_map != 0) {
         pos = projectTileWithElevation(pos.xy, pos.z);
     }

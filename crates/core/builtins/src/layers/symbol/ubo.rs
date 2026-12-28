@@ -25,6 +25,8 @@ uniform_block! {
         pub halo_width_t: f32,
         pub halo_blur_t: f32,
         pub is_along_line: i32,
+        /// `0`: standard anchor; `1`: CPU-projected variable anchor;
+        /// `2`: GPU-shifted viewport-aligned variable anchor (`projected_pos.xy` holds shift per em).
         pub is_variable_anchor: i32,
         pub pitched_scale: f32,
         pub translation: [f32; 2],

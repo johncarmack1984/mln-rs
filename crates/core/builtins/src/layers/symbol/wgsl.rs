@@ -193,11 +193,16 @@ fn main(",
     let rotation_matrix = mat2x2<f32>(angle_cos, -angle_sin, angle_sin, angle_cos);
 
     var projected_pos: vec4<f32>;
-    if (drawable.is_along_line != 0 || drawable.is_variable_anchor != 0) {
+    var variable_shift = vec2<f32>(0.0, 0.0);
+    if (drawable.is_along_line != 0 || drawable.is_variable_anchor == 1) {
         // A glyph along a line stands at its own height, which the label's
         // layout gives it; a label at a variable anchor at its anchor's.
         let height = select(in.height_offset, in.projected_pos.w, drawable.is_along_line != 0);
         projected_pos = vec4<f32>(in.projected_pos.xy, height, 1.0);
+    } else if (drawable.is_variable_anchor == 2) {
+        projected_pos = drawable.label_plane_matrix * projectedPoint;
+        let variable_scale = select(fontScale, fontScale * perspective_ratio, drawable.is_offset != 0);
+        variable_shift = in.projected_pos.xy * variable_scale;
     } else if (drawable.pitch_with_map != 0) {
         projected_pos = drawable.label_plane_matrix * vec4<f32>(in.projected_pos.xy + drawable.translation, in.height_offset, 1.0);
     } else if (all(in.projected_pos.xy == a_pos)) {
@@ -217,7 +222,7 @@ fn main(",
     let posOffset = ",
             $pos_offset,
             r";
-    var position = drawable.coord_matrix * vec4<f32>(projected_pos.xy / projected_pos.w + rotation_matrix * posOffset * projectionScaling, z, 1.0);
+    var position = drawable.coord_matrix * vec4<f32>(projected_pos.xy / projected_pos.w + variable_shift + rotation_matrix * posOffset * projectionScaling, z, 1.0);
     if (drawable.pitch_with_map != 0) {
         position = projectTileWithElevation(position.xy, position.z, projection);
     }

@@ -196,11 +196,16 @@ FragmentStage vertex vertexMain(",
 
     const float2 projected_pos_xy = vertx.projected_pos.xy;
     float4 projected_pos;
-    if (drawable.is_along_line || drawable.is_variable_anchor) {
+    float2 variable_shift = float2(0.0);
+    if (drawable.is_along_line || drawable.is_variable_anchor == 1) {
         // A glyph along a line stands at its own height, which the label's
         // layout gives it; a label at a variable anchor at its anchor's.
         const float height = drawable.is_along_line ? vertx.projected_pos.w : vertx.height_offset;
         projected_pos = float4(projected_pos_xy, height, 1.0);
+    } else if (drawable.is_variable_anchor == 2) {
+        projected_pos = drawable.label_plane_matrix * projectedPoint;
+        const float variable_scale = drawable.is_offset ? fontScale * perspective_ratio : fontScale;
+        variable_shift = projected_pos_xy * variable_scale;
     } else if (drawable.pitch_with_map) {
         projected_pos = drawable.label_plane_matrix * float4(projected_pos_xy + drawable.translation, vertx.height_offset, 1.0);
     } else if (all(projected_pos_xy == a_pos)) {
@@ -222,7 +227,7 @@ FragmentStage vertex vertexMain(",
     const float2 posOffset = ",
             $pos_offset,
             r";
-    float4 position = drawable.coord_matrix * float4(projected_pos.xy / projected_pos.w + rotation_matrix * posOffset * projectionScaling, z, 1.0);
+    float4 position = drawable.coord_matrix * float4(projected_pos.xy / projected_pos.w + variable_shift + rotation_matrix * posOffset * projectionScaling, z, 1.0);
     if (drawable.pitch_with_map) {
         position = projectTileWithElevation(position.xy, position.z, projection);
     }
