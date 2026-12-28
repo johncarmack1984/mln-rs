@@ -1555,12 +1555,17 @@ impl GlGpu {
         if let Some(&framebuffer) = framebuffers.get(&(color, depth_stencil)) {
             return Ok(Some(framebuffer));
         }
-        let color_object = color.and_then(|id| textures.get(id)).map(|texture| &texture.object);
-        let depth_object = depth_stencil.and_then(|id| textures.get(id)).map(|texture| {
+        let color_texture = color.and_then(|id| textures.get(id));
+        let depth_texture = depth_stencil.and_then(|id| textures.get(id));
+        let color_object = color_texture.map(|texture| &texture.object);
+        let depth_object = depth_texture.map(|texture| {
             let attachment =
                 if texture.format.has_stencil() { glow::DEPTH_STENCIL_ATTACHMENT } else { glow::DEPTH_ATTACHMENT };
             (attachment, &texture.object)
         });
+        let check_completeness = cfg!(any(not(target_family = "wasm"), debug_assertions))
+            || color_texture.is_some_and(|texture| !guaranteed_webgl2_attachment(texture))
+            || depth_texture.is_some_and(|texture| !guaranteed_webgl2_attachment(texture));
         let attach = |context: &GlContext, attachment: u32, object: &Object| match object {
             Object::Texture { name, .. } => {
                 // SAFETY: the framebuffer is bound and the texture is alive.
@@ -1619,12 +1624,21 @@ impl GlGpu {
             if let Some((attachment, object)) = depth_object {
                 attach(context, attachment, object);
             }
-            let status = context.gl().check_framebuffer_status(glow::FRAMEBUFFER);
-            if status != glow::FRAMEBUFFER_COMPLETE {
-                let (gl, state) = context.parts();
-                state.forget_framebuffer(framebuffer);
-                gl.delete_framebuffer(framebuffer);
-                return Err(GpuError::Invalid(format!("{label}: GL can't draw into its attachments ({status:#x})")));
+            // `checkFramebufferStatus` forces a synchronous GPU-process round-trip
+            // in Chromium WebGL2, stalling frames whenever a terrain drape or
+            // offscreen target creates an FBO. Release WebGL2 skips it when every
+            // attachment is a backend-owned texture/renderbuffer of a format the
+            // WebGL2 spec guarantees renderable.
+            if check_completeness {
+                let status = context.gl().check_framebuffer_status(glow::FRAMEBUFFER);
+                if status != glow::FRAMEBUFFER_COMPLETE {
+                    let (gl, state) = context.parts();
+                    state.forget_framebuffer(framebuffer);
+                    gl.delete_framebuffer(framebuffer);
+                    return Err(GpuError::Invalid(format!(
+                        "{label}: GL can't draw into its attachments ({status:#x})"
+                    )));
+                }
             }
             framebuffer
         };
@@ -1673,14 +1687,16 @@ impl GlGpu {
                 glow::RENDERBUFFER,
                 Some(renderbuffer),
             );
-            let status = gl.check_framebuffer_status(glow::FRAMEBUFFER);
-            if status != glow::FRAMEBUFFER_COMPLETE {
-                state.forget_framebuffer(framebuffer);
-                gl.delete_framebuffer(framebuffer);
-                gl.delete_renderbuffer(renderbuffer);
-                return Err(GpuError::Invalid(format!(
-                    "GL can't create single-sampled resolve scratch framebuffer ({status:#x})"
-                )));
+            if cfg!(any(not(target_family = "wasm"), debug_assertions)) || !guaranteed_webgl2_renderable(format) {
+                let status = gl.check_framebuffer_status(glow::FRAMEBUFFER);
+                if status != glow::FRAMEBUFFER_COMPLETE {
+                    state.forget_framebuffer(framebuffer);
+                    gl.delete_framebuffer(framebuffer);
+                    gl.delete_renderbuffer(renderbuffer);
+                    return Err(GpuError::Invalid(format!(
+                        "GL can't create single-sampled resolve scratch framebuffer ({status:#x})"
+                    )));
+                }
             }
             (framebuffer, renderbuffer)
         };
@@ -3023,6 +3039,31 @@ fn texture_error(errors: impl Iterator<Item = u32>) -> Option<GpuError> {
     Some(if error == glow::OUT_OF_MEMORY { GpuError::OutOfMemory(message) } else { GpuError::Unsupported(message) })
 }
 
+/// Whether WebGL2 guarantees `format` is color- or depth/stencil-renderable
+/// without an optional extension (excluding floating-point color formats,
+/// which require `EXT_color_buffer_float` / `EXT_color_buffer_half_float`).
+fn guaranteed_webgl2_renderable(format: TextureFormat) -> bool {
+    matches!(
+        format,
+        TextureFormat::R8Unorm
+            | TextureFormat::Rg8Unorm
+            | TextureFormat::Rgba8Unorm
+            | TextureFormat::Rgba8UnormSrgb
+            | TextureFormat::Rgb10a2Unorm
+            | TextureFormat::Depth16Unorm
+            | TextureFormat::Depth32Float
+            | TextureFormat::Depth24PlusStencil8
+            | TextureFormat::Depth32FloatStencil8
+    )
+}
+
+/// Whether `texture` is a backend-owned WebGL2 texture or renderbuffer whose
+/// format is guaranteed renderable without checking framebuffer completeness.
+fn guaranteed_webgl2_attachment(texture: &Texture) -> bool {
+    matches!(texture.object, Object::Texture { .. } | Object::Renderbuffer { .. })
+        && guaranteed_webgl2_renderable(texture.format)
+}
+
 #[cfg(test)]
 mod video_tests {
     use super::*;
@@ -3066,5 +3107,17 @@ mod storage_window_tests {
         assert_eq!(webgl_storage_windows("Apple GPU"), StorageWindows::STANDARD);
         assert_eq!(webgl_storage_windows("Adreno (TM) 619"), StorageWindows::STANDARD);
         assert_eq!(webgl_storage_windows("Apple M1, or similar"), StorageWindows::STANDARD);
+    }
+
+    #[test]
+    fn guaranteed_webgl2_renderable_excludes_float_and_bgra_formats() {
+        assert!(guaranteed_webgl2_renderable(TextureFormat::Rgba8Unorm));
+        assert!(guaranteed_webgl2_renderable(TextureFormat::R8Unorm));
+        assert!(guaranteed_webgl2_renderable(TextureFormat::Depth24PlusStencil8));
+        assert!(guaranteed_webgl2_renderable(TextureFormat::Depth32Float));
+        assert!(!guaranteed_webgl2_renderable(TextureFormat::R16Float));
+        assert!(!guaranteed_webgl2_renderable(TextureFormat::Rgba16Float));
+        assert!(!guaranteed_webgl2_renderable(TextureFormat::Rgba32Float));
+        assert!(!guaranteed_webgl2_renderable(TextureFormat::Bgra8Unorm));
     }
 }
