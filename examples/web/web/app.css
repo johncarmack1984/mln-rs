@@ -83,7 +83,7 @@
   }
 }
 
-/* Full-bleed map canvas outside React so OffscreenCanvas never remounts. */
+/* Full-bleed map canvas outside React so the GPU surface never remounts. */
 #map-box {
   position: relative;
   width: 100%;

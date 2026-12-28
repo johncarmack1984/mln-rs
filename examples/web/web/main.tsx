@@ -1,6 +1,7 @@
-// Page entry point: keeps OffscreenCanvas, Web Workers, window.mln, and GL JS
-// comparison outside React so check/page.mjs invariants never depend on React
-// hydration, and mounts the Survey Ink React shell into #ui-root.
+// Page entry point: runs the map runtime directly on `#map`, keeps tile and
+// preview Web Workers, `window.mln`, and GL JS comparison outside React so
+// check/page.mjs invariants never depend on React hydration, and mounts the
+// Survey Ink React shell into #ui-root.
 
 import "./app.css";
 import { createRoot } from "react-dom/client";
@@ -12,6 +13,7 @@ import {
 import type { Comparison } from "./compare.ts";
 import { App } from "./components/App.tsx";
 import { MapBridge } from "./map-bridge.ts";
+import { createMapRuntime } from "./map-runtime.ts";
 import wasmUrl from "./pkg/mln_web_bg.wasm?url";
 import webglWasmUrl from "./pkg/webgl/mln_web_bg.wasm?url";
 import {
@@ -55,7 +57,6 @@ import {
 } from "./url-state.ts";
 import { serveVideos } from "./video.ts";
 import { wheelDelta } from "./wheel.ts";
-import { watchWorkers } from "./workers.ts";
 
 declare global {
   interface Window {
@@ -152,28 +153,25 @@ const compiling = WebAssembly.compileStreaming(
 const count =
   parsedUrl.workers ??
   Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 2) - 1));
-const map =
-  backend === "webgl2"
-    ? new Worker(new URL("./map-worker.ts", import.meta.url), {
-        type: "module",
-        name: "webgl2",
-      })
-    : new Worker(new URL("./map-worker.ts", import.meta.url), {
-        type: "module",
-      });
+
+let onFromMap: (data: FromMap) => void = () => {};
+const mapRuntime = createMapRuntime({
+  webgl2: backend === "webgl2",
+  post: (data) => onFromMap(data),
+});
 
 let inputs: Input[] = [];
 function sendInputs() {
   if (inputs.length === 0) return;
-  map.postMessage({ type: "input", inputs } satisfies ToMap);
+  mapRuntime.send({ type: "input", inputs });
   inputs = [];
 }
-const toMap = (message: ToMap, transfer: Transferable[] = []) => {
+const toMap = (message: ToMap) => {
   sendInputs();
-  map.postMessage(message, transfer);
+  mapRuntime.send(message);
 };
-// The videos of the map's video sources, which the map's Web Worker can't
-// play itself.
+// The videos of the map's video sources, played in `<video>` elements on the
+// page's thread.
 const videos = serveVideos(toMap);
 
 let savedStyles: SavedStyle[] = loadSavedStyles(getLocalStorage());
@@ -252,36 +250,32 @@ let started = false;
 compiling.then(
   (module) => {
     started = true;
-    const offscreen = canvas.transferControlToOffscreen();
-    toMap(
-      {
-        type: "start",
-        module,
-        canvas: offscreen,
-        tileWorkers: count,
-        width: size[0],
-        height: size[1],
-        ratio,
-        style: styleId(current),
-        fallbackFontFaces,
-        view: {
-          camera: latestCameraFull,
-          freeBearing: parsedUrl.view.freeBearing,
-          tools: parsedUrl.view.tools,
-          lod: {
-            ...parsedUrl.view.lod,
-            zoomTolerance:
-              parsedUrl.view.lod.zoomTolerance ?? DEFAULT_ZOOM_TOLERANCE,
-          },
+    toMap({
+      type: "start",
+      module,
+      canvas,
+      tileWorkers: count,
+      width: size[0],
+      height: size[1],
+      ratio,
+      style: styleId(current),
+      fallbackFontFaces,
+      view: {
+        camera: latestCameraFull,
+        freeBearing: parsedUrl.view.freeBearing,
+        tools: parsedUrl.view.tools,
+        lod: {
+          ...parsedUrl.view.lod,
+          zoomTolerance:
+            parsedUrl.view.lod.zoomTolerance ?? DEFAULT_ZOOM_TOLERANCE,
         },
-        localIdeographs,
-        capDrapeMemory,
-        fixedLimits,
-        panic: panic === "map" ? panicMessage : undefined,
-        panicTile: panic === "tile" ? panicMessage : undefined,
       },
-      [offscreen],
-    );
+      localIdeographs,
+      capDrapeMemory,
+      fixedLimits,
+      panic: panic === "map" ? panicMessage : undefined,
+      panicTile: panic === "tile" ? panicMessage : undefined,
+    });
   },
   (error: unknown) =>
     stop(
@@ -379,6 +373,7 @@ function stop(message: string) {
   const error = new Error(message);
   fatal = error;
   console.error(`the map stopped: ${message}`);
+  mapRuntime.stop();
   videos.closeAll();
   showBanner(`The map stopped: ${message}`);
   failLoaded(error);
@@ -721,7 +716,7 @@ function showBox(corners: Box | null) {
   });
 }
 
-map.onmessage = ({ data }: MessageEvent<FromMap>) => {
+onFromMap = (data: FromMap) => {
   switch (data.type) {
     case "canvasSize":
       fitCanvas(data.width, data.height, data.ratio);
@@ -748,6 +743,7 @@ map.onmessage = ({ data }: MessageEvent<FromMap>) => {
       fetchesRequests.shift()?.resolve(data.fetches);
       break;
     case "idle":
+      urlState.flush();
       idleRequests.shift()?.resolve(data.camera);
       break;
     case "nextFrame":
@@ -819,6 +815,19 @@ map.onmessage = ({ data }: MessageEvent<FromMap>) => {
       break;
   }
 };
+
+window.addEventListener("error", (event) => {
+  if (globalThis.mlnPanic !== undefined) {
+    event.preventDefault();
+    mapRuntime.fatal("map", event.error ?? event.message);
+  }
+});
+window.addEventListener("unhandledrejection", (event) => {
+  if (globalThis.mlnPanic !== undefined) {
+    event.preventDefault();
+    mapRuntime.fatal("map", event.reason);
+  }
+});
 
 // Map canvas input forwarding (runs directly on #map outside React).
 const send = (input: Input) => {
@@ -975,26 +984,10 @@ if (parsedUrl.ratio === null) {
   watchRatio(ratio);
 }
 
-const WORKER_LOST_KEY = "mln-lost-worker";
-const WORKER_LOST_AGAIN_MS = 10_000;
-watchWorkers({
-  owner: map,
-  isActive: () => started && fatal === null,
-  onOwnerLost: () => {
-    urlState.flush();
-    try {
-      const last = Number(sessionStorage.getItem(WORKER_LOST_KEY));
-      if (Date.now() - last >= WORKER_LOST_AGAIN_MS) {
-        sessionStorage.setItem(WORKER_LOST_KEY, String(Date.now()));
-        location.reload();
-        return;
-      }
-    } catch {
-      // ignore storage failures
-    }
-    stop("the map worker stopped responding");
-  },
-  onEnsureTileWorkers: () => toMap({ type: "ensureTileWorkers" }),
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible" && started && fatal === null) {
+    toMap({ type: "ensureTileWorkers" });
+  }
 });
 
 window.addEventListener("pagehide", () => {

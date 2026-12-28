@@ -1,19 +1,19 @@
-//! The map in a Web Worker of its own: a single-owner `mln_engine::Map` on an
-//! `mln_engine::Context` that presents to the page's canvas (an
-//! `OffscreenCanvas`), with the browser's WebGPU or, in the `webgl` build of
-//! the module, its WebGL2. Its tile workers are in other Web Workers, and the
-//! page's input moves it through a gesture recognizer
-//! (`mln_engine::gestures`). A Web Worker can run several, each with a context
+//! A single-owner `mln_engine::Map` on an `mln_engine::Context` that presents
+//! to a browser canvas (`HTMLCanvasElement` on the page's thread or
+//! `OffscreenCanvas` in a Web Worker), with the browser's WebGPU or, in the
+//! `webgl` build of the module, its WebGL2. Its tile workers run in Web
+//! Workers, and the page's input moves it through a gesture recognizer
+//! (`mln_engine::gestures`). One thread can run several, each with a context
 //! of its own, as the page's style picker does for its previews
 //! (web/preview-worker.ts).
 //!
-//! Background fetches and local pool jobs run on this Web Worker's one thread
-//! in the slices of `mln_engine::web::pump`, while map commands and frame
-//! rendering execute directly on the worker thread. The page's animation
-//! frames step gestures, drain map events, and render when the map has
-//! something new to draw. The page asks for animation frames only while the
-//! map has work for them (`WebMap::next_frame`), and again when the map wakes
-//! it (`WebMap::set_wake`).
+//! Background fetches and local pool jobs run on this thread in the slices of
+//! `mln_engine::web::pump`, while map commands and frame rendering execute
+//! directly on the host thread. Animation frames step gestures, drain map
+//! events, and render when the map has something new to draw. The host asks
+//! for animation frames only while the map has work for them
+//! (`WebMap::next_frame`), and again when the map wakes it
+//! (`WebMap::set_wake`).
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -53,8 +53,8 @@ use wasm_bindgen::prelude::*;
 use crate::gpu_check::GpuCheck;
 use crate::js_error;
 
-/// Hands this instance's fetches the responses its Web Worker fetched ahead
-/// (web/map-worker.ts): `take(url)` returns a promise of the response
+/// Hands this instance's fetches the responses its host fetched ahead
+/// (web/map-runtime.ts): `take(url)` returns a promise of the response
 /// fetched for exactly `url`, once, or undefined
 /// (`ContextOptions::fetch_preloads`).
 #[wasm_bindgen]
@@ -87,7 +87,7 @@ struct InitialView {
     lod: LodState,
 }
 
-/// Host-side effects serialized back to `map-worker.ts` (and on to `main.ts`
+/// Host-side effects serialized back to `map-runtime.ts` (and on to `main.tsx`
 /// or the tile workers).
 #[derive(Serialize, tsify::Tsify)]
 #[serde(tag = "type", rename_all = "camelCase")]
@@ -120,8 +120,8 @@ enum WebRequest {
     },
 }
 
-/// A continuous map in an `OffscreenCanvas`, in the Web Worker that runs it
-/// (web/map-worker.ts).
+/// A continuous map presenting to an `HTMLCanvasElement` or `OffscreenCanvas`
+/// (web/map-runtime.ts, web/preview-worker.ts).
 #[wasm_bindgen]
 pub struct WebMap {
     // Dropped first, before `_context`, so the map tears down its GPU target
@@ -177,7 +177,7 @@ pub struct WebMap {
     hover: Option<ScreenCoordinate>,
     hover_moved: bool,
     inspection: Option<Inspection>,
-    /// Pending host-side effects emitted by `app` for `map-worker.ts`.
+    /// Pending host-side effects emitted by `app` for `map-runtime.ts`.
     app_effects: Vec<WebRequest>,
     /// The key of the map's wake callback in `ON_WAKE`.
     wake_key: u64,
@@ -189,10 +189,10 @@ pub struct WebMap {
 #[wasm_bindgen]
 impl WebMap {
     /// Creates an engine context and map at `width` x `height` CSS pixels, and
-    /// attaches a surface target presenting to `canvas` (the page's canvas,
-    /// transferred to this worker) with the build's backend: the browser's
-    /// WebGPU, or WebGL2 in the `webgl` build. The tiles' workers run in the
-    /// Web Workers that `mlnWebConfigureTileWorkers` set up.
+    /// attaches a surface target presenting to `canvas` (an `HTMLCanvasElement`
+    /// or `OffscreenCanvas`) with the build's backend: the browser's WebGPU, or
+    /// WebGL2 in the `webgl` build. The tiles' workers run in the Web Workers
+    /// that `mlnWebConfigureTileWorkers` set up.
     /// `load_shaper()` returns a promise of the shaper module
     /// (`web/pkg/mln_web_shaper.js`), initialized; the map calls it the first
     /// time a style declares font faces. `fallback_font_faces` is the JSON
@@ -215,7 +215,7 @@ impl WebMap {
         reason = "JavaScript passes the canvas, its size and ratio, and the map's options positionally"
     )]
     pub async fn create(
-        canvas: web_sys::OffscreenCanvas,
+        canvas: JsValue,
         width: u32,
         height: u32,
         pixel_ratio: f64,
@@ -268,7 +268,7 @@ impl WebMap {
         }));
         map.set_waker(Some(Arc::new(move || wake_host(wake_key))));
 
-        let surface = Surface::web_canvas(canvas.into(), None).map_err(js_error)?;
+        let surface = Surface::web_canvas(canvas, None).map_err(js_error)?;
         map.set_target_async(MapTarget::Surface { size, surface, device: None })
             .await
             .map_err(|error| not_supported(&error))?;

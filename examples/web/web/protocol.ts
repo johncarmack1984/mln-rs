@@ -1,6 +1,6 @@
-// The messages between the page (main.tsx), the map's Web Worker
-// (map-worker.ts), the style picker's previews' (preview-worker.ts), and
-// their nested tile workers' Web Workers (tile-worker.ts).
+// The messages between the page (main.tsx), the map runtime (map-runtime.ts),
+// the style picker's previews (preview-worker.ts), and the tile workers
+// (tile-worker.ts).
 
 import type {
   AppSnapshot,
@@ -127,11 +127,16 @@ export const WHEEL_NOTCHES = 1;
 /** Where a style loads from: a URL, or a style document's JSON text. */
 export type StyleSource = { url: string } | { json: string };
 
+/** A canvas the map can present to: an OffscreenCanvas (worker or page) or an HTMLCanvasElement (page). */
+export type MapCanvas =
+  | OffscreenCanvas
+  | (CanvasImageSource & { width: number; height: number });
+
 /** What starts the map, once the module compiled. */
 export interface Start {
   type: "start";
   module: WebAssembly.Module;
-  canvas: OffscreenCanvas;
+  canvas: MapCanvas;
   /** Number of nested tile workers' Web Workers to start. */
   tileWorkers: number;
   /** CSS pixels. */

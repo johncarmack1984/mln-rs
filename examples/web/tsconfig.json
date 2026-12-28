@@ -19,6 +19,7 @@
   },
   "include": [
     "web/main.tsx",
+    "web/map-runtime.ts",
     "web/map-bridge.ts",
     "web/previews.ts",
     "web/compare.ts",

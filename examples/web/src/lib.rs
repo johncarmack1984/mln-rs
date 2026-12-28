@@ -1,33 +1,31 @@
 //! The browser build of mln-rs: the libraries built for
 //! wasm32-unknown-unknown (no atomics) and driven from JavaScript through
-//! wasm-bindgen. The page loads one wasm module, and Web Workers instantiate
-//! it, each instance with its own memory:
+//! wasm-bindgen. The page compiles one wasm module and instantiates it on the
+//! main thread for the map and in Web Workers for tiles and style previews,
+//! each instance with its own memory:
 //!
-//! - In the map's Web Worker, `WebMap` (map.rs): an engine context and map
-//!   (`mln_engine`) that presents to the page's canvas, an `OffscreenCanvas`,
-//!   with the browser's WebGPU, or its WebGL2 in the `webgl` build. Background
-//!   fetches and pool work run in the slices of `mln_engine::web::pump`, and
-//!   the page's animation frames render frames directly on the worker thread.
+//! - On the page's main thread, `WebMap` (map.rs): an engine context and map
+//!   (`mln_engine`) that presents directly to the page's `<canvas>` with the
+//!   browser's WebGPU, or its WebGL2 in the `webgl` build. Background fetches
+//!   and local pool work run in the slices of `mln_engine::web::pump`, and the
+//!   page's animation frames render directly in sync with display `VSync` and
+//!   input delivery.
 //! - In the Web Worker of the page's style picker, while it is open: a
-//!   `WebMap` for each style's preview, with tile workers' Web Workers of
-//!   their own.
+//!   `WebMap` for each style's preview (`OffscreenCanvas`), with tile workers'
+//!   Web Workers of their own.
 //! - In each tile worker's Web Worker, `mln_engine::web`'s tile worker side
 //!   (`serve_tile_worker`): a `TileWorkerHost`, which runs the tiles' jobs:
 //!   layouts, and raster and raster-dem tiles' image decodes. The renderer
-//!   sends them only bytes, multiplexed over `Worker.postMessage` between the
-//!   two Web Workers. Both sides make their registry with `registry`.
-//! - In the map's Web Worker again, once a style declares font faces: the
-//!   shaper module (`ffi/web-shaper`), which shapes and rasterizes them
-//!   (`mln_engine::web::shaper`). Only the map's Web Worker loads it, and maps
-//!   without font faces never do.
-//!
-//! The page's thread runs no wasm: it only starts the Web Workers and
-//! forwards to the map's.
+//!   sends them only bytes, multiplexed over `Worker.postMessage`. Both sides
+//!   make their registry with `registry`.
+//! - On the map's thread again, once a style declares font faces: the shaper
+//!   module (`ffi/web-shaper`), which shapes and rasterizes them
+//!   (`mln_engine::web::shaper`). Maps without font faces never load it.
 //!
 //! An instance has no threads, so background work runs in the slices of its
-//! pump (`mln_engine::web::pump`) when its Web Worker's event loop runs them.
+//! pump (`mln_engine::web::pump`) when its event loop runs them.
 //!
-//! web/main.ts, web/map-worker.ts, web/preview-worker.ts and
+//! web/main.tsx, web/map-runtime.ts, web/preview-worker.ts and
 //! web/tile-worker.ts are the page's side.
 
 #![cfg(target_arch = "wasm32")]

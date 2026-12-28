@@ -77,26 +77,26 @@ pin its details and coordinates. Dismiss the popup to resume live inspection.
 ## How it runs
 
 ```
-page (main thread, no wasm)
- ├─ map worker: WebMap: a context, its map and canvas target
- │   ├─ shaper module, loaded on demand
- │   ├─ tile worker 0: TileWorkerHost: parses, lays out and decodes tiles
- │   ├─ tile worker 1
- │   └─ ...
+page (main thread): WebMap: a context, its map and `<canvas>` target
+ ├─ shaper module, loaded on demand
+ ├─ tile worker 0: TileWorkerHost: parses, lays out and decodes tiles
+ ├─ tile worker 1
+ ├─ ...
  └─ while the style picker is open:
      └─ preview worker: a WebMap per style, each for its preview's canvas
          └─ tile workers of the previews' own, up to two
 ```
 
-- The page compiles the wasm module once and sends it to the map and preview
-  workers, which instantiate it with their own memory and forward it to their
-  nested tile workers. The page transfers its canvas to the map worker as an
-  OffscreenCanvas, and forwards pointer, wheel, keyboard and focus events to it.
-  The map worker's gesture recognizer (mln_engine::gestures) turns them into
-  camera moves.
-- The map worker drives the map directly through `mln_engine`: a `Context`, its
-  `Map`, and a canvas render target. Work runs in short tasks as it arrives, and
-  each animation frame renders when the map has something new to draw.
+- The page compiles the wasm module once, instantiates `WebMap` on the main
+  thread against its `<canvas>` (so input delivery, `requestAnimationFrame`, and
+  canvas presentation stay locked to display VSync), and sends the compiled
+  module to its tile workers and the style picker's preview worker. Pointer,
+  wheel, keyboard and focus events go straight to `WebMap`'s gesture recognizer
+  (`mln_engine::gestures`).
+- The map runtime ([web/map-runtime.ts](web/map-runtime.ts)) drives the map
+  directly through `mln_engine`: a `Context`, its `Map`, and a canvas render
+  target. Work runs in short tasks as it arrives, and each animation frame
+  renders when the map has something new to draw.
 - Each worker runs its queues and pool tasks in a pump in place of threads, and
   finished fetches, tile replies and tasks are handled as they arrive, and
   retries and revalidations once they're due
@@ -117,18 +117,17 @@ page (main thread, no wasm)
   for browsers without a working WebGPU.
 - Shaping font faces (complex scripts, right-to-left text) needs HarfRust,
   skrifa and the glyph rasterizer, a large share of the code, so it lives in a
-  second module, [ffi/web-shaper](../../ffi/web-shaper). The map worker loads it
-  the first time a style declares `font-faces`. A panic there drops the affected
+  second module, [ffi/web-shaper](../../ffi/web-shaper). The map loads it the
+  first time a style declares `font-faces`. A panic there drops the affected
   text instead of stopping the map.
 - Images decode with the browser's decoders, so the module carries none.
 - Video sources play in `<video>` elements on the page's thread
-  ([web/video.ts](web/video.ts)), since the map's Web Worker has none. The map's
-  players (mln_builtins' `WebPlayers`) ask the page to open each video, and the
-  page sends its frames back as ImageBitmaps, which the backend copies on the
-  GPU. The `<video>` loads the video itself, from the URLs after the runtime's
-  resource transform, so request headers, resource providers and the cache don't
-  apply to video, and a video from another origin needs CORS. A video that none
-  of its URLs plays fails with a message.
+  ([web/video.ts](web/video.ts)). The map's players (mln_builtins' `WebPlayers`)
+  open each video and receive its frames as ImageBitmaps, which the backend
+  copies on the GPU. The `<video>` loads the video itself, from the URLs after
+  the runtime's resource transform, so request headers, resource providers and
+  the cache don't apply to video, and a video from another origin needs CORS. A
+  video that none of its URLs plays fails with a message.
 - CJK glyphs are drawn locally with an OffscreenCanvas instead of downloaded, as
   GL JS does with `localIdeographFontFamily`, and so are the glyphs of a style
   without glyph PBFs and those its PBFs lack: in the font stack's families, then
