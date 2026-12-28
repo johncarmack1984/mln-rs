@@ -28,6 +28,14 @@ export interface TelemetryState {
    * must fit in, or null before the page has timed enough refreshes.
    */
   budgetMs: number | null;
+  /** 95th-percentile frame-to-frame interval across `samples` (ms). */
+  p95IntervalMs: number | null;
+  /** Longest frame-to-frame interval across `samples` (ms). */
+  maxIntervalMs: number | null;
+  /** Frames in `samples` whose interval exceeded the hitch threshold. */
+  hitchCount: number;
+  /** Frames in the recent sparkline window whose interval exceeded the hitch threshold. */
+  recentHitchCount: number;
   stats: DebugStats | null;
   samples: FrameSample[];
 }
@@ -101,7 +109,11 @@ export interface BridgeActions {
   };
 }
 
-const MAX_SAMPLES = 120;
+export const MAX_SAMPLES = 120;
+export const SPARKLINE_SAMPLES = 28;
+export const FALLBACK_BUDGET_MS = 1000 / 60;
+export const HITCH_BUDGET_FACTOR = 1.5;
+export const FALLBACK_HITCH_MS = 25;
 
 // Flush batched frame timing samples to React at ~4 Hz (250 ms), aligned with
 // map-worker's stats cadence so continuous 60–120 Hz drags trigger at most one
@@ -117,6 +129,59 @@ const CAMERA_THROTTLE_MS = 60;
 // display density changes.
 const REFRESH_PROBE_SAMPLES = 24;
 const REFRESH_PROBE_TIMEOUT_MS = 1000;
+
+function percentile(sorted: readonly number[], p: number): number | null {
+  if (sorted.length === 0) return null;
+  const idx = Math.min(sorted.length - 1, Math.floor(p * sorted.length));
+  return sorted[idx] ?? null;
+}
+
+/**
+ * Interval threshold (ms) above which a frame is counted as a hitch (missed
+ * refresh): 1.5x the display refresh budget once known, or 25 ms (~1.5x 60 Hz)
+ * before the refresh probe completes.
+ */
+export function hitchThresholdMs(budgetMs: number | null): number {
+  return budgetMs !== null && budgetMs > 0
+    ? budgetMs * HITCH_BUDGET_FACTOR
+    : FALLBACK_HITCH_MS;
+}
+
+export function isHitchSample(
+  sample: FrameSample,
+  budgetMs: number | null,
+): boolean {
+  return sample.interval > hitchThresholdMs(budgetMs);
+}
+
+/**
+ * Computes a readable Y-axis ceiling (ms) for a window of frame samples so
+ * the budget line, CPU phase stacks, and hitch spikes all remain legible
+ * without a single extreme outlier squashing the rest of the window.
+ */
+export function computeChartScale(
+  samples: readonly FrameSample[],
+  budgetMs: number | null,
+): number {
+  const refBudget =
+    budgetMs !== null && budgetMs > 0 ? budgetMs : FALLBACK_BUDGET_MS;
+  const minScale = refBudget * HITCH_BUDGET_FACTOR;
+  if (samples.length === 0) return minScale;
+
+  let rawMax = 0;
+  const heights: number[] = [];
+  for (const s of samples) {
+    let cpu = 0;
+    for (const p of s.phases) cpu += p;
+    const h = Math.max(s.interval, cpu);
+    heights.push(h);
+    if (h > rawMax) rawMax = h;
+  }
+  heights.sort((a, b) => a - b);
+  const p95 = percentile(heights, 0.95) ?? rawMax;
+  const outlierCap = Math.max(refBudget * 4, p95 * 1.25);
+  return Math.max(minScale, Math.min(rawMax, outlierCap));
+}
 
 // Animation frames in a row are one or more refresh intervals apart (more when
 // the thread was busy), so the shortest intervals are each one refresh
@@ -141,6 +206,10 @@ const EMPTY_TELEMETRY: TelemetryState = {
   fps: null,
   frameMs: null,
   budgetMs: null,
+  p95IntervalMs: null,
+  maxIntervalMs: null,
+  hitchCount: 0,
+  recentHitchCount: 0,
   stats: null,
   samples: [],
 };
@@ -327,6 +396,10 @@ export class MapBridge {
     const count = this.sampleBuffer.length;
     let fps: number | null = null;
     let frameMs: number | null = null;
+    let p95IntervalMs: number | null = null;
+    let maxIntervalMs: number | null = null;
+    let hitchCount = 0;
+    let recentHitchCount = 0;
     if (count > 0) {
       const start = Math.max(0, count - 24);
       let intervalSum = 0;
@@ -339,12 +412,31 @@ export class MapBridge {
       let total = 0;
       for (const p of latest.phases) total += p;
       frameMs = total;
+
+      const threshold = hitchThresholdMs(this.latestBudgetMs);
+      const recentStart = Math.max(0, count - SPARKLINE_SAMPLES);
+      const sortedIntervals: number[] = [];
+      for (let i = 0; i < count; i++) {
+        const interval = this.sampleBuffer[i]!.interval;
+        sortedIntervals.push(interval);
+        if (interval > threshold) {
+          hitchCount++;
+          if (i >= recentStart) recentHitchCount++;
+        }
+      }
+      sortedIntervals.sort((a, b) => a - b);
+      p95IntervalMs = percentile(sortedIntervals, 0.95);
+      maxIntervalMs = sortedIntervals[count - 1] ?? null;
     }
     this.telemetry = {
       enabled: true,
       fps,
       frameMs,
       budgetMs: this.latestBudgetMs,
+      p95IntervalMs,
+      maxIntervalMs,
+      hitchCount,
+      recentHitchCount,
       stats: this.latestStats,
       samples: this.sampleBuffer.slice(),
     };

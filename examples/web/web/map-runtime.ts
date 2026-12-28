@@ -511,8 +511,10 @@ export function createMapRuntime({ webgl2, post }: MapRuntimeHost): MapRuntime {
     pumpChannel.port1.onmessage = () => {
       pumpScheduled = false;
       guard(() => {
+        const workStart = debug && lastDrawn !== null ? performance.now() : 0;
         map.pump();
         syncApp();
+        if (workStart > 0) runtimeTasksMs += performance.now() - workStart;
         scheduleFrame();
       });
     };
@@ -738,15 +740,23 @@ export function createMapRuntime({ webgl2, post }: MapRuntimeHost): MapRuntime {
       if (loaded === null) requestFrameAt(now + LOADING_POLL_MS);
       if (frameRequest === null) {
         lastDrawn = null;
+        runtimeTasksMs = 0;
         flushSamples();
       }
     }
 
     let shownCamera = "";
+    // When the last animation frame that found a frame drawn began, and
+    // map-runtime CPU time spent outside render/submit since then, for the
+    // debug overlay.
     let lastDrawn: number | null = null;
+    let runtimeTasksMs = 0;
     function drawFrame(time: number) {
-      const drew = map.frame(performance.now());
+      const frameStart = performance.now();
+      const drew = map.frame(frameStart);
+      let readPixelsMs = 0;
       if (drew && readPixels > 0) {
+        const readStart = debug ? performance.now() : 0;
         const pixels = canvasPixels(canvas);
         if (pixels !== undefined) {
           readPixels--;
@@ -756,15 +766,26 @@ export function createMapRuntime({ webgl2, post }: MapRuntimeHost): MapRuntime {
           });
           if (readPixels > 0) map.request_pixels();
         }
+        if (readStart > 0) readPixelsMs = performance.now() - readStart;
       }
       syncApp();
       if (map.take_notch()) post({ type: "notch" });
       if (map.take_map_tap()) post({ type: "mapTap" });
+      const frameEnd = debug ? performance.now() : 0;
       if (drew) {
         if (debug && lastDrawn !== null) {
+          const [render = 0, submit = 0, poolTasks = 0] = map.frame_timings();
+          const frameOverhead = Math.max(
+            0,
+            frameEnd - frameStart - readPixelsMs - (render + submit),
+          );
           const sample: FrameSample = {
-            interval: time - lastDrawn,
-            phases: Array.from(map.frame_timings()),
+            interval: Math.max(0, time - lastDrawn),
+            phases: [
+              render,
+              submit,
+              poolTasks + runtimeTasksMs + frameOverhead,
+            ],
           };
           if (debugBatchMs > 0) {
             pendingSamples.push(sample);
@@ -773,7 +794,10 @@ export function createMapRuntime({ webgl2, post }: MapRuntimeHost): MapRuntime {
             post({ type: "frame", sample });
           }
         }
+        runtimeTasksMs = 0;
         lastDrawn = time;
+      } else if (debug && lastDrawn !== null) {
+        runtimeTasksMs += frameEnd - frameStart;
       }
       const [
         lat = 0,
@@ -827,6 +851,7 @@ export function createMapRuntime({ webgl2, post }: MapRuntimeHost): MapRuntime {
     };
     const handleMessage = (data: ToMap) =>
       guard(() => {
+        const workStart = debug && lastDrawn !== null ? performance.now() : 0;
         switch (data.type) {
           case "readPixels":
             if (readPixels++ === 0) map.request_pixels();
@@ -896,6 +921,7 @@ export function createMapRuntime({ webgl2, post }: MapRuntimeHost): MapRuntime {
           case "debug":
             debug = data.on;
             debugBatchMs = data.on ? (data.batchMs ?? 0) : 0;
+            runtimeTasksMs = 0;
             if (!debug) {
               if (sampleFlushTimer !== null) {
                 clearTimeout(sampleFlushTimer);
@@ -940,6 +966,9 @@ export function createMapRuntime({ webgl2, post }: MapRuntimeHost): MapRuntime {
           case "start":
           case "fetches":
             break;
+        }
+        if (workStart > 0 && debug && lastDrawn !== null) {
+          runtimeTasksMs += performance.now() - workStart;
         }
       });
     for (const data of early.splice(0)) handle(data);

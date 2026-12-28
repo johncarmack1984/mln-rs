@@ -246,7 +246,9 @@ export interface FrameSample {
   interval: number;
   /**
    * Milliseconds of work since the frame before it, by phase, in PHASES's
-   * order (WebMap::frame_timings).
+   * order: renderer encoding (`render`) and submission (`submit`) from
+   * `WebMap::frame_timings`, plus `tasks` combining pool tasks with runtime-side
+   * work around and between drawn frames.
    */
   phases: number[];
 }
