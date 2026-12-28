@@ -351,6 +351,12 @@ impl<T: Layer> Clone for FrameTile<'_, T> {
 impl<T: Layer> Copy for FrameTile<'_, T> {}
 
 impl<'a, T: Layer> FrameTile<'a, T> {
+    /// The tile `tile` holding nothing for the layer, without fade.
+    #[must_use]
+    pub(crate) fn empty(tile: &'a RenderTile) -> Self {
+        FrameTile { tile, wrap: tile.id.wrap, data: None, fade: None }
+    }
+
     /// The tile `tile`, which shows `content`, as the layer `layer_id`
     /// sees it, and where it found what the tile holds for the layer.
     #[must_use]

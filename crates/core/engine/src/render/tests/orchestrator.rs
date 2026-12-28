@@ -176,3 +176,82 @@ fn renderer_teardown_and_context_loss_release_gpu_image_frames(#[case] tear_down
         assert!(weak.upgrade().is_none(), "lose_context must release all GPU image references");
     }
 }
+
+#[test]
+fn source_and_layer_edits_keep_cached_source_slots_in_sync() {
+    use mln_style::Edit;
+    use mln_style::size::Size;
+
+    use super::{TestRenderer, draw_whole_map, style_of, update_parameters};
+    use crate::camera::ConstrainMode;
+    use crate::camera::transform::Transform;
+    use crate::map::MapMode;
+
+    let pool = Pool::local();
+    let mut renderer = TestRenderer::new(Size::new(64, 64), &pool);
+    let mut transform = Transform::new(ConstrainMode::HeightOnly);
+    transform.resize(Size::new(64, 64)).unwrap();
+
+    // Start with sources `a` and `c` (slots 0 and 1), drawing from `c`.
+    let mut style = style_of(
+        r#"{
+            "version": 8,
+            "sources": {
+                "a": {"type": "geojson", "data": {"type": "FeatureCollection", "features": []}},
+                "c": {"type": "geojson", "data": {"type": "Point", "coordinates": [0, 0]}}
+            },
+            "layers": [
+                {"id": "layer-c", "type": "circle", "source": "c"}
+            ]
+        }"#,
+    );
+    draw_whole_map(
+        &mut renderer,
+        &pool,
+        update_parameters(Arc::new(style.clone()), transform.view().clone(), MapMode::Continuous),
+    );
+    let draws_one = renderer.gpu.scissors().len();
+    assert!(draws_one > 0, "layer-c drew from source c");
+
+    // Insert source `b` (shifting `c` from slot 1 to slot 2) and add `layer-b`.
+    let extra = style_of(
+        r#"{
+            "version": 8,
+            "sources": {
+                "b": {"type": "geojson", "data": {"type": "Point", "coordinates": [0, 0]}}
+            },
+            "layers": [
+                {"id": "layer-b", "type": "circle", "source": "b"}
+            ]
+        }"#,
+    );
+    style.apply(Edit::AddSource(extra.source("b").unwrap().clone())).unwrap();
+    style.apply(Edit::AddLayer { layer: extra.layer("layer-b").unwrap().clone(), before: None }).unwrap();
+    draw_whole_map(
+        &mut renderer,
+        &pool,
+        update_parameters(Arc::new(style.clone()), transform.view().clone(), MapMode::Continuous),
+    );
+    let draws_before_remove = renderer.gpu.scissors().len();
+    renderer.frame(&Arc::new(update_parameters(
+        Arc::new(style.clone()),
+        transform.view().clone(),
+        MapMode::Continuous,
+    )));
+    assert!(renderer.gpu.scissors().len() - draws_before_remove >= 2, "both layer-b and layer-c draw");
+
+    // Remove source `a` (shifting `b` and `c` down to slots 0 and 1) and clear_data.
+    style.apply(Edit::RemoveSource("a".to_owned())).unwrap();
+    renderer.renderer.clear_data(&mut renderer.gpu);
+    draw_whole_map(
+        &mut renderer,
+        &pool,
+        update_parameters(Arc::new(style.clone()), transform.view().clone(), MapMode::Continuous),
+    );
+    let draws_after_clear = renderer.gpu.scissors().len();
+    renderer.frame(&Arc::new(update_parameters(Arc::new(style), transform.view().clone(), MapMode::Continuous)));
+    assert!(
+        renderer.gpu.scissors().len() - draws_after_clear >= 2,
+        "both layers still draw after source removal & clear_data"
+    );
+}

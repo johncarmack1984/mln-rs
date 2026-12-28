@@ -354,7 +354,7 @@ impl RenderOrchestrator {
         extension_field: &str,
         args: Option<&PropertyMap>,
     ) -> Result<FeatureExtensionValue, Error> {
-        let Some(source) = self.render_sources.get(source_id) else {
+        let Some(source) = self.render_source(source_id) else {
             return Ok(FeatureExtensionValue::default());
         };
         let style_source = &source.base().style_source;

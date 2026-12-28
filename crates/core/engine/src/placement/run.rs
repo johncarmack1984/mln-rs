@@ -204,23 +204,25 @@ impl Placements {
         }
     }
 
-    /// Collects `layer`, the frame's layer at `key`, once its update found
-    /// its tiles in `tiles`, those of its source `source`, if its type
-    /// places.
-    pub(crate) fn collect(
+    /// Returns the index of the participant registered for `layer_type`, if any.
+    #[must_use]
+    pub(crate) fn participant_of(&self, layer_type: &str) -> Option<usize> {
+        self.participants.iter().position(|participant| participant.layer_type() == layer_type)
+    }
+
+    /// Collects `layer`, the frame's layer at `key`, into the participant at
+    /// `participant`, once its update found its tiles in `tiles`, those of its
+    /// source `source`.
+    pub(crate) fn collect_for(
         &mut self,
+        participant: usize,
         key: usize,
         layer: &dyn RenderLayer,
         tiles: Option<FrameSourceTiles<'_>>,
         source: Option<SourceKey>,
     ) {
-        let style = &layer.base().style;
-        let name = style.type_name();
-        let Some(index) = self.participants.iter().position(|participant| participant.layer_type() == name) else {
-            return;
-        };
-        if self.participants[index].collect(key, layer, tiles, source) {
-            self.layers.push(FrameLayer { participant: index, key, style: Arc::clone(style) });
+        if self.participants[participant].collect(key, layer, tiles, source) {
+            self.layers.push(FrameLayer { participant, key, style: Arc::clone(&layer.base().style) });
         }
     }
 

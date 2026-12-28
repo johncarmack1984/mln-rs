@@ -3,7 +3,7 @@
 use mln_gfx::gpu::{CompileJob, Gpu, Scissor, TargetFormats};
 use smallvec::SmallVec;
 
-use super::{RenderOrchestrator, SourceContents, layer_source, layer_source_id};
+use super::{RenderOrchestrator, SourceContents, layer_source, render_source_in};
 use crate::draw::context::Context;
 use crate::draw::draws::{ClipLayerDepth, DrawOrder, Group, depth_range_size};
 use crate::draw::resources::Resources;
@@ -430,14 +430,17 @@ impl RenderOrchestrator {
     pub(crate) fn upload_sources(&mut self, gpu: &mut dyn Gpu, context: &mut Context, still: bool) -> bool {
         let mut ready = true;
         let mut terrain_dirty = false;
-        for (id, source) in &mut self.render_sources {
+        for (style_source, source) in self.sources_by_id.iter().zip(&mut self.render_sources) {
+            let Some(source) = source else { continue };
             if !source.is_enabled() {
                 continue;
             }
             match source.upload(gpu, &mut self.tile_store, context) {
                 UploadStatus::Pending => ready = false,
                 UploadStatus::Updated { .. } => terrain_dirty = true,
-                UploadStatus::Failed(reason) if still => context.fail(format!("Source {id:?} failed: {reason}")),
+                UploadStatus::Failed(reason) if still => {
+                    context.fail(format!("Source {:?} failed: {reason}", style_source.id()));
+                }
                 UploadStatus::Failed(_) | UploadStatus::Unchanged => {}
             }
         }
@@ -551,7 +554,13 @@ impl RenderOrchestrator {
             && layers().any(RenderLayer::casts_shadow);
         let content_elevation_m = if shadow_wanted {
             let (mut content, raised) = self.content_elevation(frame);
-            for source in layers().filter_map(layer_source_id).filter_map(|id| self.source_tiles(id)) {
+            for source in frame
+                .layers
+                .iter()
+                .filter_map(|&index| self.layer_source_index.get(index as usize).copied().flatten())
+                .filter_map(|src| self.render_sources.get(src)?.as_ref()?.tiles())
+                .filter_map(|key| self.tile_store.source(key))
+            {
                 content.max = content.max.max(source.max_content_elevation());
             }
             ShadowFit::receiver_bounds(paint_parameters.view(), content, raised)
@@ -577,28 +586,34 @@ impl RenderOrchestrator {
         let mut surface = false;
         let mut contents = SourceContents::default();
         for &index in &frame.layers {
-            let layer_source = layer_source(
-                &*self.layers[index as usize],
-                &self.render_sources,
-                &self.tile_store,
-                &self.found_tiles,
-                &mut contents,
-            );
-            let render_layer = &mut self.layers[index as usize];
+            let index = index as usize;
             // Over terrain, a layer that drapes draws nothing onto the frame,
             // and its tile values draw in the drapes.
-            let drapes = frame.terrain && render_layer.terrain().drapes();
-            let route = if routes { render_layer.base().route } else { None };
+            let drapes = frame.terrain && self.layers[index].terrain().drapes();
+            let route = if routes { self.layers[index].base().route } else { None };
             if drapes && route.is_none() {
-                render_layer.remove_frame_draws();
+                self.layers[index].remove_frame_draws();
                 surface = true;
                 continue;
             }
+            let empty_found = self.layers[index].found().is_some_and(|found| found.is_empty());
+            let layer_source = if empty_found {
+                None
+            } else {
+                layer_source(
+                    self.layer_source_index.get(index).copied().flatten(),
+                    &self.render_sources,
+                    &self.tile_store,
+                    &self.found_tiles,
+                    &mut contents,
+                )
+            };
+            let render_layer = &mut self.layers[index];
             let scaled_target = route
                 .map(|target| self.shared.size(target))
                 .filter(|&target_size| target_size != paint_parameters.renderable_size);
             if routes {
-                self.shared.begin_layer(index as usize, route);
+                self.shared.begin_layer(index, route);
             }
             let stores = crate::layer::render_layer::FrameStores {
                 images: self.tile_store.images(),
@@ -678,7 +693,10 @@ impl RenderOrchestrator {
         } else {
             DrapeStacks::default()
         };
-        self.terrain.update_dems(paint_parameters, |id| self.tile_store.source(self.render_sources.get(id)?.tiles()?));
+        let (sources_by_id, render_sources, tile_store) = (&self.sources_by_id, &self.render_sources, &self.tile_store);
+        self.terrain.update_dems(paint_parameters, |id| {
+            tile_store.source(render_source_in(sources_by_id, render_sources, id)?.tiles()?)
+        });
         if let Some(drapes) = self.terrain.begin_drapes(paint_parameters, self.stacks.len()) {
             let mut contents = SourceContents::default();
             for stack in 0..self.stacks.len() {
@@ -690,14 +708,15 @@ impl RenderOrchestrator {
                     [r, g, b, *light.ground_lighting_mix.uniform()]
                 });
                 for index in self.stacks.layers(stack) {
+                    let index = *index as usize;
                     let layer_source = layer_source(
-                        &*self.layers[*index as usize],
+                        self.layer_source_index.get(index).copied().flatten(),
                         &self.render_sources,
                         &self.tile_store,
                         &self.found_tiles,
                         &mut contents,
                     );
-                    drapes.key_layer(stack, &*self.layers[*index as usize], layer_source, lit, blend_light);
+                    drapes.key_layer(stack, &*self.layers[index], layer_source, lit, blend_light);
                 }
             }
             let allow_defer = update_parameters.mode == MapMode::Continuous && update_parameters.still_image.is_none();
@@ -709,14 +728,15 @@ impl RenderOrchestrator {
             );
             for stack in 0..self.stacks.len() {
                 for index in self.stacks.layers(stack) {
+                    let index = *index as usize;
                     let layer_source = layer_source(
-                        &*self.layers[*index as usize],
+                        self.layer_source_index.get(index).copied().flatten(),
                         &self.render_sources,
                         &self.tile_store,
                         &self.found_tiles,
                         &mut contents,
                     );
-                    let render_layer = &mut *self.layers[*index as usize];
+                    let render_layer = &mut *self.layers[index];
                     let stores = crate::layer::render_layer::FrameStores {
                         images: self.tile_store.images(),
                         atlas: self.tile_store.atlas_ref(),

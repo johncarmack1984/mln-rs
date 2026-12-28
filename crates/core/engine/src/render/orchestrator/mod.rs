@@ -13,7 +13,6 @@ use mln_style::collections::VecSet;
 use mln_style::diff::{StyleDiff, sources_by_id};
 use mln_style::expression::GlobalStateMap;
 use mln_style::hash::HashMap;
-use mln_style::layer::SourceKind;
 use mln_style::property::evaluation::ZoomHistory;
 use mln_style::time::Instant;
 use mln_style::{Source, Style};
@@ -98,7 +97,9 @@ pub(crate) struct RenderOrchestrator {
     /// The style's sources in id order, the order of the per-source pass.
     sources_by_id: Vec<Source>,
 
-    render_sources: HashMap<String, RenderSource>,
+    /// Render sources aligned 1-to-1 with `sources_by_id`; `None` for a source
+    /// whose type the registry lacks.
+    render_sources: Vec<Option<RenderSource>>,
     /// The render layers, in the style's order: a layer's index is its
     /// place in the drawing order. A layer whose type has no render layer
     /// has none.
@@ -119,10 +120,25 @@ pub(crate) struct RenderOrchestrator {
     tile_cache_enabled: bool,
     initial_load_complete: bool,
 
-    filtered_layers_for_source: Vec<Arc<dyn ErasedEvaluatedLayer>>,
-    /// The indexes in `layers` of each source's layers, by the source's
-    /// place in `sources_by_id`, as the last update sorted them out.
+    /// Visible evaluated layers per source, aligned with `sources_by_id`.
+    filtered_layers_by_source: Vec<Vec<Arc<dyn ErasedEvaluatedLayer>>>,
+    /// Whether `filtered_layers_by_source[source_idx]` must be rebuilt before
+    /// updating that source.
+    source_filtered_dirty: Vec<bool>,
+    /// The indexes in `layers` of each source's layers, aligned with
+    /// `sources_by_id`, in style order.
     layers_by_source: Vec<Vec<usize>>,
+    /// The indexes in `layers` of layers without a source (`SourceKind::None`),
+    /// in style order.
+    no_source_layers: Vec<usize>,
+    /// The source index in `sources_by_id` for each render layer in `layers`,
+    /// or `None` when the layer has no source or its source isn't in the style.
+    layer_source_index: Vec<Option<usize>>,
+    /// The placement participant index for each render layer in `layers`, or
+    /// `None` for layer types that do not participate in placement.
+    layer_placement: Vec<Option<usize>>,
+    /// Whether the cached layer/source/placement lookup tables must be rebuilt.
+    layer_maps_dirty: bool,
 
     thread_pool: TaskGroup,
     /// Deferred drops (`drop_on_workers`), kept in a lane of their own so
@@ -229,7 +245,7 @@ impl RenderOrchestrator {
             found_tiles: Vec::new(),
             style: None,
             sources_by_id: Vec::new(),
-            render_sources: HashMap::default(),
+            render_sources: Vec::new(),
             layers: Vec::new(),
             render_to_style: Vec::new(),
             style_to_render: Vec::new(),
@@ -239,8 +255,13 @@ impl RenderOrchestrator {
             longitude: 0.0,
             tile_cache_enabled: true,
             initial_load_complete: false,
-            filtered_layers_for_source: Vec::new(),
+            filtered_layers_by_source: Vec::new(),
+            source_filtered_dirty: Vec::new(),
             layers_by_source: Vec::new(),
+            no_source_layers: Vec::new(),
+            layer_source_index: Vec::new(),
+            layer_placement: Vec::new(),
+            layer_maps_dirty: true,
             tile_projections: TileProjections::default(),
             draw_epochs: DrawFrameEpochs::default(),
             draw_frame_state: None,
@@ -326,9 +347,8 @@ impl RenderOrchestrator {
             .map(|previous| DropOnWorkers::new(Arc::clone(previous), self.drops.clone()));
         let StyleDiff { layers: layer_changes, sources: source_diff, images: image_diff } =
             StyleDiff::between(self.style.as_deref(), style);
-        if sources_changed {
-            self.sources_by_id = sources_by_id(style.sources());
-        }
+        let previous_sources_by_id =
+            sources_changed.then(|| std::mem::replace(&mut self.sources_by_id, sources_by_id(style.sources())));
         let style_changed = self.style.as_ref().is_none_or(|previous| !Arc::ptr_eq(previous, style));
         self.style = Some(Arc::clone(style));
         let layers = Arc::clone(style.layer_list());
@@ -358,11 +378,17 @@ impl RenderOrchestrator {
         if !feature_transforms.is_empty() && style_changed {
             self.transform_plan = TransformPlanning::of(feature_transforms, style);
         }
+        if self.layer_maps_dirty || sources_changed || layer_changes.order_changed || !layer_changes.is_empty() {
+            self.rebuild_layer_maps();
+        }
         let constants_mask_changed = self.evaluate_layers(&layer_changes, &mut clock);
-        self.apply_source_diff(&source_diff, update_parameters);
+        self.apply_source_diff(previous_sources_by_id, &source_diff, update_parameters);
         let mut image_source_changed = false;
-        for (id, source) in &mut self.render_sources {
-            image_source_changed |= source.set_image_frame(update_parameters.image_source_frames.get(id));
+        for (style_source, source) in self.sources_by_id.iter().zip(&mut self.render_sources) {
+            if let Some(source) = source {
+                image_source_changed |=
+                    source.set_image_frame(update_parameters.image_source_frames.get(style_source.id()));
+            }
         }
         if image_source_changed {
             self.terrain.redraw_drapes();
@@ -404,12 +430,13 @@ impl RenderOrchestrator {
         let style = &update_parameters.style;
         if let Some(terrain) = style.terrain()
             && let Some(style_source) = style.source(&terrain.source)
-            && let Some(source) = self.render_sources.get_mut(&terrain.source)
+            && let Some(source_idx) = self.source_index_of(&terrain.source)
+            && let Some(source) = self.render_sources.get_mut(source_idx).and_then(Option::as_mut)
         {
             source.update_origin(&mut self.tile_store, style_source, update_parameters);
         }
-        let (store, render_sources) = (&self.tile_store, &self.render_sources);
-        let dem = |id: &str| store.source(render_sources.get(id)?.tiles()?);
+        let (store, sources_by_id, render_sources) = (&self.tile_store, &self.sources_by_id, &self.render_sources);
+        let dem = |id: &str| store.source(render_source_in(sources_by_id, render_sources, id)?.tiles()?);
         frame.terrain = self.terrain.update(update_parameters, dem).is_some();
         let will_render = self.update_sources(
             update_parameters,
@@ -422,8 +449,8 @@ impl RenderOrchestrator {
         if new_still {
             self.tile_store.retry_active_layer_resources();
         }
-        let (store, render_sources) = (&self.tile_store, &self.render_sources);
-        let dem = |id: &str| store.source(render_sources.get(id)?.tiles()?);
+        let (store, sources_by_id, render_sources) = (&self.tile_store, &self.sources_by_id, &self.render_sources);
+        let dem = |id: &str| store.source(render_source_in(sources_by_id, render_sources, id)?.tiles()?);
         let grounded = self.terrain.bind(dem, update_parameters, &mut self.events);
 
         #[cfg(feature = "bench")]
@@ -447,8 +474,11 @@ impl RenderOrchestrator {
             let evaluated = &*layer.base().evaluated_properties;
             if will_render && evaluated.entry().draws_heights() {
                 let range = self
-                    .render_sources
-                    .get(&evaluated.style().base().source)
+                    .layer_source_index
+                    .get(index)
+                    .copied()
+                    .flatten()
+                    .and_then(|src| self.render_sources.get(src)?.as_ref())
                     .and_then(RenderSource::tiles)
                     .and_then(|key| tile_store.source(key))
                     .and_then(|tiles| tiles.height_range(evaluated));
@@ -620,6 +650,13 @@ impl RenderOrchestrator {
         self.layers.clear();
         self.render_to_style.clear();
         self.style_to_render.clear();
+        self.filtered_layers_by_source.clear();
+        self.source_filtered_dirty.clear();
+        self.layers_by_source.clear();
+        self.no_source_layers.clear();
+        self.layer_source_index.clear();
+        self.layer_placement.clear();
+        self.layer_maps_dirty = true;
         self.shared.lose();
     }
 
@@ -627,7 +664,7 @@ impl RenderOrchestrator {
     pub(crate) fn clear_gpu_frames(&mut self) {
         self.tile_store.atlas().clear_frames();
         self.tile_store.images_mut().clear_frames();
-        for source in self.render_sources.values_mut() {
+        for source in self.render_sources.iter_mut().flatten() {
             source.clear_gpu_frames();
         }
     }
@@ -700,13 +737,23 @@ impl RenderOrchestrator {
         }
     }
 
+    /// The index of source `id` in `self.sources_by_id` and `self.render_sources`.
+    pub(super) fn source_index_of(&self, id: &str) -> Option<usize> {
+        self.sources_by_id.binary_search_by(|style_source| style_source.id().cmp(id)).ok()
+    }
+
+    /// The render source for `id`, if it exists.
+    pub(super) fn render_source(&self, id: &str) -> Option<&RenderSource> {
+        render_source_in(&self.sources_by_id, &self.render_sources, id)
+    }
+
     /// The tiles of source `id`, if it has any.
     fn source_tiles(&self, id: &str) -> Option<&SourceTiles> {
-        self.tile_store.source(self.render_sources.get(id)?.tiles()?)
+        self.tile_store.source(self.render_source(id)?.tiles()?)
     }
 
     fn source_tiles_mut(&mut self, id: &str) -> Option<&mut SourceTiles> {
-        let key = self.render_sources.get(id)?.tiles()?;
+        let key = self.render_source(id)?.tiles()?;
         Some(self.tile_store.source_mut(key)?.0)
     }
 
@@ -731,7 +778,7 @@ impl RenderOrchestrator {
     }
 
     pub(crate) fn dump_debug_logs(&self) {
-        for source in self.render_sources.values() {
+        for source in self.render_sources.iter().flatten() {
             source.dump_debug_logs();
         }
         self.tile_store.dump_debug_logs();
@@ -787,8 +834,13 @@ impl RenderOrchestrator {
     }
 
     pub(crate) fn reduce_memory_use(&mut self) {
-        self.filtered_layers_for_source.shrink_to_fit();
+        self.filtered_layers_by_source = Vec::new();
+        self.source_filtered_dirty = Vec::new();
         self.layers_by_source = Vec::new();
+        self.no_source_layers = Vec::new();
+        self.layer_source_index = Vec::new();
+        self.layer_placement = Vec::new();
+        self.layer_maps_dirty = true;
         self.tile_store.reduce_memory_use();
         let used = self.tile_store.images_used();
         self.tile_store.images_mut().reduce_memory_use(&used);
@@ -817,23 +869,23 @@ impl RenderOrchestrator {
 /// of a phase of the frame, which go through their sources in runs.
 #[derive(Default)]
 struct SourceContents<'a> {
-    source: Option<&'a str>,
+    source: Option<usize>,
     contents: Vec<Option<TileContent<'a>>>,
 }
 
 impl<'a> SourceContents<'a> {
-    /// What the render tiles of `source`, an id and its render source,
+    /// What the render tiles of `source`, a source slot and its render source,
     /// show, from `sources`; none for no source.
     fn of(
         &mut self,
-        source: Option<(&'a str, &'a RenderSource)>,
+        source: Option<(usize, &'a RenderSource)>,
         sources: &'a HashMap<SourceKey, SourceTiles>,
     ) -> &[Option<TileContent<'a>>] {
-        let Some((id, source)) = source else {
+        let Some((index, source)) = source else {
             return &[];
         };
-        if self.source != Some(id) {
-            self.source = Some(id);
+        if self.source != Some(index) {
+            self.source = Some(index);
             self.contents.clear();
             source.tile_contents(sources, &mut self.contents);
         }
@@ -841,28 +893,32 @@ impl<'a> SourceContents<'a> {
     }
 }
 
-/// The id of `layer`'s source, `None` for a layer type without one.
-fn layer_source_id(layer: &dyn RenderLayer) -> Option<&str> {
-    let style = &layer.base().style;
-    (style.info().source != SourceKind::None).then(|| style.base().source.as_str())
+/// Looks up the render source for `id` in `sources_by_id` / `render_sources`.
+fn render_source_in<'a>(
+    sources_by_id: &[Source],
+    render_sources: &'a [Option<RenderSource>],
+    id: &str,
+) -> Option<&'a RenderSource> {
+    let index = sources_by_id.binary_search_by(|style_source| style_source.id().cmp(id)).ok()?;
+    render_sources.get(index)?.as_ref()
 }
 
-/// What `layer`, a layer of the frame, draws from its source among
-/// `render_sources`: the source's render tiles with what `contents` finds
-/// they show in `tile_store`, among which it draws those of `found` its
-/// update found.
+/// What a layer with source slot `source_index` draws from `render_sources`:
+/// the source's render tiles with what `contents` finds they show in
+/// `tile_store`, among which it draws those of `found` its update found.
 fn layer_source<'a, 'c>(
-    layer: &dyn RenderLayer,
-    render_sources: &'a HashMap<String, RenderSource>,
+    source_index: Option<usize>,
+    render_sources: &'a [Option<RenderSource>],
     tile_store: &'a TileStore,
     found: &'a [FoundTile],
     contents: &'c mut SourceContents<'a>,
 ) -> Option<FrameSourceTiles<'c>> {
-    let (id, source) = layer_source_id(layer).and_then(|id| render_sources.get_key_value(id))?;
+    let index = source_index?;
+    let source = render_sources.get(index)?.as_ref()?;
     let sources = tile_store.source_map();
     Some(FrameSourceTiles::new(
         source.render_tiles(),
-        contents.of(Some((id.as_str(), source)), sources),
+        contents.of(Some((index, source)), sources),
         found,
         source.clip_occluders(sources),
     ))

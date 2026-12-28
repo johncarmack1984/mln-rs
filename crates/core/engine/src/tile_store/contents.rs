@@ -448,6 +448,10 @@ pub struct GeometryContents {
     /// contents' buckets couldn't repaint to (`layer_properties_updated`):
     /// it asks once.
     pub(crate) relayout_asked: bool,
+    /// The `(SourceStyle::version, draws)` last applied to these contents
+    /// while not held for fade, so unchanged frames skip re-scanning every
+    /// layer of the source.
+    pub(crate) synced_style: Option<(u64, bool)>,
 }
 
 /// Where a tile's buckets write their values again, when a layer's values
@@ -495,6 +499,7 @@ impl GeometryContents {
             textures,
             bucket_geometry: BucketGeometry::default(),
             relayout_asked: false,
+            synced_style: None,
         }
     }
 

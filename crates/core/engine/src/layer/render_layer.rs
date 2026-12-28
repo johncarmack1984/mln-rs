@@ -128,10 +128,31 @@ impl<'a> FrameSourceTiles<'a> {
 
     /// The tiles at the indexes of `order`, in that order, as the layer
     /// `layer_id` of the type `T` sees them, each with what it shows the
-    /// layer, found by the layer's id. `found` keeps where.
+    /// layer, found by the layer's id. `found` keeps where. Returns empty
+    /// without pushing to `found` when no tile in `order` holds data or an
+    /// active fade for the layer.
     fn find<L: Layer>(self, order: &[usize], layer_id: &str, found: &mut Vec<FoundTile>) -> FrameTiles<'a, L> {
+        let mut first_active = None;
+        for (pos, &index) in order.iter().enumerate() {
+            let Some(tile) = self.tiles.get(index) else { continue };
+            let (frame_tile, view) = FrameTile::<L>::find(tile, self.content(index), layer_id);
+            if view.is_some() || tile.fade.is_some() {
+                first_active = Some((pos, index, frame_tile, view));
+                break;
+            }
+        }
+        let Some((first_pos, first_index, first_frame_tile, first_view)) = first_active else {
+            return FrameTiles::new();
+        };
         let mut tiles = FrameTiles::new();
-        for &index in order {
+        for &index in &order[..first_pos] {
+            let Some(tile) = self.tiles.get(index) else { continue };
+            tiles.push(FrameTile::<L>::empty(tile));
+            found.push(FoundTile { tile: index, view: None });
+        }
+        tiles.push(first_frame_tile.with_fade(self.fade(first_frame_tile.tile, layer_id)));
+        found.push(FoundTile { tile: first_index, view: first_view });
+        for &index in &order[first_pos + 1..] {
             let Some(tile) = self.tiles.get(index) else { continue };
             let (frame_tile, view) = FrameTile::find(tile, self.content(index), layer_id);
             tiles.push(frame_tile.with_fade(self.fade(tile, layer_id)));
@@ -1748,6 +1769,17 @@ impl<L: Layer> RenderLayer for Hosted<L> {
         base.found = start..parameters.found.len();
         let prev_passes = base.passes;
         base.passes = base.evaluation.passes();
+        if tiles.is_empty() {
+            if base.passes != prev_passes {
+                *draws_dirty = true;
+            }
+            if !map.is_empty() {
+                layer.update(UpdateCx { values, parameters, picked, draws_dirty }, &[]);
+                map.clear_tiles();
+                *draws_dirty = true;
+            }
+            return;
+        }
         for data in tiles.iter().filter_map(|tile| tile.data()) {
             base.passes |= <L::Input as Find<L::Style>>::passes(data);
         }
@@ -1782,9 +1814,9 @@ impl<L: Layer> RenderLayer for Hosted<L> {
         targets: &mut SharedTargets,
         stores: FrameStores<'_>,
     ) {
-        let stands = self.terrain().stands() && parameters.ground.is_some();
-        self.use_projection_variant(ProjectionVariant::new(parameters.view().is_globe(), stands));
         if !has_tiles::<L>() {
+            let stands = self.terrain().stands() && parameters.ground.is_some();
+            self.use_projection_variant(ProjectionVariant::new(parameters.view().is_globe(), stands));
             // A layer that picks tiles draws those its update picked.
             if L::PICKS_TILES && self.tiles.set_tiles(self.picked.iter().copied()) {
                 self.draws_dirty = true;
@@ -1796,13 +1828,16 @@ impl<L: Layer> RenderLayer for Hosted<L> {
             }
             return;
         }
-        match source.map(|source| (source, source.found(self.base.found.clone()))) {
-            Some((source, found)) if !found.is_empty() => {
-                let tiles = source.at::<L>(found, self.id());
-                self.draw(gpu, parameters, &tiles, source.occluders(), DrawsFor::Map(targets), stores);
-            }
-            _ => self.remove_all_draws(),
-        }
+        let Some((source, found)) =
+            source.map(|source| (source, source.found(self.base.found.clone()))).filter(|(_, found)| !found.is_empty())
+        else {
+            self.remove_all_draws();
+            return;
+        };
+        let stands = self.terrain().stands() && parameters.ground.is_some();
+        self.use_projection_variant(ProjectionVariant::new(parameters.view().is_globe(), stands));
+        let tiles = source.at::<L>(found, self.id());
+        self.draw(gpu, parameters, &tiles, source.occluders(), DrawsFor::Map(targets), stores);
     }
 
     fn set_height_range(&mut self, range: Option<mln_style::range::Range<f32>>, under_volume: bool) {
@@ -1935,8 +1970,12 @@ impl<L: Layer> RenderLayer for Hosted<L> {
     }
 
     fn remove_all_draws(&mut self) {
-        self.tiles.clear();
-        self.draws.clear();
+        if !self.tiles.is_empty() {
+            self.tiles.clear();
+        }
+        if self.draws.is_started() {
+            self.draws.clear();
+        }
         self.draws_dirty = true;
         self.prepared_epochs = None;
         self.clip_occluders.clear();

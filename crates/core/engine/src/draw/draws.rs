@@ -1194,10 +1194,10 @@ pub struct Lent<'a> {
 
 /// A layer's draws of a frame, the map's or a drape's, which the engine
 /// keeps between frames: its main group, which takes a place in the layers'
-/// order and depth from the first frame that the layer has something to
-/// draw in, even with no draws; a group of draws into each target of the
-/// layer's that the frame draws into ([`target`](Self::target)); and where
-/// the frame lends the layer the backend's commands ([`lend`](Self::lend)).
+/// order and depth while the layer has draws in the frame; a group of draws
+/// into each target of the layer's that the frame draws into
+/// ([`target`](Self::target)); and where the frame lends the layer the
+/// backend's commands ([`lend`](Self::lend)).
 #[derive(Default)]
 pub struct Draws {
     main: Group,
@@ -1302,9 +1302,13 @@ impl Draws {
         self.reset();
     }
 
-    /// Drops the frame's draws, and the groups of the draws into targets.
-    /// The main group keeps its place.
+    /// Drops the frame's draws, the groups of the draws into targets, and the
+    /// main group's place in the layers' order and depth.
     pub(crate) fn clear(&mut self) {
+        if !self.started && self.targets.is_empty() && self.shadow.is_none() {
+            return;
+        }
+        self.started = false;
         self.reset();
         self.targets.clear();
         self.shadow = None;

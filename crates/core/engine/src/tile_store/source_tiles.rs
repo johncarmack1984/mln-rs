@@ -496,7 +496,7 @@ impl SourceTiles {
         let mut scratch = std::mem::take(&mut self.scratch);
         self.apply_cover(update, &desired, relayout, fade, &mut scratch, ctx);
         self.reconcile_cache_and_stale_tiles(update, &desired, &mut scratch, relayout, ctx);
-        self.update_rendered_layers_and_masks(update, ctx, &mut scratch);
+        self.update_rendered_layers_and_masks(update, relayout, ctx, &mut scratch);
         self.scratch = scratch;
     }
 
@@ -882,12 +882,14 @@ impl SourceTiles {
     fn update_rendered_layers_and_masks(
         &mut self,
         update: &CoverUpdate<'_, '_>,
+        relayout_requested: bool,
         ctx: &mut StoreContext,
         scratch: &mut CoverScratch,
     ) {
         let layers = update.layers;
         let parameters = update.parameters;
         let world = parameters.view.world();
+        let style_version = self.style.as_ref().map(|style| style.version);
         let mut relayout: Vec<DataTileID> = Vec::new();
         let SourceTiles { tiles, rendered, info, .. } = self;
         let states = info.feature_state.current_states();
@@ -897,6 +899,16 @@ impl SourceTiles {
                 continue;
             };
             debug_assert!(tile.is_renderable());
+            if !relayout_requested
+                && !entry.is_held()
+                && let Some(version) = style_version
+                && let Some(Contents::Geometry(geometry)) = tile.contents()
+                && let Some((synced, draws)) = geometry.synced_style
+                && synced == version
+            {
+                entry.needs_rendering = draws;
+                continue;
+            }
             let place = crate::tile_store::contents::RepaintPlace {
                 tile: &entry.key,
                 world,
@@ -913,6 +925,12 @@ impl SourceTiles {
                 if updated.relayout {
                     relayout.push(entry.key);
                 }
+            }
+            if !entry.is_held()
+                && let Some(version) = style_version
+                && let Some(Contents::Geometry(geometry)) = tile.contents_mut()
+            {
+                geometry.synced_style = Some((version, entry.needs_rendering));
             }
         }
         // A tile whose buckets couldn't write a layer's new values lays out
