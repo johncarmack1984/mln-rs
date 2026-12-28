@@ -93,6 +93,31 @@ web_build() {
         --manifest-path "$checkout/Cargo.toml" --target-dir "$target"
 }
 
+# Release wasm-opt flags shared by every browser module (`web_bind`).
+#
+# `--skip-pass=merge-similar-functions` avoids a WebKit JavaScriptCore ARM64
+# Wasm JIT bug: `merge-similar-functions` merges monomorphized `dyn Any`
+# downcasts (such as `mln_wire::part_mut::<Table<K>>` and `Any::downcast_ref`)
+# into helpers that take the 128-bit `TypeId` as a `v128` parameter live across
+# `call_indirect`, and JSC zeroes the upper 64 bits of that `v128` parameter
+# after tier-up, causing `TypeId` checks to fail silently.
+WEB_OPT_FLAGS=(
+    -Oz
+    --converge
+    --one-caller-inline-max-function-size=20
+    --skip-pass=merge-similar-functions
+    --zero-filled-memory
+    --low-memory-unused
+    --reorder-functions-by-name
+    --strip-producers
+)
+
+web_opt() {
+    local input="$1" output="$2"
+    shift 2
+    wasm-opt "${WEB_OPT_FLAGS[@]}" "$@" "$input" -o "$output"
+}
+
 web_bind() {
     local target="$1" profile="$2" crate="$3" out="$4"
     shift 4
@@ -113,9 +138,7 @@ web_bind() {
             # Keep target_features on pass 1 so pass 2 reads only the module's
             # actual features (avoiding --all-features, which enables
             # experimental encodings such as compact-imports).
-            wasm-opt -Oz --converge --one-caller-inline-max-function-size=20 --zero-filled-memory --low-memory-unused \
-                --reorder-functions-by-name \
-                --strip-producers "${opt_flags[@]}" "$out/${crate}_bg.wasm" -o "$out/${crate}_bg.wasm"
+            web_opt "$out/${crate}_bg.wasm" "$out/${crate}_bg.wasm" "${opt_flags[@]}"
             mkdir -p "$MLN_WASM_KEEP_NAMES_DIR"
             local named="${crate}_bg.wasm"
             case "$out" in
@@ -129,9 +152,7 @@ web_bind() {
                 wasm-opt --strip-target-features -g "$out/${crate}_bg.wasm" -o "$out/${crate}_bg.wasm"
             fi
         else
-            wasm-opt -Oz --converge --one-caller-inline-max-function-size=20 --zero-filled-memory --low-memory-unused \
-                --reorder-functions-by-name \
-                --strip-producers --strip-target-features "$@" "$out/${crate}_bg.wasm" -o "$out/${crate}_bg.wasm"
+            web_opt "$out/${crate}_bg.wasm" "$out/${crate}_bg.wasm" --strip-target-features "$@"
         fi
     fi
 }
