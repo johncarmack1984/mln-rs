@@ -1,6 +1,7 @@
 // The GL state that the backend sets, each piece with the value it last set,
 // so that a call that sets it again reaches GL only when the value changes.
 
+#[cfg(not(target_family = "wasm"))]
 use glow::HasContext;
 use mln_gfx::Rgba;
 use mln_gfx::color_mode::{ColorMode, Mask};
@@ -15,6 +16,8 @@ use mln_gfx::types::{
 };
 
 use crate::enums;
+#[cfg(target_arch = "wasm32")]
+use crate::glow;
 use crate::types::{BufferID, FramebufferID, Gl, ProgramID, SamplerID, TextureID, VertexArrayID};
 
 /// `GL_TEXTURE_EXTERNAL_OES` (`GL_OES_EGL_image_external`).

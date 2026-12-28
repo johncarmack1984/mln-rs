@@ -5,8 +5,11 @@ mod helpers;
 
 use std::any::Any;
 use std::ops::{Deref, DerefMut, RangeInclusive};
-use std::sync::{Arc, Once};
+#[cfg(not(target_family = "wasm"))]
+use std::sync::Arc;
+use std::sync::Once;
 
+#[cfg(not(target_family = "wasm"))]
 use glow::HasContext;
 use mln_gfx::Size;
 use mln_gfx::gpu::validation::{
@@ -40,6 +43,8 @@ pub(crate) use self::helpers::{mesa_version, read_pixels};
 use crate::bytes::Bytes;
 use crate::custom_layer::{CustomLayerEncoder, CustomLayerPass, lend_context};
 use crate::enums::{self, AttributeFormat};
+#[cfg(target_arch = "wasm32")]
+use crate::glow;
 use crate::log_target;
 use crate::renderer_backend::GlContext;
 use crate::shaders::declarations::{GLOBAL_INDEX, Stage, element_offset};
@@ -1102,6 +1107,8 @@ impl GlGpu {
                     tracing::error!(target: log_target::GRAPHICS_BACKEND, error = %format_args!("{error:#x}"), "OpenGL error in this frame");
                 }
             }
+            #[cfg(target_family = "wasm")]
+            gl.flush_cmds();
         });
     }
 
@@ -2629,9 +2636,10 @@ impl Gpu for GlGpu {
         let Some(open) = &self.pass else {
             return self.current(|gpu| {
                 let mut encoder = CustomLayerEncoder {
+                    #[cfg(not(target_family = "wasm"))]
                     gl: Arc::clone(gpu.context.gl_shared()),
                     #[cfg(target_arch = "wasm32")]
-                    webgl2: gpu.context.webgl2().clone(),
+                    webgl2: gpu.context.webgl2_raw().clone(),
                 };
                 let (gl, state) = gpu.context.parts();
                 lend_context(gl, state, || f(&mut encoder));
@@ -2643,16 +2651,13 @@ impl Gpu for GlGpu {
         let gpu = &mut *current;
         gpu.bind_pass();
         #[cfg(target_arch = "wasm32")]
-        let web_framebuffer = framebuffer.and_then(|_| {
-            use wasm_bindgen::JsCast as _;
-            let value =
-                gpu.context.webgl2().get_parameter(web_sys::WebGl2RenderingContext::FRAMEBUFFER_BINDING).ok()?;
-            value.dyn_into::<web_sys::WebGlFramebuffer>().ok()
-        });
+        let web_framebuffer = framebuffer.and_then(Gl::web_framebuffer);
         let mut lent = CustomLayerPass {
+            #[cfg(not(target_family = "wasm"))]
             gl: Arc::clone(gpu.context.gl_shared()),
             #[cfg(target_arch = "wasm32")]
-            webgl2: gpu.context.webgl2().clone(),
+            webgl2: gpu.context.webgl2_raw().clone(),
+            #[cfg(not(target_family = "wasm"))]
             framebuffer,
             #[cfg(target_arch = "wasm32")]
             web_framebuffer,
@@ -2722,6 +2727,8 @@ impl Gpu for GlGpu {
                 }
             });
         }
+        #[cfg(target_family = "wasm")]
+        self.context.gl().flush_cmds();
         #[cfg(feature = "bench")]
         if let Some(timer) = &mut self.timer {
             // The pass has the context current.
@@ -2751,6 +2758,8 @@ impl Gpu for GlGpu {
         let has_in_flight = !self.pending_frame_images.is_empty() || !self.in_flight_images.is_empty();
         #[cfg(target_family = "wasm")]
         let has_in_flight = false;
+        #[cfg(target_family = "wasm")]
+        self.context.gl().flush_cmds();
         if !blocking && !has_timer && !has_in_flight {
             return Ok(());
         }

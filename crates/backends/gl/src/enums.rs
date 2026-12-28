@@ -6,6 +6,9 @@ use mln_gfx::types::{
     StencilOpType, TextureFilterType, TextureWrapType,
 };
 
+#[cfg(target_arch = "wasm32")]
+use crate::glow;
+
 #[must_use]
 pub(crate) fn draw_mode(value: DrawModeType) -> u32 {
     match value {

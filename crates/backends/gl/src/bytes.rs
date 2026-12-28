@@ -2,28 +2,21 @@
 // them.
 //
 // In the browser, WebGL takes the bytes as a typed array, a view of the wasm
-// instance's memory, which the memory's growth detaches. glow makes the view
-// in one call into JavaScript and passes it to WebGL in another, and taking
-// the view as a JS value in between can grow the memory: wasm-bindgen keeps
-// the free slots of its table of JS values in a vector, which grows with the
-// table. WebGL then gets an array of no bytes. The calls here go through
-// web-sys's instead, which take a slice: their bindings make the view inside
-// the call into JavaScript that hands it to WebGL.
+// instance's memory, which the memory's growth detaches. The browser calls go
+// through `WebGl`'s slice-based JS bindings, which build the view inside the
+// single JS call that hands it to WebGL (or copy small `bufferSubData` writes
+// into the batched command stream's byte buffer).
 
 #[cfg(not(target_family = "wasm"))]
 use glow::HasContext;
 
-#[cfg(not(target_family = "wasm"))]
 use crate::types::Gl;
 
-/// What hands a context bytes: its GL functions, or in the browser its
-/// `WebGL2RenderingContext`.
+/// What hands a context bytes: its GL functions (`glow::Context` natively, or
+/// the batched [`WebGl`](crate::web_gl::WebGl) in the browser).
 #[derive(Clone, Copy)]
 pub(crate) struct Bytes<'a> {
-    #[cfg(not(target_family = "wasm"))]
     gl: &'a Gl,
-    #[cfg(target_family = "wasm")]
-    webgl2: &'a web_sys::WebGl2RenderingContext,
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -73,76 +66,31 @@ impl<'a> Bytes<'a> {
 
 #[cfg(target_family = "wasm")]
 impl<'a> Bytes<'a> {
-    pub(crate) fn new(webgl2: &'a web_sys::WebGl2RenderingContext) -> Bytes<'a> {
-        Bytes { webgl2 }
+    pub(crate) fn new(gl: &'a Gl) -> Bytes<'a> {
+        Bytes { gl }
     }
 
-    /// `bufferSubData` of `bytes`, from `offset`.
+    /// `bufferSubData` of `bytes`, from `offset`, batched into the command
+    /// buffer's byte stream for small uploads and flushed directly for large
+    /// ones.
     ///
     /// # Safety
     ///
     /// None in the browser: the signature is the native one.
     pub(crate) unsafe fn buffer_sub_data(self, target: u32, offset: i32, bytes: &[u8]) {
-        self.webgl2.buffer_sub_data_with_i32_and_u8_array(target, offset, bytes);
+        // SAFETY: the caller's.
+        unsafe { self.gl.buffer_sub_data_u8_slice(target, offset, bytes) };
     }
 
     /// `texSubImage2D` of level 0 of the 2D texture bound to the active
     /// unit: `bytes` are the texels of `format` and `kind` of the `width` x
-    /// `height` region at `x`, `y`. WebGL reads texels of a type wider than
-    /// a byte from a typed array of that type, which is made over a copy of
-    /// the bytes: one over the instance's memory would need them aligned.
+    /// `height` region at `x`, `y`.
     ///
     /// # Safety
     ///
     /// None in the browser: the signature is the native one.
-    pub(crate) unsafe fn tex_sub_image_2d(self, [x, y, width, height]: [i32; 4], format: u32, kind: u32, bytes: &[u8]) {
-        use web_sys::WebGl2RenderingContext as Gl;
-        let copy = || {
-            let copy = js_sys::Uint8Array::new_with_length(bytes.len() as u32);
-            copy.copy_from(bytes);
-            copy.buffer()
-        };
-        let texels: Option<js_sys::Object> = match kind {
-            Gl::UNSIGNED_SHORT
-            | Gl::UNSIGNED_SHORT_5_6_5
-            | Gl::UNSIGNED_SHORT_5_5_5_1
-            | Gl::UNSIGNED_SHORT_4_4_4_4
-            | Gl::HALF_FLOAT => Some(js_sys::Uint16Array::new(&copy()).into()),
-            Gl::UNSIGNED_INT
-            | Gl::UNSIGNED_INT_5_9_9_9_REV
-            | Gl::UNSIGNED_INT_2_10_10_10_REV
-            | Gl::UNSIGNED_INT_10F_11F_11F_REV
-            | Gl::UNSIGNED_INT_24_8 => Some(js_sys::Uint32Array::new(&copy()).into()),
-            Gl::FLOAT => Some(js_sys::Float32Array::new(&copy()).into()),
-            _ => None,
-        };
-        let (target, gl) = (Gl::TEXTURE_2D, self.webgl2);
-        let written = match &texels {
-            Some(texels) => gl.tex_sub_image_2d_with_i32_and_i32_and_u32_and_type_and_opt_array_buffer_view(
-                target,
-                0,
-                x,
-                y,
-                width,
-                height,
-                format,
-                kind,
-                Some(texels),
-            ),
-            None => gl.tex_sub_image_2d_with_i32_and_i32_and_u32_and_type_and_opt_u8_array(
-                target,
-                0,
-                x,
-                y,
-                width,
-                height,
-                format,
-                kind,
-                Some(bytes),
-            ),
-        };
-        // What WebGL throws, for arguments it doesn't take.
-        written.unwrap_or_else(|error| wasm_bindgen::throw_val(error));
+    pub(crate) unsafe fn tex_sub_image_2d(self, rect: [i32; 4], format: u32, kind: u32, bytes: &[u8]) {
+        self.gl.tex_sub_image_2d_raw(rect, format, kind, bytes);
     }
 
     /// `readPixels` of the `width` x `height` region at `x`, `y` of the
@@ -151,10 +99,7 @@ impl<'a> Bytes<'a> {
     /// # Safety
     ///
     /// None in the browser: the signature is the native one.
-    pub(crate) unsafe fn read_pixels(self, [x, y, width, height]: [i32; 4], pixels: &mut [u8]) {
-        use web_sys::WebGl2RenderingContext as Gl;
-        self.webgl2
-            .read_pixels_with_opt_u8_array(x, y, width, height, Gl::RGBA, Gl::UNSIGNED_BYTE, Some(pixels))
-            .unwrap_or_else(|error| wasm_bindgen::throw_val(error));
+    pub(crate) unsafe fn read_pixels(self, rect: [i32; 4], pixels: &mut [u8]) {
+        self.gl.read_pixels_rgba(rect, pixels);
     }
 }

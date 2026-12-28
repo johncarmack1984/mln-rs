@@ -12,10 +12,13 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+#[cfg(not(target_family = "wasm"))]
 use glow::HasContext;
 use parking_lot::Mutex;
 
-use crate::types::Gl;
+#[cfg(target_arch = "wasm32")]
+use crate::glow;
+use crate::types::{Gl, QueryID};
 
 /// `GL_GPU_DISJOINT_EXT`: whether something, such as a change of the GPU's
 /// clocks, made the times measured since it was last read meaningless.
@@ -63,10 +66,10 @@ pub(crate) struct Timer {
     /// Whether the context reports disjoint operations (GL ES).
     disjoint: bool,
     /// The query of the open pass.
-    open: Option<glow::Query>,
+    open: Option<QueryID>,
     /// The queries of ended passes, in order.
-    pending: Vec<glow::Query>,
-    free: Vec<glow::Query>,
+    pending: Vec<QueryID>,
+    free: Vec<QueryID>,
 }
 
 impl Timer {

@@ -2,6 +2,7 @@
 
 use std::ops::RangeInclusive;
 
+#[cfg(not(target_family = "wasm"))]
 use glow::HasContext;
 use mln_gfx::color_mode::ColorMode;
 use mln_gfx::depth_mode::DepthMode;
@@ -15,6 +16,8 @@ use mln_gfx::types::DepthMaskType;
 use super::{AttributePointer, Geometry, OpenPass, Pipeline, Program};
 use crate::bytes::Bytes;
 use crate::enums;
+#[cfg(target_arch = "wasm32")]
+use crate::glow;
 use crate::state::State;
 use crate::types::{BufferID, FramebufferID, Gl, ProgramID};
 

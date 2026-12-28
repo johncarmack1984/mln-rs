@@ -1,6 +1,6 @@
-//! The OpenGL backend: a `mln_gfx::gpu::Gpu` on the `glow` bindings, which
-//! call OpenGL ES 3.0 or desktop OpenGL 3.3 natively and WebGL2 in a
-//! browser, with its shaders and the targets the renderer draws frames into.
+//! The OpenGL backend: a `mln_gfx::gpu::Gpu` calling OpenGL ES 3.0 or desktop
+//! OpenGL 3.3 natively (via `glow`) and batched WebGL2 in a browser, with its
+//! shaders and the targets the renderer draws frames into.
 //!
 //! - A layer's per-drawable UBOs arrive as one buffer of every drawable's.
 //!   OpenGL ES 3.0 has no storage buffers to index in the shader, so a draw
@@ -65,6 +65,10 @@ mod video_frame;
 mod video_import;
 #[cfg(target_arch = "wasm32")]
 mod web_borrowed;
+#[cfg(any(target_family = "wasm", test))]
+mod web_cmd;
+#[cfg(target_family = "wasm")]
+mod web_gl;
 #[cfg(windows)]
 mod wgl;
 #[cfg(windows)]
@@ -90,12 +94,15 @@ pub use custom_layer::{CustomLayerEncoder, CustomLayerPass};
 pub use device::{Api, Device, DeviceOptions};
 #[cfg(any(windows, all(unix, not(target_vendor = "apple"))))]
 pub use exported_target::{ExportedTarget, GlExporter};
+#[cfg(not(target_arch = "wasm32"))]
 pub use glow;
 pub use gpu::GlGpu;
 #[cfg(any(windows, all(unix, not(target_vendor = "apple"))))]
 pub use overlay::{Overlay, OverlayTarget};
 #[cfg(target_arch = "wasm32")]
 pub use web_borrowed::{AllocatedWebTexture, BorrowedTarget, BorrowedTextures, WebGlDevice, WebGlRing, WebTexture};
+#[cfg(target_arch = "wasm32")]
+pub(crate) use web_gl::glow;
 /// Frames drawn into textures of the library's and read back.
 #[cfg(not(target_arch = "wasm32"))]
 pub type OffscreenTarget = mln_gfx::offscreen_target::OffscreenTarget<GlGpu>;

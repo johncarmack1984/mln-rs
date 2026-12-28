@@ -2,6 +2,7 @@
 // `SurfaceTarget`, `CanvasTarget`, `BorrowedTarget`, `ExportedTarget`).
 
 use std::ops::{Deref, DerefMut};
+#[cfg(not(target_family = "wasm"))]
 use std::sync::Arc;
 
 use mln_gfx::renderer_backend;
@@ -43,10 +44,14 @@ pub(crate) trait PlatformContext {
 /// current.
 pub(crate) struct GlContext {
     // Dropped before the platform's context, which its functions belong to.
-    // An `Arc` for the code that draws beside the backend with a library
+    // An `Arc` natively for code that draws beside the backend with a library
     // that wants one (a window's overlay); it stays on the context's thread.
+    #[cfg(not(target_family = "wasm"))]
     gl: Arc<Gl>,
-    /// The context `gl` calls, for the calls that take a JS array.
+    #[cfg(target_family = "wasm")]
+    gl: Gl,
+    /// The context `gl` calls, for direct browser calls (`ImageBitmap`, host
+    /// `WebGLTexture`, `Uint8Array` uploads, and `with_webgl2`).
     #[cfg(target_family = "wasm")]
     webgl2: web_sys::WebGl2RenderingContext,
     /// The browser's losses of `webgl2` before this was made.
@@ -66,11 +71,7 @@ impl GlContext {
 
     #[cfg(target_family = "wasm")]
     pub(crate) fn new(webgl2: web_sys::WebGl2RenderingContext, platform: Box<dyn PlatformContext>) -> GlContext {
-        #[expect(
-            clippy::arc_with_non_send_sync,
-            reason = "the backend lives on the browser's one thread, and the `Arc` only shares the WebGL2 context among its objects"
-        )]
-        let gl = Arc::new(glow::Context::from_webgl2_context(webgl2.clone()));
+        let gl = Gl::new(&webgl2);
         let losses = crate::canvas_target::losses(&webgl2);
         GlContext { gl, webgl2, losses, state: State::default(), platform, depth: 0 }
     }
@@ -89,12 +90,23 @@ impl GlContext {
 
     /// The GL functions, to share with code that draws on the context's
     /// thread.
+    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn gl_shared(&self) -> &Arc<Gl> {
         &self.gl
     }
 
+    /// Flushes any queued batched WebGL2 commands before returning the raw
+    /// `WebGL2RenderingContext`, preserving strict call ordering.
     #[cfg(target_family = "wasm")]
     pub(crate) fn webgl2(&self) -> &web_sys::WebGl2RenderingContext {
+        self.gl.flush_cmds();
+        &self.webgl2
+    }
+
+    /// Returns the raw `WebGL2RenderingContext` without flushing; callers must
+    /// flush queued commands (e.g. via `lend_context`) before exposing it.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn webgl2_raw(&self) -> &web_sys::WebGl2RenderingContext {
         &self.webgl2
     }
 
@@ -106,18 +118,12 @@ impl GlContext {
 
     /// What hands the context bytes of memory.
     pub(crate) fn bytes(&self) -> Bytes<'_> {
-        #[cfg(not(target_family = "wasm"))]
-        return Bytes::new(&self.gl);
-        #[cfg(target_family = "wasm")]
-        Bytes::new(&self.webgl2)
+        Bytes::new(&self.gl)
     }
 
     /// [`parts`](Self::parts), with [`bytes`](Self::bytes).
     pub(crate) fn parts_with_bytes(&mut self) -> (&Gl, &mut State, Bytes<'_>) {
-        #[cfg(not(target_family = "wasm"))]
         let bytes = Bytes::new(&self.gl);
-        #[cfg(target_family = "wasm")]
-        let bytes = Bytes::new(&self.webgl2);
         (&self.gl, &mut self.state, bytes)
     }
 
@@ -152,6 +158,10 @@ impl GlContext {
     pub(crate) fn done_current(&mut self) {
         self.depth -= 1;
         if self.depth == 0 {
+            #[cfg(target_family = "wasm")]
+            if !std::thread::panicking() {
+                self.gl.flush_cmds();
+            }
             self.platform.done_current();
         }
     }
@@ -225,9 +235,6 @@ impl RendererBackend {
         crate::canvas_target::check_not_lost(&webgl2)?;
         // The host restores its context, or doesn't.
         crate::canvas_target::watch_for_loss(&webgl2, false);
-        // WebGL2 renders into float textures once this is asked for (the
-        // heatmap's half-float one).
-        let _ = webgl2.get_extension("EXT_color_buffer_float");
         Ok(Self::from_parts(webgl2.clone(), Box::new(crate::web_borrowed::HostWebGlContext::new(webgl2))))
     }
 

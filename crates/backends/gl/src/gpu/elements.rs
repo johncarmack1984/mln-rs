@@ -2,10 +2,13 @@
 
 use std::ops::Range;
 
+#[cfg(not(target_family = "wasm"))]
 use glow::HasContext;
 use mln_gfx::gpu::{BufferUsage, GpuError, Id, IdData};
 
 use crate::bytes::Bytes;
+#[cfg(target_arch = "wasm32")]
+use crate::glow;
 use crate::shaders::shader_source::ElementArray;
 use crate::state::State;
 use crate::types::{BufferID, Gl};

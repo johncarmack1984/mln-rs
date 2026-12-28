@@ -1,11 +1,14 @@
 // What a custom layer's host gets of an OpenGL frame: the context, current.
 
+#[cfg(not(target_family = "wasm"))]
 use std::sync::Arc;
 
 use mln_gfx::Size;
 
 use crate::state::State;
-use crate::types::{FramebufferID, Gl};
+#[cfg(not(target_family = "wasm"))]
+use crate::types::FramebufferID;
+use crate::types::Gl;
 
 /// Runs `lend`, which lends the current context to a custom layer, with
 /// vertex array 0 bound and no sampler objects, as hosts expect, and then
@@ -13,6 +16,8 @@ use crate::types::{FramebufferID, Gl};
 pub(crate) fn lend_context<T>(gl: &Gl, state: &mut State, lend: impl FnOnce() -> T) -> T {
     state.bind_vertex_array(gl, None);
     state.unbind_samplers(gl);
+    #[cfg(target_family = "wasm")]
+    gl.flush_cmds();
     let lent = lend();
     state.set_dirty();
     lent
@@ -22,6 +27,7 @@ pub(crate) fn lend_context<T>(gl: &Gl, state: &mut State, lend: impl FnOnce() ->
 /// a custom layer's prerender. Draw into framebuffers of your own; the map
 /// binds its own again before it draws.
 pub struct CustomLayerEncoder {
+    #[cfg(not(target_family = "wasm"))]
     pub(crate) gl: Arc<Gl>,
     #[cfg(target_arch = "wasm32")]
     pub(crate) webgl2: web_sys::WebGl2RenderingContext,
@@ -29,6 +35,7 @@ pub struct CustomLayerEncoder {
 
 impl CustomLayerEncoder {
     /// The GL functions of the current context.
+    #[cfg(not(target_family = "wasm"))]
     #[must_use]
     pub fn gl(&self) -> &Gl {
         &self.gl
@@ -53,10 +60,12 @@ impl CustomLayerEncoder {
 /// sampler objects, the pixel pack and unpack buffers and parameters, polygon
 /// offset and rasterizer discard, and doesn't clear the framebuffer.
 pub struct CustomLayerPass {
+    #[cfg(not(target_family = "wasm"))]
     pub(crate) gl: Arc<Gl>,
     #[cfg(target_arch = "wasm32")]
     pub(crate) webgl2: web_sys::WebGl2RenderingContext,
     /// The framebuffer the map draws into, none for the default one.
+    #[cfg(not(target_family = "wasm"))]
     pub framebuffer: Option<FramebufferID>,
     #[cfg(target_arch = "wasm32")]
     pub(crate) web_framebuffer: Option<web_sys::WebGlFramebuffer>,
@@ -66,6 +75,7 @@ pub struct CustomLayerPass {
 
 impl CustomLayerPass {
     /// The GL functions of the current context.
+    #[cfg(not(target_family = "wasm"))]
     #[must_use]
     pub fn gl(&self) -> &Gl {
         &self.gl

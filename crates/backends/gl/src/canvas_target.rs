@@ -104,8 +104,7 @@ impl Drop for OffscreenCanvasContext {
 }
 
 /// Opens a WebGL2 context on `canvas` with premultiplied RGBA and depth/stencil
-/// support, on the GPU that `power_preference` asks the browser for, and
-/// requests `EXT_color_buffer_float`.
+/// support, on the GPU that `power_preference` asks the browser for.
 pub(crate) fn open_webgl2_context(
     canvas: &WebCanvas,
     power_preference: PowerPreference,
@@ -129,9 +128,6 @@ pub(crate) fn open_webgl2_context(
     check_not_lost(&webgl2)?;
     watch_for_loss(&webgl2, true);
     let _ = js_sys::Reflect::set(canvas.as_js_value(), &JsValue::from_str(MADE_CONTEXT), &webgl2);
-    // WebGL2 renders into float textures once this is asked for (the
-    // heatmap's half-float one).
-    let _ = webgl2.get_extension("EXT_color_buffer_float");
     Ok(webgl2)
 }
 
