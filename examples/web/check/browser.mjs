@@ -58,7 +58,9 @@ export async function launch({ browser, channel, executable, onGpu }) {
     // rather than the headless shell.
     channel: channel ?? (isChromium ? "chromium" : undefined),
     executablePath: executable,
-    args: isChromium ? [...(onGpu ? gpu : software), offline] : [],
+    args: isChromium
+      ? [...(onGpu ? gpu : software), offline, "--use-mock-keychain"]
+      : [],
     env,
   });
   const context = await instance.newContext({
