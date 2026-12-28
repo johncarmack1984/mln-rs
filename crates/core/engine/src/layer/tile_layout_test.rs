@@ -90,9 +90,10 @@ fn discover_records_what_the_layouts_need() {
     let discovered = discover(&input(&data, style.layer_groups(), &available)).unwrap();
 
     let glyphs = &discovered.dependencies.glyphs.glyphs;
-    assert_eq!(glyphs.keys().collect::<Vec<_>>(), [&vec!["Test".to_owned()]]);
+    let stack = vec!["Test".to_owned()];
+    assert_eq!(glyphs.keys().collect::<Vec<_>>(), [&font_stack_hash(&stack)]);
     assert_eq!(
-        glyphs[&vec!["Test".to_owned()]].keys().copied().collect::<Vec<_>>(),
+        glyphs[&font_stack_hash(&stack)].ids.keys().copied().collect::<Vec<_>>(),
         [GlyphID::from(u16::from(b'a')), GlyphID::from(u16::from(b'b'))]
     );
     let mut images: Vec<(&str, ImageType)> =
@@ -240,17 +241,14 @@ fn dependencies_are_satisfied_once_each_is_answered() {
             UrlOrigin::TileData
         ),
     );
+    let mut glyphs = GlyphDependencies::default();
+    glyphs.record_pbf_glyphs(&stack, 0, [a]);
+    glyphs.shapes = VecMap::from([(
+        stack.clone(),
+        VecMap::from([((GlyphFont::SYSTEM, TextOrientation::Horizontal, None), BTreeMap::from([(text.clone(), 0)]))]),
+    )]);
     let dependencies = Dependencies {
-        glyphs: GlyphDependencies {
-            glyphs: VecMap::from([(stack.clone(), BTreeMap::from([(a, 0)]))]),
-            shapes: VecMap::from([(
-                stack.clone(),
-                VecMap::from([(
-                    (GlyphFont::SYSTEM, TextOrientation::Horizontal, None),
-                    BTreeMap::from([(text.clone(), 0)]),
-                )]),
-            )]),
-        },
+        glyphs,
         images: [("icon".to_owned(), ImageType::Icon), ("pattern".to_owned(), ImageType::Pattern)]
             .into_iter()
             .collect(),

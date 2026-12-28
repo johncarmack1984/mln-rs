@@ -105,9 +105,9 @@ impl Dependencies {
     /// position of its type or is known missing, and each layout resource has
     /// settled.
     pub(crate) fn satisfied_by(&self, resolved: &Resolved) -> bool {
-        let glyphs = self.glyphs.glyphs.iter().all(|(font_stack, ids)| {
-            let positions = resolved.glyphs.for_stack(font_stack_hash(font_stack));
-            ids.iter().all(|(&id, &mask)| positions.has_glyph(id, mask))
+        let glyphs = self.glyphs.glyphs.iter().all(|(&stack, request)| {
+            let positions = resolved.glyphs.for_stack(stack);
+            request.ids.iter().all(|(&id, &mask)| positions.has_glyph(id, mask))
         });
         let shapes = self.glyphs.shapes.iter().all(|(font_stack, types)| {
             let positions = resolved.glyphs.for_stack(font_stack_hash(font_stack));

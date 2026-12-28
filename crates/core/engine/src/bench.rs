@@ -40,7 +40,6 @@ use crate::storage::Resource;
 use crate::text::glyph::{GlyphMap, glyph_range, style_font_faces};
 use crate::text::glyph_pbf::parse_glyph_pbf;
 use crate::text::glyph_store::ShapeResults;
-use crate::text::tagged_string::font_stack_hash;
 use crate::tile::{DataTileID, OverscaledTileID, TileData, UnwrappedTileID};
 use crate::tile_store::contents::LayoutResult;
 use crate::tile_store::store::TileStore;
@@ -515,11 +514,12 @@ fn resolve(
     load: &impl Fn(&str) -> Option<Vec<u8>>,
 ) -> Result<Resolved, Error> {
     let mut glyphs = GlyphMap::new();
-    for (font_stack, ids) in &dependencies.glyphs.glyphs {
-        let font_glyphs = glyphs.entry(font_stack_hash(font_stack)).or_default();
+    for (&stack, request) in &dependencies.glyphs.glyphs {
+        let ids = &request.ids;
+        let font_glyphs = glyphs.entry(stack).or_default();
         let ranges: BTreeSet<_> = ids.keys().map(|id| glyph_range(*id)).collect();
         for range in ranges {
-            let url = Resource::glyphs(style.glyph_url(), font_stack, (range.first, range.second)).url;
+            let url = Resource::glyphs(style.glyph_url(), &request.fonts, (range.first, range.second)).url;
             let Some(bytes) = load(&url) else { continue };
             let parsed = parse_glyph_pbf(range, &bytes).map_err(|error| Error::failed(format!("{url}: {error}")))?;
             for glyph in parsed {

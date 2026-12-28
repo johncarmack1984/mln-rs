@@ -27,12 +27,12 @@ use crate::storage::{FileSource, Kind, Resource, Response};
 use crate::text::font_face_engine::{FontFaceEngine, FontFaceShaper};
 use crate::text::font_stack::FontStack;
 use crate::text::glyph::{
-    FontData, FontFace, Glyph, GlyphDependencies, GlyphFont, GlyphID, GlyphIDs, GlyphMetrics, GlyphPaint, GlyphRange,
-    ShapeKey, TextOrientation, face_type, glyph_range,
+    FontData, FontFace, Glyph, GlyphDependencies, GlyphFont, GlyphID, GlyphMetrics, GlyphPaint, GlyphRange, ShapeKey,
+    TextOrientation, face_type, glyph_range,
 };
 use crate::text::glyph_cache::GlyphCache;
 use crate::text::local_fonts::{FontChooser, LocalGlyphRasterizer, LocalGlyphs};
-use crate::text::tagged_string::font_stack_hash;
+use crate::text::tagged_string::{font_stack_hash, glyph_stack_hash};
 use crate::text::tiny_sdf::transform_raster_to_sdf;
 use crate::text::{GlyphAdjust, GlyphFlags, ShapeDirection, ShapedGlyph, ShapedText};
 use crate::tile_store::inbox::{Inbox, TileEvent};
@@ -305,9 +305,9 @@ impl Fixture {
     fn load(&self, font_stack: &FontStack, c: char) -> Arc<Glyph> {
         self.respond(serve(GLYPHS));
         self.glyphs().set_url(GLYPHS);
-        let ids: GlyphIDs = BTreeMap::from([(gid(c), 0)]);
-        self.answered(GlyphDependencies { glyphs: VecMap::from([(font_stack.clone(), ids)]), ..Default::default() });
-        self.glyphs().glyph(font_stack, gid(c))
+        let mut deps = GlyphDependencies::default();
+        deps.record_pbf_glyphs(font_stack, 0, [gid(c)]);
+        self.answered(deps).glyphs[&font_stack_hash(font_stack)][&gid(c)].clone().expect("fixture glyph")
     }
 
     /// The glyph events the store reported, in order, with their font
@@ -360,8 +360,9 @@ fn gid(c: char) -> GlyphID {
 }
 
 fn dependencies(chars: &[char]) -> GlyphDependencies {
-    let ids: GlyphIDs = chars.iter().map(|c| (gid(*c), 0)).collect();
-    GlyphDependencies { glyphs: VecMap::from([(test_stack(), ids)]), ..Default::default() }
+    let mut deps = GlyphDependencies::default();
+    deps.record_pbf_glyphs(&test_stack(), 0, chars.iter().copied().map(gid));
+    deps
 }
 
 fn horizontal(font: GlyphFont) -> ShapeKey {
@@ -571,11 +572,9 @@ fn a_wait_requests_the_font_stacks_evicted_while_it_waits_again() {
     let loaded_stack = vec!["Loaded Stack".to_owned()];
     fixture.load(&loaded_stack, 'a');
 
-    let ids: GlyphIDs = BTreeMap::from([(gid('a'), 0)]);
-    fixture.request(GlyphDependencies {
-        glyphs: VecMap::from([(loaded_stack.clone(), ids.clone()), (test_stack(), ids)]),
-        ..Default::default()
-    });
+    let mut deps = dependencies(&['a']);
+    deps.record_pbf_glyphs(&loaded_stack, 0, [gid('a')]);
+    fixture.request(deps);
     fixture.glyphs().evict(&VecSet::new());
     // The renderer's update asks the waiting tiles again after an eviction.
     fixture.store.answer();
@@ -728,12 +727,15 @@ fn font_face_fixture(engine: &Arc<DeferredEngine>) -> Fixture {
 
 /// The font face's file and the shaping of `FACE_TEXT` with it.
 fn font_face_dependencies() -> GlyphDependencies {
-    let ids: GlyphIDs = BTreeMap::from([(GlyphID::with_type(0, font_face()), 0)]);
-    let shapes = VecMap::from([(
-        test_stack(),
-        VecMap::from([(horizontal(font_face()), BTreeMap::from([(FACE_TEXT.to_vec(), 0)]))]),
-    )]);
-    GlyphDependencies { glyphs: VecMap::from([(test_stack(), ids)]), shapes }
+    let mut deps = GlyphDependencies::default();
+    deps.record_pbf_glyphs(&test_stack(), 0, [GlyphID::with_type(0, font_face())]);
+    deps.shapes
+        .entry(test_stack())
+        .or_default()
+        .entry(horizontal(font_face()))
+        .or_default()
+        .insert(FACE_TEXT.to_vec(), 0);
+    deps
 }
 
 fn face_codes(answer: &ResolvedGlyphs) -> Vec<u16> {
@@ -765,7 +767,7 @@ fn a_font_face_waits_for_the_engine() {
     assert!(glyph_of(&answer, GlyphID::with_type(0, font_face())).is_none());
     assert_eq!(face_codes(&answer), [5, 6]);
     let glyph = glyph_of(&answer, GlyphID::with_type(5, font_face())).expect("the shaped glyph");
-    assert_eq!(glyph.metrics, stub_glyph(glyph.id).metrics);
+    assert_eq!(glyph.metrics.advance, 5);
 
     // A later wait is answered at once.
     fixture.request(font_face_dependencies());
@@ -1044,7 +1046,11 @@ impl FontFaceShaper for LetterShaper {
     }
 
     fn rasterize(&self, glyph: GlyphID) -> Glyph {
-        stub_glyph(glyph)
+        // Keep the face glyph observable even when the store assigns
+        // the character's code point to the rasterized glyph.
+        let mut raster = stub_glyph(glyph);
+        raster.metrics.advance = u32::from(glyph.code);
+        raster
     }
 }
 
@@ -1143,7 +1149,7 @@ fn a_chooser_never_runs_on_the_render_thread() {
     let (fixture, _) = letter_fixture(&fonts, LetterEngine::default());
     fixture.glyphs().set_url("");
     let mut dependencies = system_text("ab");
-    dependencies.glyphs = VecMap::from([(test_stack(), BTreeMap::from([(gid('中'), 0)]))]);
+    dependencies.record_pbf_glyphs(&test_stack(), 0, [gid('中')]);
     fixture.answered(dependencies);
     let asked = fonts.asked.lock();
     assert!(!asked.is_empty());
@@ -1163,7 +1169,7 @@ fn a_glyph_waits_for_its_device_font_then_draws_from_it() {
 
     let glyph = glyph(&fixture.next_answer(), 'a').expect("the device's glyph");
     assert_eq!(glyph.id, gid('a'));
-    assert_eq!(glyph.metrics, stub_glyph(gid('a')).metrics);
+    assert_eq!(glyph.metrics.advance, u32::from('a'));
     let range = glyph_range(GlyphID::with_type(0, device_type("font")));
     assert_eq!(fixture.glyph_events(), [("requested", test_stack(), range), ("loaded", test_stack(), range)]);
 }
@@ -1182,7 +1188,7 @@ fn a_device_face_loads_at_its_weight_and_style() {
         .with_data(FontData::from(b"font".to_vec()));
     fixture.glyphs().set_font_faces(Some(Arc::new(vec![face])));
     let mut dependencies = system_text("a");
-    dependencies.glyphs = VecMap::from([(test_stack(), BTreeMap::from([(GlyphID::with_type(0, font_face()), 0)]))]);
+    dependencies.record_pbf_glyphs(&test_stack(), 0, [GlyphID::with_type(0, font_face())]);
     fixture.answered(dependencies);
     let upright = FontFace::device("bold", 700, false, FontData::default()).font;
     let italic = FontFace::device("bold", 700, true, FontData::default()).font;
@@ -1313,16 +1319,15 @@ fn a_wait_is_answered_from_the_url_set_while_it_waited() {
     assert_eq!(fixture.ranges("loaded"), [(test_stack(), pbf_range())]);
 }
 
-/// A device glyph is the glyph its font maps the character to, as a PBF's
-/// is, even where shaping the character alone splits it.
 #[test]
-fn a_device_glyph_is_its_fonts_glyph_of_the_character() {
+fn a_device_glyph_keeps_its_nominal_form_when_shaping_splits_it() {
     let engine = LetterEngine { splits: true, ..LetterEngine::default() };
     let (fixture, _) = letter_fixture(&DeviceFonts::new(|_| Some("arabic")), engine);
     fixture.glyphs().set_url("");
+    fixture.glyphs().set_language(Some("ar"));
     let answer = fixture.answered(dependencies(&['\u{0628}']));
     let glyph = glyph(&answer, '\u{0628}').expect("the device's glyph");
-    assert_eq!(glyph.metrics, stub_glyph(gid('\u{0628}')).metrics);
+    assert_eq!(glyph.metrics.advance, 0x0628);
 }
 
 #[test]
@@ -1340,7 +1345,7 @@ fn a_device_face_that_fails_to_load_draws_nothing() {
     let (fixture, _) = letter_fixture(&DeviceFonts::new(|_| Some("font")), engine);
     fixture.glyphs().set_url("");
     let mut dependencies = system_text("b");
-    dependencies.glyphs = VecMap::from([(test_stack(), BTreeMap::from([(gid('a'), 0)]))]);
+    dependencies.record_pbf_glyphs(&test_stack(), 0, [gid('a')]);
 
     let answer = fixture.answered(dependencies);
     assert!(glyph(&answer, 'a').is_none());
@@ -1411,9 +1416,9 @@ fn font_face_shaper_and_shaping_are_shared_across_font_stacks() {
     let first = fixture.answered(font_face_dependencies());
     let other_stack = vec!["Another Stack".to_owned()];
     let mut deps = font_face_dependencies();
-    let other_glyphs = deps.glyphs.remove(&test_stack()).unwrap();
+    deps.glyphs.clear();
     let other_shapes = deps.shapes.remove(&test_stack()).unwrap();
-    deps.glyphs.insert(other_stack.clone(), other_glyphs);
+    deps.record_pbf_glyphs(&other_stack, 0, [GlyphID::with_type(0, font_face())]);
     deps.shapes.insert(other_stack.clone(), other_shapes);
     let second = fixture.answered(deps);
 
@@ -1632,10 +1637,8 @@ fn font_face_batch_preserves_shaping_when_shape_cache_clears_mid_batch() {
     for i in 0..8200u32 {
         texts.insert(format!("l{i}").chars().collect(), 0);
     }
-    let deps = GlyphDependencies {
-        glyphs: VecMap::from([(test_stack(), BTreeMap::from([(GlyphID::with_type(0, font_face()), 0)]))]),
-        shapes: VecMap::from([(test_stack(), VecMap::from([(horizontal(font_face()), texts)]))]),
-    };
+    let mut deps = font_face_dependencies();
+    deps.shapes = VecMap::from([(test_stack(), VecMap::from([(horizontal(font_face()), texts)]))]);
     let answer = fixture.answered(deps);
     let shaped = &answer.shaping[&test_stack()][&horizontal(font_face())];
     assert_eq!(shaped.len(), 8201);
@@ -1723,10 +1726,34 @@ fn changing_language_re_rasterizes_local_glyphs_and_preserves_pbf_glyphs() {
     }
 }
 
-/// Changing the store's language keeps cached fallback-face glyphs while
-/// retrying glyphs the rasterizer previously lacked.
 #[test]
-fn changing_language_preserves_fallback_face_glyphs_and_retries_missing_local_glyphs() {
+fn label_languages_share_pbf_glyphs_and_cache_separate_local_forms() {
+    let fixture = Fixture::new(local(LanguageRasterizer), ResponseType::Asynchronous);
+    fixture.respond(serve(GLYPHS));
+    fixture.glyphs().set_url(GLYPHS);
+    let stack = test_stack();
+    let mut deps = dependencies(&['a', '中']);
+    for language in ["ja", "zh-Hant"] {
+        let mut section = crate::text::SectionOptions::new(1.0, stack.clone(), GlyphFont::FontPBF, None);
+        deps.record_section_glyphs(&mut section, Some(&Arc::from(language)), [gid('a'), gid('中')]);
+    }
+    let first = fixture.answered(deps.clone());
+    let pbf = glyph(&first, 'a').unwrap();
+    fixture.glyphs().set_language(Some("fr"));
+    let second = fixture.answered(deps);
+    assert_eq!(glyph(&second, '中').unwrap().metrics.advance, 27);
+    for (language, advance) in [("ja", 25), ("zh-Hant", 26)] {
+        let key = glyph_stack_hash(&stack, Some(language));
+        let local = first.glyphs[&key][&gid('中')].as_ref().unwrap();
+        assert_eq!(local.metrics.advance, advance);
+        assert!(Arc::ptr_eq(local, second.glyphs[&key][&gid('中')].as_ref().unwrap()));
+        assert!(Arc::ptr_eq(&pbf, second.glyphs[&key][&gid('a')].as_ref().unwrap()));
+    }
+    assert_eq!(fixture.requests(), 1);
+}
+
+#[test]
+fn changing_language_updates_fallback_forms_and_retries_missing_local_glyphs() {
     struct JapaneseOnlyKatakana {
         calls: Mutex<Vec<(GlyphID, Option<String>)>>,
     }
@@ -1755,12 +1782,12 @@ fn changing_language_preserves_fallback_face_glyphs_and_retries_missing_local_gl
     fixture.glyphs().set_url("");
 
     let first = fixture.answered(dependencies(&['中', 'テ']));
-    let face_glyph = glyph(&first, '中').expect("fallback face '中'");
+    assert_eq!(glyph(&first, '中').unwrap().metrics.advance, u32::from('中'));
     assert!(glyph(&first, 'テ').is_none());
 
     fixture.glyphs().set_language(Some("ja"));
     let second = fixture.answered(dependencies(&['中', 'テ']));
-    assert!(Arc::ptr_eq(&face_glyph, &glyph(&second, '中').expect("fallback face '中' preserved")));
+    assert_eq!(glyph(&second, '中').unwrap().metrics.advance, u32::from('中') + 0x10);
     assert_eq!(glyph(&second, 'テ').expect("rasterized 'テ' under ja").metrics.advance, 25);
     assert_eq!(*rasterizer.calls.lock(), vec![(gid('テ'), None), (gid('テ'), Some("ja".to_owned()))]);
 }
@@ -1837,7 +1864,7 @@ fn color_fixture(engine: impl FontFaceEngine + 'static, stack: &str, response: R
 
 fn color_dependencies(scales: u8) -> GlyphDependencies {
     let mut deps = GlyphDependencies::default();
-    deps.glyphs.insert(test_stack(), BTreeMap::from([(GlyphID::with_type(0, font_face()), 0)]));
+    deps.record_pbf_glyphs(&test_stack(), 0, [GlyphID::with_type(0, font_face())]);
     deps.shapes.entry(test_stack()).or_default().entry(horizontal(font_face())).or_default().insert(vec!['a'], scales);
     deps
 }
@@ -2122,12 +2149,16 @@ fn missing_mark_in_primary_face_falls_back_whole_cluster_per_font_stack() {
     let text: Vec<char> = "HI\u{0301}".chars().collect();
     let stack_a = vec!["Limited".to_owned(), "FallbackA".to_owned()];
     let stack_b = vec!["Limited".to_owned(), "FallbackB".to_owned()];
-    let make_deps = |stack: &FontStack| GlyphDependencies {
-        glyphs: VecMap::from([(stack.clone(), BTreeMap::from([(GlyphID::with_type(0, primary_font), 0)]))]),
-        shapes: VecMap::from([(
-            stack.clone(),
-            VecMap::from([(horizontal(primary_font), BTreeMap::from([(text.clone(), 0)]))]),
-        )]),
+    let make_deps = |stack: &FontStack| {
+        let mut deps = GlyphDependencies::default();
+        deps.record_pbf_glyphs(stack, 0, [GlyphID::with_type(0, primary_font)]);
+        deps.shapes
+            .entry(stack.clone())
+            .or_default()
+            .entry(horizontal(primary_font))
+            .or_default()
+            .insert(text.clone(), 0);
+        deps
     };
 
     let answer_a = fixture.answered(make_deps(&stack_a));

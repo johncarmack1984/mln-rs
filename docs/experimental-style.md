@@ -58,8 +58,9 @@ differently for Japanese (`ja`) and Simplified Chinese (`zh-Hans`).
 ```
 
 Omit the property or use an empty string to inherit the map's text language. The
-tag selects localized forms when shaping text. It doesn't translate the label.
-Glyphs drawn individually from PBFs or local fonts are unaffected.
+tag selects localized forms in shaped text and in glyphs drawn individually from
+local fonts. It doesn't translate the label. Glyph PBFs already contain the
+rendered forms, so the tag has no effect on them.
 
 ## Symbol collisions
 

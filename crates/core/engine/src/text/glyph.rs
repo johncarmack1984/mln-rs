@@ -10,7 +10,7 @@ use parking_lot::Mutex;
 use crate::text::atlas::RectU16;
 use crate::text::font_face_engine::FontFaceLoadOptions;
 use crate::text::font_stack::FontStack;
-use crate::text::tagged_string::FontStackHash;
+use crate::text::tagged_string::{FontStackHash, SectionOptions, glyph_stack_hash};
 
 /// Where a glyph comes from: glyph PBFs, or a font file that shapes text,
 /// numbered at runtime.
@@ -798,20 +798,63 @@ pub(crate) type ShapeRequests = VecMap<FontStack, VecMap<ShapeKey, BTreeMap<Vec<
 /// The shaped texts that `ShapeRequests` resolve to.
 pub type ShapeResults = VecMap<FontStack, VecMap<ShapeKey, BTreeMap<Vec<char>, Arc<crate::text::ShapedText>>>>;
 
+/// Individual glyphs requested for one font stack and language override.
+#[derive(Clone, Debug, PartialEq, mln_wire::Wire)]
+pub struct GlyphRequest {
+    pub fonts: FontStack,
+    pub language: Option<Arc<str>>,
+    pub ids: GlyphIDs,
+}
+
 /// Glyphs and texts requested by a layout, each with a bitmask of the
 /// scale buckets at which a color glyph is needed.
 #[derive(Clone, Debug, Default, PartialEq, mln_wire::Wire)]
 pub struct GlyphDependencies {
-    pub glyphs: VecMap<FontStack, GlyphIDs>,
+    pub glyphs: VecMap<FontStackHash, GlyphRequest>,
     pub shapes: ShapeRequests,
 }
 
 impl GlyphDependencies {
-    /// Request each glyph at this scale as well as any previously requested scales.
+    /// Request a section's glyphs and give the section the same atlas key.
+    /// Only individual glyphs need language in their key. Shaping already
+    /// selects distinct glyph IDs for localized forms.
+    pub fn record_section_glyphs(
+        &mut self,
+        section: &mut SectionOptions,
+        language: Option<&Arc<str>>,
+        gids: impl IntoIterator<Item = GlyphID>,
+    ) {
+        let (language, scale) = if section.font == GlyphFont::FontPBF {
+            if let Some(language) = language {
+                section.font_stack_hash = glyph_stack_hash(&section.font_stack, Some(language));
+            }
+            (language, section.color_scale)
+        } else {
+            (None, 0)
+        };
+        self.record_glyphs(section.font_stack_hash, &section.font_stack, language, scale, gids);
+    }
+
+    /// Request individual glyphs in the map's default language.
     pub fn record_pbf_glyphs(&mut self, font_stack: &[String], scale: u8, gids: impl IntoIterator<Item = GlyphID>) {
-        let glyphs = self.glyphs.get_or_insert_with(font_stack, Default::default);
+        self.record_glyphs(glyph_stack_hash(font_stack, None), font_stack, None, scale, gids);
+    }
+
+    fn record_glyphs(
+        &mut self,
+        key: FontStackHash,
+        font_stack: &[String],
+        language: Option<&Arc<str>>,
+        scale: u8,
+        gids: impl IntoIterator<Item = GlyphID>,
+    ) {
+        let request = self.glyphs.get_or_insert_with(&key, || GlyphRequest {
+            fonts: font_stack.to_vec(),
+            language: language.cloned(),
+            ids: GlyphIDs::new(),
+        });
         for gid in gids {
-            *glyphs.entry(gid).or_default() |= scale;
+            *request.ids.entry(gid).or_default() |= scale;
         }
     }
 }

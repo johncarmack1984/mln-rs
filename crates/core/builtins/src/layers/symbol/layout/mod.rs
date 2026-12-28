@@ -438,8 +438,20 @@ impl SymbolLayout {
                             options.key_section = key_section;
                             options.vertical_align = section.vertical_align.unwrap_or_default();
                             options.color_scale = color_scale;
-                            formatted_text.add_text_section(sub_string, options);
-                            if sub_string_type != GlyphFont::FontPBF {
+                            if sub_string_type == GlyphFont::FontPBF {
+                                let ids = sub_string.iter().flat_map(|&c| {
+                                    let vertical = if upright { i18n::verticalize_punctuation(c) } else { None };
+                                    GlyphID::from_char(c).into_iter().chain(vertical.and_then(GlyphID::from_char))
+                                });
+                                cx.glyphs().record_section_glyphs(&mut options, ft.text_language.as_ref(), ids);
+                            } else {
+                                this.has_font_text = true;
+                                // Glyph 0 stands for the font file. Device fonts
+                                // are chosen later for each cluster.
+                                if sub_string_type != GlyphFont::SYSTEM {
+                                    let file = GlyphID::with_type(0, sub_string_type);
+                                    cx.glyphs().record_section_glyphs(&mut options, None, [file]);
+                                }
                                 *cx.glyphs()
                                     .shapes
                                     .entry(section_font_stack.to_vec())
@@ -449,6 +461,7 @@ impl SymbolLayout {
                                     .entry(sub_string.clone())
                                     .or_default() |= color_scale;
                             }
+                            formatted_text.add_text_section(sub_string, options);
                         };
 
                     for (ch, ch_type) in chars.into_iter().zip(char_types) {
@@ -467,10 +480,7 @@ impl SymbolLayout {
                 // A label that font faces shape and that may be laid out
                 // vertically also shapes its font sections' runs for that
                 // layout: the runs that stand upright top to bottom.
-                if may_be_vertical
-                    && formatted_text.has_font_sections()
-                    && formatted_text.allows_vertical_writing_mode()
-                {
+                if upright && formatted_text.has_font_sections() {
                     let upright = upright_characters(formatted_text.text(), this.allow_vertical_placement, |i| {
                         !matches!(
                             formatted_text.sections()[usize::from(formatted_text.section_index(i))],
@@ -494,46 +504,6 @@ impl SymbolLayout {
                     ft.vertical_text = Some(Box::new(VerticalText::Upright(upright)));
                 }
 
-                let can_verticalize_text = *layout.text_rotation_alignment.uniform()
-                    != TextRotationAlignmentType::Viewport
-                    && *layout.symbol_placement.uniform() != SymbolPlacementType::Point
-                    && formatted_text.allows_vertical_writing_mode();
-                let allows_vertical = formatted_text.allows_vertical_writing_mode();
-
-                // Collect the glyphs of each run of characters in one
-                // section, looking up the run's font stack once.
-                let styled = formatted_text.styled_text();
-                let mut start = 0;
-                for run in styled.styles.chunk_by(|a, b| a == b) {
-                    let chars = &styled.text[start..start + run.len()];
-                    start += run.len();
-                    let Some(section) = formatted_text.sections()[usize::from(run[0])].options() else {
-                        continue;
-                    };
-                    if section.font == GlyphFont::FontPBF {
-                        let verticalize = can_verticalize_text || (this.allow_vertical_placement && allows_vertical);
-                        // Glyph PBFs have no glyphs beyond the BMP.
-                        cx.glyphs().record_pbf_glyphs(
-                            &section.font_stack,
-                            section.color_scale,
-                            chars.iter().flat_map(|&c| {
-                                GlyphID::from_char(c).into_iter().chain(
-                                    verticalize
-                                        .then(|| i18n::verticalize_punctuation(c).and_then(GlyphID::from_char))
-                                        .flatten(),
-                                )
-                            }),
-                        );
-                    } else {
-                        let dependencies = cx.glyphs().glyphs.get_or_insert_with(&section.font_stack, Default::default);
-                        // A face's glyph 0 stands for its font file; the
-                        // device's fonts have none to load.
-                        if section.font != GlyphFont::SYSTEM {
-                            dependencies.insert(GlyphID::with_type(0, section.font), 0);
-                        }
-                        this.has_font_text = true;
-                    }
-                }
                 ft.formatted_text = Some(formatted_text);
             }
 
@@ -662,6 +632,7 @@ impl Layout<Symbol> for SymbolLayout {
 #[cfg(test)]
 mod tests {
     use geo_types::{Geometry, LineString};
+    use mln_engine::text::tagged_string::font_stack_hash;
     use mln_engine::tile::TileData;
     use mln_engine::tile::cut::{Ancestor, Cut, CutData};
     use mln_style::feature::{Feature, Identifier, PropertyMap};
@@ -740,7 +711,7 @@ mod tests {
         let deps = TileLayout::discover(&registry, &style, "source", |_| true, (0, 0, 0), &data).unwrap();
 
         let stack = vec!["Test".to_owned()];
-        let scales = &deps.glyphs[&stack];
+        let scales = &deps.glyphs[&font_stack_hash(&stack)].ids;
         let gid_a = GlyphID::from_char('A').unwrap();
         let gid_cjk = GlyphID::from_char('中').unwrap();
         let gid_paren = GlyphID::from_char('（').unwrap();
@@ -782,7 +753,7 @@ mod tests {
             id: Identifier::Uint(1),
         }]));
         let deps = TileLayout::discover(&registry, &style, "source", |_| true, (9, 0, 0), &data).unwrap();
-        let scales = &deps.glyphs[&vec!["Test".to_owned()]];
+        let scales = &deps.glyphs[&font_stack_hash(&vec!["Test".to_owned()])].ids;
         assert_eq!(scales[&GlyphID::from_char('A').unwrap()], 8);
     }
 }

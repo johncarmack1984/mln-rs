@@ -27,7 +27,6 @@ use crate::map::MapMode;
 use crate::text::glyph::{GlyphFont, GlyphMap, GlyphRange};
 use crate::text::glyph_pbf::parse_glyph_pbf;
 use crate::text::glyph_store::ShapeResults;
-use crate::text::tagged_string::font_stack_hash;
 #[cfg(feature = "mlt")]
 use crate::tile::MltTile;
 use crate::tile::{DataTileID, MvtTile, TileData};
@@ -131,8 +130,9 @@ fn answer(dependencies: &Dependencies) -> Resolved {
     let range = GlyphRange::new(0, 255, GlyphFont::FontPBF);
     let glyphs = parse_glyph_pbf(range, &fixture("test/fixtures/resources/glyphs.pbf")).unwrap();
     let mut glyph_map = GlyphMap::new();
-    for (font_stack, ids) in &dependencies.glyphs.glyphs {
-        let font_glyphs = glyph_map.entry(font_stack_hash(font_stack)).or_default();
+    for (&stack, request) in &dependencies.glyphs.glyphs {
+        let ids = &request.ids;
+        let font_glyphs = glyph_map.entry(stack).or_default();
         for id in ids.keys() {
             let glyph = glyphs.iter().find(|glyph| glyph.id == *id).cloned().map(Arc::new);
             font_glyphs.insert(*id, glyph);
@@ -635,12 +635,10 @@ fn data_input(data: &DataInput) -> DataInput {
 #[test]
 fn answers_cross_without_pixels() {
     let mut map = MapCodec::new(crate::tests::registry());
-    let ids = (0..256).map(|code| (crate::text::glyph::GlyphID::new(code), 0)).collect();
+    let mut glyphs = crate::text::glyph::GlyphDependencies::default();
+    glyphs.record_pbf_glyphs(&["Open Sans Regular".to_owned()], 0, (0..256).map(crate::text::glyph::GlyphID::new));
     let dependencies = Dependencies {
-        glyphs: crate::text::glyph::GlyphDependencies {
-            glyphs: [(vec!["Open Sans Regular".to_owned()], ids)].into_iter().collect(),
-            ..Default::default()
-        },
+        glyphs,
         images: [("interstate_1".to_owned(), ImageType::Icon)].into_iter().collect(),
         unavailable_images: VecSet::new(),
         layer_resources: VecSet::new(),

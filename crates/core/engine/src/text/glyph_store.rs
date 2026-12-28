@@ -44,7 +44,7 @@
 // the style's faces do.
 //
 // The store's language (`set_language`) is the default for text shaping
-// and the language for local glyph rasterization.
+// and local glyph rasterization. A label can override it for both.
 //
 // Shaped text is kept across the tiles that shape it (`ShapeCache`): the
 // same label is shaped once, not once per tile, and non-system font faces are
@@ -73,12 +73,12 @@ use crate::text::font_stack::FontStack;
 pub(crate) use crate::text::glyph::ShapeResults;
 use crate::text::glyph::{
     ColorGlyphMap, FontData, FontFace, FontFaces, Glyph, GlyphDependencies, GlyphFont, GlyphID, GlyphMap, GlyphRange,
-    ShapeKey, ShapeRequests, TextOrientation, color_scales, glyph_range, same_font_faces,
+    GlyphRequest, ShapeKey, ShapeRequests, TextOrientation, color_scales, glyph_range, same_font_faces,
 };
 use crate::text::glyph_cache::{GlyphCache, GlyphCacheRange};
 use crate::text::glyph_pbf::parse_glyph_pbf;
 use crate::text::local_fonts::LocalGlyphs;
-use crate::text::tagged_string::font_stack_hash;
+use crate::text::tagged_string::{FontStackHash, font_stack_hash};
 use crate::text::tiny_sdf::{SdfScratch, to_sdf_with};
 use crate::text::{BiDiRun, ShapeDirection, ShapedText, visual_runs};
 use crate::tile_store::inbox::{InboxSender, TileEvent, Waker};
@@ -128,9 +128,7 @@ struct ColorRequest {
 
 /// What draws a code point when a glyph PBF does not.
 enum LocalSource {
-    /// The local rasterizer's answer depends on the current language.
-    Rasterized(Arc<Glyph>),
-    Face(Arc<Glyph>),
+    Monochrome(Arc<Glyph>),
     /// The face's glyph ID, drawn at each requested scale.
     Color(GlyphID),
 }
@@ -142,11 +140,22 @@ struct LocalGlyph {
 }
 
 #[derive(Default)]
+struct LocalCache {
+    glyphs: BTreeMap<GlyphID, LocalGlyph>,
+    missing: BTreeSet<GlyphID>,
+}
+
+struct PendingGlyph {
+    id: GlyphID,
+    had_failed: bool,
+    fallback_to_pbf: bool,
+}
+
+#[derive(Default)]
 struct Entry {
     ranges: VecMap<GlyphRange, RangeState>,
-    local: BTreeMap<GlyphID, LocalGlyph>,
-    /// The PBF glyph IDs that no local font has, of the faces that loaded.
-    no_local: BTreeSet<GlyphID>,
+    /// Local forms and misses depend on the label's language override.
+    local: VecMap<Option<Arc<str>>, LocalCache>,
     /// The device fonts of the characters asked about.
     device: HashMap<Vec<char>, DeviceFont>,
 }
@@ -161,6 +170,28 @@ enum DeviceFont {
 }
 
 impl Entry {
+    /// A data-driven tag can be different on every feature. Bound the
+    /// extra cached forms and misses between batches, once the answer
+    /// holds every glyph it needs.
+    fn trim_local_forms(&mut self) {
+        const MAX_LOCAL_FORMS: usize = 8192;
+        let forms: usize = self
+            .local
+            .iter()
+            .filter(|(lang, _)| lang.is_some())
+            .map(|(_, cache)| cache.glyphs.len() + cache.missing.len())
+            .sum();
+        if forms > MAX_LOCAL_FORMS {
+            self.local.retain(|language, _| language.is_none());
+        }
+    }
+
+    fn clear_stand_ins(&mut self) {
+        for cache in self.local.values_mut() {
+            cache.glyphs.retain(|_, glyph| !glyph.stand_in);
+        }
+    }
+
     fn pbf(&self, glyph_id: GlyphID) -> Option<Arc<Glyph>> {
         match self.ranges.get(&glyph_range(glyph_id))? {
             RangeState::Loaded(Some(glyphs)) => glyphs.get(&glyph_id).cloned(),
@@ -262,7 +293,7 @@ pub(crate) struct GlyphWait {
     /// Local glyphs whose rasterizer returned `None` during this wait while a
     /// fallback face had failed, so this wait advances to PBF without
     /// permanently suppressing fallback-face retries in later waits.
-    no_local: BTreeSet<(FontStack, GlyphID)>,
+    no_local: BTreeSet<(FontStackHash, GlyphID)>,
 }
 
 /// Byte budget for cached rasterized color glyph scales across styles and
@@ -588,11 +619,13 @@ impl GlyphStore {
         let shaping = loop {
             let mut waits = false;
             let mut needed: Vec<(&FontStack, GlyphRange)> = Vec::new();
-            let mut to_rasterize: Vec<(&FontStack, GlyphID, bool, bool)> = Vec::new();
-            for (font_stack, glyph_ids) in &dependencies.glyphs {
-                for glyph_id in glyph_ids.keys() {
+            let mut to_rasterize = Vec::new();
+            for (&key, stack) in &dependencies.glyphs {
+                let font_stack = &stack.fonts;
+                let mut pending = Vec::new();
+                for glyph_id in stack.ids.keys() {
                     let source = if glyph_id.font == GlyphFont::FontPBF {
-                        self.pbf_glyph(font_stack, *glyph_id, since, &wait.no_local)
+                        self.pbf_glyph(stack, *glyph_id, since, wait.no_local.contains(&(key, *glyph_id)))
                     } else {
                         Source::Needs(glyph_range(*glyph_id))
                     };
@@ -603,11 +636,14 @@ impl GlyphStore {
                         Source::Rasterize { failed: ranges, fallback_to_pbf } => {
                             let had_failed = !ranges.is_empty();
                             failed.extend(ranges.into_iter().map(|range| (font_stack.clone(), range)));
-                            to_rasterize.push((font_stack, *glyph_id, had_failed, fallback_to_pbf));
+                            pending.push(PendingGlyph { id: *glyph_id, had_failed, fallback_to_pbf });
                         }
                         Source::Needs(range) => needed.push((font_stack, range)),
                         Source::Waits => waits = true,
                     }
+                }
+                if !pending.is_empty() {
+                    to_rasterize.push((key, stack, pending));
                 }
             }
             for (font_stack, types) in &dependencies.shapes {
@@ -649,7 +685,7 @@ impl GlyphStore {
                 if waits {
                     return None;
                 }
-                if !to_rasterize.is_empty() && self.rasterize_local_batch(&to_rasterize, &mut wait.no_local) {
+                if !to_rasterize.is_empty() && self.rasterize_local_batch(to_rasterize, &mut wait.no_local) {
                     // A local-first glyph returned `None` from the rasterizer
                     // and needs to fall back to its PBF range.
                     continue;
@@ -691,27 +727,32 @@ impl GlyphStore {
 
         let mut glyphs = GlyphMap::new();
         let mut colors = Vec::new();
-        for (font_stack, glyph_ids) in &dependencies.glyphs {
-            let stack = font_stack_hash(font_stack);
-            let entry = self.entries.entry(font_stack.clone()).or_default();
+        for (&stack, group) in &dependencies.glyphs {
+            let entry = self.entries.entry(group.fonts.clone()).or_default();
+            let local = entry.local.get(&group.language);
             let font_glyphs = glyphs.entry(stack).or_default();
-            for (&id, &mask) in glyph_ids {
+            for (&id, &mask) in &group.ids {
                 // A font face's glyph 0 only marks its file as a dependency.
                 let glyph = if !drawn(id) {
                     None
                 } else if id.font != GlyphFont::FontPBF {
                     self.face_glyphs.get(&id).cloned().flatten()
                 } else {
-                    match entry.local.get(&id).map(|glyph| &glyph.source) {
+                    match local.and_then(|cache| cache.glyphs.get(&id)).map(|glyph| &glyph.source) {
                         Some(LocalSource::Color(face_id)) => {
                             colors.push(ColorRequest { stack, id, face_id: *face_id, mask });
                             continue;
                         }
-                        Some(LocalSource::Face(glyph) | LocalSource::Rasterized(glyph)) => Some(Arc::clone(glyph)),
+                        Some(LocalSource::Monochrome(glyph)) => Some(Arc::clone(glyph)),
                         None => entry.pbf(id),
                     }
                 };
                 font_glyphs.insert(id, glyph);
+            }
+        }
+        if dependencies.glyphs.values().any(|request| request.language.is_some()) {
+            for entry in self.entries.values_mut() {
+                entry.trim_local_forms();
             }
         }
         self.rasterize_shaped_glyphs(&shaping, &dependencies.shapes, &mut glyphs, &mut colors);
@@ -724,48 +765,33 @@ impl GlyphStore {
     /// be drawn by the rasterizer and must fall back to its PBF range.
     fn rasterize_local_batch(
         &mut self,
-        pending: &[(&FontStack, GlyphID, bool, bool)],
-        wait_no_local: &mut BTreeSet<(FontStack, GlyphID)>,
+        pending: Vec<(FontStackHash, &GlyphRequest, Vec<PendingGlyph>)>,
+        wait_no_local: &mut BTreeSet<(FontStackHash, GlyphID)>,
     ) -> bool {
-        struct PendingGlyph {
-            id: GlyphID,
-            had_failed: bool,
-            fallback_to_pbf: bool,
-        }
-        let Some(rasterizer) = self.local.rasterizer.as_ref().map(Arc::clone) else {
+        let Some(rasterizer) = &self.local.rasterizer else {
             return false;
         };
-        let mut by_stack: Vec<(&FontStack, Vec<PendingGlyph>)> = Vec::new();
-        for &(font_stack, id, had_failed, fallback_to_pbf) in pending {
-            if let Some((_, list)) = by_stack.iter_mut().find(|(stack, _)| *stack == font_stack) {
-                if !list.iter().any(|item| item.id == id) {
-                    list.push(PendingGlyph { id, had_failed, fallback_to_pbf });
-                }
-            } else {
-                by_stack.push((font_stack, vec![PendingGlyph { id, had_failed, fallback_to_pbf }]));
-            }
-        }
-
         let mut sdf_scratch = SdfScratch::default();
         let mut fallback_missed = false;
-        let language = self.language.as_deref();
-        for (font_stack, items) in by_stack {
+        for (key, stack, items) in pending {
+            let language = stack.language.as_deref().or(self.language.as_deref());
             let ids: Vec<GlyphID> = items.iter().map(|item| item.id).collect();
-            let rasterized = rasterizer.rasterize_glyphs(font_stack, &ids, language);
-            let entry = self.entries.entry(font_stack.clone()).or_default();
+            let rasterized = rasterizer.rasterize_glyphs(&stack.fonts, &ids, language);
+            let entry = self.entries.entry(stack.fonts.clone()).or_default();
+            let cache = entry.local.get_or_insert_with(&stack.language, Default::default);
             for (item, maybe_glyph) in items.into_iter().zip(rasterized) {
                 if let Some(glyph) = maybe_glyph {
                     let sdf = to_sdf_with(glyph, &mut sdf_scratch);
                     let glyph = Arc::new(Glyph { id: item.id, ..sdf });
-                    entry.local.insert(
+                    cache.glyphs.insert(
                         item.id,
-                        LocalGlyph { source: LocalSource::Rasterized(glyph), stand_in: item.had_failed },
+                        LocalGlyph { source: LocalSource::Monochrome(glyph), stand_in: item.had_failed },
                     );
                 } else {
                     if item.had_failed {
-                        wait_no_local.insert((font_stack.clone(), item.id));
+                        wait_no_local.insert((key, item.id));
                     } else {
-                        entry.no_local.insert(item.id);
+                        cache.missing.insert(item.id);
                     }
                     if item.fallback_to_pbf {
                         fallback_missed = true;
@@ -780,28 +806,26 @@ impl GlyphStore {
     /// that has it, PBF or local (`pbf_first`): the first source's answer
     /// that isn't `Lacks`, else `Lacks` with the ranges of either that
     /// failed during the wait that began at failure `since`.
-    fn pbf_glyph(
-        &mut self,
-        font_stack: &FontStack,
-        glyph_id: GlyphID,
-        since: u64,
-        wait_no_local: &BTreeSet<(FontStack, GlyphID)>,
-    ) -> Source {
+    fn pbf_glyph(&mut self, stack: &GlyphRequest, glyph_id: GlyphID, since: u64, rasterizer_missed: bool) -> Source {
+        let font_stack = &stack.fonts;
         let pbf_first = self.pbf_first(glyph_id);
         let mut failed = Vec::new();
         for pbf in [pbf_first, !pbf_first] {
             let source = if pbf {
                 self.pbf_source(font_stack, glyph_id, since)
             } else {
-                self.local_source(font_stack, glyph_id, since, wait_no_local)
+                self.local_source(stack, glyph_id, since, rasterizer_missed)
             };
             match source {
                 Source::Lacks { failed: lacked } => failed.extend(lacked),
                 Source::Has { failed: lacked } => {
                     failed.extend(lacked);
                     if !pbf
-                        && let Some(local) =
-                            self.entries.get_mut(font_stack).and_then(|entry| entry.local.get_mut(&glyph_id))
+                        && let Some(local) = self
+                            .entries
+                            .get_mut(font_stack)
+                            .and_then(|entry| entry.local.get_mut(&stack.language))
+                            .and_then(|cache| cache.glyphs.get_mut(&glyph_id))
                     {
                         local.stand_in = !failed.is_empty();
                     }
@@ -843,23 +867,17 @@ impl GlyphStore {
     /// Draws the PBF glyph `glyph_id` of `font_stack` from local fonts: the
     /// style's fallback font faces that cover it, in order, then the device
     /// font chosen for it, then the rasterizer.
-    fn local_source(
-        &mut self,
-        font_stack: &FontStack,
-        glyph_id: GlyphID,
-        since: u64,
-        wait_no_local: &BTreeSet<(FontStack, GlyphID)>,
-    ) -> Source {
-        if let Some(entry) = self.entries.get(font_stack) {
-            // A stand-in's sources are looked at again, so that a failed
-            // face is requested again.
-            if entry.local.get(&glyph_id).is_some_and(|glyph| !glyph.stand_in) {
-                return Source::Has { failed: Vec::new() };
-            }
-            if entry.no_local.contains(&glyph_id) {
-                return Source::Lacks { failed: Vec::new() };
-            }
+    fn local_source(&mut self, stack: &GlyphRequest, glyph_id: GlyphID, since: u64, rasterizer_missed: bool) -> Source {
+        let font_stack = &stack.fonts;
+        let cache = self.entries.get(font_stack).and_then(|entry| entry.local.get(&stack.language));
+        let cached = cache.and_then(|cache| cache.glyphs.get(&glyph_id));
+        if cached.is_some_and(|glyph| !glyph.stand_in) {
+            return Source::Has { failed: Vec::new() };
         }
+        if cache.is_some_and(|cache| cache.missing.contains(&glyph_id)) {
+            return Source::Lacks { failed: Vec::new() };
+        }
+        let stand_in = cached.is_some();
         let code = u32::from(glyph_id.code);
         let faces: Vec<GlyphFont> = (self.font_faces.iter().flat_map(|faces| faces.iter()))
             .filter(|face| {
@@ -896,36 +914,46 @@ impl GlyphStore {
                 DeviceFont::Chosen(None) => {}
             }
         }
-        if found_face.is_none() && self.entries.get(font_stack).is_some_and(|entry| entry.local.contains_key(&glyph_id))
-        {
+        if found_face.is_none() && stand_in {
             // A stand-in can still draw while the preferred source is unavailable.
             return Source::Has { failed };
         }
-        if found_face.is_none()
-            && self.local.rasterizer.is_some()
-            && !wait_no_local.iter().any(|(stack, id)| *id == glyph_id && stack == font_stack)
-        {
+        if found_face.is_none() && self.local.rasterizer.is_some() && !rasterizer_missed {
             // Defer rasterization until no pending requests are in flight, so
-            // all local glyphs for this font stack rasterize in one batch.
+            // the glyphs of one stack and language rasterize in one batch.
             return Source::Rasterize { failed, fallback_to_pbf: false };
         }
         let entry = self.entries.entry(font_stack.clone()).or_default();
-        if let Some((font, face_gid)) = found_face
+        if let Some((font, mut face_gid)) = found_face
             && let Some(shaper) = self.shapers.get(&font)
         {
+            if let Some(language) = stack.language.as_deref().or(self.language.as_deref())
+                && let Some(c) = glyph_id.char()
+            {
+                // One code point has one atlas slot. Keep the nominal glyph
+                // when shaping would require a sequence of glyphs.
+                let mut shaped = ShapedText::default();
+                shaper.shape(&[c], ShapeDirection::LeftToRight, Some(language), &mut shaped);
+                if let [form] = shaped.glyphs.as_slice()
+                    && form.id.code != 0
+                {
+                    face_gid = form.id;
+                }
+            }
             let source = if shaper.is_color_glyph(face_gid) {
                 LocalSource::Color(face_gid)
             } else {
                 let glyph = to_sdf_with(shaper.rasterize(face_gid), &mut SdfScratch::default());
-                LocalSource::Face(Arc::new(Glyph { id: glyph_id, ..glyph }))
+                LocalSource::Monochrome(Arc::new(Glyph { id: glyph_id, ..glyph }))
             };
-            entry.local.insert(glyph_id, LocalGlyph { source, stand_in: false });
+            let cache = entry.local.get_or_insert_with(&stack.language, Default::default);
+            cache.glyphs.insert(glyph_id, LocalGlyph { source, stand_in: false });
             return Source::Has { failed };
         }
         // A face that failed may have the glyph: a later wait requests
         // its file again.
         if failed.is_empty() {
-            entry.no_local.insert(glyph_id);
+            entry.local.get_or_insert_with(&stack.language, Default::default).missing.insert(glyph_id);
         }
         Source::Lacks { failed }
     }
@@ -1567,7 +1595,7 @@ impl GlyphStore {
                 if self.has_failed(font_stack, range) {
                     self.recovered.insert((font_stack.clone(), range));
                     if let Some(entry) = self.entries.get_mut(font_stack) {
-                        entry.local.retain(|_, glyph| !glyph.stand_in);
+                        entry.clear_stand_ins();
                     }
                 }
             } else {
@@ -1581,7 +1609,7 @@ impl GlyphStore {
                     );
                     if failed_before {
                         self.recovered.insert((stack.clone(), range));
-                        entry.local.retain(|_, glyph| !glyph.stand_in);
+                        entry.clear_stand_ins();
                         if stack != font_stack {
                             entry.ranges.insert(range, RangeState::Loaded(None));
                         }
@@ -1604,21 +1632,6 @@ impl GlyphStore {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn glyph(&self, font_stack: &FontStack, glyph_id: GlyphID) -> Arc<Glyph> {
-        if glyph_id.font != GlyphFont::FontPBF {
-            return self.face_glyphs.get(&glyph_id).cloned().flatten().unwrap_or_else(|| Arc::new(Glyph::default()));
-        }
-        self.entries
-            .get(font_stack)
-            .and_then(|entry| match entry.local.get(&glyph_id).map(|glyph| &glyph.source) {
-                Some(LocalSource::Face(glyph) | LocalSource::Rasterized(glyph)) => Some(Arc::clone(glyph)),
-                Some(LocalSource::Color(_)) => None,
-                None => entry.pbf(glyph_id),
-            })
-            .unwrap_or_default()
-    }
-
     /// Shapes text from font files and rasterizes local glyphs in `language`,
     /// a BCP 47 tag, from now on: `None` for the fonts' default forms.
     pub(crate) fn set_language(&mut self, language: Option<&str>) {
@@ -1627,11 +1640,8 @@ impl GlyphStore {
             self.revision += 1;
             self.shaping_revision += 1;
             self.shape_cache.clear(self.shaping_revision);
-            if self.local.rasterizer.is_some() {
-                for entry in self.entries.values_mut() {
-                    entry.local.retain(|_, glyph| !matches!(glyph.source, LocalSource::Rasterized(_)));
-                    entry.no_local.clear();
-                }
+            for entry in self.entries.values_mut() {
+                entry.local.remove(&None);
             }
         }
     }

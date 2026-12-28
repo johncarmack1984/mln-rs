@@ -33,8 +33,18 @@ pub type FontStackHash = u64;
 /// names. Every thread and worker of one build computes the same key.
 #[must_use]
 pub fn font_stack_hash(font_stack: &FontStack) -> FontStackHash {
+    glyph_stack_hash(font_stack, None)
+}
+
+/// Individual glyphs use code points as IDs, so their atlas key also
+/// distinguishes the language that can select a different local form.
+#[must_use]
+pub fn glyph_stack_hash(font_stack: &[String], language: Option<&str>) -> FontStackHash {
     let mut hasher = DefaultHasher::new();
     font_stack.hash(&mut hasher);
+    if let Some(language) = language {
+        language.hash(&mut hasher);
+    }
     hasher.finish()
 }
 

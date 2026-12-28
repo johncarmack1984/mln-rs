@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use mln_rs::MapOptions;
-use mln_rs::mln_engine::storage::Response;
+use mln_rs::mln_engine::storage::{Kind, Response};
 use mln_rs::mln_engine::text::glyph::FontFace;
 
 use crate::support::{StillMap, StillOptions, not_found, serve};
@@ -169,4 +169,46 @@ fn a_feature_state_change_while_the_font_loads_reaches_the_first_label() {
 
     assert!(!map.events.iter().any(|event| matches!(event, MapEvent::LoadingFailed(_))));
     assert_eq!(crate::support::center_pixel(&map.image()), [0, 255, 0, 255]);
+}
+
+#[test]
+fn individual_fallback_glyphs_use_each_labels_language() {
+    let mut builder = mln_engine::RegistryBuilder::new();
+    mln_builtins::register_builtins(&mut builder).unwrap();
+    builder.enable_experimental_style();
+    let mut map = StillMap::new(StillOptions {
+        registry: Some(builder.build()),
+        map: MapOptions {
+            system_fonts: false,
+            local_ideographs: false,
+            text_language: Some("sr".to_owned()),
+            ..MapOptions::default()
+        },
+        ..StillOptions::default()
+    });
+    let requests = serve(&map.context, |_| Response::no_content());
+    let face = FontFace::fallback("serbian", vec![(0x400, 0x4FF)]).with_data(SERBIAN_FORMS.to_vec().into());
+    map.map.set_fallback_font_face_list(vec![face]);
+    map.load_json(
+        r#"{
+        "version": 8,
+        "glyphs": "local://{fontstack}/{range}.pbf",
+        "sources": {"points": {"type": "geojson", "data": {"type": "FeatureCollection", "features": [
+            {"type": "Feature", "properties": {"lang": "ru"}, "geometry": {"type": "Point", "coordinates": [-45, 0]}},
+            {"type": "Feature", "properties": {"lang": ""}, "geometry": {"type": "Point", "coordinates": [45, 0]}}
+        ]}}},
+        "layers": [{"id": "label", "type": "symbol", "source": "points", "layout": {
+            "text-field": "б", "text-font": ["Any Font"], "text-size": 96,
+            "org.maplibre.mlnrs:text-language": ["get", "lang"]
+        }}]
+    }"#,
+    );
+    let image = map.render();
+    assert_eq!(requests.count(Kind::Glyphs), 1);
+    let rows = image.data.as_chunks::<{ 256 * 4 }>().0;
+    let halves = rows.iter().map(|row| row.split_at(128 * 4));
+    let draws = |half: &[u8]| half.as_chunks::<4>().0.iter().any(|pixel| pixel[3] > 200);
+    assert!(halves.clone().any(|(left, _)| draws(left)));
+    assert!(halves.clone().any(|(_, right)| draws(right)));
+    assert!(halves.into_iter().any(|(left, right)| left != right));
 }

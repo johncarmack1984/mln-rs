@@ -340,9 +340,8 @@ impl Answer {
                 }
             }
         };
-        for (font_stack, ids) in &deps.glyphs.glyphs {
-            let stack = font_stack_hash(font_stack);
-            for (&id, &mask) in ids {
+        for (&stack, request) in &deps.glyphs.glyphs {
+            for (&id, &mask) in &request.ids {
                 keep(stack, id, mask);
             }
         }
