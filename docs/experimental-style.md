@@ -44,6 +44,23 @@ zero-based index (default `0`) or by background (`"light"` or `"dark"`). Set
 replace individual palette entries by index. The foreground uses the layer's
 `text-color`.
 
+## Label language
+
+Set `org.maplibre.mlnrs:text-language` in a symbol layer's `layout` to the BCP
+47 language tag of the label. For example, a font can draw the same character
+differently for Japanese (`ja`) and Simplified Chinese (`zh-Hans`).
+
+```json
+{
+  "text-field": ["get", "name"],
+  "org.maplibre.mlnrs:text-language": ["get", "language"]
+}
+```
+
+Omit the property or use an empty string to inherit the map's text language. The
+tag selects localized forms when shaping text. It doesn't translate the label.
+Glyphs drawn individually from PBFs or local fonts are unaffected.
+
 ## Symbol collisions
 
 To let pins overlap street names while keeping the pins apart, set

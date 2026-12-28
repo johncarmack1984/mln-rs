@@ -14,13 +14,13 @@ fn end(text: usize, in_ancestor_units: bool, point: GeometryCoordinate) -> End {
 /// The index of each feature's text among the distinct texts, if it has
 /// one.
 fn text_ids(features: &[SymbolFeature]) -> Vec<Option<usize>> {
-    let mut ids: HashMap<&[char], usize> = HashMap::default();
+    let mut ids = HashMap::default();
     features
         .iter()
         .map(|feature| {
             let text = feature.formatted_text.as_ref()?.text();
             let next = ids.len();
-            Some(*ids.entry(text).or_insert(next))
+            Some(*ids.entry((text, feature.text_language.as_deref())).or_insert(next))
         })
         .collect()
 }
@@ -47,8 +47,8 @@ fn prepend(features: &mut [SymbolFeature], to: usize, from: usize) {
     first_line(features, to).splice(..0, head);
 }
 
-/// Joins the first lines of features with the same text where one ends and
-/// another starts. The joined line takes the place of one of them, and the
+/// Joins touching lines whose labels have the same text and language.
+/// The joined line takes the place of one of them, and the
 /// others are left empty. Returns the feature that holds each feature's
 /// line.
 pub(crate) fn merge_lines(features: &mut [SymbolFeature]) -> Vec<usize> {
@@ -190,6 +190,15 @@ mod tests {
         let merged: Vec<GeometryCollection> = features.into_iter().map(|feature| feature.geometry().clone()).collect();
         let expected: Vec<GeometryCollection> = expected.iter().map(|line| collection(&[line])).collect();
         assert_eq!(merged, expected);
+    }
+
+    #[test]
+    fn lines_with_the_same_text_in_different_languages_stay_separate() {
+        let mut features =
+            [labeled(collection(&[&[(0, 0), (1, 0)]]), "骨"), labeled(collection(&[&[(1, 0), (2, 0)]]), "骨")];
+        features[0].text_language = Some("ja".into());
+        features[1].text_language = Some("zh-Hans".into());
+        assert_eq!(merge_lines(&mut features), [0, 1]);
     }
 
     #[test]

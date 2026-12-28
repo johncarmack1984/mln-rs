@@ -174,12 +174,13 @@ impl SymbolLayout {
 
             let horizontal =
                 section_runs(formatted_text).map(|(range, section)| (range, section, TextOrientation::Horizontal));
-            let shaped = with_shaping(formatted_text, horizontal, results, &unshaped);
+            let language = feature.text_language.as_ref();
+            let shaped = with_shaping(formatted_text, horizontal, language, results, &unshaped);
             if let Some(vertical_text) = feature.vertical_text.as_deref_mut()
                 && let VerticalText::Upright(upright) = vertical_text
             {
                 let runs = vertical_runs(formatted_text, upright);
-                *vertical_text = VerticalText::Shaped(with_shaping(formatted_text, runs, results, &unshaped));
+                *vertical_text = VerticalText::Shaped(with_shaping(formatted_text, runs, language, results, &unshaped));
             }
             feature.formatted_text = Some(shaped);
         }
@@ -464,6 +465,7 @@ pub(super) fn vertical_runs(
 fn with_shaping(
     text: &TaggedString,
     runs: impl IntoIterator<Item = (Range<usize>, SectionIndex, TextOrientation)>,
+    language: Option<&Arc<str>>,
     results: &ShapeResults,
     unshaped: &Arc<ShapedText>,
 ) -> TaggedString {
@@ -482,7 +484,7 @@ fn with_shaping(
         } else {
             let shaped = results
                 .get(&section.font_stack)
-                .and_then(|types| types.get(&(section.font, orientation)))
+                .and_then(|types| types.get(&(section.font, orientation, language.cloned())))
                 .and_then(|strings| strings.get(sub_string))
                 .unwrap_or(unshaped);
             match orientation {

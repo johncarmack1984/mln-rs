@@ -3,6 +3,7 @@
 // lets expressions read the original feature again when resources arrive.
 
 use std::borrow::Cow;
+use std::sync::Arc;
 
 use mln_engine::text::TaggedString;
 use mln_engine::tile::cut::AncestorFeature;
@@ -51,6 +52,7 @@ pub(crate) struct SymbolFeature {
     /// Text sizes at the tile zoom and one zoom higher, shared by color
     /// glyph selection and label shaping.
     pub(crate) text_sizes: [f32; 2],
+    pub(crate) text_language: Option<Arc<str>>,
     pub(crate) formatted_text: Option<TaggedString>,
     /// What laying out `formatted_text` vertically takes, for a label that
     /// font faces shape and that may be laid out vertically.
@@ -70,6 +72,7 @@ impl SymbolFeature {
             feature_type,
             geometry,
             text_sizes: [0.0; 2],
+            text_language: None,
             formatted_text: None,
             vertical_text: None,
             icon: None,

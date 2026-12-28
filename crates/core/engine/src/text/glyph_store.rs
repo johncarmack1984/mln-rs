@@ -43,8 +43,8 @@
 // face holds its font file, and loads, waits for the engine and shapes as
 // the style's faces do.
 //
-// Text shapes and local glyphs rasterize in the store's language
-// (`set_language`), with the forms each font draws for it.
+// The store's language (`set_language`) is the default for text shaping
+// and the language for local glyph rasterization.
 //
 // Shaped text is kept across the tiles that shape it (`ShapeCache`): the
 // same label is shaped once, not once per tile, and non-system font faces are
@@ -73,7 +73,7 @@ use crate::text::font_stack::FontStack;
 pub(crate) use crate::text::glyph::ShapeResults;
 use crate::text::glyph::{
     ColorGlyphMap, FontData, FontFace, FontFaces, Glyph, GlyphDependencies, GlyphFont, GlyphID, GlyphMap, GlyphRange,
-    ShapeRequests, TextOrientation, color_scales, glyph_range, same_font_faces,
+    ShapeKey, ShapeRequests, TextOrientation, color_scales, glyph_range, same_font_faces,
 };
 use crate::text::glyph_cache::{GlyphCache, GlyphCacheRange};
 use crate::text::glyph_pbf::parse_glyph_pbf;
@@ -179,15 +179,14 @@ const SHAPE_CACHE_TEXTS: usize = 8192;
 type ShapedTexts = HashMap<Vec<char>, Arc<ShapedText>>;
 
 /// The texts shaped since `shaping_revision` was `revision`. Single-face
-/// stacks share entries by [`GlyphFont`] and orientation; stacks with fallback
-/// faces and `GlyphFont::SYSTEM` key by [`FontStack`] because fallback and
-/// device font choices depend on the stack.
+/// stacks share entries by [`ShapeKey`]. Stacks with fallbacks or device
+/// fonts also key by [`FontStack`] because those choices depend on the stack.
 #[derive(Default)]
 struct ShapeCache {
     revision: u64,
     texts: usize,
-    faces: HashMap<(GlyphFont, TextOrientation), ShapedTexts>,
-    per_stack: HashMap<FontStack, HashMap<(GlyphFont, TextOrientation), ShapedTexts>>,
+    faces: HashMap<ShapeKey, ShapedTexts>,
+    per_stack: HashMap<FontStack, HashMap<ShapeKey, ShapedTexts>>,
 }
 
 impl ShapeCache {
@@ -199,17 +198,11 @@ impl ShapeCache {
         self.per_stack.clear();
     }
 
-    fn get(
-        &self,
-        font_stack: &FontStack,
-        key: (GlyphFont, TextOrientation),
-        per_stack: bool,
-        text: &[char],
-    ) -> Option<&Arc<ShapedText>> {
+    fn get(&self, font_stack: &FontStack, key: &ShapeKey, per_stack: bool, text: &[char]) -> Option<&Arc<ShapedText>> {
         if per_stack || key.0 == GlyphFont::SYSTEM {
-            self.per_stack.get(font_stack)?.get(&key)?.get(text)
+            self.per_stack.get(font_stack)?.get(key)?.get(text)
         } else {
-            self.faces.get(&key)?.get(text)
+            self.faces.get(key)?.get(text)
         }
     }
 
@@ -218,7 +211,7 @@ impl ShapeCache {
     fn insert(
         &mut self,
         font_stack: &FontStack,
-        key: (GlyphFont, TextOrientation),
+        key: &ShapeKey,
         per_stack: bool,
         text: &[char],
         shaped: Arc<ShapedText>,
@@ -231,9 +224,9 @@ impl ShapeCache {
                 Some(stack_table) => stack_table,
                 None => self.per_stack.entry(font_stack.clone()).or_default(),
             };
-            stack_table.entry(key).or_default()
+            stack_table.entry(key.clone()).or_default()
         } else {
-            self.faces.entry(key).or_default()
+            self.faces.entry(key.clone()).or_default()
         };
         if table.insert(text.to_vec(), shaped).is_none() {
             self.texts += 1;
@@ -405,7 +398,7 @@ pub(crate) struct GlyphStore {
     // Shaping objects
     /// The language text shapes in, a BCP 47 tag: `None` for the fonts'
     /// default forms.
-    language: Option<Box<str>>,
+    language: Option<Arc<str>>,
     font_faces: Option<Arc<FontFaces>>,
     engine: Arc<dyn FontFaceEngine>,
     /// Whether `engine.prepare` was called.
@@ -619,8 +612,10 @@ impl GlyphStore {
             }
             for (font_stack, types) in &dependencies.shapes {
                 // The clusters that `shape_with_system_fonts` shapes.
-                let system = types.get(&(GlyphFont::SYSTEM, TextOrientation::Horizontal));
-                for run in system.into_iter().flat_map(|map| map.keys()).flat_map(|text| visual_runs(text)) {
+                let system = types.iter().filter(|((font, orientation, _), _)| {
+                    *font == GlyphFont::SYSTEM && *orientation == TextOrientation::Horizontal
+                });
+                for run in system.flat_map(|(_, texts)| texts.keys()).flat_map(|text| visual_runs(text)) {
                     for cluster in clusters(&run.text) {
                         match self.device_font(font_stack, cluster) {
                             DeviceFont::Asked => waits = true,
@@ -1010,9 +1005,11 @@ impl GlyphStore {
         let mut needed: Vec<(FontStack, GlyphRange)> = Vec::new();
         let mut waits = false;
 
+        let map_language = self.language.clone();
         for (font_stack, font_types) in requests {
-            for (&key, strs) in font_types {
-                let (font, orientation) = key;
+            for (key, strs) in font_types {
+                let (font, orientation, ref language) = *key;
+                let language = language.as_deref().or(map_language.as_deref());
                 let mut resolved_texts: Vec<(&Vec<char>, Arc<ShapedText>)> = Vec::with_capacity(strs.len());
                 if font == GlyphFont::SYSTEM {
                     for str_ in strs.keys() {
@@ -1028,6 +1025,7 @@ impl GlyphStore {
                                             &run.text,
                                             run.start,
                                             ShapeDirection::horizontal(run.rtl),
+                                            language,
                                             &mut shaped,
                                         );
                                     }
@@ -1038,6 +1036,7 @@ impl GlyphStore {
                                         str_,
                                         0,
                                         ShapeDirection::TopToBottom,
+                                        language,
                                         &mut shaped,
                                     );
                                 }
@@ -1077,7 +1076,7 @@ impl GlyphStore {
                     if !missed_texts.is_empty() {
                         let run_slices: Vec<(&[char], ShapeDirection)> =
                             all_runs.iter().map(|(text, _, direction)| (text.as_slice(), *direction)).collect();
-                        let mut batch_out = shaper.shape_batch(&run_slices, self.language.as_deref()).into_iter();
+                        let mut batch_out = shaper.shape_batch(&run_slices, language).into_iter();
                         let mut run_iter = all_runs.iter();
                         for (str_, count) in missed_texts.into_iter().zip(run_counts) {
                             let mut combined = ShapedText::default();
@@ -1096,6 +1095,7 @@ impl GlyphStore {
                                         run_text,
                                         *start,
                                         *direction,
+                                        language,
                                         &part,
                                         &fallbacks,
                                         since,
@@ -1135,7 +1135,7 @@ impl GlyphStore {
                 }
 
                 if needed.is_empty() && !waits {
-                    let out = results.entry(font_stack.clone()).or_default().entry(key).or_default();
+                    let out = results.entry(font_stack.clone()).or_default().entry(key.clone()).or_default();
                     for (str_, shaped) in resolved_texts {
                         out.insert(str_.clone(), shaped);
                     }
@@ -1221,6 +1221,7 @@ impl GlyphStore {
         text: &[char],
         cluster_offset: usize,
         direction: ShapeDirection,
+        language: Option<&str>,
         shaped: &mut ShapedText,
     ) {
         let device = self.entries.get(font_stack).map(|entry| &entry.device);
@@ -1233,7 +1234,7 @@ impl GlyphStore {
                 push_piece(&mut pieces, font, start..offset);
             }
         }
-        self.shape_pieces(text, cluster_offset, direction, pieces, shaped);
+        self.shape_pieces(text, cluster_offset, direction, language, pieces, shaped);
     }
 
     /// Shapes contiguous `(font, range)` slices of `text` in `direction`,
@@ -1244,6 +1245,7 @@ impl GlyphStore {
         text: &[char],
         cluster_offset: usize,
         direction: ShapeDirection,
+        language: Option<&str>,
         mut pieces: Vec<(GlyphFont, std::ops::Range<usize>)>,
         out: &mut ShapedText,
     ) {
@@ -1253,7 +1255,7 @@ impl GlyphStore {
         for (font, range) in pieces {
             if let Some(shaper) = self.shapers.get(&font) {
                 let before = out.glyphs.len();
-                shaper.shape(&text[range.clone()], direction, self.language.as_deref(), out);
+                shaper.shape(&text[range.clone()], direction, language, out);
                 let shift = (cluster_offset + range.start).min(usize::from(u16::MAX)) as u16;
                 if shift > 0 {
                     for glyph in &mut out.glyphs[before..] {
@@ -1314,6 +1316,7 @@ impl GlyphStore {
         text: &[char],
         cluster_offset: usize,
         direction: ShapeDirection,
+        language: Option<&str>,
         primary_shaped: &ShapedText,
         fallbacks: &[GlyphFont],
         since: u64,
@@ -1349,7 +1352,7 @@ impl GlyphStore {
 
                     if let Some(fb_shaper) = self.shapers.get(&candidate) {
                         let mut trial = ShapedText::default();
-                        fb_shaper.shape(cluster, direction, self.language.as_deref(), &mut trial);
+                        fb_shaper.shape(cluster, direction, language, &mut trial);
                         if !trial.is_empty() && !trial.has_missing_glyph() {
                             chosen = candidate;
                             break;
@@ -1384,7 +1387,7 @@ impl GlyphStore {
         if pending {
             return false;
         }
-        self.shape_pieces(text, cluster_offset, direction, pieces, out);
+        self.shape_pieces(text, cluster_offset, direction, language, pieces, out);
         true
     }
 
@@ -1620,7 +1623,7 @@ impl GlyphStore {
     /// a BCP 47 tag, from now on: `None` for the fonts' default forms.
     pub(crate) fn set_language(&mut self, language: Option<&str>) {
         if self.language.as_deref() != language {
-            self.language = language.map(Box::from);
+            self.language = language.map(Arc::from);
             self.revision += 1;
             self.shaping_revision += 1;
             self.shape_cache.clear(self.shaping_revision);

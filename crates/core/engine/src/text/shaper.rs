@@ -18,8 +18,6 @@ use std::sync::Arc;
 #[cfg(feature = "font-face-shaper")]
 use harfrust::{Buffer, Direction, Feature, Language, Script, ShapeOptions, ShapePlan, ShaperFont, Tag};
 #[cfg(feature = "font-face-shaper")]
-use mln_style::hash::HashMap;
-#[cfg(feature = "font-face-shaper")]
 use parking_lot::Mutex;
 #[cfg(feature = "font-face-shaper")]
 use smallvec::SmallVec;
@@ -28,6 +26,8 @@ use unicode_properties::{GeneralCategory, UnicodeGeneralCategory};
 #[cfg(feature = "font-face-shaper")]
 use unicode_segmentation::UnicodeSegmentation;
 
+#[cfg(feature = "font-face-shaper")]
+use crate::lru::Lru;
 #[cfg(feature = "font-face-shaper")]
 use crate::text::face::{Face, SDF_FONT_SIZE};
 #[cfg(feature = "font-face-shaper")]
@@ -196,7 +196,7 @@ pub(crate) fn unicode_script(c: char) -> [u8; 4] {
 
 /// Shape plans by script tag, direction and language.
 #[cfg(feature = "font-face-shaper")]
-type ShapePlans = HashMap<([u8; 4], ShapeDirection, Option<Language>), Arc<ShapePlan>>;
+type ShapePlans = Lru<([u8; 4], ShapeDirection, Option<Language>), Arc<ShapePlan>>;
 
 /// A font file that shapes text with HarfRust and draws its glyphs.
 #[cfg(feature = "font-face-shaper")]
@@ -262,7 +262,8 @@ impl Shaper {
             font,
             face: Face::with_palette(data, weight, italic, palette, palette_overrides),
             features: Box::default(),
-            plans: Mutex::new(HashMap::default()),
+            // A data-driven language can produce a different plan for every label.
+            plans: Mutex::new(Lru::with_capacity(256)),
         }
     }
 
@@ -309,9 +310,14 @@ impl Shaper {
         language: Option<&Language>,
     ) -> Arc<ShapePlan> {
         let mut plans = self.plans.lock();
-        Arc::clone(plans.entry((script, direction, language.cloned())).or_insert_with(|| {
-            Arc::new(ShapePlan::new(font, to_direction(direction), Some(to_script(script)), language, &self.features))
-        }))
+        let key = (script, direction, language.cloned());
+        if let Some(plan) = plans.get(&key) {
+            return Arc::clone(plan);
+        }
+        let plan =
+            Arc::new(ShapePlan::new(font, to_direction(direction), Some(to_script(script)), language, &self.features));
+        plans.try_insert(key, Arc::clone(&plan), 1);
+        plan
     }
 
     /// Appends the glyphs of `text`, one run of one direction in logical

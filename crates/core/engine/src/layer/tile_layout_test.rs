@@ -245,7 +245,10 @@ fn dependencies_are_satisfied_once_each_is_answered() {
             glyphs: VecMap::from([(stack.clone(), BTreeMap::from([(a, 0)]))]),
             shapes: VecMap::from([(
                 stack.clone(),
-                VecMap::from([((GlyphFont::SYSTEM, TextOrientation::Horizontal), BTreeMap::from([(text.clone(), 0)]))]),
+                VecMap::from([(
+                    (GlyphFont::SYSTEM, TextOrientation::Horizontal, None),
+                    BTreeMap::from([(text.clone(), 0)]),
+                )]),
             )]),
         },
         images: [("icon".to_owned(), ImageType::Icon), ("pattern".to_owned(), ImageType::Pattern)]
@@ -275,7 +278,7 @@ fn dependencies_are_satisfied_once_each_is_answered() {
         shaping: VecMap::from([(
             stack.clone(),
             VecMap::from([(
-                (GlyphFont::SYSTEM, TextOrientation::Horizontal),
+                (GlyphFont::SYSTEM, TextOrientation::Horizontal, None),
                 BTreeMap::from([(text.clone(), Arc::default())]),
             )]),
         )]),

@@ -787,15 +787,16 @@ pub enum TextOrientation {
     Upright,
 }
 
-/// The texts that each font face of each font stack shapes, in each
-/// orientation, along with a bitmask of requested color scale buckets
-/// (`1 | 2 | 4 | 8`) for any color glyphs those strings produce.
-pub(crate) type ShapeRequests = VecMap<FontStack, VecMap<(GlyphFont, TextOrientation), BTreeMap<Vec<char>, u8>>>;
+/// Runs with the same face, orientation and language override shape together.
+/// Without an override they use the map's language.
+pub type ShapeKey = (GlyphFont, TextOrientation, Option<Arc<str>>);
 
-/// Each font-face text of each font stack, shaped by its face in its
-/// orientation: what `ShapeRequests` resolve to.
-pub type ShapeResults =
-    VecMap<FontStack, VecMap<(GlyphFont, TextOrientation), BTreeMap<Vec<char>, Arc<crate::text::ShapedText>>>>;
+/// The texts to shape in each font stack, along with a bitmask of requested color scale buckets
+/// (`1 | 2 | 4 | 8`) for any color glyphs those strings produce.
+pub(crate) type ShapeRequests = VecMap<FontStack, VecMap<ShapeKey, BTreeMap<Vec<char>, u8>>>;
+
+/// The shaped texts that `ShapeRequests` resolve to.
+pub type ShapeResults = VecMap<FontStack, VecMap<ShapeKey, BTreeMap<Vec<char>, Arc<crate::text::ShapedText>>>>;
 
 /// Glyphs and texts requested by a layout, each with a bitmask of the
 /// scale buckets at which a color glyph is needed.

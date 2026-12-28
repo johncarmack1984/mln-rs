@@ -357,7 +357,7 @@ impl Answer {
                 };
                 for (text, &scale_mask) in texts {
                     if let Some(result) = shaped.get(text) {
-                        let kept = shaping.entry(font_stack.clone()).or_default().entry(*key).or_default();
+                        let kept = shaping.entry(font_stack.clone()).or_default().entry(key.clone()).or_default();
                         kept.insert(text.clone(), Arc::clone(result));
                         for glyph in &result.glyphs {
                             keep(stack_hash, glyph.id, scale_mask);

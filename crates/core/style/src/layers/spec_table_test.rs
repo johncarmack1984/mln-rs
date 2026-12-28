@@ -89,6 +89,7 @@ pub(super) const SPEC_TABLES: [(&str, &PropertyTable, &[PropertyInfo]); 12] = [
             PropertyInfo::layout("icon-text-fit"),
             PropertyInfo::layout("icon-text-fit-padding").interpolated(),
             PropertyInfo::layout("org.maplibre.mlnrs:symbol-collision-groups"),
+            PropertyInfo::layout("org.maplibre.mlnrs:text-language").data_driven(),
             PropertyInfo::layout("symbol-avoid-edges"),
             PropertyInfo::layout("symbol-height-anchor"),
             PropertyInfo::layout("symbol-height-offset").data_driven().interpolated(),

@@ -1,0 +1,39 @@
+{
+  "version": 8,
+  "metadata": {
+    "test": {
+      "width": 320,
+      "height": 96,
+      "pixelRatio": 2,
+      "description": "The same text and font in one layer use Japanese forms on the left and Simplified Chinese forms on the right."
+    }
+  },
+  "font-faces": {"Noto": "local://font/NotoSerifCJKjp-Regular.woff2"},
+  "sources": {
+    "points": {
+      "type": "geojson",
+      "data": {
+        "type": "FeatureCollection",
+        "features": [
+          {"type": "Feature", "properties": {"lang": "ja"}, "geometry": {"type": "Point", "coordinates": [-56.25, 0]}},
+          {"type": "Feature", "properties": {"lang": "zh-Hans"}, "geometry": {"type": "Point", "coordinates": [56.25, 0]}}
+        ]
+      }
+    }
+  },
+  "layers": [
+    {"id": "background", "type": "background", "paint": {"background-color": "#f1f5fa"}},
+    {
+      "id": "labels",
+      "type": "symbol",
+      "source": "points",
+      "layout": {
+        "text-field": "骨直",
+        "text-font": ["Noto"],
+        "text-size": 60,
+        "org.maplibre.mlnrs:text-language": ["get", "lang"]
+      },
+      "paint": {"text-color": "#183452"}
+    }
+  ]
+}

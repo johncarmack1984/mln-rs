@@ -51,6 +51,12 @@ pub struct SymbolLayoutProperties<S: Stage = Unevaluated> {
         default = vec!["default".to_owned()]
     )]
     pub symbol_collision_groups: S::Unevaluated<Vec<String>>,
+    #[property(
+        name = "org.maplibre.mlnrs:text-language",
+        data_driven,
+        default = String::new()
+    )]
+    pub text_language: S::Of<String>,
     #[property(default = false)]
     pub symbol_avoid_edges: S::Of<bool>,
     #[property(default = SymbolHeightAnchorType::Ground)]

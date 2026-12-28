@@ -121,6 +121,17 @@ pub(crate) fn load(text: &str) -> Result<Value, String> {
         "doc": "The collision groups the layer is in, by name. Its symbols collide with those of the layers that share a group with it."
     });
 
+    spec["layout_symbol"]["org.maplibre.mlnrs:text-language"] = json!({
+        "type": "string",
+        "default": "",
+        "property-type": "data-driven",
+        "expression": {
+            "interpolated": false,
+            "parameters": ["zoom", "feature"]
+        },
+        "doc": "The BCP 47 language tag of the label, used to select localized glyph forms when shaping text. An empty string uses the map's text language."
+    });
+
     spec["layout_fill-extrusion"]["org.maplibre.mlnrs:fill-extrusion-roof-orientation"] = json!({
         "type": "enum",
         "values": {

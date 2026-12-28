@@ -197,6 +197,19 @@ fn roof_orientation_is_skipped_on_load_and_refused_on_edit_by_default() {
 }
 
 #[test]
+fn text_language_needs_the_experimental_style() {
+    const LANGUAGE: &str = "org.maplibre.mlnrs:text-language";
+    let layer = r#"{"id":"labels","type":"symbol","source":"points",
+        "layout":{"org.maplibre.mlnrs:text-language":"zh-Hans"}}"#;
+    assert_fails(style_with_dots().add_layer_json(layer, None), ErrorKind::InvalidArgument, "experimental");
+
+    let mut experimental = Style::new(StyleRegistry::experimental_builtins());
+    experimental.add_source_json("points", EMPTY_GEOJSON_SOURCE);
+    experimental.add_layer_json(layer, None).unwrap();
+    assert_eq!(property(&experimental, "labels", LANGUAGE).as_deref(), Some(r#""zh-Hans""#));
+}
+
+#[test]
 fn collision_groups_are_skipped_on_load_and_refused_on_edit_by_default() {
     const GROUPS: &str = "org.maplibre.mlnrs:symbol-collision-groups";
     let layer = r#"{"id":"labels","type":"symbol","source":"points","layout":{

@@ -226,7 +226,10 @@ impl Layer {
             let layer_kind = self.layer_type.name();
             let base = name.strip_suffix("-transition").unwrap_or(name);
             let blocked_layout = scope != Some(PropertyScope::Paint)
-                && ((name == "org.maplibre.mlnrs:symbol-collision-groups" && layer_kind == "symbol")
+                && ((matches!(
+                    name,
+                    "org.maplibre.mlnrs:symbol-collision-groups" | "org.maplibre.mlnrs:text-language"
+                ) && layer_kind == "symbol")
                     || (name == "org.maplibre.mlnrs:line-pitch-alignment" && layer_kind == "line")
                     || (name == "org.maplibre.mlnrs:fill-extrusion-roof-orientation"
                         && layer_kind == "fill-extrusion"));

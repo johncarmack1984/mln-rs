@@ -361,12 +361,14 @@ impl SymbolLayout {
                         .with_world(Some(world))
                         .with_font_faces(font_faces.map(|faces| &**faces)),
                 );
-                let text_transform =
-                    layout.text_transform.evaluate(&feature_context(zoom, feature, &canonical_id, world));
+                let context = feature_context(zoom, feature, &canonical_id, world);
+                let text_transform = layout.text_transform.evaluate(&context);
+                let language = layout.text_language.evaluate(&context);
+                ft.text_language = (!language.is_empty()).then(|| Arc::from(language));
                 let base_font_stack: Cow<'_, [String]> = if layout.text_font.is_constant() {
                     Cow::Borrowed(layout.text_font.uniform())
                 } else {
-                    Cow::Owned(layout.text_font.evaluate(&feature_context(zoom, feature, &canonical_id, world)))
+                    Cow::Owned(layout.text_font.evaluate(&context))
                 };
                 let [current, next] = ft.text_sizes;
                 let feature_text_size = current.max(next);
@@ -442,7 +444,7 @@ impl SymbolLayout {
                                     .shapes
                                     .entry(section_font_stack.to_vec())
                                     .or_default()
-                                    .entry((sub_string_type, TextOrientation::Horizontal))
+                                    .entry((sub_string_type, TextOrientation::Horizontal, ft.text_language.clone()))
                                     .or_default()
                                     .entry(sub_string.clone())
                                     .or_default() |= color_scale;
@@ -483,7 +485,7 @@ impl SymbolLayout {
                                 .shapes
                                 .entry(section.font_stack.clone())
                                 .or_default()
-                                .entry((section.font, orientation))
+                                .entry((section.font, orientation, ft.text_language.clone()))
                                 .or_default()
                                 .entry(formatted_text.text()[range].to_vec())
                                 .or_default() |= section.color_scale;
