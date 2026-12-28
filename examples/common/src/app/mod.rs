@@ -78,6 +78,7 @@ struct SceneState {
     loading: bool,
     pending_camera: Option<CameraUpdate>,
     next_fetch_id: u64,
+    asset_urls: std::collections::BTreeMap<String, String>,
 }
 
 /// Access to the map and host requests during one interaction.
@@ -108,6 +109,10 @@ impl Scene<'_> {
         self.state.next_fetch_id += 1;
         self.effects.push(HostRequest::FetchJson { request_id, url: url.into() });
         request_id
+    }
+
+    fn asset_url(&self, path: &str) -> String {
+        self.state.asset_urls.get(path).cloned().unwrap_or_else(|| format!("asset://{path}"))
     }
 
     fn camera(&mut self, update: CameraUpdate) {
@@ -365,6 +370,12 @@ impl App {
     #[must_use]
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    /// Registers a host-resolved URL for a shared showcase asset path
+    /// (for example, a Vite-hashed static URL in the browser build).
+    pub fn set_asset_url(&mut self, path: impl Into<String>, url: impl Into<String>) {
+        self.scene.asset_urls.insert(path.into(), url.into());
     }
 
     #[must_use]

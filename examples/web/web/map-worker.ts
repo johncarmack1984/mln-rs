@@ -582,6 +582,13 @@ async function run({
   }
   ready = true;
   clockMap = map;
+  map.app_set_asset_url(
+    "highway-shields/americana-shields.woff2",
+    new URL(
+      "../../common/assets/highway-shields/americana-shields.woff2",
+      import.meta.url,
+    ).href,
+  );
   pumpChannel.port1.onmessage = () => {
     pumpScheduled = false;
     guard(() => {

@@ -94,6 +94,13 @@ pub fn registry() -> Arc<Registry> {
     registry_with_handles().0
 }
 
+/// Directory containing shared showcase assets (`examples/common/assets`).
+#[cfg(not(target_family = "wasm"))]
+#[must_use]
+pub fn assets_dir() -> std::path::PathBuf {
+    std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/assets"))
+}
+
 #[cfg(test)]
 mod tests {
     use mln_projections::EPSG_3413_NAME;

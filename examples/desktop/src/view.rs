@@ -150,7 +150,11 @@ pub(crate) fn run(launch: Launch) -> Result<(), String> {
         ContextOptions { asset_path: Some(benchmark.asset_path()), ..ContextOptions::default() }
     } else {
         let cache_db = args.cache.clone().map_or_else(|| std::env::temp_dir().join("mln-rs-cache.db"), PathBuf::from);
-        ContextOptions { cache_path: Some(cache_db), ..ContextOptions::default() }
+        ContextOptions {
+            cache_path: Some(cache_db),
+            asset_path: Some(mln_example_common::assets_dir()),
+            ..ContextOptions::default()
+        }
     };
     let (registry, plugin_handles) = mln_example_common::registry_with_handles();
     let context = Context::with_registry(&context_options, registry).map_err(|e| e.message)?;

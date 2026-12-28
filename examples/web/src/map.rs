@@ -894,6 +894,11 @@ impl WebMap {
         }
     }
 
+    /// Registers a browser-resolvable URL for a shared showcase asset.
+    pub fn app_set_asset_url(&mut self, path: String, url: String) {
+        self.app.set_asset_url(path, url);
+    }
+
     /// Delivers the result of a `WebRequest::FetchJson` back into the app.
     pub fn app_fetch_result(&mut self, request_id: f64, ok: bool, payload: String) {
         let result = if ok { Ok(payload) } else { Err(payload) };

@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+#MISE description="Compile OpenStreetMap Americana's highway shields into a single WOFF2 color font"
+# The deps.highway-shields provider (.config/mise/config.toml) runs this when
+# the font is missing or the generator scripts change. Git ignores the output.
+set -euo pipefail
+for var in $(git rev-parse --local-env-vars); do
+    unset "$var"
+done
+
+dir=examples/common/assets/highway-shields
+out="$dir/americana-shields.woff2"
+lock="$dir/.lock"
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+trap 'exit 1' INT TERM
+
+mkdir -p "$(dirname "$lock")"
+until mkdir "$lock" 2>/dev/null; do
+    owner=$(cat "$lock/pid" 2>/dev/null || true)
+    if [[ -n $owner ]] && ! kill -0 "$owner" 2>/dev/null; then
+        rm -rf "$lock"
+        continue
+    fi
+    if ((SECONDS > 600)); then
+        echo "Another highway-shields build holds $lock; remove it if none runs" >&2
+        exit 1
+    fi
+    sleep 1
+done
+echo $$ >"$lock/pid"
+trap 'rm -rf "$work" "$lock"' EXIT
+
+americana_commit=e966d14e3f913dc03e5daac91c2dee74e019f85e
+shield_gen_version=0.2.1
+
+curl_opts=(--fail --silent --show-error --location --retry 5 --retry-delay 2 --retry-all-errors)
+curl "${curl_opts[@]}" "https://americanamap.org/shields.json" -o "$work/shields.json"
+curl "${curl_opts[@]}" "https://github.com/osm-americana/openstreetmap-americana/archive/${americana_commit}.tar.gz" \
+    | tar -xz -C "$work" --strip-components=1 "openstreetmap-americana-${americana_commit}/icons"
+curl "${curl_opts[@]}" "https://raw.githubusercontent.com/google/fonts/main/ofl/notosans/NotoSans%5Bwdth%2Cwght%5D.ttf" \
+    -o "$work/NotoSans.ttf"
+
+cat >"$work/package.json" <<EOF
+{"private":true,"type":"module","dependencies":{"@americana/maplibre-shield-generator":"${shield_gen_version}"}}
+EOF
+pnpm --dir "$work" install --ignore-scripts --silent
+cp "$dir/render_shapes.mjs" "$work/render_shapes.mjs"
+node "$work/render_shapes.mjs" "$work/shields.json" "$work/shapes.json"
+
+uv run "$dir/generate.py" \
+    --shields-json "$work/shields.json" \
+    --shapes-json "$work/shapes.json" \
+    --icons-dir "$work/icons" \
+    --font "$work/NotoSans.ttf" \
+    --output "$out"

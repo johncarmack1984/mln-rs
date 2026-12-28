@@ -8,6 +8,7 @@ mod elevated_streets;
 mod forecast;
 mod global_atmosphere;
 mod heat_spread;
+mod highway_shields;
 mod image_effects;
 mod landmarks;
 mod live_location;
@@ -40,6 +41,7 @@ pub(super) fn gallery() -> Vec<Entry> {
         Entry::of::<data_driven::DataDriven>(),
         Entry::of::<true_width::TrueWidth>(),
         Entry::of::<street_names::StreetNames>(),
+        Entry::of::<highway_shields::HighwayShields>(),
         Entry::of::<open_now::OpenNow>(),
         Entry::of::<city_flights::CityFlights>(),
         Entry::of::<roof_gallery::RoofGallery>(),
