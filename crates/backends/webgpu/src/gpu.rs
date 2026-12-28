@@ -37,8 +37,9 @@ use super::js::{
 use crate::index_table::IndexTable;
 use crate::writes::Writes;
 
-/// Shared page size for small geometry (vertex/index) buffers.
-const GEOMETRY_PAGE: u32 = 16 << 10;
+/// Shared page size for small-to-medium geometry (vertex/index) buffers
+/// (suballocates buffers up to `GEOMETRY_PAGE / 4` = 64 KiB).
+const GEOMETRY_PAGE: u32 = 256 << 10;
 
 /// Shared page size for uniform buffers so per-layer uniform slots coalesce.
 const UNIFORM_PAGE: u32 = 64 << 10;
