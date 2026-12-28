@@ -114,6 +114,11 @@ impl Interpolate {
     }
 
     #[must_use]
+    pub(crate) fn interpolator(&self) -> Interpolator {
+        self.interpolator
+    }
+
+    #[must_use]
     pub fn interpolation_factor(&self, input_levels: Range<f64>, input_value: f64) -> f64 {
         self.interpolator.interpolation_factor(input_levels, input_value)
     }

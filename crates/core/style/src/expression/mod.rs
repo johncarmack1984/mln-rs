@@ -46,6 +46,7 @@ pub use forms::match_::{InputType, Labels, Match, MatchLabel};
 pub use forms::step::Step;
 pub use functions::{DynamicEvaluator, DynamicOverload, Functions};
 pub use image::Image;
+pub(crate) use interpolator::ExponentialInterpolator;
 pub use interpolator::{CubicBezierInterpolator, Interpolator};
 // For the test runners, whose expectations assume a default locale.
 #[doc(hidden)]

@@ -44,3 +44,38 @@ fn captured_global_state_serves_where_the_evaluation_carries_none() {
     let plain = PropertyExpression::<f32>::from_expr(number(get_str("width"), None));
     assert_eq!(plain.global_state_refs(), None);
 }
+
+/// Cached zoom interpolators produce the same interpolation factors before
+/// and after wire round-tripping across linear, exponential, cubic-bezier,
+/// nested `let`, and `step` zoom curves.
+#[test]
+fn zoom_interpolation_factor_survives_wire_round_trip() {
+    let functions = Functions::with_builtins();
+    let registry = crate::registry::StyleRegistry::with_builtins();
+    let levels = Range::new(0.0, 2.0);
+    let bezier = CubicBezierInterpolator::new(0.25, 0.1, 0.25, 1.0);
+    let expected_bezier = bezier.solve(0.5) as f32;
+
+    for (json, expected) in [
+        (serde_json::json!(["interpolate", ["linear"], ["zoom"], 0, 0, 2, 10]), 0.5_f32),
+        (serde_json::json!(["interpolate", ["exponential", 2], ["zoom"], 0, 0, 2, 10]), (1.0_f64 / 3.0) as f32),
+        (
+            serde_json::json!(["interpolate", ["cubic-bezier", 0.25, 0.1, 0.25, 1.0], ["zoom"], 0, 0, 2, 10]),
+            expected_bezier,
+        ),
+        (
+            serde_json::json!(["let", "s", 2, ["interpolate", ["exponential", 2], ["zoom"], 0, 0, 2, ["var", "s"]]]),
+            (1.0_f64 / 3.0) as f32,
+        ),
+        (serde_json::json!(["step", ["zoom"], 0, 1, 10]), 0.0_f32),
+    ] {
+        let mut ctx = ParsingContext::with_expected(&functions, Type::Number);
+        let parsed = ctx.parse_layer_property_expression(&Convertible::from(&json)).unwrap();
+        let expression = PropertyExpression::<f32>::from_expr(parsed);
+        assert_eq!(expression.interpolation_factor(levels, 1.0), expected, "{json}");
+
+        let encoded = mln_wire::to_vec(&expression).unwrap();
+        let decoded: PropertyExpression<f32> = mln_wire::from_slice_in(&encoded, &*registry).unwrap();
+        assert_eq!(decoded.interpolation_factor(levels, 1.0), expected, "{json} after wire");
+    }
+}

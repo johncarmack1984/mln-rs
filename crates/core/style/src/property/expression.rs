@@ -5,8 +5,9 @@ use mln_wire::shared;
 use crate::collections::VecSet;
 use crate::expression::value::from_expression_values;
 use crate::expression::{
-    Dependency, EvaluationContext, Expr, GlobalStateMap, Value, ValueConverter, ZoomCurve, collect_global_state_refs,
-    collect_host_function_refs, find_zoom_curve_checked,
+    CubicBezierInterpolator, Dependency, EvaluationContext, ExponentialInterpolator, Expr, GlobalStateMap,
+    Interpolator, Value, ValueConverter, ZoomCurve, collect_global_state_refs, collect_host_function_refs,
+    find_zoom_curve_checked,
 };
 use crate::range::Range;
 use crate::wire::SharedExpression;
@@ -29,15 +30,28 @@ fn collect_host_function_refs_shared(expression: &Expr) -> Option<Arc<VecSet<Str
     Some(Arc::new(refs))
 }
 
-/// A shared expression plus its precomputed constness flags. The zoom curve
-/// isn't cached, since it would borrow from the expression:
-/// `zoom_curve` finds it each time.
+/// Cached easing for the expression's top-level zoom curve, avoiding an AST
+/// walk in [`PropertyExpressionBase::interpolation_factor`]. `CubicBezier` is
+/// behind an `Arc` so `PropertyExpressionBase` stays compact for the common
+/// exponential and non-zoom cases.
+#[derive(Clone, Debug)]
+enum ZoomInterpolator {
+    None,
+    Step,
+    Exponential(ExponentialInterpolator),
+    CubicBezier(Arc<CubicBezierInterpolator>),
+}
+
+/// A shared expression plus its precomputed constness flags and zoom
+/// interpolator. Stop queries still find the zoom curve in `expression` on
+/// demand, since a [`ZoomCurve`] borrows from it.
 #[derive(Clone, Debug)]
 pub struct PropertyExpressionBase {
     expression: Arc<Expr>,
     captured_global_state: Option<Arc<GlobalStateMap>>,
     global_state_refs: Option<Arc<VecSet<String>>>,
     host_function_refs: Option<Arc<VecSet<String>>>,
+    zoom_interpolator: ZoomInterpolator,
     /// Whether the style accepts experimental values from this expression.
     pub(crate) experimental_style: bool,
     use_integer_zoom: bool,
@@ -56,11 +70,24 @@ impl PropertyExpressionBase {
         let is_runtime_constant = !expression.has(
             Dependency::IMAGE | Dependency::GLOBAL_STATE | Dependency::CAMERA | Dependency::HOST | Dependency::TILE,
         );
+        let zoom_interpolator = if is_zoom_constant {
+            ZoomInterpolator::None
+        } else {
+            match find_zoom_curve_checked(expression.as_ref()) {
+                None => ZoomInterpolator::None,
+                Some(ZoomCurve::Step(_)) => ZoomInterpolator::Step,
+                Some(ZoomCurve::Interpolate(curve)) => match curve.interpolator() {
+                    Interpolator::Exponential(i) => ZoomInterpolator::Exponential(i),
+                    Interpolator::CubicBezier(i) => ZoomInterpolator::CubicBezier(Arc::new(i)),
+                },
+            }
+        };
         PropertyExpressionBase {
             expression,
             captured_global_state: None,
             global_state_refs,
             host_function_refs,
+            zoom_interpolator,
             experimental_style: false,
             use_integer_zoom: false,
             global_state_pinned: false,
@@ -87,13 +114,14 @@ impl PropertyExpressionBase {
 
     #[must_use]
     pub fn interpolation_factor(&self, input_levels: Range<f64>, input_value: f64) -> f32 {
-        match self.zoom_curve() {
-            None => {
+        match &self.zoom_interpolator {
+            ZoomInterpolator::Exponential(i) => i.interpolation_factor(input_levels, input_value) as f32,
+            ZoomInterpolator::CubicBezier(i) => i.interpolation_factor(input_levels, input_value) as f32,
+            ZoomInterpolator::Step => 0.0,
+            ZoomInterpolator::None => {
                 debug_assert!(false);
                 0.0
             }
-            Some(ZoomCurve::Interpolate(z)) => z.interpolation_factor(input_levels, input_value) as f32,
-            Some(ZoomCurve::Step(_)) => 0.0,
         }
     }
 
@@ -186,7 +214,8 @@ impl PropertyExpressionBase {
         self.expression.dependencies()
     }
 
-    /// The expression's zoom curve (recomputed, see the struct comment).
+    /// The expression's zoom curve (found on demand for stop queries;
+    /// [`Self::interpolation_factor`] reads the cached interpolator).
     #[must_use]
     pub(crate) fn zoom_curve(&self) -> Option<ZoomCurve<'_>> {
         find_zoom_curve_checked(self.expression.as_ref())
@@ -204,7 +233,8 @@ impl PropertyExpressionBase {
 }
 
 /// Crosses as the expression (shared, see wire.rs)
-/// and what was set on it; the flags are derived from the expression again.
+/// and what was set on it; the flags and zoom interpolator are derived from
+/// the expression again.
 ///
 /// Not inlined: every `PropertyExpression<T>`, `PropertyValue<T>` and
 /// `Evaluated<T>` reads and writes one, so inlined it would compile once per
