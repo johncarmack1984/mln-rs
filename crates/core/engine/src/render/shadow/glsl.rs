@@ -73,10 +73,16 @@ pub(crate) const GROUND_SHADOW: GlslSource = GlslSource {
         crate::shadow_glsl_project_body!(),
         r"
 MLN_LOC(0) out highp vec3 v_shadow_coord;
+#ifdef PROJECTION_GLOBE
+MLN_LOC(1) out highp vec3 v_globe_normal;
+#endif
 
 void main() {
     highp vec2 pos = vec2(a_pos);
     gl_Position = projectTileFor3D(pos, 0.0);
+#ifdef PROJECTION_GLOBE
+    v_globe_normal = globeSurfaceNormal(pos, pos);
+#endif
     v_shadow_coord = shadow_coord_3d(
         pos,
         0.0,
@@ -94,9 +100,17 @@ void main() {
         shadow_sample_glsl_body!(),
         r"
 MLN_LOC(0) in highp vec3 v_shadow_coord;
+#ifdef PROJECTION_GLOBE
+MLN_LOC(1) in highp vec3 v_globe_normal;
+#endif
 
 void main() {
-    highp float occluded = shadow_occluded(v_shadow_coord, props.shadow_params.w);
+#ifdef PROJECTION_GLOBE
+    highp float daylight = smoothstep(0.0, 0.15, mln_globe_ndotl(v_globe_normal));
+#else
+    highp float daylight = 1.0;
+#endif
+    highp float occluded = shadow_occluded(v_shadow_coord, props.shadow_params.w) * daylight;
     highp vec3 factor = vec3(1.0) - props.shadow_params.rgb * occluded;
     fragColor = vec4(factor, 1.0);
 }

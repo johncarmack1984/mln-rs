@@ -127,7 +127,7 @@ struct FragmentStage {
     // Past 0 on a cap to a pole, whose vertex at the pole has 1.
     float cap;
 #if defined(SHADOWS)
-    float3 shadow_coord;
+    float4 shadow_coord;
 #endif
 #if defined(LIGHTING)
     float ndotl;
@@ -153,7 +153,14 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_
     out.tile_pos = tile_pos;
     out.cap = pos.y < GLOBE_POLE_NORTH_Y || pos.y > GLOBE_POLE_SOUTH_Y ? 1.0 : 0.0;
 #if defined(SHADOWS)
-    out.shadow_coord = shadow_coord_3d(
+#if defined(PROJECTION_GLOBE)
+    const float3 radial = normalize(projection.anchor.xyz + projectToSphere(pos + projection.translate, pos, projection));
+    const float sun = mix(terrain.light_dir.z, dot(terrain.globe_light_dir.xyz, radial), terrain.globe_light_dir.w);
+    const float daylight = smoothstep(0.0, 0.15, sun);
+#else
+    const float daylight = 1.0;
+#endif
+    const float3 shadow_pos = shadow_coord_3d(
         pos,
         elev,
         drawable.shadow_flat,
@@ -164,6 +171,7 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_
         terrain.shadow_globe_row2.xyz,
         projection
     );
+    out.shadow_coord = float4(shadow_pos, daylight);
 #endif
 #if defined(LIGHTING)
 #if defined(PROJECTION_GLOBE)
@@ -190,7 +198,7 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS)
                 $shade,
                 r"
 #if defined(SHADOWS)
-    const float occluded = shadow_occluded(in.shadow_coord, terrain.light_direct.w, shadow_map, shadow_map_sampler);
+    const float occluded = shadow_occluded(in.shadow_coord.xyz, terrain.light_direct.w, shadow_map, shadow_map_sampler) * in.shadow_coord.w;
     const float neutral = 1.0 - terrain.ground_darkening * occluded;
 #else
     const float neutral = 1.0;

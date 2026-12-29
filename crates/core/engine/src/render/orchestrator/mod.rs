@@ -193,7 +193,7 @@ impl RenderOrchestrator {
         self.draw_frame_state = None;
     }
 
-    /// Invalidates cached offscreen passes (empty shadow clear state and static
+    /// Invalidates cached offscreen passes (shadow depth and static
     /// ground depth) after a failed render or submission.
     pub(crate) fn invalidate_cached_passes(&mut self) {
         self.shadow_pass.invalidate();

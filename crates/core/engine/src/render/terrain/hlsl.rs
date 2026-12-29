@@ -86,7 +86,7 @@ float2 surface_slope(float2 pos, float4 dem_coords, float4 dem_scale, float tile
 /// Completes a terrain fragment after any custom shading of the drape.
 pub const SURFACE_LIGHTING: &str = r"
 #ifdef SHADOWS
-    float occluded = shadow_occluded(input.shadow_coord, terrain.light_direct.w);
+    float occluded = shadow_occluded(input.shadow_coord.xyz, terrain.light_direct.w) * input.shadow_coord.w;
     float neutral = 1.0 - terrain.ground_darkening * occluded;
 #else
     float neutral = 1.0;
@@ -116,7 +116,7 @@ struct Varyings {
     float2 tile_pos : TEXCOORD1;
     float cap : TEXCOORD2;
 #ifdef SHADOWS
-    float3 shadow_coord : TEXCOORD3;
+    float4 shadow_coord : TEXCOORD3;
 #endif
 #ifdef LIGHTING
     float ndotl : TEXCOORD4;
@@ -150,7 +150,14 @@ Varyings main(VertexInput input) {
     output.tile_pos = tile_pos;
     output.cap = pos.y < GLOBE_POLE_NORTH_Y || pos.y > GLOBE_POLE_SOUTH_Y ? 1.0 : 0.0;
 #ifdef SHADOWS
-    output.shadow_coord = shadow_coord_3d(
+#ifdef PROJECTION_GLOBE
+    float3 radial = normalize(MLN_PROJECTION.anchor.xyz + projectToSphere(pos + MLN_PROJECTION.translate, pos));
+    float sun = lerp(terrain.light_dir.z, dot(terrain.globe_light_dir.xyz, radial), terrain.globe_light_dir.w);
+    output.shadow_coord.w = smoothstep(0.0, 0.15, sun);
+#else
+    output.shadow_coord.w = 1.0;
+#endif
+    output.shadow_coord.xyz = shadow_coord_3d(
         pos,
         elev,
         drawableVector[ubo_index].shadow_flat,

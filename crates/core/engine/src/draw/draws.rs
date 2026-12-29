@@ -811,6 +811,12 @@ impl Group {
         self.pushes.clear();
     }
 
+    /// Changes whenever the layer rebuilds shadow draws; retaining the group
+    /// keeps this identity.
+    pub(crate) fn caster_revision(&self) -> SimpleIdentity {
+        self.id
+    }
+
     /// Makes the pushed draws the frame's, in their order and in the order
     /// they were pushed among draws of the same order. Where there are any,
     /// it first writes the buffers they read, with `paint_params` where the
@@ -1422,6 +1428,9 @@ impl Draws {
         self.finish_targets(gpu, context, paint_params);
         if let Some(shadow) = &mut self.shadow {
             debug_assert!(shadow.composite.is_none(), "shadow draws cannot composite");
+            // Only retained draws reuse the previous shadow depth; rebuilding
+            // allocates a new revision because mutable buffers may have changed.
+            shadow.id = SimpleIdentity::new();
             shadow.finish(gpu, context, paint_params, []);
             if !shadow.draws() {
                 self.shadow = None;

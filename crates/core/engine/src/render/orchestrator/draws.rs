@@ -648,17 +648,15 @@ impl RenderOrchestrator {
             self.shared.finish_frame();
         }
         if paint_parameters.shadow.is_some() {
-            let mut has_shadow_casters = false;
+            let mut casters = SmallVec::new();
             for layer in &self.layers {
                 layer.visit_shadow_group(&mut |group| {
-                    has_shadow_casters |= group.draws();
+                    if group.draws() {
+                        casters.push(group.caster_revision());
+                    }
                 });
-                if has_shadow_casters {
-                    break;
-                }
             }
-            self.shadow_pass.set_has_casters(has_shadow_casters);
-            if !has_shadow_casters {
+            if !self.shadow_pass.set_casters(casters) {
                 paint_parameters.shadow = None;
             }
         }

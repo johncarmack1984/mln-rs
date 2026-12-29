@@ -43,6 +43,9 @@ pub(crate) const GROUND_SHADOW: HlslSource = HlslSource {
 struct Varyings {
     float4 position : SV_Position;
     float3 shadow_coord : TEXCOORD0;
+#ifdef PROJECTION_GLOBE
+    float3 globe_normal : TEXCOORD1;
+#endif
 };
 ",
     vertex: &[
@@ -62,6 +65,9 @@ Varyings main(VertexInput input) {
         props.shadow_globe_row1.xyz,
         props.shadow_globe_row2.xyz
     );
+#ifdef PROJECTION_GLOBE
+    output.globe_normal = globeSurfaceNormal(pos, pos);
+#endif
     return output;
 }
 ",
@@ -70,7 +76,12 @@ Varyings main(VertexInput input) {
         SHADOW_SAMPLE,
         r"
 float4 main(Varyings input) : SV_Target {
-    float occluded = shadow_occluded(input.shadow_coord, props.shadow_params.w);
+#ifdef PROJECTION_GLOBE
+    float daylight = smoothstep(0.0, 0.15, mln_globe_ndotl(input.globe_normal));
+#else
+    float daylight = 1.0;
+#endif
+    float occluded = shadow_occluded(input.shadow_coord, props.shadow_params.w) * daylight;
     float3 factor = (float3)1.0 - props.shadow_params.rgb * occluded;
     return float4(factor, 1.0);
 }

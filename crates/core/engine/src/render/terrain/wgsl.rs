@@ -110,7 +110,7 @@ struct VertexOutput {
     // Past 0 on a cap to a pole, whose vertex at the pole has 1.
     @location(2) cap: f32,
 #ifdef SHADOWS
-    @location(3) shadow_coord: vec3<f32>,
+    @location(3) shadow_coord: vec4<f32>,
 #endif
 #ifdef LIGHTING
     @location(4) ndotl: f32,
@@ -136,7 +136,14 @@ fn main(in: VertexInput) -> VertexOutput {
     out.tile_pos = tile_pos;
     out.cap = select(0.0, 1.0, pos.y < GLOBE_POLE_NORTH_Y || pos.y > GLOBE_POLE_SOUTH_Y);
 #ifdef SHADOWS
-    out.shadow_coord = shadow_coord_3d(
+#ifdef PROJECTION_GLOBE
+    let radial = normalize(projection.anchor.xyz + projectToSphere(pos + projection.translate, pos, projection));
+    let sun = mix(terrain.light_dir.z, dot(terrain.globe_light_dir.xyz, radial), terrain.globe_light_dir.w);
+    let daylight = smoothstep(0.0, 0.15, sun);
+#else
+    let daylight = 1.0;
+#endif
+    let shadow_pos = shadow_coord_3d(
         pos,
         elev,
         drawable.shadow_flat,
@@ -147,6 +154,7 @@ fn main(in: VertexInput) -> VertexOutput {
         terrain.shadow_globe_row2.xyz,
         projection,
     );
+    out.shadow_coord = vec4<f32>(shadow_pos, daylight);
 #endif
 #ifdef LIGHTING
 #ifdef PROJECTION_GLOBE
@@ -177,7 +185,7 @@ struct FragmentInput {
     @location(1) tile_pos: vec2<f32>,
     @location(2) cap: f32,
 #ifdef SHADOWS
-    @location(3) shadow_coord: vec3<f32>,
+    @location(3) shadow_coord: vec4<f32>,
 #endif
 #ifdef LIGHTING
     @location(4) ndotl: f32,
@@ -192,7 +200,7 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
                 $shade,
                 r"
 #ifdef SHADOWS
-    let occluded = shadow_occluded(in.shadow_coord, terrain.light_direct.w);
+    let occluded = shadow_occluded(in.shadow_coord.xyz, terrain.light_direct.w) * in.shadow_coord.w;
     let neutral = 1.0 - terrain.ground_darkening * occluded;
 #else
     let neutral = 1.0;

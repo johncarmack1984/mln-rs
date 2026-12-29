@@ -429,7 +429,8 @@ impl ShadowFit {
         let frame_receiver = ShadowFrameReceiver { flat_z, globe_rows };
 
         let direct = light_intensity * cos_polar;
-        let total = 1.0 - light_intensity + direct;
+        let ambient = light.ambient().map_or(1.0 - light_intensity, |(_, i)| f64::from(i.clamp(0.0, 1.0)));
+        let total = ambient + direct;
         let ground_darkening = if total > 1e-6 { (intensity * direct / total) as f32 } else { 0.0 };
 
         let texel_meters = texel_px * meters_per_pixel;

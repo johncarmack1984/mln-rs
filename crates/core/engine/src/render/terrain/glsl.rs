@@ -134,7 +134,7 @@ MLN_LOC(1) out highp vec2 v_tile_pos;
 // Past 0 on a cap to a pole, whose vertex at the pole has 1.
 MLN_LOC(2) out float v_cap;
 #ifdef SHADOWS
-MLN_LOC(3) out highp vec3 v_shadow_coord;
+MLN_LOC(3) out highp vec4 v_shadow_coord;
 #endif
 #ifdef LIGHTING
 MLN_LOC(4) out highp float v_ndotl;
@@ -160,7 +160,14 @@ void main() {
     v_tile_pos = tile_pos;
     v_cap = pos.y < GLOBE_POLE_NORTH_Y || pos.y > GLOBE_POLE_SOUTH_Y ? 1.0 : 0.0;
 #ifdef SHADOWS
-    v_shadow_coord = shadow_coord_3d(
+#ifdef PROJECTION_GLOBE
+    highp vec3 radial = normalize(MLN_PROJECTION_anchor.xyz + projectToSphere(pos + MLN_PROJECTION_translate, pos));
+    highp float sun = mix(terrain.light_dir.z, dot(terrain.globe_light_dir.xyz, radial), terrain.globe_light_dir.w);
+    highp float daylight = smoothstep(0.0, 0.15, sun);
+#else
+    highp float daylight = 1.0;
+#endif
+    highp vec3 shadow_pos = shadow_coord_3d(
         pos,
         elev,
         MLN_drawableVector_shadow_flat,
@@ -170,6 +177,7 @@ void main() {
         terrain.shadow_globe_row1.xyz,
         terrain.shadow_globe_row2.xyz
     );
+    v_shadow_coord = vec4(shadow_pos, daylight);
 #endif
 #ifdef LIGHTING
 #ifdef PROJECTION_GLOBE
@@ -197,7 +205,7 @@ MLN_LOC(0) in highp vec2 v_drape_pos;
 MLN_LOC(1) in highp vec2 v_tile_pos;
 MLN_LOC(2) in float v_cap;
 #ifdef SHADOWS
-MLN_LOC(3) in highp vec3 v_shadow_coord;
+MLN_LOC(3) in highp vec4 v_shadow_coord;
 #endif
 #ifdef LIGHTING
 MLN_LOC(4) in highp float v_ndotl;
@@ -213,7 +221,7 @@ void main() {
                 $shade,
                 r"
 #ifdef SHADOWS
-    highp float occluded = shadow_occluded(v_shadow_coord, terrain.light_direct.w);
+    highp float occluded = shadow_occluded(v_shadow_coord.xyz, terrain.light_direct.w) * v_shadow_coord.w;
     highp float neutral = 1.0 - terrain.ground_darkening * occluded;
 #else
     highp float neutral = 1.0;

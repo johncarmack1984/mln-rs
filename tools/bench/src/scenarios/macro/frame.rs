@@ -72,6 +72,12 @@ pub(crate) const SCENARIOS: &[Scenario] = &[
         run: buildings,
     },
     Scenario {
+        name: "macro/frame/shadows",
+        kind: Kind::Macro,
+        question: "What does a frame of a sunlit city cost as the camera turns and tilts across building shadows?",
+        run: |bench| sunlit(bench, Path::Buildings),
+    },
+    Scenario {
         name: "macro/frame/buildings-globe",
         kind: Kind::Macro,
         question: "What does a frame of a city's extruded buildings cost up close on the globe, while the camera turns and tilts toward the horizon over loaded tiles?",
@@ -173,6 +179,23 @@ fn labels(bench: &mut Bench) {
 /// measured unit is one frame.
 fn buildings(bench: &mut Bench) {
     path(bench, Path::Buildings);
+}
+
+/// The city and hills under a fixed afternoon sun. Both use the same
+/// loaded tiles and camera motion as their corresponding unlit paths.
+fn sunlit(bench: &mut Bench, path: Path) {
+    let fixtures = Fixtures::open(bench);
+    let camera = path.camera(&fixtures);
+    let mut style: serde_json::Value = serde_json::from_str(&path.style(&fixtures)).expect("fixture style is JSON");
+    style["light"] = serde_json::json!({
+        "anchor": "map",
+        "position": [1.5, 248, 68],
+        "intensity": 0.78,
+        "shadow-intensity": 0.85
+    });
+    let mut map = HeadlessMap::open(bench, &fixtures, VIEW, MapMode::Continuous, &style.to_string(), &camera(0));
+    map.set_max_pitch(MAX_PITCH);
+    frames(bench, map, camera);
 }
 
 /// The question: what does the frame of `macro/frame/buildings` cost on the

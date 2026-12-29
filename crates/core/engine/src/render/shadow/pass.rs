@@ -9,10 +9,12 @@ use mln_gfx::gpu::{DepthStencilAttachment, Gpu, StoreOp, TargetFormats, TextureF
 use mln_gfx::shaders::layer_ubo::ProjectionUBO;
 use mln_gfx::texture2d::SamplerState;
 use mln_gfx::types::{CompareFunction, TextureFilterType, TextureWrapType};
+use smallvec::SmallVec;
 
 use super::fit::{ShadowFit, ShadowFrameReceiver, ShadowParams, ShadowTileReceiver};
 use crate::camera::View;
 use crate::draw::context::Context;
+use crate::draw::identity::SimpleIdentity;
 use crate::draw::projection::TileTransform;
 use crate::draw::store::{Texture, TextureKey};
 use crate::render::light::EvaluatedLight;
@@ -99,13 +101,11 @@ impl FrameShadow {
 #[derive(Default)]
 pub(crate) struct ShadowPass {
     texture: Option<(Texture, u32)>,
-    last_fit: Option<(ShadowFit, TextureKey)>,
+    last_fit: Option<(ShadowFit, TextureKey, f64, f64)>,
     epoch: u64,
-    active_size: Option<u32>,
-    has_casters: bool,
-    /// Whether `texture` already holds cleared (empty) depth from a previous
-    /// pass with no casters, so subsequent empty frames can skip the pass.
-    cleared_empty: bool,
+    /// Revisions of all caster groups for the current frame, including the empty set.
+    requested: Option<SmallVec<[SimpleIdentity; 4]>>,
+    rendered: Option<SmallVec<[SimpleIdentity; 4]>>,
 }
 
 impl ShadowPass {
@@ -159,55 +159,61 @@ impl ShadowPass {
         let map = self.texture(context, target_size);
         let key = map.key();
         let changed = match &self.last_fit {
-            Some((prev_fit, prev_key)) => *prev_fit != fit || *prev_key != key,
+            Some((prev_fit, prev_key, scale, transition)) => {
+                *prev_fit != fit
+                    || *prev_key != key
+                    || *scale != view.scale()
+                    || *transition != view.projection_transition()
+            }
             None => true,
         };
         if changed {
             self.epoch = self.epoch.wrapping_add(1);
-            self.last_fit = Some((fit.clone(), key));
+            self.last_fit = Some((fit.clone(), key, view.scale(), view.projection_transition()));
+            self.invalidate();
         }
-        self.active_size = Some(target_size);
-        self.has_casters = true;
+        self.requested = None;
 
         Some(Rc::new(FrameShadow { map, fit, view: view.clone(), epoch: self.epoch }))
     }
 
-    /// Records whether any layer emitted shadow-caster draws for this frame.
-    pub(crate) fn set_has_casters(&mut self, has_casters: bool) {
-        self.has_casters = has_casters;
-        if has_casters {
-            self.cleared_empty = false;
-        }
+    /// Records the caster group revisions for this frame and returns whether
+    /// any layer emitted shadow-caster draws.
+    pub(crate) fn set_casters(&mut self, groups: SmallVec<[SimpleIdentity; 4]>) -> bool {
+        let has_casters = !groups.is_empty();
+        self.requested = Some(groups);
+        has_casters
     }
 
-    /// Records that the shadow pass encoded cleanly. When no casters drew,
-    /// the shadow map now holds cleared depth so subsequent empty frames can
-    /// skip the pass.
+    /// Records that the shadow pass encoded cleanly so subsequent frames with
+    /// identical retained casters can reuse the depth map.
     pub(crate) fn finish_pass(&mut self) {
-        self.cleared_empty = !self.has_casters;
+        self.rendered = self.requested.take();
     }
 
     /// Marks the shadow map's contents unknown (e.g. after a failed render or
-    /// submission) so the next empty frame clears it again.
+    /// submission) so the next frame re-renders or clears it.
     pub(crate) fn invalidate(&mut self) {
-        self.cleared_empty = false;
+        self.rendered = None;
     }
 
     /// Target formats of the depth-only shadow pass when active and casting.
     #[must_use]
     pub(crate) fn targets(&self) -> Option<TargetFormats> {
-        self.active_size.filter(|_| self.has_casters).map(|_| TargetFormats::single(None, Some(SHADOW_FORMAT)))
+        self.texture
+            .as_ref()
+            .filter(|_| self.requested.as_ref().is_none_or(|groups| !groups.is_empty()))
+            .map(|_| TargetFormats::single(None, Some(SHADOW_FORMAT)))
     }
 
     /// Begins the depth-only shadow pass descriptor, creating the GPU texture if
     /// needed. Returns `None` if shadows are inactive, texture creation fails,
-    /// or there are no casters and the shadow map is already cleared empty.
+    /// or a previous frame already rendered the same set of retained draws.
     pub(crate) fn pass(&mut self, gpu: &mut dyn Gpu, context: &mut Context) -> Option<OpenPass> {
-        let size = self.active_size?;
-        if !self.has_casters && self.cleared_empty {
+        let (texture, size) = self.texture.as_ref()?;
+        if self.requested.is_some() && self.requested == self.rendered {
             return None;
         }
-        let (texture, _) = self.texture.as_ref()?;
         let depth_id = match context.create_texture(gpu, texture) {
             Ok(id) => id,
             Err(error) => {
@@ -219,7 +225,7 @@ impl ShadowPass {
             label: "shadow map",
             color: None,
             depth_stencil: Some(DepthStencilAttachment::cleared(depth_id, StoreOp::Store)),
-            size: Size::new(size, size),
+            size: Size::new(*size, *size),
             targets: TargetFormats::single(None, Some(SHADOW_FORMAT)),
         })
     }
@@ -231,16 +237,15 @@ impl ShadowPass {
             self.last_fit = None;
         }
         self.texture = None;
-        self.active_size = None;
-        self.has_casters = false;
-        self.cleared_empty = false;
+        self.requested = None;
+        self.invalidate();
     }
 
     fn texture(&mut self, context: &mut Context, size: u32) -> Texture {
         match &self.texture {
             Some((texture, made)) if *made == size => texture.clone(),
             _ => {
-                self.cleared_empty = false;
+                self.invalidate();
                 let texture = context.add_texture_with(|texture| {
                     texture.set_size(Size::new(size, size));
                     texture.set_format(SHADOW_FORMAT);
@@ -376,6 +381,35 @@ mod tests {
     }
 
     #[test]
+    fn retained_casters_reuse_depth_until_draws_or_texture_change() {
+        let mut gpu = FakeGpu::default();
+        let mut context = Context::new(*gpu.caps());
+        let mut pass = ShadowPass::default();
+        let (view, proj) = test_view(800, 600);
+        let light = eval_light(0.6, 1.0);
+        let mut draws = |pass: &mut ShadowPass, group, side| {
+            pass.update(&mut context, &view, &light, &proj, Size::new(side, side), None, (0.0, 100.0), true);
+            pass.set_casters(smallvec::smallvec![group]);
+            let needed = pass.pass(&mut gpu, &mut context).is_some();
+            if needed {
+                pass.finish_pass();
+            }
+            needed
+        };
+        let first = SimpleIdentity::new();
+        let changed = SimpleIdentity::new();
+        assert!(draws(&mut pass, first, 800));
+        assert!(!draws(&mut pass, first, 800));
+        assert!(draws(&mut pass, changed, 800));
+        assert!(!draws(&mut pass, changed, 800));
+        assert!(draws(&mut pass, changed, 256));
+        assert!(!draws(&mut pass, changed, 256));
+        pass.invalidate();
+        assert!(draws(&mut pass, changed, 256));
+        context.tear_down(&mut gpu);
+    }
+
+    #[test]
     fn empty_shadow_pass_clears_once_and_skips_until_casters_or_invalidation() {
         let mut gpu = FakeGpu::default();
         let mut context = Context::new(*gpu.caps());
@@ -389,7 +423,7 @@ mod tests {
             pass.update(&mut context, &view_sm, &light, &proj_sm, Size::new(256, 256), None, (0.0, 30.0), true)
                 .is_some()
         );
-        pass.set_has_casters(false);
+        pass.set_casters(SmallVec::new());
         assert!(pass.targets().is_none());
         assert!(pass.pass(&mut gpu, &mut context).is_some());
         pass.finish_pass();
@@ -399,7 +433,7 @@ mod tests {
             pass.update(&mut context, &view_sm, &light, &proj_sm, Size::new(256, 256), None, (0.0, 30.0), true)
                 .is_some()
         );
-        pass.set_has_casters(false);
+        pass.set_casters(SmallVec::new());
         assert!(pass.pass(&mut gpu, &mut context).is_none());
 
         // Recreating the texture at a new size forces one clear again.
@@ -407,7 +441,7 @@ mod tests {
             pass.update(&mut context, &view_lg, &light, &proj_lg, Size::new(1024, 768), None, (0.0, 30.0), true)
                 .is_some()
         );
-        pass.set_has_casters(false);
+        pass.set_casters(SmallVec::new());
         assert!(pass.pass(&mut gpu, &mut context).is_some());
         pass.finish_pass();
 
@@ -415,7 +449,7 @@ mod tests {
             pass.update(&mut context, &view_lg, &light, &proj_lg, Size::new(1024, 768), None, (0.0, 30.0), true)
                 .is_some()
         );
-        pass.set_has_casters(false);
+        pass.set_casters(SmallVec::new());
         assert!(pass.pass(&mut gpu, &mut context).is_none());
 
         // Failed submit invalidates the cleared-empty state.
@@ -424,7 +458,7 @@ mod tests {
             pass.update(&mut context, &view_lg, &light, &proj_lg, Size::new(1024, 768), None, (0.0, 30.0), true)
                 .is_some()
         );
-        pass.set_has_casters(false);
+        pass.set_casters(SmallVec::new());
         assert!(pass.pass(&mut gpu, &mut context).is_some());
         pass.finish_pass();
 
@@ -433,7 +467,7 @@ mod tests {
             pass.update(&mut context, &view_lg, &light, &proj_lg, Size::new(1024, 768), None, (0.0, 30.0), true)
                 .is_some()
         );
-        pass.set_has_casters(true);
+        pass.set_casters(smallvec::smallvec![SimpleIdentity::new()]);
         assert!(pass.targets().is_some());
         assert!(pass.pass(&mut gpu, &mut context).is_some());
         pass.finish_pass();
@@ -442,7 +476,7 @@ mod tests {
             pass.update(&mut context, &view_lg, &light, &proj_lg, Size::new(1024, 768), None, (0.0, 30.0), true)
                 .is_some()
         );
-        pass.set_has_casters(false);
+        pass.set_casters(SmallVec::new());
         assert!(pass.pass(&mut gpu, &mut context).is_some());
         pass.finish_pass();
 
@@ -450,7 +484,7 @@ mod tests {
             pass.update(&mut context, &view_lg, &light, &proj_lg, Size::new(1024, 768), None, (0.0, 30.0), true)
                 .is_some()
         );
-        pass.set_has_casters(false);
+        pass.set_casters(SmallVec::new());
         assert!(pass.pass(&mut gpu, &mut context).is_none());
 
         context.tear_down(&mut gpu);

@@ -169,6 +169,7 @@ its sizes are the ones it uses.
 | `macro/frame/terrain-3d`                     | What does a frame of a city's hills in 3D cost, tinted by elevation and hillshaded, while the camera circles, turns and tilts over loaded tiles?        |
 | `macro/frame/labels`                         | What does a frame of a city's dense labels cost, POI labels choosing among anchors, while the tilted camera turns over loaded tiles?                    |
 | `macro/frame/buildings`                      | What does a frame of a city's extruded buildings cost up close, while the camera turns and tilts toward the horizon over loaded tiles?                  |
+| `macro/frame/shadows`                        | What does a frame of a sunlit city cost as the camera turns and tilts across building shadows?                                                          |
 | `macro/frame/buildings-globe`                | What does a frame of a city's extruded buildings cost up close on the globe, while the camera turns and tilts toward the horizon over loaded tiles?     |
 | `macro/frame/buildings-vertical-perspective` | What does a frame of a city's extruded buildings cost up close on the sphere, while the camera turns and tilts toward the horizon over loaded tiles?    |
 | `macro/navigate/street`                      | What does a flight into a city's streets and back out cost, with tiles arriving while it flies?                                                         |

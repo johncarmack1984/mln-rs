@@ -23,7 +23,7 @@ pub(crate) static GROUND_SHADOW: Program = Program {
         ProgramBuffer::storage::<GroundShadowDrawableUBO>("drawableVector", Stages::Vertex),
         ProgramBuffer::uniform::<GroundShadowPropsUBO>("props", 0, Stages::Both),
     ],
-    paint_params: None,
+    paint_params: Some(Stages::Fragment),
     projection: Projection::PerDraw,
     clip_layer_depth: false,
     attributes: &[POS],
