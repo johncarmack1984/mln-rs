@@ -448,3 +448,97 @@ fn mesh_upload_still_writes_mutated_dynamic_buffers_and_textures() {
         assert_eq!(dyn_verts.count(), 3);
     });
 }
+
+// DrawBuffers caches bind groups past the linear lookup limit, sweeps dropped
+// meshes cleanly, and rebuilds bindings when a bound texture resizes or
+// changes its sampler.
+#[test]
+fn draw_buffers_caches_many_meshes_and_invalidates_on_texture_or_sampler_change() {
+    use mln_gfx::gpu::TextureFormat;
+    use mln_gfx::shaders::bindings::TextureSlot;
+    use mln_gfx::shaders::program::{Program, ProgramTexture, Projection, Stages};
+    use mln_gfx::shaders::source::Sources;
+    use mln_gfx::texture2d::SamplerState;
+    use mln_gfx::types::TextureFilterType;
+    use mln_gfx::{AttributeDataType, ColorMode, CullFaceMode, DrawMode, Size};
+
+    use crate::draw::POS;
+    use crate::draw::objects::{DrawBuffers, DrawGeometry, Mesh, Textures};
+    use crate::draw::resources::Resources;
+    use crate::draw::vertex_attribute::{SharedAttribute, Uniforms, VertexAttributeArray};
+
+    static TEXTURED: Program = Program {
+        name: "TexturedBindTestProgram",
+        buffers: &[],
+        paint_params: None,
+        projection: Projection::None,
+        clip_layer_depth: false,
+        attributes: &[POS],
+        instance_attributes: &[],
+        textures: &[ProgramTexture::new("image", Stages::Fragment)],
+        properties: &[],
+        defines: &[],
+        sources: Sources::NONE,
+    };
+
+    with_context(|gpu, context| {
+        let variant = mln_gfx::projection_variant::ProjectionVariant::Mercator;
+        let shader = context.shader_key(&TEXTURED, Uniforms::default(), variant);
+        let verts = context.add_vertices(vec![[0i16, 0], [1, 0], [0, 1]]);
+        let texture = {
+            let mut res = Resources::new(gpu, context);
+            let tex = res.texture(TextureFormat::Rgba8Unorm, SamplerState::default());
+            res.write_texture(&tex, &[0u8; 16], Size::new(2, 2)).expect("initial write");
+            tex
+        };
+
+        let make_mesh = |context: &mut crate::draw::context::Context, tex: &crate::draw::store::Texture| {
+            let mut attrs = VertexAttributeArray::new();
+            attrs.set_shared("pos", SharedAttribute::new(verts.clone(), AttributeDataType::Short2, 0, 4));
+            let mut textures = Textures::default();
+            textures[TextureSlot::default()] = Some(tex.clone());
+            Mesh::new(
+                context,
+                shader.clone(),
+                ColorMode::alpha_blended(),
+                CullFaceMode::disabled(),
+                DrawGeometry {
+                    vertices: attrs,
+                    vertex_count: 3,
+                    mode: DrawMode::Triangles(),
+                    indexes: DrawIndexes::new(vec![0, 1, 2]),
+                    ranges: vec![DrawRange::indexes(0)],
+                    instances: None,
+                },
+                textures,
+            )
+        };
+
+        let mut buffers = DrawBuffers::default();
+        let mut meshes: Vec<Mesh> = (0..24).map(|_| make_mesh(context, &texture)).collect();
+        let first_id = buffers.bind(gpu, context, &meshes[0]).expect("bind first");
+        for mesh in &meshes[1..] {
+            buffers.bind(gpu, context, mesh).expect("bind");
+        }
+        assert_eq!(buffers.bound_meshes(), 24);
+        // Re-binding an unchanged mesh reuses its cached BindingsId.
+        assert_eq!(buffers.bind(gpu, context, &meshes[0]).expect("rebind"), first_id);
+
+        // Changing the texture's sampler invalidates and rebuilds the bind group.
+        let linear = SamplerState { filter: TextureFilterType::Linear, ..SamplerState::default() };
+        Resources::new(gpu, context).set_sampler(&texture, linear);
+        let after_sampler = buffers.bind(gpu, context, &meshes[0]).expect("rebind after sampler");
+        assert_ne!(after_sampler, first_id);
+
+        // Resizing the texture replaces its GPU handle and rebuilds the bind group.
+        Resources::new(gpu, context).write_texture(&texture, &[0u8; 64], Size::new(4, 4)).expect("resize write");
+        let after_resize = buffers.bind(gpu, context, &meshes[0]).expect("rebind after resize");
+        assert_ne!(after_resize, after_sampler);
+
+        // Dropping half the meshes and sweeping removes only dropped entries.
+        meshes.truncate(12);
+        buffers.sweep();
+        assert_eq!(buffers.bound_meshes(), 12);
+        assert_eq!(buffers.bind(gpu, context, &meshes[0]).expect("still cached"), after_resize);
+    });
+}

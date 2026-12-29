@@ -295,13 +295,23 @@ impl<'a> TextureMut<'a> {
     /// Sets the size the texture is made with. A texture made with another
     /// size goes.
     pub(crate) fn set_size(&mut self, size: Size) {
-        self.texture.set_size(size);
+        if size != self.texture.size {
+            self.texture.set_size(size);
+            if let Some(epochs) = &mut self.epochs {
+                epochs.bump_texture_binding();
+            }
+        }
     }
 
     /// Sets the format the texture is made with. A texture made with
     /// another format goes.
     pub(crate) fn set_format(&mut self, format: TextureFormat) {
-        self.texture.set_format(format);
+        if format != self.texture.format {
+            self.texture.set_format(format);
+            if let Some(epochs) = &mut self.epochs {
+                epochs.bump_texture_binding();
+            }
+        }
     }
 
     /// Makes the texture one that passes draw into, as well as one that
@@ -316,6 +326,9 @@ impl<'a> TextureMut<'a> {
         if mipmapped != self.texture.mipmapped {
             self.texture.release();
             self.texture.mipmapped = mipmapped;
+            if let Some(epochs) = &mut self.epochs {
+                epochs.bump_texture_binding();
+            }
         }
     }
 
@@ -326,6 +339,9 @@ impl<'a> TextureMut<'a> {
         if sampler != texture.sampler {
             texture.sampler = sampler;
             texture.sampler_id = None;
+            if let Some(epochs) = &mut self.epochs {
+                epochs.bump_texture_binding();
+            }
         }
     }
 
@@ -341,6 +357,7 @@ impl<'a> TextureMut<'a> {
         self.texture.image = image;
         if has_image && let Some(epochs) = &mut self.epochs {
             epochs.bump_static_upload();
+            epochs.bump_texture_binding();
         }
     }
 
@@ -351,6 +368,7 @@ impl<'a> TextureMut<'a> {
         self.texture.image = Some(TextureImage::Texels(texels, size));
         if let Some(epochs) = &mut self.epochs {
             epochs.bump_static_upload();
+            epochs.bump_texture_binding();
         }
     }
 }

@@ -492,14 +492,18 @@ impl Pushes {
                 }
                 BufferKind::Storage { stride, .. } => {
                     scratch.clear();
+                    scratch.reserve(order.len() * stride);
                     for &(_, index) in order {
                         let Pushed { program, blocks, .. } = pushed[index];
-                        let end = scratch.len() + stride;
                         if let Some((offset, block)) = programs[program].at[id] {
                             let at = blocks + offset;
                             scratch.extend_from_slice(&bytes[at..at + block.size]);
+                            if block.size < stride {
+                                scratch.resize(scratch.len() + (stride - block.size), 0);
+                            }
+                        } else {
+                            scratch.resize(scratch.len() + stride, 0);
                         }
-                        scratch.resize(end, 0);
                     }
                     buffers.write_storage(gpu, id, scratch, context.device());
                 }
@@ -1122,6 +1126,7 @@ impl Group {
                 Pass::Translucent => drawn_in == Pass::Translucent || !self.has_opaque,
             };
             let mut masked_run = None;
+            let mut bindings_cursor = 0usize;
             let mut last_clip_tile: Option<(UnwrappedTileID, StencilMode)> = None;
             for (index, draw) in draws.iter().enumerate() {
                 if !all_in_pass && !in_pass(&draw) {
@@ -1175,7 +1180,16 @@ impl Group {
                     continue;
                 };
                 let at = DrawAt { global_index: index as u32, ranges: draw.ranges.as_ref() };
-                drawn &= objects.draw(gpu, parameters.context, target, &mut self.buffers, depth, stencil, at);
+                drawn &= objects.draw(
+                    gpu,
+                    parameters.context,
+                    target,
+                    &mut self.buffers,
+                    &mut bindings_cursor,
+                    depth,
+                    stencil,
+                    at,
+                );
                 parameters.context.put_mesh(&draw.mesh, objects);
             }
         }
