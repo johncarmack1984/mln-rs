@@ -180,15 +180,27 @@ macro_rules! shadow_sample_wgsl_body {
     () => {
         r"
 fn shadow_occluded(coord: vec3<f32>, bias: f32) -> f32 {
-    let in_bounds = coord.x > 0.0 && coord.x < 1.0
-        && coord.y > 0.0 && coord.y < 1.0
-        && coord.z > 0.0 && coord.z < 1.0;
-    let edge = min(min(coord.x, 1.0 - coord.x), min(coord.y, 1.0 - coord.y));
-    let border_fade = smoothstep(0.0, 0.06, edge);
+    let p = coord.xy - vec2<f32>(0.5);
+    let edge = max(abs(p.x), abs(p.y));
+    if (coord.z <= 0.0 || coord.z >= 1.0 || edge >= 1.5) {
+        return 0.0;
+    }
+    let size = vec2<f32>(textureDimensions(shadow_map));
+    let side = size.y;
+    let uv_scale = vec2<f32>(side / size.x, 1.0);
     let ref_z = clamp(coord.z - bias, 0.0, 1.0);
-    let uv = clamp(coord.xy, vec2<f32>(0.0), vec2<f32>(1.0));
-    let lit = textureSampleCompareLevel(shadow_map, shadow_map_sampler, uv, ref_z);
-    return select(0.0, (1.0 - lit) * border_fade, in_bounds);
+    let far_weight = smoothstep(0.43, 0.49, edge);
+    var far_shadow = 0.0;
+    if (far_weight > 0.0 && size.x > side) {
+        let far_uv = (vec2<f32>(1.25, 0.5) + p / 6.0) * uv_scale;
+        let far_lit = textureSampleCompareLevel(shadow_map, shadow_map_sampler, far_uv, ref_z);
+        far_shadow = (1.0 - far_lit) * (1.0 - smoothstep(1.02, 1.48, edge));
+    }
+    if (far_weight >= 1.0) {
+        return far_shadow;
+    }
+    let near_lit = textureSampleCompareLevel(shadow_map, shadow_map_sampler, coord.xy * uv_scale, ref_z);
+    return mix(1.0 - near_lit, far_shadow, far_weight);
 }
 "
     };
@@ -212,15 +224,27 @@ static float shadow_occluded(
     depth2d<float, access::sample> map,
     sampler map_sampler
 ) {
-    const bool in_bounds = coord.x > 0.0 && coord.x < 1.0
-        && coord.y > 0.0 && coord.y < 1.0
-        && coord.z > 0.0 && coord.z < 1.0;
-    const float edge = min(min(coord.x, 1.0 - coord.x), min(coord.y, 1.0 - coord.y));
-    const float border_fade = smoothstep(0.0, 0.06, edge);
+    const float2 p = coord.xy - float2(0.5);
+    const float edge = max(abs(p.x), abs(p.y));
+    if (coord.z <= 0.0 || coord.z >= 1.0 || edge >= 1.5) {
+        return 0.0;
+    }
+    const float2 size = float2(map.get_width(), map.get_height());
+    const float side = size.y;
+    const float2 uv_scale = float2(side / size.x, 1.0);
     const float ref_z = clamp(coord.z - bias, 0.0, 1.0);
-    const float2 uv = clamp(coord.xy, float2(0.0), float2(1.0));
-    const float lit = map.sample_compare(map_sampler, uv, ref_z);
-    return in_bounds ? (1.0 - lit) * border_fade : 0.0;
+    const float far_weight = smoothstep(0.43, 0.49, edge);
+    float far_shadow = 0.0;
+    if (far_weight > 0.0 && size.x > side) {
+        const float2 far_uv = (float2(1.25, 0.5) + p / 6.0) * uv_scale;
+        const float far_lit = map.sample_compare(map_sampler, far_uv, ref_z, level(0.0));
+        far_shadow = (1.0 - far_lit) * (1.0 - smoothstep(1.02, 1.48, edge));
+    }
+    if (far_weight >= 1.0) {
+        return far_shadow;
+    }
+    const float near_lit = map.sample_compare(map_sampler, coord.xy * uv_scale, ref_z, level(0.0));
+    return mix(1.0 - near_lit, far_shadow, far_weight);
 }
 "
     };
@@ -237,15 +261,27 @@ macro_rules! shadow_sample_glsl_body {
     () => {
         r"
 highp float shadow_occluded(highp vec3 coord, highp float bias) {
-    bool in_bounds = coord.x > 0.0 && coord.x < 1.0
-        && coord.y > 0.0 && coord.y < 1.0
-        && coord.z > 0.0 && coord.z < 1.0;
-    highp float edge = min(min(coord.x, 1.0 - coord.x), min(coord.y, 1.0 - coord.y));
-    highp float border_fade = smoothstep(0.0, 0.06, edge);
+    highp vec2 p = coord.xy - vec2(0.5);
+    highp float edge = max(abs(p.x), abs(p.y));
+    if (coord.z <= 0.0 || coord.z >= 1.0 || edge >= 1.5) {
+        return 0.0;
+    }
+    highp vec2 size = vec2(textureSize(u_shadow_map, 0));
+    highp float side = size.y;
+    highp vec2 uv_scale = vec2(side / size.x, 1.0);
     highp float ref_z = clamp(coord.z - bias, 0.0, 1.0);
-    highp vec2 uv = clamp(coord.xy, vec2(0.0), vec2(1.0));
-    highp float lit = MLN_SAMPLE_SHADOW(u_shadow_map, vec3(uv, ref_z));
-    return in_bounds ? (1.0 - lit) * border_fade : 0.0;
+    highp float far_weight = smoothstep(0.43, 0.49, edge);
+    highp float far_shadow = 0.0;
+    if (far_weight > 0.0 && size.x > side) {
+        highp vec2 far_uv = (vec2(1.25, 0.5) + p / 6.0) * uv_scale;
+        highp float far_lit = MLN_SAMPLE_SHADOW(u_shadow_map, vec3(far_uv, ref_z));
+        far_shadow = (1.0 - far_lit) * (1.0 - smoothstep(1.02, 1.48, edge));
+    }
+    if (far_weight >= 1.0) {
+        return far_shadow;
+    }
+    highp float near_lit = MLN_SAMPLE_SHADOW(u_shadow_map, vec3(coord.xy * uv_scale, ref_z));
+    return mix(1.0 - near_lit, far_shadow, far_weight);
 }
 "
     };
@@ -311,15 +347,29 @@ macro_rules! shadow_sample_hlsl_body {
     () => {
         r"
 float shadow_occluded(float3 coord, float bias) {
-    bool in_bounds = coord.x > 0.0 && coord.x < 1.0
-        && coord.y > 0.0 && coord.y < 1.0
-        && coord.z > 0.0 && coord.z < 1.0;
-    float edge = min(min(coord.x, 1.0 - coord.x), min(coord.y, 1.0 - coord.y));
-    float border_fade = smoothstep(0.0, 0.06, edge);
+    float2 p = coord.xy - float2(0.5, 0.5);
+    float edge = max(abs(p.x), abs(p.y));
+    if (coord.z <= 0.0 || coord.z >= 1.0 || edge >= 1.5) {
+        return 0.0;
+    }
+    uint width, height;
+    shadow_map_texture.GetDimensions(width, height);
+    float2 size = float2(width, height);
+    float side = size.y;
+    float2 uv_scale = float2(side / size.x, 1.0);
     float ref_z = clamp(coord.z - bias, 0.0, 1.0);
-    float2 uv = clamp(coord.xy, (float2)0.0, (float2)1.0);
-    float lit = shadow_map_texture.SampleCmpLevelZero(shadow_map_sampler, uv, ref_z);
-    return in_bounds ? (1.0 - lit) * border_fade : 0.0;
+    float far_weight = smoothstep(0.43, 0.49, edge);
+    float far_shadow = 0.0;
+    if (far_weight > 0.0 && size.x > side) {
+        float2 far_uv = (float2(1.25, 0.5) + p / 6.0) * uv_scale;
+        float far_lit = shadow_map_texture.SampleCmpLevelZero(shadow_map_sampler, far_uv, ref_z);
+        far_shadow = (1.0 - far_lit) * (1.0 - smoothstep(1.02, 1.48, edge));
+    }
+    if (far_weight >= 1.0) {
+        return far_shadow;
+    }
+    float near_lit = shadow_map_texture.SampleCmpLevelZero(shadow_map_sampler, coord.xy * uv_scale, ref_z);
+    return lerp(1.0 - near_lit, far_shadow, far_weight);
 }
 "
     };

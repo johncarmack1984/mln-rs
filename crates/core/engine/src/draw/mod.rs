@@ -151,8 +151,8 @@ pub mod ground {
 /// portable shader snippets for projecting and sampling the shadow map.
 pub mod shadow {
     pub use crate::render::shadow::{
-        FrameShadow, SHADOW_MAP, SHADOWS_DEFINE, ShadowFrameReceiver, ShadowParams, ShadowTileReceiver,
-        globe_light_position, light_position,
+        CasterProjection, FrameShadow, SHADOW_MAP, SHADOWS_DEFINE, ShadowFrameReceiver, ShadowParams,
+        ShadowTileReceiver, globe_light_position, light_position,
     };
 
     /// GLSL shadow projection and sampling snippets (`shadow_project!()` and

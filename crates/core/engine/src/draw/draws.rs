@@ -46,7 +46,7 @@ use crate::render::layer_composite::{Composite, LayerComposite};
 use crate::render::light::EvaluatedLight;
 use crate::render::paint_parameters::{Composited, PaintParameters, TransformParameters};
 use crate::render::pass::{Pass, Passes};
-use crate::render::shadow::FrameShadow;
+use crate::render::shadow::{CasterProjection, FrameShadow};
 use crate::render::terrain::FrameGround;
 use crate::tile::{OverscaledTileID, UnwrappedTileID};
 
@@ -270,6 +270,7 @@ enum ClipDepthPatch {
 
 /// One of a group's draws as the engine draws it. Its uniform values are
 /// the entries at its index in the storage buffers of its group.
+#[derive(Clone)]
 struct GroupDraw {
     mesh: Mesh,
     /// The mesh's ranges it draws, `None` for all of them.
@@ -308,12 +309,19 @@ impl ProgramBlocks {
     }
 }
 
+const CASCADE_NEAR: u8 = 1;
+const CASCADE_FAR: u8 = 2;
+const CASCADE_BOTH: u8 = CASCADE_NEAR | CASCADE_FAR;
+
 /// A draw as it was pushed: the index of its program's blocks, its
-/// projection, and where its blocks start in the pushes' bytes.
+/// projection, where its blocks start in the pushes' bytes, and which shadow
+/// atlas cascades it enters (push-time only, unused outside shadow groups).
+#[derive(Clone, Copy)]
 struct Pushed {
     program: usize,
     projection: ProjectionUBO,
     blocks: usize,
+    cascades: u8,
 }
 
 /// A frame's draws as a layer pushed them, by the index it pushed them at,
@@ -374,7 +382,12 @@ impl Pushes {
             self.programs.push(ProgramBlocks::of(program));
             self.programs.len() - 1
         });
-        self.pushed.push(Pushed { program: index, projection: projection.copied().unwrap_or_default(), blocks: start });
+        self.pushed.push(Pushed {
+            program: index,
+            projection: projection.copied().unwrap_or_default(),
+            blocks: start,
+            cascades: CASCADE_BOTH,
+        });
     }
 
     /// Adds a draw of `program` with `projection`, whose already-validated
@@ -384,7 +397,12 @@ impl Pushes {
             self.programs.push(ProgramBlocks::of(program));
             self.programs.len() - 1
         });
-        self.pushed.push(Pushed { program: index, projection: projection.copied().unwrap_or_default(), blocks: start });
+        self.pushed.push(Pushed {
+            program: index,
+            projection: projection.copied().unwrap_or_default(),
+            blocks: start,
+            cascades: CASCADE_BOTH,
+        });
     }
 
     /// Makes `bytes` the value of the shared block of the layout `layout`.
@@ -513,7 +531,11 @@ impl Pushes {
                         .map(|&(_, index)| &pushed[index])
                         .filter(|draw| programs[draw.program].at[id].is_some_and(|(_, of)| same_block(of, block)));
                     let Some(&Pushed { program, blocks, .. }) = own.next() else { continue };
-                    debug_assert!(own.next().is_none(), "two draws of a block of {}'s own", block.name);
+                    debug_assert!(
+                        own.all(|other| other.program == program && other.blocks == blocks),
+                        "two draws of a block of {}'s own",
+                        block.name
+                    );
                     if let Some((offset, _)) = programs[program].at[id] {
                         let at = blocks + offset;
                         buffers.write_uniform(gpu, id, &bytes[at..at + block.size], context.device());
@@ -581,6 +603,8 @@ pub struct Group {
     /// The pushed draws' orders, each with the draw's index in `pending`.
     order: Vec<(i64, usize)>,
     pushes: Pushes,
+    /// Index of the first far draw when projected into a two-cascade shadow atlas.
+    cascade_split: Option<usize>,
 }
 
 impl Default for Group {
@@ -605,6 +629,7 @@ impl Default for Group {
             pending: Vec::new(),
             order: Vec::new(),
             pushes: Pushes::default(),
+            cascade_split: None,
         }
     }
 }
@@ -631,6 +656,22 @@ impl Group {
         blocks: B,
     ) -> &mut Self {
         self.add(mesh, None, Some(tile), Some(projection), draw, blocks)
+    }
+
+    /// Adds a bounded shadow caster to the atlas cascade regions it can touch.
+    pub fn push_caster_at<B: DrawBlocks>(
+        &mut self,
+        mesh: &Mesh,
+        tile: OverscaledTileID,
+        caster: &CasterProjection,
+        draw: Draw,
+        blocks: B,
+    ) -> &mut Self {
+        self.push_at(mesh, tile, &caster.projection, draw, blocks);
+        if let Some(pushed) = self.pushes.pushed.last_mut() {
+            pushed.cascades = (u8::from(caster.near) * CASCADE_NEAR) | (u8::from(caster.far) * CASCADE_FAR);
+        }
+        self
     }
 
     /// Adds a draw of the ranges `ranges` of `mesh`, by their index among
@@ -794,6 +835,7 @@ impl Group {
             depth.clear();
         }
         self.draws.clear();
+        self.cascade_split = None;
         self.projections.clear();
         self.projections_dirty = false;
         self.uploaded_clip_depth = None;
@@ -817,6 +859,58 @@ impl Group {
         self.id
     }
 
+    /// Splits pending caster draws into contiguous near (`0..split`) and far
+    /// (`split..len`) ranges projected into the two-region shadow atlas.
+    pub(crate) fn project_cascades(&mut self, enabled: bool) {
+        if !enabled {
+            self.cascade_split = None;
+            return;
+        }
+        if !self.order.is_sorted() {
+            self.order.sort_unstable();
+        }
+        let n = self.order.len();
+        let mut near_count = 0;
+        for i in 0..n {
+            let (key, index) = self.order[i];
+            if self.pending[index].is_none() {
+                continue;
+            }
+            let mask = self.pushes.pushed[index].cascades;
+            if mask & CASCADE_FAR != 0 {
+                let mut pushed = self.pushes.pushed[index];
+                FrameShadow::atlas_projection(&mut pushed.projection, true);
+                self.order.push((key, self.pending.len()));
+                self.pushes.pushed.push(pushed);
+                self.pending.push(self.pending[index].clone());
+            }
+            if mask & CASCADE_NEAR != 0 {
+                FrameShadow::atlas_projection(&mut self.pushes.pushed[index].projection, false);
+                self.order[near_count] = (key, index);
+                near_count += 1;
+            }
+        }
+        self.order.drain(near_count..n);
+        self.cascade_split = Some(near_count);
+    }
+
+    /// Draws either the near (`far == false`) or far (`far == true`) shadow
+    /// cascade slice of this group under the caller's active scissor rect.
+    pub(crate) fn render_cascade(
+        &mut self,
+        gpu: &mut dyn Gpu,
+        parameters: &mut PaintParameters<'_>,
+        far: bool,
+    ) -> bool {
+        let range = match (far, self.cascade_split) {
+            (false, Some(n)) => 0..n,
+            (false, None) => 0..self.draws.len(),
+            (true, Some(n)) => n..self.draws.len(),
+            (true, None) => 0..0,
+        };
+        self.render_range(gpu, parameters, range)
+    }
+
     /// Makes the pushed draws the frame's, in their order and in the order
     /// they were pushed among draws of the same order. Where there are any,
     /// it first writes the buffers they read, with `paint_params` where the
@@ -835,7 +929,7 @@ impl Group {
                 self.late_depth = None;
             }
         }
-        if !self.order.is_sorted() {
+        if self.cascade_split.is_none() && !self.order.is_sorted() {
             self.order.sort_unstable();
         }
         if self.order.is_empty() {
@@ -1081,7 +1175,11 @@ impl Group {
     /// ([`StencilRun`]). 3D draws that clip share one stencil value of their
     /// own. Returns whether no draw failed.
     pub(crate) fn render(&mut self, gpu: &mut dyn Gpu, parameters: &mut PaintParameters<'_>) -> bool {
-        if self.draws.is_empty() || parameters.pass_target().is_none() {
+        self.render_range(gpu, parameters, 0..self.draws.len())
+    }
+
+    fn render_range(&mut self, gpu: &mut dyn Gpu, parameters: &mut PaintParameters<'_>, range: Range<usize>) -> bool {
+        if range.is_empty() || parameters.pass_target().is_none() {
             return true;
         }
         // A draw for both the opaque and the translucent pass draws in one:
@@ -1107,7 +1205,8 @@ impl Group {
             })
             .flatten();
         let drawing = composited.as_ref().is_none_or(Composited::draws) && has_pass_draws;
-        let draws = if drawing { &self.draws[..] } else { &[] };
+        let first = range.start;
+        let draws = if drawing { &self.draws[range] } else { &[] };
         let in_pass =
             |draw: &&GroupDraw| draw.passes.contains(pass) && (pass == drawn_in || draw.passes != Passes::ALL);
         let (volume, volume_clips) = if self.has_volume && drawing {
@@ -1185,7 +1284,7 @@ impl Group {
                     debug_assert!(false, "a draw of a mesh the context doesn't have");
                     continue;
                 };
-                let at = DrawAt { global_index: index as u32, ranges: draw.ranges.as_ref() };
+                let at = DrawAt { global_index: (first + index) as u32, ranges: draw.ranges.as_ref() };
                 drawn &= objects.draw(
                     gpu,
                     parameters.context,
@@ -1414,6 +1513,12 @@ impl Draws {
         }
     }
 
+    pub(crate) fn project_cascades(&mut self) {
+        if let Some(group) = &mut self.shadow {
+            group.project_cascades(true);
+        }
+    }
+
     /// See [`Group::finish`], for every group: the draws into the frame's
     /// targets, which don't clip, first, whose targets then hold what the
     /// draws draw ([`Context::declare_target`]). The groups of the targets
@@ -1487,13 +1592,13 @@ impl Draws {
         }
     }
 
-    /// Draws the layer's shadow-caster draws into the open shadow pass.
-    pub(crate) fn render_shadows(&mut self, gpu: &mut dyn Gpu, parameters: &mut PaintParameters<'_>) {
+    /// Draws the layer's shadow-caster draws for one cascade into the open shadow pass.
+    pub(crate) fn render_shadows(&mut self, gpu: &mut dyn Gpu, parameters: &mut PaintParameters<'_>, far: bool) {
         if self.started
             && let Some(shadow) = &mut self.shadow
             && shadow.draws()
         {
-            shadow.render(gpu, parameters);
+            shadow.render_cascade(gpu, parameters, far);
         }
     }
 

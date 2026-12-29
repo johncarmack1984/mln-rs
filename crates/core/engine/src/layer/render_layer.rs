@@ -1396,6 +1396,9 @@ pub(crate) fn finish_layer_draws(
     occluders: &[UnwrappedTileID],
 ) {
     let paint_params = parameters.own_paint_params();
+    if parameters.shadow.as_deref().is_some_and(crate::render::shadow::FrameShadow::cascades) {
+        draws.project_cascades();
+    }
     if occluders.is_empty() {
         draws.finish(gpu, parameters.context, paint_params.as_ref(), draw_tiles);
     } else {
@@ -1697,8 +1700,8 @@ pub trait RenderLayer {
     /// before the frame draws them.
     fn upload(&mut self, gpu: &mut dyn Gpu, context: &mut Context, clip_depth: Option<ClipLayerDepth>);
 
-    /// Draws the layer's shadow-caster draws into the open depth-only shadow pass.
-    fn render_shadows(&mut self, gpu: &mut dyn Gpu, parameters: &mut PaintParameters<'_>);
+    /// Draws the layer's shadow-caster draws for one cascade into the open depth-only shadow pass.
+    fn render_shadows(&mut self, gpu: &mut dyn Gpu, parameters: &mut PaintParameters<'_>, far: bool);
 
     /// Draws the pass's draws of the layer's groups into the open pass of
     /// `gpu`, the context's, in `order`, each at its depth, and, in the
@@ -2131,9 +2134,9 @@ impl<L: Layer> RenderLayer for Hosted<L> {
         }
     }
 
-    fn render_shadows(&mut self, gpu: &mut dyn Gpu, parameters: &mut PaintParameters<'_>) {
+    fn render_shadows(&mut self, gpu: &mut dyn Gpu, parameters: &mut PaintParameters<'_>, far: bool) {
         if self.base.is_renderable {
-            self.draws.render_shadows(gpu, parameters);
+            self.draws.render_shadows(gpu, parameters, far);
         }
     }
 

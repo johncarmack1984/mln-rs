@@ -20,7 +20,7 @@ uniform_block! {
         /// Reciprocal horizontal meters per DEM texel along the grid axes at
         /// the tile's north and south edges: `[inv_mx_n, inv_my_n, inv_mx_s, inv_my_s]`.
         pub dem_scale: [f32; 4],
-        /// `[u_offset, v_offset, u_scale, v_scale]` for flat Mercator tile
+        /// `[origin_u, origin_v, du_dx, du_dy]` for flat Mercator tile
         /// shadow coordinates when `SHADOWS` is enabled.
         pub shadow_flat: [f32; 4],
         /// `[origin_u, origin_v, origin_z, 0.0]` for globe anchor-relative
@@ -63,7 +63,7 @@ uniform_block! {
         pub light_ambient: [f32; 4],
         /// `[direct_r, direct_g, direct_b, shadow_depth_bias]`.
         pub light_direct: [f32; 4],
-        /// `[shear_u, shear_v, z_scale, z_offset]` for flat Mercator elevation terms.
+        /// `[foreshortening, dv_dz, depth_scale, depth_offset]` for flat Mercator elevation terms.
         pub shadow_flat_z: [f32; 4],
         /// Rows 0..2 of the globe shadow linear 3×3 transform (`w = 0`).
         pub shadow_globe_row0: [f32; 4],

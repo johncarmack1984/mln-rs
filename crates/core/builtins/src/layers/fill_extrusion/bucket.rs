@@ -372,7 +372,7 @@ pub(crate) struct FillExtrusionBucket {
     /// can follow changes to the terrain.
     #[wire(skip)]
     pub(crate) positions: Vec<[i16; 2]>,
-    /// Inclusive `[min, max]` bounds of `positions`, computed once at upload.
+    /// Inclusive vertex bounds for shadow culling and ground sampling, computed once at upload.
     #[wire(skip)]
     pub(crate) position_bounds: ([i16; 2], [i16; 2]),
     pub(crate) triangles: GeometryVec<u16>,
@@ -775,23 +775,26 @@ impl Bucket for FillExtrusionBucket {
                 up.derive(&self.roofs, wall_quad_roofs);
             }
         }
-        if self.keep_positions && up.caps().is_some() && !self.vertices.is_moved() && !self.row_vertices.is_moved() {
+        if up.caps().is_some() && !self.vertices.is_moved() && !self.row_vertices.is_moved() {
             let mut min = [i16::MAX; 2];
             let mut max = [i16::MIN; 2];
-            self.positions = self
-                .vertices
-                .data()
-                .iter()
-                .map(|v| v.a1)
-                .chain(self.row_vertices.data().iter().map(|v| v.pos))
-                .inspect(|&p| {
-                    min[0] = min[0].min(p[0]);
-                    min[1] = min[1].min(p[1]);
-                    max[0] = max[0].max(p[0]);
-                    max[1] = max[1].max(p[1]);
-                })
-                .collect();
-            self.position_bounds = if self.positions.is_empty() { ([0, 0], [0, 0]) } else { (min, max) };
+            let vertices = self.vertices.data();
+            let rows = self.row_vertices.data();
+            let positions = vertices.iter().map(|v| v.a1).chain(rows.iter().map(|v| v.pos));
+            if self.keep_positions {
+                self.positions.clear();
+                self.positions.reserve(positions.size_hint().0);
+            }
+            for p in positions {
+                min[0] = min[0].min(p[0]);
+                min[1] = min[1].min(p[1]);
+                max[0] = max[0].max(p[0]);
+                max[1] = max[1].max(p[1]);
+                if self.keep_positions {
+                    self.positions.push(p);
+                }
+            }
+            self.position_bounds = if min[0] > max[0] { ([0, 0], [0, 0]) } else { (min, max) };
         }
         if indexed {
             up.vec(&mut self.row_vertices);

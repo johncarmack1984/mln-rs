@@ -2193,9 +2193,9 @@ impl RenderLayer for DynamicHosted {
         }
     }
 
-    fn render_shadows(&mut self, gpu: &mut dyn Gpu, parameters: &mut PaintParameters<'_>) {
+    fn render_shadows(&mut self, gpu: &mut dyn Gpu, parameters: &mut PaintParameters<'_>, far: bool) {
         if self.base.is_renderable {
-            self.draws.render_shadows(gpu, parameters);
+            self.draws.render_shadows(gpu, parameters, far);
         }
     }
 

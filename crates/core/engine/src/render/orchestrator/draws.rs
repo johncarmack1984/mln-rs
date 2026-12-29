@@ -1,6 +1,6 @@
 // GPU uploads, draw-list construction, shared targets, and render passes.
 
-use mln_gfx::gpu::{CompileJob, Gpu, Scissor, TargetFormats};
+use mln_gfx::gpu::{CompileJob, Gpu, TargetFormats};
 use smallvec::SmallVec;
 
 use super::{RenderOrchestrator, SourceContents, layer_source, render_source_in};
@@ -292,15 +292,22 @@ impl RenderOrchestrator {
         };
         // Full [0, 1] depth range and translucent-only selection so both opaque
         // and translucent casters render in a single depth-only pass.
+        let (near_scissor, far_scissor) = crate::render::shadow::ShadowPass::atlas_scissors(pass.size);
         let mut state = crate::render::paint_parameters::PassState::new(
             Pass::Translucent,
             crate::render::paint_parameters::LayerDepthLayout::default(),
-            Scissor::whole(pass.size),
+            near_scissor,
         );
         state.opaque_pass_cutoff = u32::MAX;
         if let Err(error) = parameters.with_pass(gpu, pass, state, |gpu, parameters| {
             for layer in &mut self.layers {
-                layer.render_shadows(gpu, parameters);
+                layer.render_shadows(gpu, parameters, false);
+            }
+            if let Some(far_scissor) = far_scissor {
+                parameters.pass_state.scissor_rect = far_scissor;
+                for layer in &mut self.layers {
+                    layer.render_shadows(gpu, parameters, true);
+                }
             }
         }) {
             self.shadow_pass.invalidate();

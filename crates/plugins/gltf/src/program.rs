@@ -59,7 +59,7 @@ pub(crate) struct GltfDrawableUbo {
     pub(crate) has_texture: i32,
     /// The tile units that a logical pixel spans at the tile's zoom.
     pub(crate) pixels_to_tile_units: f32,
-    /// `[u_offset, v_offset, u_scale, v_scale]` for flat Mercator tile shadow coordinates.
+    /// `[origin_u, origin_v, du_dx, du_dy]` for flat Mercator tile shadow coordinates.
     pub(crate) shadow_flat: [f32; 4],
     /// `[origin_u, origin_v, origin_z, material_color_t]`: globe anchor-relative
     /// shadow coordinates (`xyz`) and per-material color binder interpolation (`w`).
@@ -91,7 +91,7 @@ pub(crate) struct GltfPropsUbo {
     pub(crate) pad2: f32,
     /// `[intensity, normal_bias_m, depth_bias, slope_bias]` when shadows are active.
     pub(crate) shadow_params: [f32; 4],
-    /// `[shear_u, shear_v, z_scale, z_offset]` for flat Mercator elevation terms.
+    /// `[foreshortening, dv_dz, depth_scale, depth_offset]` for flat Mercator elevation terms.
     pub(crate) shadow_flat_z: [f32; 4],
     /// Rows 0..2 of the globe shadow linear 3Ã—3 transform (`w = 0`).
     pub(crate) shadow_globe_row0: [f32; 4],

@@ -952,8 +952,11 @@ impl Layer for RenderFillExtrusionLayer {
                     }
                 }
             }
-            if !in_drape && let Some(shadow) = shadow {
-                let caster_proj = shadow.caster_projection(&tile_id.to_unwrapped(), uniforms.transform);
+            if !in_drape
+                && let Some(shadow) = shadow
+                && let Some(caster_proj) =
+                    shadow.bounded_caster(&tile_id.to_unwrapped(), uniforms.transform, bucket.position_bounds)
+            {
                 for caster in &cached.shadow_casters {
                     caster.mesh.set_shader_define(res, programs::PARTIAL_TILE, clip);
                     if let Some(atlases) = &caster.atlases {
@@ -968,9 +971,15 @@ impl Layer for RenderFillExtrusionLayer {
                     let pattern = has_pattern.then(|| uniforms.tile_props(&caster.mesh, res));
                     for drawable in uniforms.drawables(&clips) {
                         if let Some(props) = pattern {
-                            out.shadow().push_at(&caster.mesh, tile_id, &caster_proj, caster_draw, (drawable, props));
+                            out.shadow().push_caster_at(
+                                &caster.mesh,
+                                tile_id,
+                                &caster_proj,
+                                caster_draw,
+                                (drawable, props),
+                            );
                         } else {
-                            out.shadow().push_at(&caster.mesh, tile_id, &caster_proj, caster_draw, drawable);
+                            out.shadow().push_caster_at(&caster.mesh, tile_id, &caster_proj, caster_draw, drawable);
                         }
                         cast_shadow = true;
                     }

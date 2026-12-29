@@ -9,7 +9,10 @@
 //!    ([`FrameShadow`]) to push shadow casters into [`Draws::shadow`](crate::draw::Draws::shadow)
 //!    and bind [`SHADOW_MAP`] + receiver matrices on shadow-receiving draws.
 //! 3. Before the main render pass, the engine renders all layers' shadow groups
-//!    into a single `Depth16Unorm` depth map.
+//!    into one `Depth16Unorm` atlas. The left square resolves nearby buildings.
+//!    Pitched views and tall scenes add a smaller square covering three times
+//!    the width, with an overlapping transition. Receivers use a single
+//!    comparison sampler for both.
 //! 4. Ground surfaces receive shadows either via [`GroundShadowPass`] (flat
 //!    Mercator and globe) or directly inside the `TERRAIN` fragment shader.
 
@@ -25,6 +28,6 @@ pub(crate) mod wgsl;
 
 pub use fit::{ShadowFrameReceiver, ShadowParams, ShadowTileReceiver, globe_light_position, light_position};
 pub(crate) use ground::GroundShadowPass;
-pub use pass::FrameShadow;
 pub(crate) use pass::ShadowPass;
+pub use pass::{CasterProjection, FrameShadow};
 pub use programs::{SHADOW_MAP, SHADOWS_DEFINE};

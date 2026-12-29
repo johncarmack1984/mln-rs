@@ -217,14 +217,16 @@ void main() {
         v_shadow_coord = shadow_globe;
     } else {
         highp vec3 shadow_flat = vec3(
-            s_flat.xy + biased_tile_pos * s_flat.zw + props.shadow_flat_z.xy * biased_elev_m,
+            s_flat.x + dot(biased_tile_pos, s_flat.zw),
+            s_flat.y + (biased_tile_pos.y * s_flat.z - biased_tile_pos.x * s_flat.w) * props.shadow_flat_z.x + props.shadow_flat_z.y * biased_elev_m,
             props.shadow_flat_z.w + props.shadow_flat_z.z * biased_elev_m
         );
         v_shadow_coord = mix(shadow_flat, shadow_globe, MLN_PROJECTION_projection_transition);
     }
 #else
     v_shadow_coord = vec3(
-        s_flat.xy + biased_tile_pos * s_flat.zw + props.shadow_flat_z.xy * biased_elev_m,
+        s_flat.x + dot(biased_tile_pos, s_flat.zw),
+        s_flat.y + (biased_tile_pos.y * s_flat.z - biased_tile_pos.x * s_flat.w) * props.shadow_flat_z.x + props.shadow_flat_z.y * biased_elev_m,
         props.shadow_flat_z.w + props.shadow_flat_z.z * biased_elev_m
     );
 #endif

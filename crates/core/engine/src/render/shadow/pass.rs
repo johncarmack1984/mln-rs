@@ -3,9 +3,9 @@
 
 use std::rc::Rc;
 
-use glam::DMat4;
+use glam::{DMat4, Vec2};
 use mln_gfx::Size;
-use mln_gfx::gpu::{DepthStencilAttachment, Gpu, StoreOp, TargetFormats, TextureFormat};
+use mln_gfx::gpu::{DepthStencilAttachment, Gpu, Scissor, StoreOp, TargetFormats, TextureFormat};
 use mln_gfx::shaders::layer_ubo::ProjectionUBO;
 use mln_gfx::texture2d::SamplerState;
 use mln_gfx::types::{CompareFunction, TextureFilterType, TextureWrapType};
@@ -29,8 +29,18 @@ const SHADOW_FORMAT: TextureFormat = TextureFormat::Depth16Unorm;
 /// Default shadow map resolution on full-sized hardware-accelerated frames.
 const DEFAULT_MAP_SIZE: u32 = 2048;
 
+/// Limit depth storage to 6.75 MiB on narrow, high-density screens.
+const COMPACT_MAP_SIZE: u32 = 1536;
+
 /// Reduced shadow map resolution for small viewports or CPU rasterizers.
 const SMALL_MAP_SIZE: u32 = 1024;
+
+/// Projection and the parts of the atlas a bounded caster can reach.
+pub struct CasterProjection {
+    pub(crate) projection: ProjectionUBO,
+    pub(crate) near: bool,
+    pub(crate) far: bool,
+}
 
 /// A frame's active shadow map, fitted light frustum, and tile-matrix helpers.
 ///
@@ -51,8 +61,7 @@ impl FrameShadow {
         &self.map
     }
 
-    /// Scalar shadow parameters (effective intensity, ground darkening, and
-    /// receiver biases) for this frame.
+    /// Scalar shadow parameters for this frame.
     #[must_use]
     pub fn params(&self) -> ShadowParams {
         self.fit.params
@@ -63,6 +72,39 @@ impl FrameShadow {
     #[must_use]
     pub fn caster_projection(&self, tile_id: &UnwrappedTileID, transform: TileTransform) -> ProjectionUBO {
         self.fit.caster_projection(tile_id, &self.view, transform)
+    }
+
+    /// Which atlas regions a tile's buffered geometry can touch over the
+    /// entire range of heights. Only a flat map has affine tile coordinates.
+    #[must_use]
+    pub fn bounded_caster(
+        &self,
+        tile_id: &UnwrappedTileID,
+        transform: TileTransform,
+        (min, max): ([i16; 2], [i16; 2]),
+    ) -> Option<CasterProjection> {
+        let projection = self.caster_projection(tile_id, transform);
+        if self.view.is_globe() {
+            return Some(CasterProjection { projection, near: true, far: true });
+        }
+        let m = &projection.matrix;
+        let lo = Vec2::from_array(min.map(f32::from));
+        let hi = Vec2::from_array(max.map(f32::from));
+        let x = Vec2::new(m[0], m[1]);
+        let y = Vec2::new(m[4], m[5]);
+        let z = Vec2::new(m[8], m[9]);
+        let [_, _, slope, intercept] = self.fit.frame_receiver.flat_z;
+        let center_z = (0.5 - intercept) / slope;
+        let center =
+            Vec2::new(m[12], m[13]) + x * f32::midpoint(lo.x, hi.x) + y * f32::midpoint(lo.y, hi.y) + z * center_z;
+        let radius = x.abs() * ((hi.x - lo.x) * 0.5) + y.abs() * ((hi.y - lo.y) * 0.5) + z.abs() * (0.5 / slope.abs());
+        let inner = (center.abs() - radius).max_element();
+        let outer = (center.abs() + radius).max_element();
+        let near = inner <= 1.0;
+        // The far sampler blends in at 0.86 in clip coordinates; leave margin
+        // for its linear filter footprint on either side of the overlap.
+        let far = self.cascades() && inner <= super::fit::FAR_SCALE as f32 && outer >= 0.84;
+        (near || far).then_some(CasterProjection { projection, near, far })
     }
 
     /// The depth bias that keeps a flat surface from shadowing itself.
@@ -89,6 +131,27 @@ impl FrameShadow {
         &self.fit
     }
 
+    pub(crate) fn cascades(&self) -> bool {
+        self.fit.cascades
+    }
+
+    /// Maps the near projection into the left square of the atlas and the
+    /// concentric far projection into the centered half-resolution square on the right.
+    pub(crate) fn atlas_projection(projection: &mut ProjectionUBO, far: bool) {
+        let (x, y, translate) = if far {
+            let scale = 1.0 / super::fit::FAR_SCALE as f32;
+            (scale / 3.0, scale / 2.0, 2.0 / 3.0)
+        } else {
+            (2.0 / 3.0, 1.0, -1.0 / 3.0)
+        };
+        for matrix in [&mut projection.matrix, &mut projection.fallback_matrix] {
+            for column in matrix.as_chunks_mut::<4>().0 {
+                column[0] = x * column[0] + translate * column[3];
+                column[1] *= y;
+            }
+        }
+    }
+
     /// Monotonic epoch incremented whenever the shadow map texture or fitted
     /// frustum changes, for `RETAIN_DRAWS` invalidation.
     pub(crate) fn epoch(&self) -> u64 {
@@ -100,7 +163,7 @@ impl FrameShadow {
 /// depth-only shadow pass when shadows are active.
 #[derive(Default)]
 pub(crate) struct ShadowPass {
-    texture: Option<(Texture, u32)>,
+    texture: Option<(Texture, Size)>,
     last_fit: Option<(ShadowFit, TextureKey, f64, f64)>,
     epoch: u64,
     /// Revisions of all caster groups for the current frame, including the empty set.
@@ -135,14 +198,19 @@ impl ShadowPass {
             return None;
         }
         let caps = *context.caps();
-        let target_size = if caps.cpu_rasterizer || renderable_size.width.max(renderable_size.height) <= 512 {
+        let target_size = if caps.cpu_rasterizer
+            || caps.max_texture_size < DEFAULT_MAP_SIZE * 3 / 2
+            || renderable_size.width.max(renderable_size.height) <= 512
+        {
             SMALL_MAP_SIZE
+        } else if view.size().width.min(view.size().height) <= 512 {
+            COMPACT_MAP_SIZE
         } else {
             DEFAULT_MAP_SIZE
         }
         .min(caps.max_texture_size);
 
-        let Some(fit) = ShadowFit::compute(
+        let Some(mut fit) = ShadowFit::compute(
             view,
             light,
             proj_matrix,
@@ -156,7 +224,10 @@ impl ShadowPass {
             return None;
         };
 
-        let map = self.texture(context, target_size);
+        fit.cascades &= target_size % 4 == 0 && target_size + target_size / 2 <= caps.max_texture_size;
+        let width = if fit.cascades { target_size + target_size / 2 } else { target_size };
+        let size = Size::new(width, target_size);
+        let map = self.texture(context, size);
         let key = map.key();
         let changed = match &self.last_fit {
             Some((prev_fit, prev_key, scale, transition)) => {
@@ -206,6 +277,18 @@ impl ShadowPass {
             .map(|_| TargetFormats::single(None, Some(SHADOW_FORMAT)))
     }
 
+    /// Scissor rectangles for the near square and optional centered far square.
+    pub(crate) fn atlas_scissors(size: Size) -> (Scissor, Option<Scissor>) {
+        if size.width == size.height {
+            return (Scissor::whole(size), None);
+        }
+        let side = size.height;
+        (
+            Scissor { x: 0, y: 0, width: side, height: side },
+            Some(Scissor { x: side, y: side / 4, width: side / 2, height: side / 2 }),
+        )
+    }
+
     /// Begins the depth-only shadow pass descriptor, creating the GPU texture if
     /// needed. Returns `None` if shadows are inactive, texture creation fails,
     /// or a previous frame already rendered the same set of retained draws.
@@ -225,7 +308,7 @@ impl ShadowPass {
             label: "shadow map",
             color: None,
             depth_stencil: Some(DepthStencilAttachment::cleared(depth_id, StoreOp::Store)),
-            size: Size::new(*size, *size),
+            size: *size,
             targets: TargetFormats::single(None, Some(SHADOW_FORMAT)),
         })
     }
@@ -241,13 +324,13 @@ impl ShadowPass {
         self.invalidate();
     }
 
-    fn texture(&mut self, context: &mut Context, size: u32) -> Texture {
+    fn texture(&mut self, context: &mut Context, size: Size) -> Texture {
         match &self.texture {
             Some((texture, made)) if *made == size => texture.clone(),
             _ => {
                 self.invalidate();
                 let texture = context.add_texture_with(|texture| {
-                    texture.set_size(Size::new(size, size));
+                    texture.set_size(size);
                     texture.set_format(SHADOW_FORMAT);
                     texture.set_render_target();
                     texture.set_sampler(SamplerState {
@@ -345,24 +428,30 @@ mod tests {
         let mut pass = ShadowPass::default();
         let light = eval_light(0.6, 1.0);
 
-        // Small viewport -> 1024^2 Depth16Unorm
+        // Small viewport -> 1024 + 512 cascaded atlas
         let (view_sm, proj_sm) = test_view(256, 256);
         let frame_sm = pass
             .update(&mut context, &view_sm, &light, &proj_sm, Size::new(256, 256), None, (0.0, 30.0), true)
             .expect("active shadow");
         assert_eq!(frame_sm.params().texel_size, 1.0 / SMALL_MAP_SIZE as f32);
         let open = pass.pass(&mut gpu, &mut context).expect("shadow pass");
-        assert_eq!(open.size, Size::new(SMALL_MAP_SIZE, SMALL_MAP_SIZE));
+        assert_eq!(open.size, Size::new(SMALL_MAP_SIZE * 3 / 2, SMALL_MAP_SIZE));
         assert_eq!(open.targets, TargetFormats::single(None, Some(TextureFormat::Depth16Unorm)));
 
-        // Full viewport -> 2048^2 Depth16Unorm
+        // Narrow high-density screen -> compact 1536 + 768 atlas
+        let (phone, proj_phone) = test_view(390, 844);
+        pass.update(&mut context, &phone, &light, &proj_phone, Size::new(1170, 2532), None, (0.0, 30.0), true);
+        let open = pass.pass(&mut gpu, &mut context).expect("shadow pass");
+        assert_eq!(open.size, Size::new(COMPACT_MAP_SIZE * 3 / 2, COMPACT_MAP_SIZE));
+
+        // Full viewport -> 2048 + 1024 cascaded atlas
         let (view_lg, proj_lg) = test_view(1024, 768);
         let frame_lg = pass
             .update(&mut context, &view_lg, &light, &proj_lg, Size::new(1024, 768), None, (0.0, 30.0), true)
             .expect("active shadow");
         assert_eq!(frame_lg.params().texel_size, 1.0 / DEFAULT_MAP_SIZE as f32);
         let open = pass.pass(&mut gpu, &mut context).expect("shadow pass");
-        assert_eq!(open.size, Size::new(DEFAULT_MAP_SIZE, DEFAULT_MAP_SIZE));
+        assert_eq!(open.size, Size::new(DEFAULT_MAP_SIZE * 3 / 2, DEFAULT_MAP_SIZE));
 
         // Disabling releases the texture and bumps epoch
         let prev_epoch = frame_lg.epoch();

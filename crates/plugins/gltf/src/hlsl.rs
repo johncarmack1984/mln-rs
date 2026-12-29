@@ -214,14 +214,16 @@ Varyings main(VertexInput input) {
         output.shadow_coord = shadow_globe;
     } else {
         float3 shadow_flat = float3(
-            s_flat.xy + biased_tile_pos * s_flat.zw + props.shadow_flat_z.xy * biased_elev_m,
+            s_flat.x + dot(biased_tile_pos, s_flat.zw),
+            s_flat.y + (biased_tile_pos.y * s_flat.z - biased_tile_pos.x * s_flat.w) * props.shadow_flat_z.x + props.shadow_flat_z.y * biased_elev_m,
             props.shadow_flat_z.w + props.shadow_flat_z.z * biased_elev_m
         );
         output.shadow_coord = lerp(shadow_flat, shadow_globe, MLN_PROJECTION.projection_transition);
     }
 #else
     output.shadow_coord = float3(
-        s_flat.xy + biased_tile_pos * s_flat.zw + props.shadow_flat_z.xy * biased_elev_m,
+        s_flat.x + dot(biased_tile_pos, s_flat.zw),
+        s_flat.y + (biased_tile_pos.y * s_flat.z - biased_tile_pos.x * s_flat.w) * props.shadow_flat_z.x + props.shadow_flat_z.y * biased_elev_m,
         props.shadow_flat_z.w + props.shadow_flat_z.z * biased_elev_m
     );
 #endif

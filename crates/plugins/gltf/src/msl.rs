@@ -233,14 +233,16 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_
         shadow_coord = shadow_globe;
     } else {
         const float3 shadow_flat = float3(
-            drawable.shadow_flat.xy + biased_tile_pos * drawable.shadow_flat.zw + props.shadow_flat_z.xy * biased_elev_m,
+            drawable.shadow_flat.x + dot(biased_tile_pos, drawable.shadow_flat.zw),
+            drawable.shadow_flat.y + (biased_tile_pos.y * drawable.shadow_flat.z - biased_tile_pos.x * drawable.shadow_flat.w) * props.shadow_flat_z.x + props.shadow_flat_z.y * biased_elev_m,
             props.shadow_flat_z.w + props.shadow_flat_z.z * biased_elev_m
         );
         shadow_coord = mix(shadow_flat, shadow_globe, projection.projection_transition);
     }
 #else
     shadow_coord = float3(
-        drawable.shadow_flat.xy + biased_tile_pos * drawable.shadow_flat.zw + props.shadow_flat_z.xy * biased_elev_m,
+        drawable.shadow_flat.x + dot(biased_tile_pos, drawable.shadow_flat.zw),
+        drawable.shadow_flat.y + (biased_tile_pos.y * drawable.shadow_flat.z - biased_tile_pos.x * drawable.shadow_flat.w) * props.shadow_flat_z.x + props.shadow_flat_z.y * biased_elev_m,
         props.shadow_flat_z.w + props.shadow_flat_z.z * biased_elev_m
     );
 #endif

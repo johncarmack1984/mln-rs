@@ -1,4 +1,4 @@
-//! Pure `f64` ground-aligned oblique shadow frustum fitting and tile-matrix
+//! Pure `f64` sun-aligned shadow frustum fitting and tile-matrix
 //! builders for flat Mercator, terrain, and globe projections.
 
 use glam::{DMat4, DVec2, DVec3, DVec4};
@@ -37,6 +37,11 @@ const SLAB_PADDING_METERS: f64 = 16.0;
 /// scenes with no tall extrusions.
 const MIN_SLAB_THICKNESS_METERS: f64 = 64.0;
 
+/// The far map covers three times the near width at half the resolution.
+/// One far texel spans exactly six near texels, so both grids stay locked
+/// as the camera moves. Keep in sync with the shared receiver shaders.
+pub(crate) const FAR_SCALE: f64 = 3.0;
+
 /// Viewport corners and edge midpoints sampled when fitting the visible shadow
 /// frustum and terrain elevation range.
 const FRUSTUM_NDCS: [(f64, f64); 8] =
@@ -69,15 +74,11 @@ impl ShadowParams {
 
 /// Per-frame affine shadow receiver transform shared by all tiles of a frame.
 ///
-/// Paired with [`ShadowTileReceiver`] (`32` bytes per tile instead of `128`
-/// bytes for two `mat4`s):
-/// - Flat Mercator: `u = flat.x + pos.x * flat.z + flat_z.x * elev`,
-///   `v = flat.y + pos.y * flat.w + flat_z.y * elev`,
-///   `depth = flat_z.w + flat_z.z * elev`.
-/// - Globe: `coord = globe.xyz + vec3(dot(globe_rows[0].xyz, offset), dot(globe_rows[1].xyz, offset), dot(globe_rows[2].xyz, offset))`.
+/// The sun's image plane has one axis across its rays and another along their
+/// ground projection, foreshortened by the elevation of the sun.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ShadowFrameReceiver {
-    /// `[shear_u, shear_v, z_scale, z_offset]` for flat Mercator elevation terms.
+    /// `[foreshortening, dv_dz, depth_scale, depth_offset]` for flat Mercator elevation terms.
     pub flat_z: [f32; 4],
     /// Rows 0..2 of the globe shadow linear 3×3 transform (`w = 0`).
     pub globe_rows: [[f32; 4]; 3],
@@ -86,7 +87,7 @@ pub struct ShadowFrameReceiver {
 /// Per-tile affine shadow receiver coordinates (`32` bytes total).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ShadowTileReceiver {
-    /// `[u_offset, v_offset, u_scale, v_scale]` for flat Mercator tile coordinates.
+    /// `[origin_u, origin_v, du_dx, du_dy]` for flat Mercator tile coordinates.
     pub flat: [f32; 4],
     /// `[origin_u, origin_v, origin_z, 0.0]` for globe anchor-relative offsets.
     pub globe: [f32; 4],
@@ -148,6 +149,18 @@ fn globe_tangent_frame(view: &View) -> (DVec3, DVec3, DVec3) {
     (east, south, up)
 }
 
+/// Horizontal displacement of a shadow per meter of height in map meters.
+pub(crate) fn shadow_displacement(light: &EvaluatedLight, view: &View) -> DVec2 {
+    if *light.shadow_intensity.uniform() <= 0.0 || *light.intensity.uniform() <= 0.0 {
+        return DVec2::ZERO;
+    }
+    let dir = DVec3::from_array(light_position(light, view).map(f64::from)).normalize_or_zero();
+    if dir.z <= 0.0 {
+        return DVec2::ZERO;
+    }
+    (dir.truncate() / dir.z).clamp_length_max(MAX_PROJECTION_POLAR_DEG.to_radians().tan())
+}
+
 /// Unprojected frustum ray in uniform world-pixel coordinates `(wx, wy, z_px)`.
 #[derive(Clone, Copy)]
 struct FrustumRay {
@@ -157,13 +170,15 @@ struct FrustumRay {
     dir_z_m: f64,
 }
 
-/// Fitted ground-aligned oblique shadow frustum for one frame.
+/// Fitted sun-aligned shadow frustum for one frame.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ShadowFit {
     pub(crate) params: ShadowParams,
     pub(crate) frame_receiver: ShadowFrameReceiver,
     /// Depth bias including the normal offset for a horizontal receiver.
     pub(crate) receiver_bias: f32,
+    /// Whether the frame needs a second, wider view of the same light.
+    pub(crate) cascades: bool,
     /// Mercator world `(world_px_x, world_px_y, elev_m)` to light NDC.
     pub(crate) flat_caster_matrix: DMat4,
     /// Mercator world `(world_px_x, world_px_y, elev_m)` to shadow `(u, v, depth)`.
@@ -175,7 +190,7 @@ pub(crate) struct ShadowFit {
     /// World-pixel `(min, max)` footprint on the flat `z = 0` plane covered by
     /// the shadow map, used to size the flat ground-shadow quad.
     pub(crate) flat_ground_bounds: (DVec2, DVec2),
-    /// World-pixel center and side length of the snapped flat shadow square.
+    /// Center in light space and width in world pixels.
     #[cfg(test)]
     pub(crate) flat_center: DVec2,
     #[cfg(test)]
@@ -195,7 +210,7 @@ impl ShadowFit {
         )
     }
 
-    /// Fits the ground-aligned oblique shadow frustum for `view` and `light`.
+    /// Fits the sun-aligned orthographic shadow frustum for `view` and `light`.
     ///
     /// `content_elevation_m` is the `(min_rel, max_rel)` content height range
     /// relative to the ground surface; when `ground` is `Some`, its visible
@@ -247,13 +262,7 @@ impl ShadowFit {
         // Clamp the projection polar angle at 80° so grazing light rays do not
         // blow up the shadow footprint.
         let min_proj_cos = MAX_PROJECTION_POLAR_DEG.to_radians().cos();
-        let (shear_x, shear_y) = if cos_polar < min_proj_cos {
-            let horiz_len = unit.x.hypot(unit.y).max(1e-9);
-            let max_tan = MAX_PROJECTION_POLAR_DEG.to_radians().tan();
-            (unit.x / horiz_len * max_tan, unit.y / horiz_len * max_tan)
-        } else {
-            (unit.x / cos_polar, unit.y / cos_polar)
-        };
+        let [shear_x, shear_y] = shadow_displacement(light, view).to_array();
 
         let meters_per_pixel = view.meters_per_pixel();
         if !meters_per_pixel.is_finite() || meters_per_pixel <= 0.0 {
@@ -261,25 +270,22 @@ impl ShadowFit {
         }
         let pixels_per_meter = 1.0 / meters_per_pixel;
 
-        let inv_proj = proj_matrix.inverse();
-        if !inv_proj.is_finite() {
-            return None;
-        }
         let ws = world_size(view.scale());
         let center_px = mercator_center_px(view);
-        let max_dist_px = (VIEW_DISTANCE_CUTOFF_FACTOR * view.camera_to_center_distance())
-            .max(1.5 * f64::from(size.width.max(size.height)));
-        let rays = build_frustum_rays(view, &inv_proj, ws, pixels_per_meter);
-
+        let inv_proj = proj_matrix.inverse();
+        let rays = (inv_proj.is_finite() && ws.is_finite() && ws > 0.0)
+            .then(|| build_frustum_rays(view, &inv_proj, ws, pixels_per_meter));
         let (ground_lo, ground_hi) = ground.map_or((0.0, 0.0), |ground| {
             let fallback = ground.range().unwrap_or((0.0, 0.0));
-            if !ws.is_finite() || ws <= 0.0 {
+            let Some(rays) = &rays else {
                 return fallback;
-            }
+            };
+            let max_dist_px = (VIEW_DISTANCE_CUTOFF_FACTOR * view.camera_to_center_distance())
+                .max(1.5 * f64::from(size.width.max(size.height)));
+
             let center_elev = ground.surface_at(center_px / ws).unwrap_or(f64::midpoint(fallback.0, fallback.1));
             let sample_box = |z_range: (f64, f64)| -> Option<(f64, f64)> {
-                let (fp_min, fp_max) =
-                    visible_light_footprint(&rays, center_px, max_dist_px, pixels_per_meter, z_range, (0.0, 0.0))?;
+                let (fp_min, fp_max) = visible_ground_bounds(rays, center_px, max_dist_px, z_range);
                 let span_px = (fp_max.x - fp_min.x).max(fp_max.y - fp_min.y).max(1.0);
                 let slab_px = ((z_range.1 - z_range.0).max(0.0) + content_elevation_m.1) * pixels_per_meter;
                 let pad_x = (slab_px * shear_x.abs()).min(0.25 * span_px);
@@ -302,127 +308,114 @@ impl ShadowFit {
         let z_hi_m = raw_hi.max(z_lo_m + MIN_SLAB_THICKNESS_METERS) + SLAB_PADDING_METERS;
         let slab_m = (z_hi_m - z_lo_m).max(MIN_SLAB_THICKNESS_METERS);
 
-        // Compute the visible footprint in world pixels projected along the
-        // light onto the `z = 0` reference plane.
-        let (min_xy, max_xy) = visible_light_footprint(
-            &rays,
-            center_px,
-            max_dist_px,
-            pixels_per_meter,
-            (z_lo_m, z_hi_m),
-            (shear_x, shear_y),
-        )?;
-
-        // Dilate slightly for shadow casters just outside the frustum edge,
-        // capped so grazing sun cannot balloon the footprint.
-        let slab_px = slab_m * pixels_per_meter;
-        let raw_span = (max_xy.x - min_xy.x).max(max_xy.y - min_xy.y).max(1.0);
-        let dilate_x = (slab_px * shear_x.abs()).min(0.25 * raw_span);
-        let dilate_y = (slab_px * shear_y.abs()).min(0.25 * raw_span);
-        let min_x = min_xy.x - dilate_x;
-        let max_x = max_xy.x + dilate_x;
-        let min_y = min_xy.y - dilate_y;
-        let max_y = max_xy.y + dilate_y;
-
-        let raw_side = (max_x - min_x).max(max_y - min_y).max(1.0);
-        // Quantize the side length in 1/4-octave steps so minor pitch or zoom
-        // jitter keeps texel size stable.
-        let quantized_side = 2.0_f64.powf((raw_side.log2() * 4.0).ceil() / 4.0);
-        let texel_px = quantized_side / f64::from(map_size);
-        let raw_center = DVec2::new(f64::midpoint(min_x, max_x), f64::midpoint(min_y, max_y));
+        // Orthographic image of the scene as seen from the sun. Store height
+        // for depth: along any one ray it orders surfaces just like distance
+        // from the sun, with much better D16 precision on a wide, flat map.
+        let along = unit.truncate().try_normalize().unwrap_or(DVec2::Y);
+        let across = DVec2::new(along.y, -along.x);
+        let cos = cos_polar.max(min_proj_cos);
+        let sin = (1.0 - cos * cos).max(0.0).sqrt();
+        // A low sun compresses the ground into a narrow strip of the light
+        // image. Recover resolution along V, limiting stretch to 2.5x so tall
+        // buildings and ridges stay inside the near square.
+        let v_extent = cos.max(0.4);
+        let v_scale = cos / v_extent;
+        let v_axis = along * v_scale;
+        let v_elevation = sin * pixels_per_meter / v_extent;
+        let ground_center = ground.and_then(|g| g.surface_at(center_px / ws)).unwrap_or(0.0);
+        // Size the near map from viewport diagonal so rotation and tall
+        // casters never coarsen XY resolution.
+        let diagonal = f64::from(size.width).hypot(f64::from(size.height));
+        let side = diagonal * 1.18;
+        let texel_px = side / f64::from(map_size);
         let is_globe = view.is_globe();
-        // Snap center to exact shadow-texel multiples in world ground space.
-        let snapped_center = if is_globe {
-            raw_center
+        // At globe scale the ground curves away from the tangent plane; enable
+        // the wider cascade once that drop consumes the near map's margin.
+        let curvature = if is_globe {
+            let radius = VerticalPerspectiveProjection::GLOBE_RADIUS_METERS;
+            let half = (0.5 * diagonal * meters_per_pixel / radius).min(1.0);
+            radius * half * half / (1.0 + (1.0 - half * half).sqrt())
         } else {
-            DVec2::new((raw_center.x / texel_px).round() * texel_px, (raw_center.y / texel_px).round() * texel_px)
+            0.0
         };
-
-        let half_side = 0.5 * quantized_side;
-        let inv_half = 1.0 / half_side;
-        let inv_slab = 1.0 / slab_m;
-
-        // Ground-aligned oblique projection for flat Mercator:
-        //   nx = (wx + shear_x * ppm * zm - cx) / half_side
-        //   ny = -(wy + shear_y * ppm * zm - cy) / half_side
-        //   nz_01 = (z_hi_m - zm) / slab_m
+        let offset = view.center_offset();
+        let half_span =
+            (0.5 * f64::from(size.width) + offset.x.abs()).hypot(0.5 * f64::from(size.height) + offset.y.abs());
+        let near_limit = 0.45 * side;
+        let viewport_exceeds_near = half_span > near_limit
+            || (!is_globe
+                && rays.as_ref().is_some_and(|rays| {
+                    rays.iter().flatten().any(|ray| {
+                        if ray.dir_z_m.abs() <= 1e-9 {
+                            return true;
+                        }
+                        let t = (ground_center - ray.origin_z_m) / ray.dir_z_m;
+                        if !t.is_finite() || t <= 0.0 {
+                            return true;
+                        }
+                        let dp = (ray.origin_px + ray.unit_dir * t).truncate() - center_px;
+                        !dp.is_finite() || dp.length() > near_limit
+                    })
+                }));
+        let cascades = view.pitch().abs() > 0.25
+            || viewport_exceeds_near
+            || (raw_hi - ground_center).max(ground_center - raw_lo + curvature) * v_elevation > 0.04 * side;
+        let center = DVec2::new(across.dot(center_px), v_axis.dot(center_px) + v_elevation * ground_center);
+        let snap = if cascades { 2.0 * FAR_SCALE * texel_px } else { texel_px };
+        let snapped_center = if is_globe { center } else { (center / snap).round() * snap };
+        let scale = 2.0 / side;
         let flat_ndc_01 = DMat4::from_cols(
-            DVec4::new(inv_half, 0.0, 0.0, 0.0),
-            DVec4::new(0.0, -inv_half, 0.0, 0.0),
-            DVec4::new(shear_x * pixels_per_meter * inv_half, -shear_y * pixels_per_meter * inv_half, -inv_slab, 0.0),
-            DVec4::new(-snapped_center.x * inv_half, snapped_center.y * inv_half, z_hi_m * inv_slab, 1.0),
+            DVec4::new(across.x * scale, -v_axis.x * scale, 0.0, 0.0),
+            DVec4::new(across.y * scale, -v_axis.y * scale, 0.0, 0.0),
+            DVec4::new(0.0, -v_elevation * scale, -1.0 / slab_m, 0.0),
+            DVec4::new(-snapped_center.x * scale, snapped_center.y * scale, z_hi_m / slab_m, 1.0),
         );
+        let ndc_to_uvz = ndc_to_shadow_uvz(framebuffer_origin);
+        let flat_receiver_matrix = ndc_to_uvz * flat_ndc_01;
         let mut flat_caster_matrix = flat_ndc_01;
         if clip_depth == ClipDepthRange::NegativeOneToOne {
             zero_to_one_clip_z(&mut flat_caster_matrix);
         }
-        let ndc_to_uvz = ndc_to_shadow_uvz(framebuffer_origin);
-        let flat_receiver_matrix = ndc_to_uvz * flat_ndc_01;
 
+        let outer_side = if cascades { FAR_SCALE * side } else { side };
         let (globe_caster_matrix, globe_receiver_matrix, effective_slab_m) = if is_globe {
-            // Globe oblique projection in the map-center tangent frame `(E, S, U)`,
-            // matched in scale and offset to Mercator at the map center so the
-            // globe<->Mercator projection transition blends seamlessly.
             let radius_m = VerticalPerspectiveProjection::GLOBE_RADIUS_METERS;
-            let side_radii = (quantized_side * meters_per_pixel / radius_m).clamp(1e-7, 1.4);
-            let half_radii = 0.5 * side_radii;
-            let inv_half_radii = 1.0 / half_radii;
-
-            // Account for sphere curvature across the diagonal of the shadow box.
-            let diag_r = (half_radii * std::f64::consts::SQRT_2).min(0.95);
-            let sagitta_radii = 1.0 - (1.0 - diag_r * diag_r).sqrt();
-            let h_hi = z_hi_m / radius_m;
-            let h_lo = (z_lo_m / radius_m) - sagitta_radii;
-            let globe_slab_radii = (h_hi - h_lo).max(MIN_SLAB_THICKNESS_METERS / radius_m);
-            let inv_globe_slab = 1.0 / globe_slab_radii;
-
+            let side_radii = (side * meters_per_pixel / radius_m).clamp(1e-7, 1.4);
+            let diag = (outer_side * meters_per_pixel / (radius_m * std::f64::consts::SQRT_2 * v_scale)).min(0.95);
+            let sagitta = diag * diag / (1.0 + (1.0 - diag * diag).sqrt());
+            let globe_slab = slab_m + sagitta * radius_m;
             let (east, south, up) = globe_tangent_frame(view);
-            let offset_u = (snapped_center.x - center_px.x) * meters_per_pixel / radius_m;
-            let offset_v = (snapped_center.y - center_px.y) * meters_per_pixel / radius_m;
-
-            // Express `(u, v, h) = (dot(P - up, E), dot(P - up, S), dot(P - up, U))`:
-            // note `dot(up, E) == 0`, `dot(up, S) == 0`, `dot(up, U) == 1`.
-            //   nx = ((dot(P, E) + shear_x * (dot(P, U) - 1)) - offset_u) / half_radii
-            //   ny = -((dot(P, S) + shear_y * (dot(P, U) - 1)) - offset_v) / half_radii
-            //   nz_01 = (h_hi - (dot(P, U) - 1)) / globe_slab_radii
-            let row_x = (east + up * shear_x) * inv_half_radii;
-            let row_y = -(south + up * shear_y) * inv_half_radii;
-            let row_z = -up * inv_globe_slab;
-            let tx = (-shear_x - offset_u) * inv_half_radii;
-            let ty = (shear_y + offset_v) * inv_half_radii;
-            let tz = (h_hi + 1.0) * inv_globe_slab;
-
-            let globe_ndc_01 = DMat4::from_cols(
-                DVec4::new(row_x.x, row_y.x, row_z.x, 0.0),
-                DVec4::new(row_x.y, row_y.y, row_z.y, 0.0),
-                DVec4::new(row_x.z, row_y.z, row_z.z, 0.0),
-                DVec4::new(tx, ty, tz, 1.0),
-            );
+            let row_x = (east * across.x + south * across.y) * (2.0 / side_radii);
+            let row_y = -(east * v_axis.x + south * v_axis.y + up * (sin / v_extent)) * (2.0 / side_radii);
+            let row_z = -up * (radius_m / globe_slab);
+            let mut globe_ndc_01 = DMat4::from_cols(
+                row_x.extend(0.0),
+                row_y.extend(0.0),
+                row_z.extend(0.0),
+                DVec4::new(0.0, 0.0, 0.0, 1.0),
+            )
+            .transpose()
+                * DMat4::from_translation(-up);
+            globe_ndc_01.w_axis.y += 2.0 * sin * ground_center / (side_radii * v_extent * radius_m);
+            globe_ndc_01.w_axis.z += z_hi_m / globe_slab;
             let mut caster = globe_ndc_01;
             if clip_depth == ClipDepthRange::NegativeOneToOne {
                 zero_to_one_clip_z(&mut caster);
             }
-            let receiver = ndc_to_uvz * globe_ndc_01;
-            (caster, receiver, globe_slab_radii * radius_m)
+            (caster, ndc_to_uvz * globe_ndc_01, globe_slab)
         } else {
             (DMat4::IDENTITY, DMat4::IDENTITY, slab_m)
         };
 
+        let v_sign = if framebuffer_origin == FramebufferOrigin::TopLeft { 1.0 } else { -1.0 };
         let flat_z = [
-            flat_receiver_matrix.z_axis.x as f32,
+            (v_sign * v_scale) as f32,
             flat_receiver_matrix.z_axis.y as f32,
             flat_receiver_matrix.z_axis.z as f32,
             flat_receiver_matrix.w_axis.z as f32,
         ];
         let globe_rows = if is_globe {
-            let r0 = globe_receiver_matrix.row(0);
-            let r1 = globe_receiver_matrix.row(1);
-            let r2 = globe_receiver_matrix.row(2);
-            [
-                [r0.x as f32, r0.y as f32, r0.z as f32, 0.0],
-                [r1.x as f32, r1.y as f32, r1.z as f32, 0.0],
-                [r2.x as f32, r2.y as f32, r2.z as f32, 0.0],
-            ]
+            std::array::from_fn(|i| globe_receiver_matrix.row(i).truncate().as_vec3().extend(0.0).to_array())
         } else {
             [[0.0; 4]; 3]
         };
@@ -459,15 +452,17 @@ impl ShadowFit {
             texel_size: 1.0 / map_size as f32,
         };
 
-        let flat_ground_bounds = (
-            DVec2::new(snapped_center.x - half_side, snapped_center.y - half_side),
-            DVec2::new(snapped_center.x + half_side, snapped_center.y + half_side),
-        );
+        // Invert the two light axes on the ground using an isotropic square
+        // matching vector-tile coordinates.
+        let ground_origin = across * snapped_center.x + along * (snapped_center.y / v_scale);
+        let half = (across.abs() + along.abs() / v_scale).max_element() * 0.5 * outer_side;
+        let flat_ground_bounds = (ground_origin - DVec2::splat(half), ground_origin + DVec2::splat(half));
 
         Some(ShadowFit {
             params,
             frame_receiver,
             receiver_bias: receiver_bias as f32,
+            cascades,
             flat_caster_matrix,
             flat_receiver_matrix,
             globe_caster_matrix,
@@ -476,7 +471,7 @@ impl ShadowFit {
             #[cfg(test)]
             flat_center: snapped_center,
             #[cfg(test)]
-            flat_side: quantized_side,
+            flat_side: side,
         })
     }
 
@@ -527,19 +522,12 @@ impl ShadowFit {
         ShadowTileReceiver { flat, globe }
     }
 
-    /// Compact flat shadow tile vector `[u_offset, v_offset, u_scale, v_scale]`
-    /// for any axis-aligned tile-to-world matrix `tile_to_world`.
+    /// Tile pixels have the same scale on both axes, so the V gradient is a
+    /// quarter-turn of the U gradient times the foreshortening.
     #[must_use]
     pub(crate) fn flat_tile_for_world_matrix(&self, tile_to_world: &DMat4) -> [f32; 4] {
-        let sx = tile_to_world.x_axis.x;
-        let sy = tile_to_world.y_axis.y;
-        let ox = tile_to_world.w_axis.x;
-        let oy = tile_to_world.w_axis.y;
-        let ru = self.flat_receiver_matrix.x_axis.x;
-        let rv = self.flat_receiver_matrix.y_axis.y;
-        let tu = self.flat_receiver_matrix.w_axis.x;
-        let tv = self.flat_receiver_matrix.w_axis.y;
-        [(ru * ox + tu) as f32, (rv * oy + tv) as f32, (ru * sx) as f32, (rv * sy) as f32]
+        let m = self.flat_receiver_matrix * *tile_to_world;
+        [m.w_axis.x as f32, m.w_axis.y as f32, m.x_axis.x as f32, m.y_axis.x as f32]
     }
 }
 
@@ -594,40 +582,21 @@ fn build_frustum_rays(view: &View, inv_proj: &DMat4, ws: f64, pixels_per_meter: 
     })
 }
 
-/// Computes the world-pixel bounding box of the visible camera frustum
-/// (clamped to `max_dist_px` and elevation slab `z_range_m`) projected along
-/// the light onto `z = 0`.
-fn visible_light_footprint(
+/// Bounds the portion of the elevation grid relevant to the camera.
+fn visible_ground_bounds(
     rays: &[Option<FrustumRay>; 8],
     center_px: DVec2,
     max_dist_px: f64,
-    pixels_per_meter: f64,
     (z_lo_m, z_hi_m): (f64, f64),
-    (shear_x, shear_y): (f64, f64),
-) -> Option<(DVec2, DVec2)> {
-    let mut min_x = f64::INFINITY;
-    let mut min_y = f64::INFINITY;
-    let mut max_x = f64::NEG_INFINITY;
-    let mut max_y = f64::NEG_INFINITY;
-
-    let mut include = |wx: f64, wy: f64, zm: f64| {
-        if !wx.is_finite() || !wy.is_finite() || !zm.is_finite() {
-            return;
+) -> (DVec2, DVec2) {
+    let mut min = center_px;
+    let mut max = center_px;
+    let mut include = |point: DVec3| {
+        if point.is_finite() {
+            min = min.min(point.truncate());
+            max = max.max(point.truncate());
         }
-        let z_px = zm * pixels_per_meter;
-        let gx = wx + shear_x * z_px;
-        let gy = wy + shear_y * z_px;
-        min_x = min_x.min(gx);
-        min_y = min_y.min(gy);
-        max_x = max_x.max(gx);
-        max_y = max_y.max(gy);
     };
-
-    // Always include the map center at both ends of the slab so even extreme
-    // camera states never yield an empty box.
-    include(center_px.x, center_px.y, z_lo_m);
-    include(center_px.x, center_px.y, z_hi_m);
-
     let z_mid_m = f64::midpoint(z_lo_m, z_hi_m);
     for ray in rays.iter().flatten() {
         let mut hit_any = false;
@@ -636,25 +605,17 @@ fn visible_light_footprint(
                 let t = (plane_z_m - ray.origin_z_m) / ray.dir_z_m;
                 if t > 0.0 && t <= max_dist_px {
                     let pt = ray.origin_px + ray.unit_dir * t;
-                    include(pt.x, pt.y, plane_z_m);
+                    include(pt);
                     hit_any = true;
                 }
             }
         }
-        // If a corner ray points above the horizon (doesn't hit the slab within
-        // `max_dist_px`), clamp it at `max_dist_px` and project to the slab.
         if !hit_any {
             let far = ray.origin_px + ray.unit_dir * max_dist_px;
-            include(far.x, far.y, (far.z / pixels_per_meter).clamp(z_lo_m, z_hi_m));
-            include(far.x, far.y, z_lo_m);
-            include(far.x, far.y, z_hi_m);
+            include(far);
         }
     }
-
-    if !min_x.is_finite() || !max_x.is_finite() || !min_y.is_finite() || !max_y.is_finite() {
-        return None;
-    }
-    Some((DVec2::new(min_x, min_y), DVec2::new(max_x, max_y)))
+    (min, max)
 }
 
 fn unproject(inv_proj: &DMat4, clip: DVec4) -> Option<DVec3> {
@@ -839,8 +800,10 @@ mod tests {
                     .transform_point3(DVec3::new(f64::from(pos.x), f64::from(pos.y), f64::from(elev)))
                     .as_vec3();
                 let compact = glam::Vec3::new(
-                    tile_rx.flat[0] + pos.x * tile_rx.flat[2] + frame_rx.flat_z[0] * elev,
-                    tile_rx.flat[1] + pos.y * tile_rx.flat[3] + frame_rx.flat_z[1] * elev,
+                    tile_rx.flat[0] + pos.x * tile_rx.flat[2] + pos.y * tile_rx.flat[3],
+                    tile_rx.flat[1]
+                        + (pos.y * tile_rx.flat[2] - pos.x * tile_rx.flat[3]) * frame_rx.flat_z[0]
+                        + frame_rx.flat_z[1] * elev,
                     frame_rx.flat_z[3] + frame_rx.flat_z[2] * elev,
                 );
                 assert!((full - compact).length() < 1e-6, "flat mismatch: {full:?} vs {compact:?}");
@@ -942,5 +905,84 @@ mod tests {
         let tile = UnwrappedTileID::with_wrap(0, CanonicalTileID::new(15, 9649, 12320));
         let ubo = fit.caster_projection(&tile, &view, TileTransform::NONE);
         assert!(ubo.matrix.iter().all(|v| v.is_finite()));
+    }
+
+    #[test]
+    fn off_center_focus_enables_far_cascade_to_cover_viewport() {
+        let mut transform = Transform::new(ConstrainMode::HeightOnly);
+        let _ = transform.resize(Size::new(1200, 600));
+        transform.jump_to(&CameraOptions {
+            center: Some(LatLng::new(40.7128, -74.0060).unwrap()),
+            zoom: Some(16.0),
+            pitch: Some(0.0),
+            focus: Some(crate::geo::Focus::new(0.25, 0.5)),
+            ..CameraOptions::default()
+        });
+        let view = transform.view().clone();
+        let proj = view.projection_matrix_with(view.horizon_near_z(), false);
+        let light = eval_light([1.15, 180.0, 30.0], 0.5, 1.0, LightAnchorType::Map);
+        let fit = ShadowFit::compute(
+            &view,
+            &light,
+            &proj,
+            None,
+            (0.0, 10.0),
+            2048,
+            ClipDepthRange::ZeroToOne,
+            FramebufferOrigin::TopLeft,
+        )
+        .unwrap();
+        assert!(fit.cascades, "asymmetric padding extends ground past the near cascade");
+
+        // Wide FOV + moderate pitch also stretches visible ground past the near cascade.
+        let mut tall = Transform::new(ConstrainMode::HeightOnly);
+        let _ = tall.resize(Size::new(400, 800));
+        tall.jump_to(&CameraOptions {
+            center: Some(LatLng::new(40.7128, -74.0060).unwrap()),
+            zoom: Some(16.0),
+            pitch: Some(14.0),
+            fov: Some(90.0),
+            ..CameraOptions::default()
+        });
+        let tall_view = tall.view().clone();
+        let tall_proj = tall_view.projection_matrix_with(tall_view.horizon_near_z(), false);
+        let tall_fit = ShadowFit::compute(
+            &tall_view,
+            &light,
+            &tall_proj,
+            None,
+            (0.0, 10.0),
+            2048,
+            ClipDepthRange::ZeroToOne,
+            FramebufferOrigin::TopLeft,
+        )
+        .unwrap();
+        assert!(tall_fit.cascades, "wide-FOV perspective reach extends ground past the near cascade");
+
+        // Square viewport at 90° FOV and 14° pitch magnifies far corners laterally.
+        let mut square = Transform::new(ConstrainMode::HeightOnly);
+        let _ = square.resize(Size::new(800, 800));
+        square.jump_to(&CameraOptions {
+            center: Some(LatLng::new(40.7128, -74.0060).unwrap()),
+            zoom: Some(16.0),
+            pitch: Some(14.0),
+            fov: Some(90.0),
+            ..CameraOptions::default()
+        });
+        let sq_view = square.view().clone();
+        let sq_proj = sq_view.projection_matrix_with(sq_view.horizon_near_z(), false);
+        let diag_light = eval_light([1.15, 45.0, 30.0], 0.5, 1.0, LightAnchorType::Map);
+        let sq_fit = ShadowFit::compute(
+            &sq_view,
+            &diag_light,
+            &sq_proj,
+            None,
+            (0.0, 10.0),
+            2048,
+            ClipDepthRange::ZeroToOne,
+            FramebufferOrigin::TopLeft,
+        )
+        .unwrap();
+        assert!(sq_fit.cascades, "wide-FOV far corners extend past the near cascade");
     }
 }
