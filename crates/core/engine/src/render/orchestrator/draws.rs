@@ -88,6 +88,9 @@ impl RenderOrchestrator {
             });
         }
         if let Some(shadow_targets) = self.shadow_pass.targets() {
+            if let Some(group) = self.terrain.shadow_group() {
+                group.prepare_pipelines(gpu, context, layer_composite, shadow_targets, false, spawn);
+            }
             for layer in &self.layers {
                 layer.visit_shadow_group(&mut |group| {
                     group.prepare_pipelines(gpu, context, layer_composite, shadow_targets, false, spawn);
@@ -300,11 +303,17 @@ impl RenderOrchestrator {
         );
         state.opaque_pass_cutoff = u32::MAX;
         if let Err(error) = parameters.with_pass(gpu, pass, state, |gpu, parameters| {
+            if let Some(group) = self.terrain.shadow_group_mut() {
+                group.render_cascade(gpu, parameters, false);
+            }
             for layer in &mut self.layers {
                 layer.render_shadows(gpu, parameters, false);
             }
             if let Some(far_scissor) = far_scissor {
                 parameters.pass_state.scissor_rect = far_scissor;
+                if let Some(group) = self.terrain.shadow_group_mut() {
+                    group.render_cascade(gpu, parameters, true);
+                }
                 for layer in &mut self.layers {
                     layer.render_shadows(gpu, parameters, true);
                 }
@@ -555,10 +564,11 @@ impl RenderOrchestrator {
         let reads_depth = layers().any(|layer| layer.terrain().reads_ground_depth(fogs));
         paint_parameters.ground = self.terrain.update_ground(paint_parameters, stands, reads_depth);
 
+        let has_layer_casters = layers().any(RenderLayer::casts_shadow);
         let shadow_wanted = update_parameters.mode != MapMode::Tile
             && *paint_parameters.light.shadow_intensity.uniform() > 0.0
             && *paint_parameters.light.intensity.uniform() > 0.0
-            && layers().any(RenderLayer::casts_shadow);
+            && (frame.terrain || has_layer_casters);
         let content_elevation_m = if shadow_wanted {
             let (mut content, raised) = self.content_elevation(frame);
             for source in frame
@@ -582,6 +592,7 @@ impl RenderOrchestrator {
             paint_parameters.renderable_size,
             self.terrain.ground().map(std::sync::Arc::as_ref),
             content_elevation_m,
+            has_layer_casters,
             shadow_wanted,
         );
 
@@ -663,7 +674,8 @@ impl RenderOrchestrator {
                     }
                 });
             }
-            if !self.shadow_pass.set_casters(casters) {
+            let terrain = self.terrain.ground().map(|ground| ground.id());
+            if !self.shadow_pass.set_casters(terrain, casters) {
                 paint_parameters.shadow = None;
             }
         }

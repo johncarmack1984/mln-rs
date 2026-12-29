@@ -279,18 +279,20 @@ impl ShadowFit {
             let max_dist_px = (VIEW_DISTANCE_CUTOFF_FACTOR * view.camera_to_center_distance())
                 .max(1.5 * f64::from(size.width.max(size.height)));
 
+            let max_reach_px = FAR_SCALE * 1.18 * f64::from(size.width).hypot(f64::from(size.height));
             let center_elev = ground.surface_at(center_px / ws).unwrap_or(f64::midpoint(fallback.0, fallback.1));
             let sample_box = |z_range: (f64, f64)| -> Option<(f64, f64)> {
                 let (fp_min, fp_max) = visible_ground_bounds(rays, center_px, max_dist_px, z_range);
-                let span_px = (fp_max.x - fp_min.x).max(fp_max.y - fp_min.y).max(1.0);
-                let slab_px = ((z_range.1 - z_range.0).max(0.0) + content_elevation_m.1) * pixels_per_meter;
-                let pad_x = (slab_px * shear_x.abs()).min(0.25 * span_px);
-                let pad_y = (slab_px * shear_y.abs()).min(0.25 * span_px);
+                let slab_px =
+                    ((z_range.1.max(fallback.1) - z_range.0).max(0.0) + content_elevation_m.1) * pixels_per_meter;
+                // Expand sunward (opposite shadow displacement) so loaded ridges
+                // casting into the view are included in the depth slab.
+                let reach = (DVec2::new(shear_x, shear_y) * slab_px).clamp_length_max(max_reach_px);
                 ground.range_in_world_box(
-                    (fp_min.x - pad_x) / ws,
-                    (fp_min.y - pad_y) / ws,
-                    (fp_max.x + pad_x) / ws,
-                    (fp_max.y + pad_y) / ws,
+                    (fp_min.x - reach.x.max(0.0)) / ws,
+                    (fp_min.y - reach.y.max(0.0)) / ws,
+                    (fp_max.x - reach.x.min(0.0)) / ws,
+                    (fp_max.y - reach.y.min(0.0)) / ws,
                 )
             };
             let (lo0, hi0) = sample_box((center_elev, center_elev)).unwrap_or(fallback);

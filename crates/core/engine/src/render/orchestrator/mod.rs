@@ -597,8 +597,8 @@ impl RenderOrchestrator {
         let light = self.render_light.evaluated();
         let light_casts_shadows =
             allow_shadows && *light.shadow_intensity.uniform() > 0.0 && *light.intensity.uniform() > 0.0;
-        let shadows =
-            light_casts_shadows && self.layers.iter().any(|layer| layer.is_renderable() && layer.casts_shadow());
+        let shadows = light_casts_shadows
+            && (terrain || self.layers.iter().any(|layer| layer.is_renderable() && layer.casts_shadow()));
         let ground_lighting = *light.ground_lighting_mix.uniform() > 0.0;
         let env = crate::layer::render_layer::ShaderEnv { globe, terrain, shadows, ground_lighting };
         for layer in self.layers.iter_mut().filter(|layer| layer.is_renderable()) {

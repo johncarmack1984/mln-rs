@@ -26,6 +26,10 @@ const VIEWS = [
     id: "static/light-shadow-intensity/ground-and-roof",
     name: "light-shadow-intensity/ground-and-roof",
   },
+  {
+    id: "static/light-shadow-intensity/terrain-ridge",
+    name: "light-shadow-intensity/terrain-ridge",
+  },
   { id: "static/raster-rotation/45", name: "raster-rotation/45" },
   {
     id: "static/raster-masking/overlapping-vector",

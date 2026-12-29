@@ -28,7 +28,7 @@ use crate::layer::layer_drawing::TileMap;
 use crate::log_target;
 use crate::render::light::GroundLight;
 use crate::render::paint_parameters::PaintParameters;
-use crate::render::shadow::SHADOWS_DEFINE;
+use crate::render::shadow::{FrameShadow, SHADOWS_DEFINE};
 use crate::render::terrain::programs;
 use crate::render::terrain::ubo::{TerrainDrawableUBO, TerrainSurfaceUBO};
 
@@ -82,6 +82,8 @@ pub(crate) struct TerrainDraws {
     /// The draws of the ground's depth into its texture
     /// ([`TerrainDraws::render_ground`]).
     ground: Option<StackDraws>,
+    /// The skirtless terrain surface viewed from the sun.
+    shadow: Option<StackDraws>,
     /// The grids the draws hold: on the globe, the tiles of the first and
     /// last rows draw grids with caps to the poles.
     meshes: Vec<SharedMesh>,
@@ -105,7 +107,7 @@ impl TerrainDraws {
         (depth_first, ground): (bool, bool),
     ) {
         let stacks = drapes.stacks();
-        let draws = stacks > 0 || ground;
+        let draws = stacks > 0 || ground || parameters.shadow.is_some();
         let has_shadows = parameters.shadow.as_deref().is_some_and(|shadow| shadow.params().ground_darkening > 1e-5);
         let has_lighting = (0..stacks).any(|s| lights.lighting_mix(s) > 0.0);
         let shaders = cover
@@ -115,6 +117,7 @@ impl TerrainDraws {
             self.stacks.clear();
             self.depth = None;
             self.ground = None;
+            self.shadow = None;
             self.meshes.clear();
             self.built_for = None;
             return;
@@ -132,7 +135,7 @@ impl TerrainDraws {
         }
         let cull_face_mode = CullFaceMode::back_ccw();
         let (view, proj_matrix) = (parameters.view(), &parameters.transform_params.proj_matrix);
-        let shadow = parameters.shadow.as_deref().filter(|_| has_shadows);
+        let shadow = parameters.shadow.as_deref();
         let context = &mut *parameters.context;
         let proj_variant = variant(view);
         let built_for = (proj_variant, surface.skirts);
@@ -141,6 +144,7 @@ impl TerrainDraws {
             self.stacks.clear();
             self.depth = None;
             self.ground = None;
+            self.shadow = None;
             self.meshes.clear();
             self.built_for = Some(built_for);
         }
@@ -169,14 +173,16 @@ impl TerrainDraws {
             };
             stack_shaders.push(key);
         }
-        for (set, wanted) in [(&mut self.depth, depth_first), (&mut self.ground, ground)] {
+        for (set, wanted) in
+            [(&mut self.depth, depth_first), (&mut self.ground, ground), (&mut self.shadow, shadow.is_some())]
+        {
             if !wanted {
                 *set = None;
             } else if set.is_none() {
                 *set = Some(StackDraws::default());
             }
         }
-        for stack in self.stacks.iter_mut().chain(&mut self.depth).chain(&mut self.ground) {
+        for stack in self.stacks.iter_mut().chain(&mut self.depth).chain(&mut self.ground).chain(&mut self.shadow) {
             stack.tiles.set_tiles(cover.tiles.iter().map(|tile| tile.id));
         }
         let ground_light = GroundLight::of(parameters.light, view);
@@ -197,15 +203,16 @@ impl TerrainDraws {
             let unwrapped = tile.id.to_unwrapped();
             let projection = view.projection_data_with(&unwrapped, proj_matrix).ubo_with_depth(0.0, remap_clip_z);
             let shadow_tile = shadow.map(|shadow| shadow.tile_receiver(&unwrapped, TileTransform::NONE));
-            let shadow_map = shadow.map(super::super::shadow::pass::FrameShadow::map);
+            let shadow_map = shadow.map(FrameShadow::map);
             // The ground's depth is the surface's without the skirts, which
             // fill the cracks between tiles: a skirt that the camera sees
             // edge-on draws the depth of no ground, as a rasterizer makes it.
             let poles = poles(view, tile.id.canonical);
             let surface_mesh = mesh(&mut self.meshes, context, surface.skirts, poles);
-            let ground_mesh = self.ground.is_some().then(|| mesh(&mut self.meshes, context, false, poles));
+            let ground_mesh =
+                (self.ground.is_some() || self.shadow.is_some()).then(|| mesh(&mut self.meshes, context, false, poles));
             let meshes = &self.meshes;
-            for (set, draws) in sets(&mut self.stacks, &mut self.depth, &mut self.ground) {
+            for (set, draws) in sets(&mut self.stacks, &mut self.depth, &mut self.ground, &mut self.shadow) {
                 let Some(entry) = draws.tiles.entry(&tile.id) else {
                     continue;
                 };
@@ -216,11 +223,16 @@ impl TerrainDraws {
                 let mut drape_coords = [1.0, 0.0, 0.0, 0.0];
                 let stack_shadow = matches!(set, Set::Stack(_)) && has_shadows;
                 let stack_lighting = set.stack().is_some_and(|s| lights.lighting_mix(s) > 0.0);
-                let draw = if matches!(set, Set::Ground) {
+                let draw = if matches!(set, Set::Ground | Set::Shadow) {
                     let Some(mesh) = ground_mesh.map(|index| &meshes[index]) else {
                         continue;
                     };
-                    let mesh = || mesh_objects(context, &depth_shader, ColorMode::unblended(), mesh, cull_face_mode);
+                    let (color, cull) = if matches!(set, Set::Shadow) {
+                        (ColorMode::disabled(), CullFaceMode::disabled())
+                    } else {
+                        (ColorMode::unblended(), cull_face_mode)
+                    };
+                    let mesh = || mesh_objects(context, &depth_shader, color, mesh, cull);
                     entry.value.get_or_insert_with(mesh)
                 } else {
                     let (drape, shader, color_mode) = match set {
@@ -231,7 +243,7 @@ impl TerrainDraws {
                             &stack_shaders[stack],
                             ColorMode::alpha_blended(),
                         ),
-                        Set::Depth | Set::Ground => {
+                        Set::Depth | Set::Ground | Set::Shadow => {
                             (Some((dems.flat(), [1.0, 0.0, 0.0, 0.0])), &surface_shader, ColorMode::disabled())
                         }
                     };
@@ -269,6 +281,15 @@ impl TerrainDraws {
                     shadow_flat: shadow_tile.flat,
                     shadow_globe: shadow_tile.globe,
                 };
+                if matches!(set, Set::Shadow) {
+                    let bounds = ([0; 2], [mln_style::constants::EXTENT as i16; 2]);
+                    if let Some(caster) =
+                        shadow.and_then(|sun| sun.bounded_caster(&unwrapped, TileTransform::NONE, bounds))
+                    {
+                        draws.frame.push_caster_at(draw, tile.id, &caster, frame_draw, drawable);
+                    }
+                    continue;
+                }
                 tile_block.clear();
                 if let Some(shading) = set.stack().and_then(|stack| stack_shadings[stack].as_deref()) {
                     shading.write_tile_block(&tile.id.canonical, &mut tile_block);
@@ -287,7 +308,9 @@ impl TerrainDraws {
             }
         }
         let projection_transition = view.projection_transition() as f32;
-        for (set, StackDraws { frame, .. }) in sets(&mut self.stacks, &mut self.depth, &mut self.ground) {
+        for (set, StackDraws { frame, .. }) in
+            sets(&mut self.stacks, &mut self.depth, &mut self.ground, &mut self.shadow)
+        {
             let surface_ubo = match set {
                 Set::Stack(stack) => TerrainSurfaceUBO::for_frame(
                     &surface.props,
@@ -296,7 +319,7 @@ impl TerrainDraws {
                     projection_transition,
                     shadow,
                 ),
-                Set::Depth | Set::Ground => TerrainSurfaceUBO::new(&surface.props),
+                Set::Depth | Set::Ground | Set::Shadow => TerrainSurfaceUBO::new(&surface.props),
             };
             frame.block(&surface_ubo);
             if let Some((layout, bytes)) =
@@ -304,6 +327,9 @@ impl TerrainDraws {
                 && let Err(error) = frame.block_raw(layout, bytes)
             {
                 context.fail(format!("Binding a custom terrain surface block failed: {error}"));
+            }
+            if matches!(set, Set::Shadow) {
+                frame.project_cascades(shadow.is_some_and(FrameShadow::cascades));
             }
             frame.finish(gpu, context, None, []);
         }
@@ -356,7 +382,9 @@ impl TerrainDraws {
 
     /// Uploads the meshes of the frame's draws.
     pub(crate) fn upload(&mut self, gpu: &mut dyn Gpu, context: &mut Context) {
-        for StackDraws { frame, .. } in self.stacks.iter_mut().chain(&mut self.depth).chain(&mut self.ground) {
+        for StackDraws { frame, .. } in
+            self.stacks.iter_mut().chain(&mut self.depth).chain(&mut self.ground).chain(&mut self.shadow)
+        {
             frame.upload(gpu, context, None);
         }
     }
@@ -367,6 +395,14 @@ impl TerrainDraws {
         if let Some(StackDraws { frame, .. }) = self.stacks.get_mut(stack) {
             frame.render(gpu, parameters);
         }
+    }
+
+    pub(super) fn shadow_group(&self) -> Option<&Group> {
+        self.shadow.as_ref().map(|stack| &stack.frame)
+    }
+
+    pub(super) fn shadow_group_mut(&mut self) -> Option<&mut Group> {
+        self.shadow.as_mut().map(|stack| &mut stack.frame)
     }
 
     /// Whether the frame's draws draw the ground's depth.
@@ -401,6 +437,8 @@ enum Set {
     Depth,
     /// The ground's depth, in its own pass.
     Ground,
+    /// The surface without skirts in the shadow atlas.
+    Shadow,
 }
 
 impl Set {
@@ -408,22 +446,23 @@ impl Set {
     fn stack(self) -> Option<usize> {
         match self {
             Set::Stack(stack) => Some(stack),
-            Set::Depth | Set::Ground => None,
+            Set::Depth | Set::Ground | Set::Shadow => None,
         }
     }
 }
 
-/// The sets of draws: each of `stacks`, then `depth` and `ground` where the
-/// frame has them.
+/// The stacks followed by the requested depth, ground, and shadow passes.
 fn sets<'a>(
     stacks: &'a mut [StackDraws],
     depth: &'a mut Option<StackDraws>,
     ground: &'a mut Option<StackDraws>,
+    shadow: &'a mut Option<StackDraws>,
 ) -> impl Iterator<Item = (Set, &'a mut StackDraws)> {
     let stacks = stacks.iter_mut().enumerate().map(|(stack, draws)| (Set::Stack(stack), draws));
     stacks
         .chain(depth.iter_mut().map(|draws| (Set::Depth, draws)))
         .chain(ground.iter_mut().map(|draws| (Set::Ground, draws)))
+        .chain(shadow.iter_mut().map(|draws| (Set::Shadow, draws)))
 }
 
 /// Reciprocal horizontal meters per DEM texel along the grid axes at the

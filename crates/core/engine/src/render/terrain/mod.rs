@@ -445,6 +445,14 @@ impl RenderTerrain {
         self.ground_depth.invalidate();
     }
 
+    pub(crate) fn shadow_group(&self) -> Option<&crate::draw::draws::Group> {
+        self.draws.shadow_group()
+    }
+
+    pub(crate) fn shadow_group_mut(&mut self) -> Option<&mut crate::draw::draws::Group> {
+        self.draws.shadow_group_mut()
+    }
+
     /// Uploads the GPU objects of the frame's draws.
     pub(crate) fn upload(&mut self, gpu: &mut dyn Gpu, context: &mut Context) {
         self.draws.upload(gpu, context);

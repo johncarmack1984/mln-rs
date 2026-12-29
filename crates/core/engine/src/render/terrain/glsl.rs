@@ -222,7 +222,7 @@ void main() {
                 r"
 #ifdef SHADOWS
     highp float daylight = v_shadow_coord.w;
-    highp float occluded = shadow_occluded(v_shadow_coord.xyz, terrain.light_direct.w, terrain.shadow_filter.x, daylight > 0.0, false) * daylight;
+    highp float occluded = shadow_occluded(v_shadow_coord.xyz, terrain.light_direct.w, terrain.shadow_filter.x, daylight > 0.0, true) * daylight;
     highp float neutral = 1.0 - terrain.ground_darkening * occluded;
 #else
     highp float neutral = 1.0;

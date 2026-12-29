@@ -1,0 +1,51 @@
+{
+  "version": 8,
+  "metadata": {
+    "test": {
+      "width": 256,
+      "height": 256,
+      "description": "A ridge casts a shadow across the valley without any buildings or raised lines."
+    }
+  },
+  "sources": {
+    "dem": {
+      "type": "raster-dem",
+      "tiles": [
+        "local://tiles/steep-ridge/{z}-{x}-{y}.terrain.png"
+      ],
+      "tileSize": 256,
+      "bounds": [-0.0878, -0.0878, 0.0878, 0.0878],
+      "minzoom": 10,
+      "maxzoom": 12
+    }
+  },
+  "center": [
+    0,
+    0
+  ],
+  "pitch": 27,
+  "bearing": 0,
+  "zoom": 12,
+  "layers": [
+    {
+      "id": "background",
+      "type": "background",
+      "paint": {
+        "background-color": "#e6e9ec"
+      }
+    }
+  ],
+  "terrain": {
+    "source": "dem"
+  },
+  "light": {
+    "anchor": "map",
+    "position": [
+      1.5,
+      335,
+      60
+    ],
+    "intensity": 0.8,
+    "shadow-intensity": 1.0
+  }
+}

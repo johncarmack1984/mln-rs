@@ -78,6 +78,12 @@ pub(crate) const SCENARIOS: &[Scenario] = &[
         run: |bench| sunlit(bench, Path::Buildings),
     },
     Scenario {
+        name: "macro/frame/shadows-terrain",
+        kind: Kind::Macro,
+        question: "What does a frame of sunlit terrain cost as the camera circles hills that cast shadows across the map?",
+        run: |bench| sunlit(bench, Path::Terrain3d),
+    },
+    Scenario {
         name: "macro/frame/buildings-globe",
         kind: Kind::Macro,
         question: "What does a frame of a city's extruded buildings cost up close on the globe, while the camera turns and tilts toward the horizon over loaded tiles?",
