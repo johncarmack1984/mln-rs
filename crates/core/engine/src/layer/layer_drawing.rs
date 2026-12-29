@@ -163,6 +163,11 @@ impl TileSet {
     /// and drops the others. Returns whether that changed any tile's index,
     /// which `moves` then says.
     fn set_tiles(&mut self) -> bool {
+        // `self.ids` is already sorted and deduplicated, so an exact match
+        // avoids sorting and deduplicating on the common unchanged-cover path.
+        if self.ids == self.incoming {
+            return false;
+        }
         // The stable sort, which the renderer's other sorts of tile ids
         // share, allocates nothing for a frame's tens of tiles.
         self.incoming.sort();
@@ -216,8 +221,9 @@ impl TileSet {
     /// layer then makes its draws of them in the same order, the tiles' id
     /// order for most layer types.
     fn find(&mut self, tile_id: &OverscaledTileID) -> Option<usize> {
-        let index = match self.ids.get(self.next) {
-            Some(id) if id == tile_id => self.next,
+        let next = if self.next < self.ids.len() { self.next } else { 0 };
+        let index = match self.ids.get(next) {
+            Some(id) if id == tile_id => next,
             _ => self.index_of(tile_id)?,
         };
         self.next = index + 1;

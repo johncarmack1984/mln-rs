@@ -672,39 +672,46 @@ impl Layer for RenderLineLayer {
         }
     }
 
+    fn wants_update(&self, values: &LayerValues<Line>) -> bool {
+        !self.dashes.is_empty()
+            || (values.transitioning.line_pattern.is_undefined()
+                && (!values.transitioning.line_dasharray.is_undefined()
+                    || values.transitioning.line_dasharray.has_transition()))
+    }
+
     /// Adds the dash patterns of the tiles' buckets to the layer's dash
     /// textures, then the layer's own, which the encode draws a dashed tile
     /// with when its bucket has no per-feature patterns, and drops the
     /// textures of the patterns that it added before and not now. A layer
     /// with a `line-pattern` draws no dashes.
     fn update(&mut self, cx: UpdateCx<'_, '_, Self>, tiles: &[FrameTile<'_, RenderLineLayer>]) {
-        let tiles = if cx.values.transitioning.line_pattern.is_undefined() { tiles } else { &[] };
-        for tile in tiles {
-            let Some(bucket) = tile.data() else {
-                continue;
-            };
-            let dasharray = bucket.layer.paint.line_dasharray.faded();
-            if dasharray.from.is_empty() {
-                continue;
-            }
-            let cap = dash_pattern_cap(bucket.bucket);
-            self.dashes.add(dasharray.from, dasharray.to, cap);
+        if !cx.values.transitioning.line_pattern.is_undefined() {
+            self.dashes.drop_unused();
+            return;
         }
-        // A dashed draw asks for the layer's pattern even where it is empty.
         let layer_dasharray = cx.values.evaluated.paint.line_dasharray.faded();
+        let layer_id = cx.values.style.base().id.as_str();
         for tile in tiles {
             let Some(bucket) = tile.data() else {
                 continue;
             };
             let laid_out = &bucket.layer.paint.line_dasharray;
-            let dashed = !laid_out.is_constant() || !laid_out.faded().from.is_empty();
+            let dasharray = laid_out.faded();
+            let has_from = !dasharray.from.is_empty();
+            if !has_from && laid_out.is_constant() {
+                continue;
+            }
+            let cap = dash_pattern_cap(bucket.bucket);
+            if has_from {
+                self.dashes.add(dasharray.from, dasharray.to, cap);
+            }
+            // A dashed draw asks for the layer's pattern even where it is empty.
             let per_feature = bucket
                 .bucket
                 .paint_property_binders
-                .get(&cx.values.style.base().id)
+                .get(layer_id)
                 .is_some_and(|binders| binders.line_dasharray.atlas().is_some());
-            if dashed && !per_feature {
-                let cap = dash_pattern_cap(bucket.bucket);
+            if !per_feature {
                 self.dashes.add(layer_dasharray.from, layer_dasharray.to, cap);
             }
         }

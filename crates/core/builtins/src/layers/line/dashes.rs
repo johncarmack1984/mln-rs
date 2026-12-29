@@ -414,6 +414,12 @@ struct LineAtlasTexture {
 }
 
 impl LineAtlas {
+    /// Whether the atlas currently holds no dash pattern textures.
+    #[must_use]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.textures.is_empty()
+    }
+
     /// The texture of the dash patterns `from` and `to` with `cap` ends,
     /// made if the atlas has none, which the next upload uploads. The next
     /// `drop_unused` keeps it.

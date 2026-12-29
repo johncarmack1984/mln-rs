@@ -161,6 +161,50 @@ impl<'a> FrameSourceTiles<'a> {
         tiles
     }
 
+    /// Finds the tiles of `order` for layer `layer_id` without materializing
+    /// [`FrameTiles`], pushing their [`FoundTile`] entries to `found` and
+    /// returning the union of their layout passes. Returns `None` when no tile
+    /// in `order` holds data or an active fade for the layer.
+    fn find_found<L: Layer>(self, order: &[usize], layer_id: &str, found: &mut Vec<FoundTile>) -> Option<Passes> {
+        let mut first_active = None;
+        for (pos, &index) in order.iter().enumerate() {
+            let Some(tile) = self.tiles.get(index) else { continue };
+            let entry = self.content(index).and_then(|content| <L::Input as Find<L::Style>>::find(content, layer_id));
+            if entry.is_some() || tile.fade.is_some() {
+                first_active = Some((pos, index, entry));
+                break;
+            }
+        }
+        let (first_pos, first_index, first_entry) = first_active?;
+        let mut passes = Passes::EMPTY;
+        found.reserve(order.len());
+        for &index in &order[..first_pos] {
+            if self.tiles.get(index).is_some() {
+                found.push(FoundTile { tile: index, view: None });
+            }
+        }
+        if let Some((data, place)) = first_entry {
+            passes |= <L::Input as Find<L::Style>>::passes(data);
+            found.push(FoundTile { tile: first_index, view: Some(place) });
+        } else {
+            found.push(FoundTile { tile: first_index, view: None });
+        }
+        for &index in &order[first_pos + 1..] {
+            if self.tiles.get(index).is_none() {
+                continue;
+            }
+            if let Some((data, place)) =
+                self.content(index).and_then(|content| <L::Input as Find<L::Style>>::find(content, layer_id))
+            {
+                passes |= <L::Input as Find<L::Style>>::passes(data);
+                found.push(FoundTile { tile: index, view: Some(place) });
+            } else {
+                found.push(FoundTile { tile: index, view: None });
+            }
+        }
+        Some(passes)
+    }
+
     /// The found tiles at `found`, a range of them.
     pub(crate) fn found(self, found: Range<usize>) -> &'a [FoundTile] {
         self.found.get(found).unwrap_or_default()
@@ -173,16 +217,18 @@ impl<'a> FrameSourceTiles<'a> {
         found: impl IntoIterator<Item = &'f FoundTile>,
         layer_id: &str,
     ) -> FrameTiles<'a, L> {
-        found
-            .into_iter()
-            .filter_map(|&FoundTile { tile, view }| {
-                let render_tile = self.tiles.get(tile);
-                debug_assert!(render_tile.is_some(), "a tile found past the frame's render tiles");
-                let render_tile = render_tile?;
-                let fade = self.fade(render_tile, layer_id);
-                Some(FrameTile::at(render_tile, self.content(tile), layer_id, view).with_fade(fade))
-            })
-            .collect()
+        let mut tiles = FrameTiles::new();
+        for &FoundTile { tile, view } in found {
+            let render_tile = self.tiles.get(tile);
+            debug_assert!(render_tile.is_some(), "a tile found past the frame's render tiles");
+            let Some(render_tile) = render_tile else { continue };
+            let mut frame_tile = FrameTile::at(render_tile, self.content(tile), layer_id, view);
+            if render_tile.fade.is_some() {
+                frame_tile = frame_tile.with_fade(self.fade(render_tile, layer_id));
+            }
+            tiles.push(frame_tile);
+        }
+        tiles
     }
 
     /// How `tile` fades for the layer `layer_id` of the type `L`, with what
@@ -941,6 +987,13 @@ pub trait Layer: Sized + 'static {
     /// that no draw uses costs a compile, and a draw of a key not added
     /// compiles it as it draws. None by default.
     fn shaders(&self, _cx: &mut ShadersCx<'_, '_, Self>) {}
+
+    /// Whether [`update`](Self::update) needs to run with the frame's tiles.
+    /// Layers whose `update` is a no-op (or currently inactive) can return
+    /// `false` so the engine skips materializing `FrameTiles` during update.
+    fn wants_update(&self, _values: &LayerValues<Self::Style>) -> bool {
+        true
+    }
 
     /// Called in the frame's update of the layer with `tiles`, the frame's
     /// tiles of its source in the order the layer draws them, each with
@@ -1762,13 +1815,43 @@ impl<L: Layer> RenderLayer for Hosted<L> {
             return;
         }
         let start = parameters.found.len();
+        let prev_passes = base.passes;
+        base.passes = base.evaluation.passes();
+        if !layer.wants_update(values) {
+            let found_tiles = parameters.tiles(L::TILE_ORDER).and_then(|(source_tiles, order)| {
+                let tile_passes = source_tiles.find_found::<L>(order, &base.style.base().id, parameters.found)?;
+                Some((source_tiles, tile_passes))
+            });
+            let Some((source_tiles, tile_passes)) = found_tiles else {
+                base.found = start..start;
+                if base.passes != prev_passes {
+                    *draws_dirty = true;
+                }
+                if !map.is_empty() {
+                    map.clear_tiles();
+                    *draws_dirty = true;
+                }
+                return;
+            };
+            base.found = start..parameters.found.len();
+            base.passes |= tile_passes;
+            if base.passes != prev_passes {
+                *draws_dirty = true;
+            }
+            if map.set_tiles(
+                parameters.found[start..]
+                    .iter()
+                    .filter_map(|found| source_tiles.tile(found.tile).map(RenderTile::overscaled_tile_id)),
+            ) {
+                *draws_dirty = true;
+            }
+            return;
+        }
         let tiles = match parameters.tiles(L::TILE_ORDER) {
             Some((tiles, order)) => tiles.find::<L>(order, &base.style.base().id, parameters.found),
             None => FrameTiles::new(),
         };
         base.found = start..parameters.found.len();
-        let prev_passes = base.passes;
-        base.passes = base.evaluation.passes();
         if tiles.is_empty() {
             if base.passes != prev_passes {
                 *draws_dirty = true;

@@ -750,6 +750,10 @@ impl Layer for RenderFillLayer {
         }
     }
 
+    fn wants_update(&self, _values: &LayerValues<Fill>) -> bool {
+        false
+    }
+
     /// The draws of a tile's fill and outline, if its bucket has any to
     /// draw.
     fn tile(
