@@ -74,17 +74,12 @@ fn joinable(
     uncut: Uncut<'_>,
     len: usize,
     include_index: impl Fn(usize) -> bool,
-) -> impl Iterator<Item = &AncestorFeature> {
-    fn ends(geometry: &GeometryCollection) -> Option<[(i16, i16); 2]> {
-        let line = geometry.first()?;
-        let (first, last) = (line.first()?, line.last()?);
-        Some([(first.x, first.y), (last.x, last.y)])
-    }
+) -> impl Iterator<Item = AncestorFeature<'_>> {
     let mut connected: HashSet<(i16, i16)> =
-        (0..len).filter(|&i| include_index(i)).filter_map(|i| uncut.geometry(i)).filter_map(ends).flatten().collect();
+        (0..len).filter(|&i| include_index(i)).filter_map(|i| uncut.first_ring_ends(i)).flatten().collect();
     let nearby = || uncut.nearby(i64::from(EXTENT));
     let mut pending: Vec<(usize, [(i16, i16); 2])> =
-        nearby().enumerate().filter_map(|(i, feature)| Some((i, ends(feature.geometries().ok()?.as_ref())?))).collect();
+        nearby().enumerate().filter_map(|(i, feature)| Some((i, feature.first_ring_ends()?))).collect();
     let mut joining = HashSet::default();
     loop {
         let found = joining.len();
@@ -552,20 +547,21 @@ impl SymbolLayout {
                         && (placement != SymbolPlacementType::Point || feature.feature_type() == FeatureType::Polygon)
                 })
                 .and_then(|uncut| uncut.geometry(i));
+            let in_ancestor_units = whole.is_some();
             let geometry = match whole {
-                Some(geometry) => geometry.clone(),
+                Some(geometry) => geometry,
                 None => feature.geometry()?.into_owned(),
             };
             let mut ft = SymbolFeature::new(feature.feature_type(), geometry);
             ft.index = i;
-            ft.in_ancestor_units = whole.is_some();
+            ft.in_ancestor_units = in_ancestor_units;
             add(ft, &feature, false);
         }
         if placement == SymbolPlacementType::Line
             && let Some(uncut) = uncut
         {
             for feature in joinable(uncut, geometry_layer.len(), |i| !geometry_layer.is_feature_edited(i))
-                .filter(|feature| selection.evaluates(*feature))
+                .filter(|feature| selection.evaluates(feature))
             {
                 let geometry = feature.geometries().map_or_else(|_| GeometryCollection::default(), Cow::into_owned);
                 let mut ft = SymbolFeature::new(feature.feature_type(), geometry);
@@ -659,8 +655,7 @@ mod tests {
         let cut = Cut::of(&CanonicalTileID::new(1, 0, 0), 0).expect("a cut");
         let data = TileData::Cut(Arc::new(CutData::new(ancestor, cut)));
         let layer = data.layer("lines").unwrap().unwrap();
-        let joining: Vec<_> =
-            joinable(layer.uncut().unwrap(), layer.len(), |_| true).map(GeometryTileFeature::id).collect();
+        let joining: Vec<_> = joinable(layer.uncut().unwrap(), layer.len(), |_| true).map(|f| f.id()).collect();
         assert_eq!(joining, [Identifier::Uint(1)]);
     }
 

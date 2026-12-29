@@ -398,55 +398,115 @@ pub struct MvtFeature<'a> {
     feature: MvtLazyFeature<'a, 'a>,
 }
 
-/// An MVT layer's property tables, owned by the tiles cut from it.
-pub(super) struct Dictionary {
+/// Flat property storage for an MVT ancestor layer: one shared key/value
+/// dictionary and a contiguous array of per-feature `[key, value]` tag pairs,
+/// sorted and deduplicated by key name within each feature's slice.
+pub(super) struct MvtTagPool {
     keys: Box<[String]>,
     values: Box<[Value]>,
+    tags: Vec<[u32; 2]>,
+    /// `tag_ends[i]` is the exclusive end index in `tags` for feature `i`.
+    tag_ends: Vec<u32>,
 }
 
-/// A feature's checked key/value indices in its layer's dictionary, in key
-/// order with only the first tag for each name.
-pub(super) struct Tags {
-    dictionary: Arc<Dictionary>,
-    indices: Box<[[u32; 2]]>,
-}
-
-impl Tags {
-    pub(super) fn get(&self, key: &str) -> Option<&Value> {
-        let index =
-            self.indices.binary_search_by_key(&key, |&[name, _]| self.dictionary.keys[name as usize].as_str()).ok()?;
-        self.dictionary.values.get(self.indices[index][1] as usize)
+impl MvtTagPool {
+    pub(super) fn new(layer: &MvtLayer<'_>) -> Self {
+        let keys: Box<[String]> = layer.layer.keys().iter().map(|key| (*key).to_owned()).collect();
+        let values: Box<[Value]> = layer.layer.values().iter().map(|&value| Value::from(to_value_ref(value))).collect();
+        Self { keys, values, tags: Vec::new(), tag_ends: Vec::with_capacity(layer.len()) }
     }
 
-    pub(super) fn properties(&self) -> PropertyMap {
-        self.indices
+    /// Appends `feature`'s checked tags into the pool in sorted, deduplicated
+    /// key-name order, keeping the first tag for any repeated key name.
+    pub(super) fn push(&mut self, feature: &MvtFeature<'_>) -> Result<(), TileError> {
+        let start = self.tags.len();
+        let mut tags = feature.feature.tags();
+        while let (Some(key), Some(value)) = (tags.next(), tags.next()) {
+            self.tags.push([key, value]);
+        }
+        let slice = &mut self.tags[start..];
+        if slice.len() > 1 {
+            let keys = &self.keys;
+            slice.sort_by_key(|&[key, _]| keys.get(key as usize).map_or("", String::as_str));
+            let mut write = 1;
+            for read in 1..slice.len() {
+                let prev = keys.get(slice[write - 1][0] as usize).map(String::as_str);
+                let cur = keys.get(slice[read][0] as usize).map(String::as_str);
+                if cur != prev {
+                    slice[write] = slice[read];
+                    write += 1;
+                }
+            }
+            self.tags.truncate(start + write);
+        }
+        let end = u32::try_from(self.tags.len())
+            .map_err(|_| TileError::Geometry("MVT tag pool exceeds u32 index limit".to_owned()))?;
+        self.tag_ends.push(end);
+        Ok(())
+    }
+
+    pub(super) fn shrink_to_fit(&mut self) {
+        self.tags.shrink_to_fit();
+        self.tag_ends.shrink_to_fit();
+    }
+
+    pub(super) fn keys(&self) -> &[String] {
+        &self.keys
+    }
+
+    pub(super) fn feature_tags(&self, feature: usize) -> &[[u32; 2]] {
+        let start = feature.checked_sub(1).and_then(|prev| self.tag_ends.get(prev).copied()).unwrap_or(0) as usize;
+        let end = self.tag_ends.get(feature).copied().unwrap_or(start as u32) as usize;
+        self.tags.get(start..end).unwrap_or(&[])
+    }
+
+    pub(super) fn get(&self, feature: usize, key: &str) -> Option<&Value> {
+        let tags = self.feature_tags(feature);
+        let index = tags
+            .binary_search_by_key(&key, |&[name, _]| self.keys.get(name as usize).map_or("", String::as_str))
+            .ok()?;
+        self.values.get(tags.get(index)?[1] as usize)
+    }
+
+    pub(super) fn properties(&self, feature: usize) -> PropertyMap {
+        self.feature_tags(feature)
             .iter()
-            .map(|&[key, value]| {
-                (self.dictionary.keys[key as usize].clone(), self.dictionary.values[value as usize].clone())
+            .filter_map(|&[key, value]| {
+                Some((self.keys.get(key as usize)?.clone(), self.values.get(value as usize)?.clone()))
             })
             .collect()
     }
 }
 
 impl MvtFeature<'_> {
-    /// The tags to keep past this layer's lifetime. `dictionary` is shared
-    /// by the features of this layer only.
-    pub(super) fn owned_tags(&self, dictionary: &mut Option<Arc<Dictionary>>) -> Tags {
-        let dictionary = dictionary.get_or_insert_with(|| {
-            Arc::new(Dictionary {
-                keys: self.layer.keys().iter().map(|key| (*key).to_owned()).collect(),
-                values: self.layer.values().iter().map(|&value| Value::from(to_value_ref(value))).collect(),
-            })
-        });
-        let mut tags = self.feature.tags();
-        let mut indices = Vec::with_capacity(tags.len() / 2);
-        while let (Some(key), Some(value)) = (tags.next(), tags.next()) {
-            indices.push([key, value]);
+    /// Decodes the feature's geometry directly into flat point and ring-offset
+    /// buffers, scaling each coordinate to [`EXTENT`]. Version 1 polygons go
+    /// through [`fixup_polygons`].
+    pub(super) fn decode_geometry_into(
+        &self,
+        points: &mut Vec<Point<i16>>,
+        ring_ends: &mut Vec<u32>,
+    ) -> Result<(), TileError> {
+        if self.layer.version() < 2
+            && self.feature.geom_type_value().and_then(MvtGeometryType::from_i32) == Some(MvtGeometryType::Polygon)
+        {
+            for ring in self.geometry()?.iter() {
+                points.extend_from_slice(ring);
+                let end = u32::try_from(points.len())
+                    .map_err(|_| TileError::Geometry("geometry pool exceeds u32 point limit".to_owned()))?;
+                ring_ends.push(end);
+            }
+            return Ok(());
         }
-        let name = |key: u32| dictionary.keys[key as usize].as_str();
-        indices.sort_by_key(|&[key, _]| name(key));
-        indices.dedup_by_key(|&mut [key, _]| name(key));
-        Tags { dictionary: Arc::clone(dictionary), indices: indices.into_boxed_slice() }
+        let scale = EXTENT as f32 / self.layer.extent() as f32;
+        let (saved_points, saved_rings) = (points.len(), ring_ends.len());
+        let mut target = DecodeTarget::Flat { points, ring_ends, ring_start: saved_points };
+        if let Err(err) = decode_commands(self.feature.geometry_commands(), scale, &mut target) {
+            points.truncate(saved_points);
+            ring_ends.truncate(saved_rings);
+            return Err(TileError::Geometry(err));
+        }
+        Ok(())
     }
 
     /// The tags; [`MvtLayer::feature`] checked them.
@@ -520,40 +580,79 @@ fn to_value_ref(value: MvtValueRef<'_>) -> ValueRef<'_> {
     }
 }
 
-/// Decodes a feature's geometry commands into rings, scaling each
-/// coordinate by `scale` and rounding it. A `MoveTo` starts a new ring
-/// (each point of a multipoint is a ring of its own), a `ClosePath` repeats
-/// the ring's first point, and no commands give one empty ring. Fails for
-/// an unknown command, a command short of its parameters, or a coordinate
-/// outside the `i16` range.
-fn decode_geometry(mut commands: impl Iterator<Item = u32>, scale: f32) -> Result<Vec<Vec<Point<i16>>>, String> {
-    #[derive(Clone, Copy, PartialEq, Eq)]
-    #[repr(u32)]
-    enum MvtCommand {
-        MoveTo = 1,
-        LineTo = 2,
-        ClosePath = 7,
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u32)]
+enum MvtCommand {
+    MoveTo = 1,
+    LineTo = 2,
+    ClosePath = 7,
+}
+
+impl MvtCommand {
+    fn from_u32(value: u32) -> Option<Self> {
+        match value {
+            1 => Some(MvtCommand::MoveTo),
+            2 => Some(MvtCommand::LineTo),
+            7 => Some(MvtCommand::ClosePath),
+            _ => None,
+        }
+    }
+}
+
+/// The most points a command reserves room for: its count comes from
+/// the tile, unchecked, and a malformed tile mustn't reserve much more
+/// than it holds.
+const MAX_GEOMETRY_RESERVE: usize = 1024 * 1024 / 16;
+
+enum DecodeTarget<'a> {
+    Nested { rings: Vec<Vec<Point<i16>>>, ring: Vec<Point<i16>> },
+    Flat { points: &'a mut Vec<Point<i16>>, ring_ends: &'a mut Vec<u32>, ring_start: usize },
+}
+
+impl DecodeTarget<'_> {
+    fn next_ring(&mut self) -> Result<(), String> {
+        match self {
+            Self::Nested { rings, ring } if !ring.is_empty() => rings.push(std::mem::take(ring)),
+            Self::Flat { points, ring_ends, ring_start } if points.len() > *ring_start => {
+                let end =
+                    u32::try_from(points.len()).map_err(|_| "geometry pool exceeds u32 point limit".to_owned())?;
+                ring_ends.push(end);
+                *ring_start = points.len();
+            }
+            _ => {}
+        }
+        Ok(())
     }
 
-    impl MvtCommand {
-        fn from_u32(value: u32) -> Option<Self> {
-            match value {
-                1 => Some(MvtCommand::MoveTo),
-                2 => Some(MvtCommand::LineTo),
-                7 => Some(MvtCommand::ClosePath),
-                _ => None,
+    fn close(&mut self) {
+        match self {
+            Self::Nested { ring, .. } => {
+                if let Some(&first) = ring.first() {
+                    ring.push(first);
+                }
+            }
+            Self::Flat { points, ring_start, .. } => {
+                if points.len() > *ring_start
+                    && let Some(&first) = points.get(*ring_start)
+                {
+                    points.push(first);
+                }
             }
         }
     }
+}
 
-    /// The most points a command reserves room for: its count comes from
-    /// the tile, unchecked, and a malformed tile mustn't reserve much more
-    /// than it holds.
-    const MAX_RESERVE: usize = 1024 * 1024 / 16;
-
+/// Decodes a feature's geometry commands into `target`, scaling each coordinate
+/// by `scale` and rounding it. A `MoveTo` starts a new ring (each point of a
+/// multipoint is a ring of its own), a `ClosePath` repeats the ring's first
+/// point, and no commands give one empty ring. Fails for an unknown command,
+/// a command short of its parameters, or a coordinate outside the `i16` range.
+fn decode_commands(
+    mut commands: impl Iterator<Item = u32>,
+    scale: f32,
+    target: &mut DecodeTarget<'_>,
+) -> Result<(), String> {
     let (min, max) = (f32::from(i16::MIN), f32::from(i16::MAX));
-    let mut rings = Vec::new();
-    let mut ring: Vec<Point<i16>> = Vec::new();
     let (mut x, mut y) = (0i64, 0i64);
     while let Some(command) = commands.next() {
         let count = (command >> 3) as usize;
@@ -561,14 +660,18 @@ fn decode_geometry(mut commands: impl Iterator<Item = u32>, scale: f32) -> Resul
             Some(id @ (MvtCommand::MoveTo | MvtCommand::LineTo)) => {
                 if id == MvtCommand::LineTo {
                     // Room for the ClosePath of a polygon ring.
-                    ring.reserve(count.min(MAX_RESERVE) + 1);
+                    let extra = count.min(MAX_GEOMETRY_RESERVE) + 1;
+                    match target {
+                        DecodeTarget::Nested { ring, .. } => ring.reserve(extra),
+                        DecodeTarget::Flat { points, .. } => points.reserve(extra),
+                    }
                 }
                 for _ in 0..count {
                     let (Some(dx), Some(dy)) = (commands.next(), commands.next()) else {
                         return Err("geometry command parameters past the end".to_owned());
                     };
-                    if id == MvtCommand::MoveTo && !ring.is_empty() {
-                        rings.push(std::mem::take(&mut ring));
+                    if id == MvtCommand::MoveTo {
+                        target.next_ring()?;
                     }
                     x = x.wrapping_add(i64::from(zigzag(dx)));
                     y = y.wrapping_add(i64::from(zigzag(dy)));
@@ -578,18 +681,31 @@ fn decode_geometry(mut commands: impl Iterator<Item = u32>, scale: f32) -> Resul
                         return Err("geometry coordinates outside the i16 range".to_owned());
                     }
                     // A NaN scale passes the range check and becomes 0.
-                    ring.push(Point::new(px as i16, py as i16));
+                    let pt = Point::new(px as i16, py as i16);
+                    match target {
+                        DecodeTarget::Nested { ring, .. } => ring.push(pt),
+                        DecodeTarget::Flat { points, .. } => points.push(pt),
+                    }
                 }
             }
-            Some(MvtCommand::ClosePath) => {
-                if let Some(&first) = ring.first() {
-                    ring.push(first);
-                }
-            }
+            Some(MvtCommand::ClosePath) => target.close(),
             None => return Err("unknown command".to_owned()),
         }
     }
-    rings.push(ring);
+    match target {
+        DecodeTarget::Nested { rings, ring } => rings.push(std::mem::take(ring)),
+        DecodeTarget::Flat { points, ring_ends, .. } => {
+            let end = u32::try_from(points.len()).map_err(|_| "geometry pool exceeds u32 point limit".to_owned())?;
+            ring_ends.push(end);
+        }
+    }
+    Ok(())
+}
+
+fn decode_geometry(commands: impl Iterator<Item = u32>, scale: f32) -> Result<Vec<Vec<Point<i16>>>, String> {
+    let mut target = DecodeTarget::Nested { rings: Vec::new(), ring: Vec::new() };
+    decode_commands(commands, scale, &mut target)?;
+    let DecodeTarget::Nested { rings, .. } = target else { return Ok(Vec::new()) };
     Ok(rings)
 }
 

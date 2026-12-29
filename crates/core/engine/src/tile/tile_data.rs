@@ -253,7 +253,7 @@ impl TileLayer<'_> {
             #[cfg(not(feature = "mlt-v2"))]
             Self::Mlt(..) => None,
             Self::Features(_, _, heights, _) => heights.first().map(|h| h.mode),
-            Self::Cut(layer) => layer.features().first()?.geometry().heights().map(|h| h.mode),
+            Self::Cut(layer) => layer.height_mode(),
             Self::Transformed(inner, _) => inner.height_mode(),
         }
     }
@@ -289,7 +289,7 @@ impl TileLayer<'_> {
             TileLayer::Mvt(layer, _) => layer.len(),
             TileLayer::Mlt(layer, _) => layer.len(),
             TileLayer::Features(features, ..) => features.len(),
-            TileLayer::Cut(layer) => layer.features().len(),
+            TileLayer::Cut(layer) => layer.len(),
             TileLayer::Transformed(inner, _) => inner.len(),
         }
     }
@@ -341,9 +341,9 @@ impl TileLayer<'_> {
                 }
                 None => Err(TileError::out_of_range(index, features.len())),
             },
-            TileLayer::Cut(layer) => match layer.features().get(index) {
-                Some(feature) => Ok(Feature::Cut(feature, layer)),
-                None => Err(TileError::out_of_range(index, layer.features().len())),
+            TileLayer::Cut(layer) => match layer.feature(index) {
+                Some(feature) => Ok(Feature::Cut(feature)),
+                None => Err(TileError::out_of_range(index, layer.len())),
             },
             TileLayer::Transformed(inner, edits) => {
                 let base = inner.feature(index)?;
@@ -362,7 +362,8 @@ impl TileLayer<'_> {
         match self {
             TileLayer::Mvt(layer, _) => layer.group_features(keys),
             TileLayer::Mlt(layer, _) => layer.group_features(keys),
-            TileLayer::Features(..) | TileLayer::Cut(_) | TileLayer::Transformed(..) => None,
+            TileLayer::Cut(layer) => layer.group_features(keys),
+            TileLayer::Features(..) | TileLayer::Transformed(..) => None,
         }
     }
 }
@@ -420,8 +421,8 @@ pub enum Feature<'a> {
     Mlt(MltFeature<'a>, Option<&'a str>),
     /// A feature with its source's whole polygons, heights and line distances.
     Features(&'a GeoJsonFeature, &'a [WholePolygon], Option<&'a Arc<Heights>>, Option<&'a LineDistances>),
-    /// A feature of a cut layer, and the layer, which holds it whole.
-    Cut(&'a CutFeature, &'a CutLayer),
+    /// A feature of a cut layer.
+    Cut(CutFeature<'a>),
     /// A feature from a layer with active feature transforms, carrying an
     /// optional sparse edit. Suppresses `whole_polygons()` so an unedited
     /// neighbor tile cannot extrude a seam-crossing footprint back into a cut.
@@ -442,7 +443,7 @@ impl Feature<'_> {
                 }
                 Cow::Owned(geometry)
             }
-            Feature::Cut(feature, _) => Cow::Borrowed(feature.geometry()),
+            Feature::Cut(feature) => Cow::Owned(feature.geometry()),
             Feature::Transformed(inner, None) => inner.geometry()?,
             Feature::Transformed(_, Some(FeatureEdit::Dropped)) => Cow::Owned(GeometryCollection::default()),
             Feature::Transformed(_, Some(FeatureEdit::Geometry { rings, .. })) => Cow::Borrowed(rings),
@@ -456,7 +457,7 @@ impl GeometryTileFeature for Feature<'_> {
             Feature::Mvt(feature, _) => feature.feature_type(),
             Feature::Mlt(feature, _) => feature.feature_type(),
             Feature::Features(feature, ..) => to_feature_type(feature.geometry.as_ref()),
-            Feature::Cut(feature, _) => feature.feature_type(),
+            Feature::Cut(feature) => feature.feature_type(),
             Feature::Transformed(inner, None) => inner.feature_type(),
             Feature::Transformed(_, Some(FeatureEdit::Dropped)) => FeatureType::Unknown,
             Feature::Transformed(_, Some(FeatureEdit::Geometry { feature_type, .. })) => *feature_type,
@@ -468,7 +469,7 @@ impl GeometryTileFeature for Feature<'_> {
             Feature::Mvt(feature, _) => feature.value_ref(key),
             Feature::Mlt(feature, _) => feature.value_ref(key),
             Feature::Features(feature, ..) => feature.properties.get(key).map(ValueRef::from),
-            Feature::Cut(feature, _) => feature.value_ref(key),
+            Feature::Cut(feature) => feature.value_ref(key),
             Feature::Transformed(inner, _) => inner.value_ref(key),
         }
     }
@@ -478,7 +479,7 @@ impl GeometryTileFeature for Feature<'_> {
             Feature::Mvt(feature, _) => Cow::Owned(feature.properties()),
             Feature::Mlt(feature, _) => Cow::Owned(feature.properties()),
             Feature::Features(feature, ..) => Cow::Borrowed(&feature.properties),
-            Feature::Cut(feature, _) => feature.properties(),
+            Feature::Cut(feature) => feature.properties(),
             Feature::Transformed(inner, _) => inner.properties(),
         }
     }
@@ -491,7 +492,7 @@ impl GeometryTileFeature for Feature<'_> {
             Feature::Mvt(feature, None) => feature.id(),
             Feature::Mlt(feature, None) => feature.id(),
             Feature::Features(feature, ..) => feature.id.clone(),
-            Feature::Cut(feature, _) => feature.id(),
+            Feature::Cut(feature) => feature.id(),
             Feature::Transformed(inner, _) => inner.id(),
         }
     }
@@ -512,7 +513,7 @@ impl GeometryTileFeature for Feature<'_> {
         match self {
             Feature::Mvt(..) | Feature::Mlt(..) | Feature::Transformed(..) => None,
             Feature::Features(feature, whole, ..) => with_whole_polygons(feature, whole).map(Cow::Owned),
-            Feature::Cut(feature, layer) => layer.whole_polygons(feature).map(Cow::Owned),
+            Feature::Cut(feature) => feature.whole_polygons().map(Cow::Owned),
         }
     }
 }

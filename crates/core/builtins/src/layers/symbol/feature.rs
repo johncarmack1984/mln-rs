@@ -13,7 +13,7 @@ use mln_style::geometry::FeatureType;
 
 /// A line outside the tile can extend a label inside it. Expressions see
 /// its attributes but no geometry in this tile's coordinate system.
-pub(super) struct JoiningLine<'a>(pub(super) &'a AncestorFeature);
+pub(super) struct JoiningLine<'a>(pub(super) AncestorFeature<'a>);
 
 impl GeometryTileFeature for JoiningLine<'_> {
     fn feature_type(&self) -> FeatureType {
