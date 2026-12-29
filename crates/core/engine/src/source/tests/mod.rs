@@ -56,6 +56,7 @@ fn tile_parameters(
     file_source: Option<Arc<dyn FileSource>>,
 ) -> TileParameters<'_> {
     TileParameters {
+        shadow_displacement: glam::DVec2::ZERO,
         pixel_ratio: 1.0,
         view: state.view(),
         min_zoom: state.min_zoom(),

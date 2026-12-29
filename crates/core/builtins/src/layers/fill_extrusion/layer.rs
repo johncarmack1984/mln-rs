@@ -923,7 +923,7 @@ impl Layer for RenderFillExtrusionLayer {
             let clip = !tile.mask().is_whole();
             let clips = tile_clips(tile.mask());
             // A drape holds the ground, not what stands on it.
-            for draw in cached.draws.iter().filter(|_| !in_drape) {
+            for draw in cached.draws.iter().filter(|_| !in_drape && !tile.shadow_only()) {
                 draw.mesh.set_shader_define(res, programs::PARTIAL_TILE, clip);
                 draw.mesh.set_cull_face_mode(res, cull_face_mode);
                 let frame_draw = Draw {
@@ -986,6 +986,9 @@ impl Layer for RenderFillExtrusionLayer {
                 }
             }
 
+            if tile.shadow_only() {
+                continue;
+            }
             let Some(target) = &occlusion_target else {
                 // The drapes' draws stay through the map's frame.
                 if !occlusion.darkens_ground() {

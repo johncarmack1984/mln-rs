@@ -85,6 +85,7 @@ fn load(tile: Vec<u8>, layers: &[Arc<dyn ErasedEvaluatedLayer>]) -> Outcome {
         true,
         true,
         &TileParameters {
+            shadow_displacement: glam::DVec2::ZERO,
             pixel_ratio: 1.0,
             view: transform.view(),
             min_zoom: transform.state().min_zoom(),

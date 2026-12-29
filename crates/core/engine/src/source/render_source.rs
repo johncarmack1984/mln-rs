@@ -73,6 +73,7 @@ pub(crate) struct TileSource {
     prepared_origin: Option<(Source, Option<Cover>)>,
     render_tiles: Vec<RenderTile>,
     order_by_id: Vec<usize>,
+    with_casters: Vec<usize>,
     order_by_y: Vec<usize>,
 }
 
@@ -81,7 +82,10 @@ impl TileSource {
         let tiles = &self.render_tiles;
         let rotation = DVec2::from_angle(bearing);
         let order = &mut self.order_by_y;
-        order.extend((0..tiles.len()).filter(|&i| !tiles[i].fade_parent_only));
+        order.extend(
+            (0..tiles.len())
+                .filter(|&i| !tiles[i].fade_parent_only && (!tiles[i].shadow_only || tiles[i].hold_for_fade())),
+        );
         let unwrapped = |id: &UnwrappedTileID| {
             let x = f64::from(id.wrap) * 2.0f64.powi(i32::from(id.canonical.z)) + f64::from(id.canonical.x);
             rotation.rotate(DVec2::new(x, f64::from(id.canonical.y)))
@@ -245,6 +249,7 @@ impl RenderSource {
                         let mut render_tile =
                             RenderTile::new(*rendered.id, rendered.tile, rendered.slot, rendered.hold_for_fade)
                                 .with_mask(rendered.mask.clone());
+                        render_tile.shadow_only = rendered.shadow_only;
                         render_tile.set_projection(parameters.transform);
                         if let Some(fade) = rendered.fade {
                             fades.push((ts.render_tiles.len(), fade));
@@ -270,8 +275,16 @@ impl RenderSource {
                 }
                 let tiles = &ts.render_tiles;
                 ts.order_by_id.clear();
-                ts.order_by_id
-                    .extend((0..tiles.len()).filter(|&i| !tiles[i].hold_for_fade() && !tiles[i].fade_parent_only));
+                ts.order_by_id.extend(
+                    (0..tiles.len())
+                        .filter(|&i| !tiles[i].hold_for_fade() && !tiles[i].fade_parent_only && !tiles[i].shadow_only),
+                );
+                ts.with_casters.clear();
+                if tiles.iter().any(|tile| tile.shadow_only) {
+                    ts.with_casters.extend((0..tiles.len()).filter(|&i| {
+                        !tiles[i].fade_parent_only && (!tiles[i].hold_for_fade() || tiles[i].shadow_only)
+                    }));
+                }
                 ts.order_by_y.clear();
                 if parameters.sort_by_y {
                     ts.sort_by_y(-parameters.transform.view.bearing_rad());
@@ -321,6 +334,7 @@ impl RenderSource {
             Self::Tiles(ts) => {
                 ts.render_tiles.clear();
                 ts.order_by_id.clear();
+                ts.with_casters.clear();
                 ts.order_by_y.clear();
             }
             Self::Image(source) => source.release_render_data(),
@@ -369,9 +383,10 @@ impl RenderSource {
 
     /// The source's tiles in `order`, as indexes into `render_tiles`, as of
     /// the last `update_render_tiles`.
-    pub(crate) fn tile_order(&self, order: TileOrder) -> &[usize] {
+    pub(crate) fn tile_order(&self, order: TileOrder, casters: bool) -> &[usize] {
         match self {
             Self::Tiles(source) => match order {
+                TileOrder::ById if casters && !source.with_casters.is_empty() => &source.with_casters,
                 TileOrder::ById => &source.order_by_id,
                 TileOrder::ByY => &source.order_by_y,
             },
@@ -455,6 +470,7 @@ pub(crate) fn create(registry: &Registry, source: &Source, store: &mut TileStore
                 prepared_origin: None,
                 render_tiles: Vec::new(),
                 order_by_id: Vec::new(),
+                with_casters: Vec::new(),
                 order_by_y: Vec::new(),
             })
         }

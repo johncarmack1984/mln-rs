@@ -112,6 +112,31 @@ pub(super) struct DesiredCovers {
     pub(super) tile_range: Option<TileRange>,
 }
 
+impl DesiredCovers {
+    /// A stand-in inherits the visibility of the region it covers. A
+    /// parent shared with a camera tile still belongs in the camera pass.
+    pub(super) fn shadow_only(&self, id: UnwrappedTileID, extra: &[UnwrappedTileID]) -> bool {
+        if extra.is_empty() {
+            return false;
+        }
+        if extra.binary_search(&id).is_ok() {
+            return true;
+        }
+        for tile in extra {
+            if id.is_child_of(tile) {
+                return true;
+            }
+            if tile.is_child_of(&id) {
+                return !self.ideal.iter().any(|ideal| {
+                    let region = ideal.to_unwrapped();
+                    region.is_child_of(&id) && extra.binary_search(&region).is_err()
+                });
+            }
+        }
+        false
+    }
+}
+
 /// Refreshes an active cover tile if its recorded `source_version` lags behind
 /// its origin, applying `Optional` necessity first when `id` is not a direct
 /// target of the current cover update.
@@ -342,4 +367,24 @@ fn rendered_above(source: &SourceTiles, id: &UnwrappedTileID) -> Option<(DataTil
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stand_ins_for_offscreen_shadows_stay_out_of_the_camera_unless_shared() {
+        let extra = OverscaledTileID::from_zxy(3, 2, 2);
+        let camera = OverscaledTileID::from_zxy(3, 4, 2);
+        let mut cover = DesiredCovers { ideal: vec![extra, camera], coarse: Vec::new(), tile_range: None };
+        let sun = [extra.to_unwrapped()];
+        let parent = UnwrappedTileID::new(2, 1, 1);
+        assert!(cover.shadow_only(parent, &sun));
+        assert!(cover.shadow_only(UnwrappedTileID::new(4, 4, 5), &sun));
+        assert!(!cover.shadow_only(UnwrappedTileID::new(4, 20, 5), &sun));
+        assert!(!cover.shadow_only(camera.to_unwrapped(), &sun));
+        cover.ideal.push(OverscaledTileID::from_zxy(3, 3, 2));
+        assert!(!cover.shadow_only(parent, &sun));
+    }
 }

@@ -689,6 +689,7 @@ pub struct WireShadowTileReceiver {
 pub struct TileInfoReply {
     pub id: WireTileId,
     pub draw_id: WireTileId,
+    pub shadow_only: bool,
     pub render_passes: u32,
     pub data_passes: u32,
     /// Borrowed `TileGeometry` handle, or `0` if this tile has no geometry.

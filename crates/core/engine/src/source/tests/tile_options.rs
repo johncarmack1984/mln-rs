@@ -59,6 +59,7 @@ fn requested(update: &UpdateParameters, kind: Tiled, tileset: PartialTileset) ->
     let test = SourceTest::new();
     let file_source = Arc::new(StubFileSource::new(ResponseType::Manual));
     let parameters = TileParameters {
+        shadow_displacement: glam::DVec2::ZERO,
         pixel_ratio: update.pixel_ratio,
         view: &update.view,
         min_zoom: update.min_zoom,

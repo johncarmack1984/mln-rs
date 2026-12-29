@@ -1185,3 +1185,20 @@ fn visible_world_copies_matches_root_tile_cover() {
         assert_eq!(visible_world_copies(view).as_slice(), cover_wraps(view).as_slice(), "{what}");
     }
 }
+
+#[test]
+fn low_sun_adds_only_sunward_tiles_and_preserves_the_visible_cover() {
+    let mut transform = transform(256, 256);
+    transform.jump_to(&at(0.0, 0.00072, 17.0));
+    let levels = Range::new(0, 17);
+    for max_content_elevation in [0.0, 15.0, 52.0] {
+        let state = TileCoverParameters { max_content_elevation, ..params(&transform) };
+        let ordinary = tile_cover(&state, 17, levels, None);
+        let mut extra = Vec::new();
+        let expanded = shadow_tile_cover(&state, 17, levels, None, None, DVec2::new(2.0, 0.0), &mut extra);
+        assert_eq!(extra.len(), 2, "elevation={max_content_elevation}");
+        assert!(extra.iter().all(|tile| tile.canonical.x == (1 << 16) - 1));
+        let camera: Vec<_> = expanded.into_iter().filter(|id| !extra.contains(&id.to_unwrapped())).collect();
+        assert_eq!(camera, ordinary);
+    }
+}

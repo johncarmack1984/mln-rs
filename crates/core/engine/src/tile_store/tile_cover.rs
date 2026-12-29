@@ -1,4 +1,4 @@
-use glam::DVec3;
+use glam::{DVec2, DVec3};
 use mln_style::crs::WorldBox;
 use mln_style::range::Range;
 use mln_style::tile_id::CanonicalTileID;
@@ -110,6 +110,7 @@ struct PlanarSpace {
     max_content_elevation: f64,
     allowance: (f64, f64),
     edge: DVec3,
+    shadow: DVec3,
     wraps: bool,
     home: f64,
     valid: WorldBox,
@@ -162,6 +163,7 @@ impl PlanarSpace {
                 max_content_elevation: state.max_content_elevation,
                 allowance,
                 edge: DVec3::new(edge_xy, edge_xy, 0.0),
+                shadow: DVec3::ZERO,
                 wraps,
                 home,
                 valid,
@@ -213,7 +215,10 @@ impl CoverSpace for PlanarSpace {
             f64::from(node.y) * side,
             min_elevation,
         );
-        Aabb::new(corner - self.edge, DVec3::new(corner.x + side, corner.y + side, max_elevation) + self.edge)
+        Aabb::new(
+            corner - self.edge + self.shadow.min(DVec3::ZERO),
+            DVec3::new(corner.x + side, corner.y + side, max_elevation) + self.edge + self.shadow.max(DVec3::ZERO),
+        )
     }
 
     fn test_visible(&self, volume: &Aabb) -> IntersectionResult {
@@ -916,6 +921,52 @@ fn run_tile_cover<S: CoverSpace>(
 
     sort_by_distance(&mut result, |tile| tile.1);
     result.into_iter().map(|tile| tile.0).collect()
+}
+
+/// A caster can reach into the view from a tile on the sunward side.
+/// Extend the culling volumes only, keeping the camera's level of detail
+/// and the original tile order for everything drawn in the main pass.
+pub(crate) fn shadow_tile_cover(
+    state: &TileCoverParameters<'_>,
+    z: u8,
+    zoom_range: Range<u8>,
+    overscaled_z: Option<u8>,
+    ranges: Option<&ElevationRanges>,
+    displacement: DVec2,
+    extra: &mut Vec<crate::tile::UnwrappedTileID>,
+) -> Vec<OverscaledTileID> {
+    if zoom_range.min > zoom_range.max {
+        return Vec::new();
+    }
+    let view = state.view;
+    let fov = view.fov().to_degrees();
+    let pitch = view.upright_pitch_and_roll().0.to_degrees();
+    let Some((mut space, distance_z, distance)) = PlanarSpace::new(state, z, fov, pitch) else {
+        return Vec::new();
+    };
+    let transform_zoom = view.zoom();
+    let requested = state.requested_zoom.unwrap_or(transform_zoom + (f64::from(z) - transform_zoom.floor()));
+    let zoom = TileZoomFunction::new(fov, state.zoom_tolerance, requested, distance_z, distance);
+    // Bound streaming cost for tall objects and near-horizontal sunlight.
+    // Observed heights are only a lower bound while sunward tiles are still
+    // unloaded, so keep a conservative floor even after short buildings load.
+    let size = view.size();
+    let limit = 0.5 * f64::from(size.width.max(size.height));
+    let height = state.max_content_elevation.max(64.0);
+    let reach = (displacement * (height / view.meters_per_pixel())).clamp_length_max(limit);
+    space.shadow = (reach * (space.num_tiles / world_size(view.scale()))).extend(0.0);
+    let tiles = run_tile_cover(&space, state, zoom_range, overscaled_z, ranges, &zoom);
+    space.shadow = DVec3::ZERO;
+    for id in &tiles {
+        let tile = id.canonical;
+        let node = Node { zoom: tile.z, x: tile.x, y: tile.y, wrap: id.wrap, fully_visible: false };
+        let volume = space.tile_volume(&node, tile, ranges.and_then(|r| r.culling_range(tile)));
+        if space.test_visible(&volume) == IntersectionResult::Separate || !space.test_visible_precise(&volume) {
+            extra.push(id.to_unwrapped());
+        }
+    }
+    extra.sort_unstable();
+    tiles
 }
 
 fn view_tile_cover(

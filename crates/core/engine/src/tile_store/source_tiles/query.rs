@@ -159,7 +159,7 @@ impl SourceTiles {
 
         // Sorted by (z, y, x, wrap), so that a tile's world copies follow
         // one another.
-        let mut sorted_tiles: Vec<_> = self.rendered.iter().collect();
+        let mut sorted_tiles: Vec<_> = self.rendered.iter().filter(|(_, entry)| !entry.shadow_only).collect();
         sorted_tiles.sort_by_key(|(id, _)| (id.canonical.z, id.canonical.y, id.canonical.x, id.wrap));
 
         let max_pitch_scale_factor = view.max_pitch_scale_factor() as f32;

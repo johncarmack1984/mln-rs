@@ -291,6 +291,7 @@ impl TerrainLoad {
         let (store, render_source) = (&self.store, &self.render_source);
         self.terrain.update(&parameters, |_| store.source(render_source.tiles()?));
         let tile_parameters = TileParameters {
+            shadow_displacement: DVec2::ZERO,
             pixel_ratio: 1.0,
             view: &parameters.view,
             min_zoom: 0.0,

@@ -887,7 +887,8 @@ impl RenderOrchestrator {
         else {
             return;
         };
-        let tile_parameters = TileParameters {
+        let mut tile_parameters = TileParameters {
+            shadow_displacement: glam::DVec2::ZERO,
             pixel_ratio: update_parameters.pixel_ratio,
             view: &update_parameters.view,
             min_zoom: update_parameters.min_zoom,
@@ -915,6 +916,7 @@ impl RenderOrchestrator {
         let mut source_needs_rendering = false;
         let mut source_needs_relayout = false;
         let mut source_min_elevation = 0.0_f32;
+        let mut height_shadow_layers: SmallVec<[usize; 2]> = SmallVec::new();
         let source_tiles = source_key.and_then(|key| self.tile_store.source(key));
         for &index in indexes {
             let layer = &self.layers[index];
@@ -973,6 +975,18 @@ impl RenderOrchestrator {
                 }
                 if zoom_fits_layer {
                     source_needs_rendering = true;
+                    if update_parameters.mode != MapMode::Tile && layer.tile_order() == TileOrder::ById {
+                        if layer.casts_shadow() {
+                            tile_parameters.shadow_displacement = crate::render::shadow::fit::shadow_displacement(
+                                self.render_light.evaluated(),
+                                &update_parameters.view,
+                            );
+                        } else if layer.base().evaluation.casts_shadow
+                            && layer.base().evaluated_properties.entry().draws_heights()
+                        {
+                            height_shadow_layers.push(index);
+                        }
+                    }
                     will_render[index] = true;
                     let evaluation = layer.base().evaluation;
                     if evaluation.min_elevation < source_min_elevation {
@@ -1025,6 +1039,22 @@ impl RenderOrchestrator {
             })
         };
         if let Some(source) = self.render_sources[source_idx].as_mut() {
+            if tile_parameters.shadow_displacement == glam::DVec2::ZERO && !height_shadow_layers.is_empty() {
+                let displacement = crate::render::shadow::fit::shadow_displacement(
+                    self.render_light.evaluated(),
+                    &update_parameters.view,
+                );
+                if displacement != glam::DVec2::ZERO {
+                    source.update_origin(&mut self.tile_store, &style_source, update_parameters);
+                    if let Some(tiles) = source_key.and_then(|key| self.tile_store.source(key))
+                        && height_shadow_layers
+                            .iter()
+                            .any(|&idx| tiles.height_range(&*self.layers[idx].base().evaluated_properties).is_some())
+                    {
+                        tile_parameters.shadow_displacement = displacement;
+                    }
+                }
+            }
             if source_min_elevation < 0.0 {
                 let extended = update_parameters.view.with_min_content_elevation(f64::from(source_min_elevation));
                 let params = tile_parameters.with_view(&extended);

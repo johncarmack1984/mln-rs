@@ -1,0 +1,131 @@
+{
+  "version": 8,
+  "metadata": {
+    "test": {
+      "width": 256,
+      "height": 256,
+      "description": "The building just west of the view casts a shadow onto the low roof in the next tile. Its wall stays offscreen."
+    }
+  },
+  "sources": {
+    "geojson": {
+      "type": "geojson",
+      "data": {
+        "type": "FeatureCollection",
+        "features": [
+          {
+            "type": "Feature",
+            "properties": {
+              "base": 0,
+              "height": 52
+            },
+            "geometry": {
+              "type": "Polygon",
+              "coordinates": [
+                [
+                  [
+                    -0.00038,
+                    -0.00031
+                  ],
+                  [
+                    -0.00012,
+                    -0.00031
+                  ],
+                  [
+                    -0.00012,
+                    0.00031
+                  ],
+                  [
+                    -0.00038,
+                    0.00031
+                  ],
+                  [
+                    -0.00038,
+                    -0.00031
+                  ]
+                ]
+              ]
+            }
+          },
+          {
+            "type": "Feature",
+            "properties": {
+              "base": 0,
+              "height": 15
+            },
+            "geometry": {
+              "type": "Polygon",
+              "coordinates": [
+                [
+                  [
+                    0.0001,
+                    -0.00046
+                  ],
+                  [
+                    0.0013,
+                    -0.00046
+                  ],
+                  [
+                    0.0013,
+                    0.00046
+                  ],
+                  [
+                    0.0001,
+                    0.00046
+                  ],
+                  [
+                    0.0001,
+                    -0.00046
+                  ]
+                ]
+              ]
+            }
+          }
+        ]
+      },
+      "buffer": 0
+    }
+  },
+  "center": [
+    0.00072,
+    0
+  ],
+  "pitch": 0,
+  "bearing": 0,
+  "zoom": 17,
+  "layers": [
+    {
+      "id": "background",
+      "type": "background",
+      "paint": {
+        "background-color": "#e6e9ec"
+      }
+    },
+    {
+      "id": "extrusion",
+      "type": "fill-extrusion",
+      "source": "geojson",
+      "paint": {
+        "fill-extrusion-base": [
+          "get",
+          "base"
+        ],
+        "fill-extrusion-height": [
+          "get",
+          "height"
+        ],
+        "fill-extrusion-color": "#f4f1ea"
+      }
+    }
+  ],
+  "light": {
+    "anchor": "map",
+    "position": [
+      1.5,
+      270,
+      67
+    ],
+    "intensity": 0.76,
+    "shadow-intensity": 1.0
+  }
+}

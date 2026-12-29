@@ -235,6 +235,7 @@ pub trait TileGeometryBackend {
 pub trait TileBackend {
     fn id(&self) -> TileId;
     fn draw_id(&self) -> TileId;
+    fn shadow_only(&self) -> bool;
     fn render_passes(&self) -> RenderPasses;
     fn has_data_for_pass(&self, pass: RenderPass) -> bool;
     fn geometry(&self) -> Option<TileGeometry<'_>>;

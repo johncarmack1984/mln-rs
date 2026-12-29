@@ -449,6 +449,10 @@ impl TileBackend for EngineTile<'_> {
         from_overscaled_tile_id(self.inner.draw_id())
     }
 
+    fn shadow_only(&self) -> bool {
+        self.inner.shadow_only()
+    }
+
     fn render_passes(&self) -> RenderPasses {
         from_passes(self.inner.render_passes())
     }

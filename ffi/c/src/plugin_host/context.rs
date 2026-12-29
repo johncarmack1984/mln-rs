@@ -666,6 +666,7 @@ pub(crate) fn tile_info(handle: u64) -> Result<HostReply, Error> {
     HostReply::wire(&TileInfoReply {
         id: from_overscaled_tile_id(tile.inner.id()),
         draw_id: from_overscaled_tile_id(tile.inner.draw_id()),
+        shadow_only: tile.inner.shadow_only(),
         render_passes: passes_to_flags(tile.inner.render_passes()),
         data_passes,
         geometry_handle,

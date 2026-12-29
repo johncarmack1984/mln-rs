@@ -27,6 +27,10 @@ const VIEWS = [
     name: "light-shadow-intensity/ground-and-roof",
   },
   {
+    id: "static/light-shadow-intensity/offscreen-roof",
+    name: "light-shadow-intensity/offscreen-roof",
+  },
+  {
     id: "static/light-shadow-intensity/terrain-ridge",
     name: "light-shadow-intensity/terrain-ridge",
   },

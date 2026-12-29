@@ -794,6 +794,10 @@ impl LayerInstance for GltfInstance {
             };
             let tile_id = tile.id();
             let draw_id = tile.draw_id();
+            let shadow_only = tile.shadow_only();
+            if shadow_only && !casts_shadow {
+                continue;
+            }
             let changes = cx.take_tile_changes(tile_id);
 
             let Ok((Some(tile_res), mut res)) = cx.tile_resources_and_allocator(tile_id) else {
@@ -856,10 +860,18 @@ impl LayerInstance for GltfInstance {
 
             if frame_info.has_ground {
                 for d in &mut tile_res.draws {
-                    let _ =
-                        d.ground_heights.apply(&d.mesh, &mut res, frame, draw_id, "ground_height", &tile_res.anchors);
-                    if let (Some(dm), Some(gh)) = (&d.depth_mesh, &mut d.depth_ground_heights) {
-                        let _ = gh.apply(dm, &mut res, frame, draw_id, "ground_height", &tile_res.anchors);
+                    if !shadow_only {
+                        let _ = d.ground_heights.apply(
+                            &d.mesh,
+                            &mut res,
+                            frame,
+                            draw_id,
+                            "ground_height",
+                            &tile_res.anchors,
+                        );
+                        if let (Some(dm), Some(gh)) = (&d.depth_mesh, &mut d.depth_ground_heights) {
+                            let _ = gh.apply(dm, &mut res, frame, draw_id, "ground_height", &tile_res.anchors);
+                        }
                     }
                     if let (Some(sm), Some(gh)) = (&d.shadow_mesh, &mut d.shadow_ground_heights) {
                         let _ = gh.apply(sm, &mut res, frame, draw_id, "ground_height", &tile_res.anchors);
@@ -868,14 +880,19 @@ impl LayerInstance for GltfInstance {
             }
 
             let matrix = if frame_info.terrain { TileMatrix::Main } else { TileMatrix::NearClipped };
-            let Ok(color_proj) = frame.tile_projection(
-                draw_id,
-                TileTransform { matrix, volume_depth: true, depth_setback: 0.0, ..TileTransform::default() },
-            ) else {
-                continue;
+            let color_proj = if shadow_only {
+                None
+            } else {
+                let Ok(proj) = frame.tile_projection(
+                    draw_id,
+                    TileTransform { matrix, volume_depth: true, depth_setback: 0.0, ..TileTransform::default() },
+                ) else {
+                    continue;
+                };
+                Some(proj)
             };
 
-            let depth_proj = if render_mode.use_depth_prepass {
+            let depth_proj = if !shadow_only && render_mode.use_depth_prepass {
                 frame
                     .tile_projection(
                         draw_id,
@@ -894,7 +911,7 @@ impl LayerInstance for GltfInstance {
             let shadow_transform = TileTransform::default();
             let shadow_tile = shadow
                 .as_ref()
-                .filter(|_| has_shadows)
+                .filter(|_| has_shadows && !shadow_only)
                 .and_then(|s| s.tile_receiver(draw_id, shadow_transform).ok())
                 .unwrap_or_default();
             let caster_proj = if casts_shadow {
@@ -964,26 +981,29 @@ impl LayerInstance for GltfInstance {
                 };
                 let bytes = bytemuck::bytes_of(&ubo);
 
-                if let (Some(dm), Some(dp)) = (&d.depth_mesh, &depth_proj) {
-                    let opts = DrawOptions {
-                        order: dm.seq(),
-                        opaque: false,
-                        depth: DepthMode::Volume { write: true },
-                        clip: false,
-                    };
-                    let _ = draws.main().push_at(dm, draw_id, dp, opts, &[bytes]);
-                }
+                if let Some(ref color_proj) = color_proj {
+                    if let (Some(dm), Some(dp)) = (&d.depth_mesh, &depth_proj) {
+                        let opts = DrawOptions {
+                            order: dm.seq(),
+                            opaque: false,
+                            depth: DepthMode::Volume { write: true },
+                            clip: false,
+                        };
+                        let _ = draws.main().push_at(dm, draw_id, dp, opts, &[bytes]);
+                    }
 
-                let is_blend = p.alpha_mode == ALPHA_MODE_BLEND;
-                let priority: i64 = if is_blend { 2 } else { 1 };
-                let depth = if render_mode.occlusion { DepthMode::Volume { write: !is_blend } } else { DepthMode::Off };
-                let opts = DrawOptions {
-                    order: (priority << 56) + d.mesh.seq(),
-                    opaque: false,
-                    depth,
-                    clip: render_mode.use_depth_prepass && !is_blend,
-                };
-                let _ = draws.main().push_at(&d.mesh, draw_id, &color_proj, opts, &[bytes]);
+                    let is_blend = p.alpha_mode == ALPHA_MODE_BLEND;
+                    let priority: i64 = if is_blend { 2 } else { 1 };
+                    let depth =
+                        if render_mode.occlusion { DepthMode::Volume { write: !is_blend } } else { DepthMode::Off };
+                    let opts = DrawOptions {
+                        order: (priority << 56) + d.mesh.seq(),
+                        opaque: false,
+                        depth,
+                        clip: render_mode.use_depth_prepass && !is_blend,
+                    };
+                    let _ = draws.main().push_at(&d.mesh, draw_id, color_proj, opts, &[bytes]);
+                }
 
                 if let (Some(sm), Some(cp)) = (&d.shadow_mesh, &caster_proj) {
                     let caster_opts = DrawOptions {

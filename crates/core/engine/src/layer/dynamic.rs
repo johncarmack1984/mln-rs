@@ -866,6 +866,12 @@ impl<'a> DynamicFrameTile<'a> {
         self.tile
     }
 
+    /// Whether only the sun sees this tile. Skip all camera draws for it.
+    #[must_use]
+    pub fn shadow_only(&self) -> bool {
+        self.tile.shadow_only
+    }
+
     #[must_use]
     pub fn id(&self) -> OverscaledTileID {
         self.tile.overscaled_tile_id()
@@ -1832,7 +1838,7 @@ impl DynamicHosted {
             draws,
             gpu,
             parameters,
-            tiles.iter().map(|tile| tile.draw_id().to_unwrapped()),
+            tiles.iter().filter(|t| !t.tile.shadow_only).map(|tile| tile.draw_id().to_unwrapped()),
             occluders,
         );
     }
@@ -1916,7 +1922,9 @@ impl RenderLayer for DynamicHosted {
             .get_by_layer_type(layer_type.style_type().name())
             .and_then(|p| p.downcast_ref::<DynamicPlacement>());
         let mut frame_tiles: SmallVec<[DynamicFrameTile<'_>; 64]> = SmallVec::new();
-        if let Some((source_tiles, order)) = parameters.tiles(layer_type.config().tile_order) {
+        if let Some((source_tiles, order)) =
+            parameters.tiles(layer_type.config().tile_order, base.evaluation.casts_shadow)
+        {
             let layer_id = base.style.base().id.as_str();
             for &index in order {
                 let Some(tile) = source_tiles.tile(index) else { continue };

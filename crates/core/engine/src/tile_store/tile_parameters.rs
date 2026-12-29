@@ -13,6 +13,8 @@ use crate::text::glyph::FontFaces;
 /// What a source's update gives its tiles.
 #[derive(Clone)]
 pub(crate) struct TileParameters<'a> {
+    /// Shadow displacement per meter of height for sources that cast shadows.
+    pub(crate) shadow_displacement: glam::DVec2,
     pub(crate) pixel_ratio: f32,
     pub(crate) view: &'a View,
     /// The map's zoom range, which tiles load within.

@@ -1382,6 +1382,12 @@ impl<'a> Tile<'a> {
         DrawTileId::new(self.backend.draw_id())
     }
 
+    /// Whether only the sun sees this tile. Skip all camera draws for it.
+    #[must_use]
+    pub fn shadow_only(&self) -> bool {
+        self.backend.shadow_only()
+    }
+
     #[must_use]
     pub fn render_passes(&self) -> RenderPasses {
         self.backend.render_passes()

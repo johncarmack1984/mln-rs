@@ -799,6 +799,7 @@ impl AbiTile {
             TileInfoReply {
                 id: WireTileId::default(),
                 draw_id: WireTileId::default(),
+                shadow_only: false,
                 render_passes: 0,
                 data_passes: 0,
                 geometry_handle: 0,
@@ -820,6 +821,10 @@ impl TileBackend for AbiTile {
 
     fn draw_id(&self) -> TileId {
         tile_id_from_wire(self.info.draw_id)
+    }
+
+    fn shadow_only(&self) -> bool {
+        self.info.shadow_only
     }
 
     fn render_passes(&self) -> RenderPasses {
