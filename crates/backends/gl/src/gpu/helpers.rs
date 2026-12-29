@@ -151,7 +151,7 @@ pub(super) fn attribute_pointers(
     DrawOffsets { base_vertex, first_instance }: DrawOffsets,
 ) -> Result<Vec<AttributePointer>, GpuError> {
     let mut pointers = Vec::new();
-    for (&(object, offset), layout) in geometry.vertex_buffers.iter().zip(&geometry.layouts) {
+    for (&(_, object, offset), layout) in geometry.vertex_buffers.iter().zip(&geometry.layouts) {
         let (first, divisor) = match layout.step {
             VertexStep::Vertex => (i64::from(base_vertex), 0),
             VertexStep::Instance => (i64::from(first_instance), 1),

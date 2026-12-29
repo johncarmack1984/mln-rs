@@ -69,7 +69,7 @@ pub(crate) mod glow {
         INCR_WRAP = 0x8507; DECR_WRAP = 0x8508;
         RGBA32F = 0x8814; RGBA16F = 0x881A;
         TEXTURE_COMPARE_MODE = 0x884C; TEXTURE_COMPARE_FUNC = 0x884D; COMPARE_REF_TO_TEXTURE = 0x884E;
-        ARRAY_BUFFER = 0x8892; ELEMENT_ARRAY_BUFFER = 0x8893; DYNAMIC_DRAW = 0x88E8; DEPTH24_STENCIL8 = 0x88F0;
+        ARRAY_BUFFER = 0x8892; ELEMENT_ARRAY_BUFFER = 0x8893; STATIC_DRAW = 0x88E4; DYNAMIC_DRAW = 0x88E8; DEPTH24_STENCIL8 = 0x88F0;
         UNIFORM_BUFFER = 0x8A11; UNIFORM_BUFFER_OFFSET_ALIGNMENT = 0x8A34;
         ACTIVE_UNIFORM_BLOCKS = 0x8A36; UNIFORM_BLOCK_DATA_SIZE = 0x8A40;
         FRAGMENT_SHADER = 0x8B30; VERTEX_SHADER = 0x8B31;
@@ -169,6 +169,7 @@ extern "C" {
     fn sampler_parameter_i32(ctx: u32, sampler: u32, param: u32, value: i32);
     fn sampler_parameter_f32(ctx: u32, sampler: u32, param: u32, value: f32);
 
+    fn buffer_data(ctx: u32, target: u32, bytes: &[u8], usage: u32);
     fn buffer_sub_data(ctx: u32, target: u32, offset: i32, bytes: &[u8]);
     fn read_pixels(ctx: u32, x: i32, y: i32, w: i32, h: i32, dst: &mut [u8]);
 
@@ -425,6 +426,13 @@ impl WebGl {
         };
         if flush {
             self.flush_cmds();
+        }
+    }
+
+    pub(crate) unsafe fn buffer_data_u8_slice(&self, target: u32, bytes: &[u8], usage: u32) {
+        if !self.cmds.lock().try_push_buffer_data(target, bytes, usage) {
+            self.flush_cmds();
+            buffer_data(self.ctx_slot, target, bytes, usage);
         }
     }
 

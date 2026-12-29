@@ -322,7 +322,7 @@ impl Bindings {
     fn bind(
         &self,
         (gl, state, uploads): (&Gl, &mut State, Bytes<'_>),
-        (buffers, elements, spaced): (&SlotMap<BufferId, Buffer>, &mut SlotMap<ElementsId, Elements>, &mut Vec<u8>),
+        (buffers, elements, spaced): (&mut SlotMap<BufferId, Buffer>, &mut SlotMap<ElementsId, Elements>, &mut Vec<u8>),
         program: &mut Program,
         global_index: u32,
         textures: bool,
@@ -330,7 +330,10 @@ impl Bindings {
         state.use_program(gl, Some(program.object));
         for (block, of) in self.blocks.iter().zip(&mut program.blocks) {
             match (&block.range, &mut of.backing) {
-                (BlockRange::Uniform { gl_buffer: Some(object), offset, size, .. }, BlockBacking::Ubo { .. }) => {
+                (BlockRange::Uniform { buffer, gl_buffer: Some(object), offset, size }, BlockBacking::Ubo { .. }) => {
+                    let entry = buffers.get_mut(*buffer).ok_or(GpuError::UnknownId("buffer"))?;
+                    // SAFETY: the context is current; `bind_uniform_buffer_range` follows.
+                    unsafe { entry.ensure_allocated(gl, state) };
                     state.bind_uniform_buffer_range(gl, block.id, *object, *offset as i32, *size as i32);
                 }
                 (BlockRange::Element { elements: key, first }, BlockBacking::Ubo { elements: Some(of) }) => {
@@ -517,8 +520,8 @@ struct Geometry {
     /// take.
     shader: ShaderId,
     layouts: Vec<VertexBufferLayout>,
-    vertex_buffers: Vec<(BufferID, u64)>,
-    index_buffer: BufferID,
+    vertex_buffers: Vec<(BufferId, BufferID, u64)>,
+    index_buffer: (BufferId, BufferID),
     vertex_arrays: Vec<(DrawOffsets, VertexArrayID)>,
     tags: GeometryTags,
 }
@@ -1959,10 +1962,20 @@ impl GlGpu {
         // SAFETY: the context is current.
         let vertex_array = unsafe { gl.create_vertex_array() }.map_err(GpuError::Invalid)?;
         state.bind_vertex_array(gl, Some(vertex_array));
+        if let Some(buffer) = self.buffers.get_mut(entry.index_buffer.0) {
+            // SAFETY: `vertex_array` is bound and `index_buffer` is bound below.
+            unsafe { buffer.ensure_allocated(gl, state) };
+        }
+        for &(id, _, _) in &entry.vertex_buffers {
+            if let Some(buffer) = self.buffers.get_mut(id) {
+                // SAFETY: the context is current and each vertex buffer is bound below.
+                unsafe { buffer.ensure_allocated(gl, state) };
+            }
+        }
         // SAFETY: the new vertex array is bound, the buffers are alive and
         // the locations are the program's.
         unsafe {
-            gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(entry.index_buffer));
+            gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(entry.index_buffer.1));
             for pointer in &pointers {
                 gl.enable_vertex_attrib_array(pointer.location);
                 gl.bind_buffer(glow::ARRAY_BUFFER, Some(pointer.buffer));
@@ -2052,7 +2065,15 @@ impl Gpu for GlGpu {
             let data = vec![0u8; usize::try_from(size).map_err(|_| unsupported())?];
             let elements = Elements { object: None, data, dirty: 0..0, layout: None, capacity: 0, version: 0 };
             let object = BufferObject::Elements(self.elements.insert(elements));
-            let buffer = Buffer { object, usage: desc.usage, size, contents: Vec::new(), uploaded: 0..0, version: 0 };
+            let buffer = Buffer {
+                object,
+                usage: desc.usage,
+                size,
+                allocated: false,
+                contents: Vec::new(),
+                uploaded: 0..0,
+                version: 0,
+            };
             return Ok(self.buffers.insert(buffer));
         }
         if desc.usage == BufferUsage::Uniform && self.storage_windows.uses_default_uniforms() {
@@ -2061,6 +2082,7 @@ impl Gpu for GlGpu {
                 object: BufferObject::CpuUniform,
                 usage: desc.usage,
                 size,
+                allocated: false,
                 contents,
                 uploaded: 0..0,
                 version: 0,
@@ -2068,21 +2090,23 @@ impl Gpu for GlGpu {
             return Ok(self.buffers.insert(buffer));
         }
         let gl_size = i32::try_from(size).map_err(|_| unsupported())?;
-        let object = self.current(|gpu| {
-            let target = buffer_target(desc.usage);
-            // SAFETY: the buffer is new; the vertex array of calls outside
-            // draws takes an index buffer bound here. Its storage starts
-            // undefined, and the caller writes what it draws.
-            unsafe {
-                let object = gpu.context.gl().create_buffer().map_err(GpuError::Invalid)?;
-                gpu.context.gl().bind_buffer(target, Some(object));
-                gpu.context.gl().buffer_data_size(target, gl_size, glow::DYNAMIC_DRAW);
-                Ok::<_, GpuError>(object)
-            }
-        })?;
+        let object = {
+            let current = self.enter();
+            // SAFETY: the context is current. Storage is allocated on the first
+            // write or lazily if a draw binds the buffer before any write.
+            unsafe { current.context.gl().create_buffer() }.map_err(GpuError::Invalid)?
+        };
         let contents = if desc.usage == BufferUsage::Uniform { vec![0; gl_size as usize] } else { Vec::new() };
         let object = BufferObject::Buffer(object);
-        Ok(self.buffers.insert(Buffer { object, usage: desc.usage, size, contents, uploaded: 0..0, version: 0 }))
+        Ok(self.buffers.insert(Buffer {
+            object,
+            usage: desc.usage,
+            size,
+            allocated: false,
+            contents,
+            uploaded: 0..0,
+            version: 0,
+        }))
     }
 
     fn write_buffer(&mut self, buffer: BufferId, offset: u64, data: &[u8]) -> Result<(), GpuError> {
@@ -2112,20 +2136,34 @@ impl Gpu for GlGpu {
         if usage == BufferUsage::Uniform && !entry.write_uniform(offset as usize, data) {
             return Ok(());
         }
+        let size = entry.size;
+        let allocated = entry.allocated;
+        entry.allocated = true;
         self.current(|gpu| {
             let target = buffer_target(usage);
-            // SAFETY: the buffer is alive and holds the bytes written; the
-            // vertex array of calls outside draws takes an index buffer.
+            // SAFETY: the buffer is alive; the vertex array of calls outside
+            // draws takes an index buffer.
             unsafe {
                 gpu.context.gl().bind_buffer(target, Some(object));
-                gpu.context.bytes().buffer_sub_data(target, offset as i32, data);
+                if !allocated && offset == 0 && data.len() as u64 == size {
+                    let hint = if usage == BufferUsage::Uniform { glow::DYNAMIC_DRAW } else { glow::STATIC_DRAW };
+                    gpu.context.bytes().buffer_data(target, data, hint);
+                } else {
+                    if !allocated {
+                        gpu.context.gl().buffer_data_size(target, size as i32, glow::DYNAMIC_DRAW);
+                    }
+                    if !data.is_empty() {
+                        gpu.context.bytes().buffer_sub_data(target, offset as i32, data);
+                    }
+                }
             }
         });
         Ok(())
     }
 
-    /// Writes from the JS array with `bufferSubData`, except to a storage or
-    /// uniform buffer, whose bytes are kept in wasm memory.
+    /// Writes from the JS array with a single `bufferData` on a full first
+    /// write or `bufferSubData` otherwise, except to a storage or uniform
+    /// buffer, whose bytes are kept in wasm memory.
     #[cfg(target_family = "wasm")]
     fn write_buffer_from_host(
         &mut self,
@@ -2133,7 +2171,7 @@ impl Gpu for GlGpu {
         offset: u64,
         data: &js_sys::Uint8Array,
     ) -> Result<(), GpuError> {
-        let entry = self.buffers.get(buffer).ok_or(GpuError::UnknownId("buffer"))?;
+        let entry = self.buffers.get_mut(buffer).ok_or(GpuError::UnknownId("buffer"))?;
         let len = data.length() as usize;
         validation::check_write(offset, len.next_multiple_of(4), entry.size)?;
         let len = len as u64;
@@ -2143,17 +2181,29 @@ impl Gpu for GlGpu {
             BufferObject::Buffer(object) if entry.usage != BufferUsage::Uniform => Some(object),
             _ => None,
         };
-        let usage = entry.usage;
         let Some(object) = object else {
             let mut bytes = data.to_vec();
             bytes.resize(bytes.len().next_multiple_of(4), 0);
             return self.write_buffer(buffer, offset, &bytes);
         };
+        let usage = entry.usage;
+        let size = entry.size;
+        let allocated = entry.allocated;
+        entry.allocated = true;
         self.current(|gpu| {
             let target = buffer_target(usage);
             let gl = gpu.context.gl();
             // SAFETY: the buffer is alive and holds the bytes written.
             unsafe { gl.bind_buffer(target, Some(object)) };
+            if !allocated && offset == 0 && len == size {
+                gpu.context.webgl2().buffer_data_with_array_buffer_view(target, data, glow::STATIC_DRAW);
+                return;
+            }
+            if !allocated {
+                let hint = if offset == 0 && end == size { glow::STATIC_DRAW } else { glow::DYNAMIC_DRAW };
+                // SAFETY: the buffer is bound to `target` and `size` was validated at creation.
+                unsafe { gl.buffer_data_size(target, size as i32, hint) };
+            }
             gpu.context.webgl2().buffer_sub_data_with_f64_and_array_buffer_view(target, offset as f64, data);
             // Zeros over the rest of the last word, as the trait asks.
             let zeros = [0u8; 4];
@@ -2659,9 +2709,9 @@ impl Gpu for GlGpu {
         let vertex_buffers = desc
             .vertex_buffers
             .iter()
-            .map(|binding| Ok((native(binding.slice.buffer)?, binding.slice.offset)))
+            .map(|binding| Ok((binding.slice.buffer, native(binding.slice.buffer)?, binding.slice.offset)))
             .collect::<Result<Vec<_>, GpuError>>()?;
-        let index_buffer = native(desc.index_buffer)?;
+        let index_buffer = (desc.index_buffer, native(desc.index_buffer)?);
         let layouts = desc.vertex_buffers.iter().map(|binding| binding.layout);
         let tags = GeometryTags { layout: self.layout_tags.tag(desc.shader, layouts.clone()), ranges };
         Ok(self.dependents.insert_geometry(
@@ -2830,7 +2880,7 @@ impl Gpu for GlGpu {
         let rebind = open.state.bindings != Some(draw.bindings);
         if rebind || bindings.elements && open.state.global_index != Some(draw.global_index) {
             let program = self.shaders.get_mut(pipeline.tags.shader).ok_or(GpuError::UnknownId("shader"))?;
-            let (buffers, elements, spaced) = (&self.buffers, &mut self.elements, &mut self.spaced);
+            let (buffers, elements, spaced) = (&mut self.buffers, &mut self.elements, &mut self.spaced);
             bindings.bind(
                 self.context.parts_with_bytes(),
                 (buffers, elements, spaced),

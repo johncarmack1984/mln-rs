@@ -25,6 +25,16 @@ impl<'a> Bytes<'a> {
         Bytes { gl }
     }
 
+    /// `glBufferData` of `bytes` with `usage`.
+    ///
+    /// # Safety
+    ///
+    /// The context is current, with a buffer bound to `target`.
+    pub(crate) unsafe fn buffer_data(self, target: u32, bytes: &[u8], usage: u32) {
+        // SAFETY: the caller's.
+        unsafe { self.gl.buffer_data_u8_slice(target, bytes, usage) };
+    }
+
     /// `glBufferSubData` of `bytes`, from `offset`.
     ///
     /// # Safety
@@ -68,6 +78,17 @@ impl<'a> Bytes<'a> {
 impl<'a> Bytes<'a> {
     pub(crate) fn new(gl: &'a Gl) -> Bytes<'a> {
         Bytes { gl }
+    }
+
+    /// `bufferData` of `bytes` with `usage`, batched into the command buffer's
+    /// byte stream for small uploads and flushed directly for large ones.
+    ///
+    /// # Safety
+    ///
+    /// None in the browser: the signature is the native one.
+    pub(crate) unsafe fn buffer_data(self, target: u32, bytes: &[u8], usage: u32) {
+        // SAFETY: the caller's.
+        unsafe { self.gl.buffer_data_u8_slice(target, bytes, usage) };
     }
 
     /// `bufferSubData` of `bytes`, from `offset`, batched into the command

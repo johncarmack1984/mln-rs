@@ -856,3 +856,151 @@ fn owned_gl_image_deletes_its_texture_after_its_final_reference_drops() {
     // SAFETY: `is_texture` accepts any texture name on a current context.
     assert!(!gpu.with_gl(|gl| unsafe { gl.is_texture(texture) }));
 }
+
+#[test]
+fn buffers_draw_after_partial_writes_and_before_any_write() {
+    let Some(mut gpu) = gpu() else {
+        return;
+    };
+    let size = Size { width: 4, height: 4 };
+    let color = gpu
+        .create_texture(&TextureDesc {
+            label: "color",
+            size,
+            format: TextureFormat::Rgba8Unorm,
+            usage: TextureUsage { render_target: true, copy_src: true, ..TextureUsage::default() },
+            mipmapped: false,
+            sample_count: 1,
+        })
+        .unwrap();
+    let shader = gpu.create_shader(&ShaderKey::new(&BACKGROUND)).unwrap();
+    let targets = TargetFormats::single(Some(TextureFormat::Rgba8Unorm), None);
+    let layouts = layouts();
+    let pipeline = gpu
+        .create_pipeline(&PipelineDesc { shader, vertex_buffers: &layouts, state: background_state(), targets })
+        .unwrap();
+
+    // Partial first write on vertex and uniform buffers, full first write on index buffer.
+    let vertices: [[i16; 2]; 4] = [[-1, -1], [1, -1], [-1, 1], [1, 1]];
+    let vertex_bytes: &[u8] = bytemuck::cast_slice(&vertices);
+    let quad = gpu
+        .create_buffer(&BufferDesc { label: "partial-vb", usage: BufferUsage::Vertex, size: vertex_bytes.len() as u64 })
+        .unwrap();
+    gpu.write_buffer(quad, 0, &vertex_bytes[..8]).unwrap();
+    gpu.write_buffer(quad, 8, &vertex_bytes[8..]).unwrap();
+
+    let indices = buffer(&mut gpu, BufferUsage::Index, bytemuck::cast_slice(&[0u16, 1, 2, 1, 2, 3]));
+    let projection = bytemuck::bytes_of(&SHOWN);
+    let projection_buffer = buffer(&mut gpu, BufferUsage::Storage, projection);
+
+    // Paint buffer left unwritten until draw (lazy allocation path).
+    let paint_size = size_of::<GlobalPaintParamsUBO>() as u64;
+    let paint_buffer = gpu
+        .create_buffer(&BufferDesc { label: "unwritten-ubo", usage: BufferUsage::Uniform, size: paint_size })
+        .unwrap();
+    let green = BackgroundPropsUBO { color: [0.0, 1.0, 0.0, 1.0], opacity: 1.0, ..BackgroundPropsUBO::default() };
+    let props_bytes = bytemuck::bytes_of(&green);
+    let props_buffer = gpu
+        .create_buffer(&BufferDesc {
+            label: "partial-ubo",
+            usage: BufferUsage::Uniform,
+            size: props_bytes.len() as u64,
+        })
+        .unwrap();
+    gpu.write_buffer(props_buffer, 0, &props_bytes[..16]).unwrap();
+    gpu.write_buffer(props_buffer, 16, &props_bytes[16..]).unwrap();
+
+    let bindings = gpu
+        .create_bindings(&BindingsDesc {
+            label: "partial",
+            shader,
+            entries: &[
+                BindGroupEntry::Buffer {
+                    id: PAINT_PARAMS_ID.into(),
+                    buffer: paint_buffer,
+                    offset: 0,
+                    size: paint_size,
+                },
+                whole(PROJECTION_ID.into(), projection_buffer, projection),
+                whole(const { BACKGROUND.buffer_id("props") }, props_buffer, props_bytes),
+            ],
+        })
+        .unwrap();
+    let geometry = gpu
+        .create_geometry(&GeometryDesc {
+            shader,
+            vertex_buffers: &[VertexBufferBinding {
+                layout: &layouts[0],
+                slice: BufferSlice { buffer: quad, offset: 0 },
+            }],
+            index_buffer: indices,
+        })
+        .unwrap();
+
+    // Also create a geometry with unwritten vertex & index buffers and draw 0 instances to exercise lazy allocation.
+    let unwritten_vb = gpu
+        .create_buffer(&BufferDesc {
+            label: "unwritten-vb",
+            usage: BufferUsage::Vertex,
+            size: vertex_bytes.len() as u64,
+        })
+        .unwrap();
+    let unwritten_ib =
+        gpu.create_buffer(&BufferDesc { label: "unwritten-ib", usage: BufferUsage::Index, size: 12 }).unwrap();
+    let unwritten_geo = gpu
+        .create_geometry(&GeometryDesc {
+            shader,
+            vertex_buffers: &[VertexBufferBinding {
+                layout: &layouts[0],
+                slice: BufferSlice { buffer: unwritten_vb, offset: 0 },
+            }],
+            index_buffer: unwritten_ib,
+        })
+        .unwrap();
+
+    let pass = PassDesc {
+        label: "frame",
+        color: Some(ColorAttachment::stored(color, LoadOp::Clear(Rgba::new(0.0, 0.0, 0.0, 1.0)))),
+        depth_stencil: None,
+    };
+    let dynamic = DynamicState {
+        depth_range: (0.0, 1.0),
+        scissor: Scissor { x: 0, y: 0, width: size.width, height: size.height },
+        stencil_reference: 0,
+        blend_constant: Rgba::new(0.0, 0.0, 0.0, 1.0),
+        line_width: 1.0,
+    };
+    gpu.begin_pass(&pass).unwrap();
+    gpu.draw(&Draw {
+        pipeline,
+        bindings,
+        geometry: unwritten_geo,
+        first_index: 0,
+        index_count: 6,
+        base_vertex: 0,
+        first_instance: 0,
+        instance_count: 0,
+        global_index: 0,
+        dynamic,
+    })
+    .unwrap();
+    gpu.draw(&Draw {
+        pipeline,
+        bindings,
+        geometry,
+        first_index: 0,
+        index_count: 6,
+        base_vertex: 0,
+        first_instance: 0,
+        instance_count: 1,
+        global_index: 0,
+        dynamic,
+    })
+    .unwrap();
+    gpu.end_pass().unwrap();
+
+    let pixels = read_texels(&mut gpu, color, TextureRegion::whole(size)).unwrap();
+    assert_eq!(&pixels[..4], &[0, 255, 0, 255]);
+    // SAFETY: `get_error` has no preconditions on a current context.
+    assert_eq!(gpu.with_gl(|gl| unsafe { gl.get_error() }), glow::NO_ERROR);
+}

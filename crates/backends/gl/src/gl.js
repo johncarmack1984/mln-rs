@@ -264,6 +264,9 @@ export function exec_cmds(ctx, w, data) {
         i += 16;
         break;
       }
+      case 47:
+        gl.bufferData(w[i++], data, w[i++], w[i++], w[i++]);
+        break;
     }
   }
 }
@@ -406,6 +409,8 @@ export const sampler_parameter_i32 = (c, s, k, v) =>
   objects[c].samplerParameteri(objects[s], k, v);
 export const sampler_parameter_f32 = (c, s, k, v) =>
   objects[c].samplerParameterf(objects[s], k, v);
+export const buffer_data = (c, t, bytes, usage) =>
+  objects[c].bufferData(t, bytes, usage);
 export const buffer_sub_data = (c, t, off, bytes) =>
   objects[c].bufferSubData(t, off, bytes);
 export const read_pixels = (c, x, y, w, h, dst) =>

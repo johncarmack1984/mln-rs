@@ -59,6 +59,7 @@ pub(crate) mod op {
     pub(crate) const UNIFORM_4FV: u32 = 44;
     pub(crate) const UNIFORM_4UIV: u32 = 45;
     pub(crate) const UNIFORM_MAT4: u32 = 46;
+    pub(crate) const BUFFER_DATA: u32 = 47;
 }
 
 /// Largest single `bufferSubData` payload copied into the inline byte buffer;
@@ -193,6 +194,27 @@ impl CmdBuf {
     pub(crate) fn color_mask(&mut self, r: bool, g: bool, b: bool, a: bool) {
         let mask = u32::from(r) | (u32::from(g) << 1) | (u32::from(b) << 2) | (u32::from(a) << 3);
         self.push_words([op::COLOR_MASK, mask]);
+    }
+
+    /// Queues a `bufferData` upload when `bytes` fits within the inline budget;
+    /// returns `false` without mutating the buffer if the caller must flush and
+    /// upload directly.
+    ///
+    /// Empty slices emit `BUFFER_DATA_SIZE` with length `0` because WebGL2
+    /// interprets `length === 0` in 5-argument `bufferData` as "until the end
+    /// of the source array".
+    pub(crate) fn try_push_buffer_data(&mut self, target: u32, bytes: &[u8], usage: u32) -> bool {
+        if bytes.is_empty() {
+            self.buffer_data_size(target, 0, usage);
+            return true;
+        }
+        if bytes.len() > MAX_INLINE_BUFFER_BYTES || self.data.len().saturating_add(bytes.len()) > MAX_DATA_BUF_BYTES {
+            return false;
+        }
+        let src_offset = self.data.len() as u32;
+        self.data.extend_from_slice(bytes);
+        self.push_words([op::BUFFER_DATA, target, usage, src_offset, bytes.len() as u32]);
+        true
     }
 
     /// Queues a `bufferSubData` upload when `bytes` fits within the inline
@@ -389,5 +411,37 @@ mod tests {
         assert!(!buf.try_push_buffer_sub_data(glow::UNIFORM_BUFFER, 0, &[1]));
         assert_eq!(buf.cmds().len(), cmds_len);
         assert_eq!(buf.data().len(), MAX_DATA_BUF_BYTES);
+    }
+
+    #[test]
+    fn buffer_data_handles_empty_inline_and_oversized_payloads() {
+        let mut buf = CmdBuf::default();
+        assert!(buf.try_push_buffer_data(glow::ARRAY_BUFFER, &[], glow::STATIC_DRAW));
+        assert_eq!(buf.cmds(), &[op::BUFFER_DATA_SIZE, glow::ARRAY_BUFFER, 0, glow::STATIC_DRAW]);
+        assert_eq!(buf.data(), &[0u8; 0]);
+
+        buf.clear();
+        assert!(buf.try_push_buffer_data(glow::ARRAY_BUFFER, &[1, 2, 3, 4], glow::STATIC_DRAW));
+        assert!(buf.try_push_buffer_data(glow::ELEMENT_ARRAY_BUFFER, &[5, 6], glow::STATIC_DRAW));
+        assert_eq!(
+            buf.cmds(),
+            &[
+                op::BUFFER_DATA,
+                glow::ARRAY_BUFFER,
+                glow::STATIC_DRAW,
+                0,
+                4,
+                op::BUFFER_DATA,
+                glow::ELEMENT_ARRAY_BUFFER,
+                glow::STATIC_DRAW,
+                4,
+                2,
+            ]
+        );
+        assert_eq!(buf.data(), &[1, 2, 3, 4, 5, 6]);
+
+        let oversized = vec![0u8; MAX_INLINE_BUFFER_BYTES + 1];
+        assert!(!buf.try_push_buffer_data(glow::ARRAY_BUFFER, &oversized, glow::STATIC_DRAW));
+        assert_eq!(buf.data(), &[1, 2, 3, 4, 5, 6]);
     }
 }

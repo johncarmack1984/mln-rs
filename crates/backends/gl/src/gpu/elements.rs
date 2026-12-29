@@ -9,6 +9,7 @@ use mln_gfx::gpu::{BufferUsage, GpuError, Id, IdData};
 use crate::bytes::Bytes;
 #[cfg(target_arch = "wasm32")]
 use crate::glow;
+use crate::gpu::helpers::buffer_target;
 use crate::state::State;
 use crate::types::{BufferID, Gl};
 
@@ -156,6 +157,10 @@ pub(super) struct Buffer {
     pub(super) object: BufferObject,
     pub(super) usage: BufferUsage,
     pub(super) size: u64,
+    /// Whether GL storage has been allocated for a [`BufferObject::Buffer`]
+    /// via `bufferData`. Deferred from `create_buffer` so a full first write
+    /// allocates and uploads in a single `bufferData` call.
+    pub(super) allocated: bool,
     /// A uniform buffer's bytes that GL holds, of `uploaded`, so that a
     /// write of the bytes it holds already skips the upload.
     pub(super) contents: Vec<u8>,
@@ -167,6 +172,31 @@ pub(super) struct Buffer {
 }
 
 impl Buffer {
+    /// Allocates GL storage for an unwritten [`BufferObject::Buffer`] before a
+    /// draw binds it.
+    ///
+    /// # Safety
+    ///
+    /// The context is current and binding to `buffer_target(self.usage)` is
+    /// safe (for `BufferUsage::Index`, the intended VAO is already bound).
+    pub(super) unsafe fn ensure_allocated(&mut self, gl: &Gl, state: &mut State) {
+        if self.allocated {
+            return;
+        }
+        if let BufferObject::Buffer(object) = self.object {
+            let target = buffer_target(self.usage);
+            // SAFETY: caller's preconditions; `self.size` fits in `i32` (validated at creation).
+            unsafe {
+                gl.bind_buffer(target, Some(object));
+                gl.buffer_data_size(target, self.size as i32, glow::DYNAMIC_DRAW);
+            }
+            if self.usage == BufferUsage::Uniform {
+                state.forget_uniform_buffer(object);
+            }
+            self.allocated = true;
+        }
+    }
+
     /// Notes that `data` is to be written at `offset` of a uniform buffer:
     /// false where GL holds those bytes there already.
     pub(super) fn write_uniform(&mut self, offset: usize, data: &[u8]) -> bool {
