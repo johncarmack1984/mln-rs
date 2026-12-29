@@ -6,6 +6,7 @@ use mln_style::bitmap::{AlphaImage, PremultipliedImage};
 use mln_style::collections::VecMap;
 use mln_style::size::Size;
 use parking_lot::Mutex;
+use smallvec::SmallVec;
 
 use crate::text::atlas::RectU16;
 use crate::text::font_face_engine::FontFaceLoadOptions;
@@ -429,10 +430,13 @@ pub struct PositionedGlyph {
     pub group: u32,
 }
 
-/// A line of a shaped label.
-#[derive(Clone, Debug, Default, PartialEq)]
+/// A line of a shaped label, referencing a slice of [`Shaping::glyphs`].
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct PositionedLine {
-    pub glyphs: Vec<PositionedGlyph>,
+    /// Start index in [`Shaping::glyphs`].
+    pub start: u32,
+    /// Number of glyphs on this line.
+    pub len: u32,
     /// How far the line's content reaches below a line of `ONE_EM` glyphs:
     /// its largest section's growth beyond one em, or an inline image's.
     pub line_offset: f32,
@@ -477,7 +481,9 @@ pub enum TextImages {
 /// A label's text, broken into lines and placed glyph by glyph.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Shaping {
-    pub lines: Vec<PositionedLine>,
+    /// Positioned glyphs of every line, stored contiguously in line order.
+    pub glyphs: Vec<PositionedGlyph>,
+    pub lines: SmallVec<[PositionedLine; 4]>,
     /// The box the text takes, moved by the layout's offset.
     pub bounds: Bounds,
     /// Whether a glyph stands upright, as in vertical text.
@@ -493,7 +499,24 @@ impl Shaping {
     /// Whether no line has a glyph.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.lines.iter().all(|line| line.glyphs.is_empty())
+        self.glyphs.is_empty()
+    }
+
+    /// Empties the shaping while keeping its glyph buffer capacity for reuse.
+    pub fn clear(&mut self) {
+        self.glyphs.clear();
+        self.lines.clear();
+        self.bounds = Bounds::default();
+        self.verticalizable = false;
+        self.images = TextImages::None;
+    }
+
+    /// The positioned glyphs belonging to `line`.
+    #[must_use]
+    pub fn line_glyphs(&self, line: &PositionedLine) -> &[PositionedGlyph] {
+        let start = line.start as usize;
+        let end = start.saturating_add(line.len as usize);
+        self.glyphs.get(start..end).unwrap_or(&[])
     }
 }
 

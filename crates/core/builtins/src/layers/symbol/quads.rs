@@ -233,10 +233,10 @@ pub(crate) fn glyph_quads(
     let along_line =
         text_rotation_alignment != TextRotationAlignmentType::Viewport && placement != SymbolPlacementType::Point;
 
-    let mut quads = SymbolQuads::new();
+    let mut quads = SymbolQuads::with_capacity(shaped_text.glyphs.len());
 
     for line in &shaped_text.lines {
-        for group_glyphs in line.glyphs.chunk_by(|a, b| a.group == b.group) {
+        for group_glyphs in shaped_text.line_glyphs(line).chunk_by(|a, b| a.group == b.group) {
             // Compute the shared along-line anchor center for multi-glyph
             // placement groups (combining marks with their base, cursive
             // Arabic runs) so every glyph in the group shares one curve
@@ -430,12 +430,14 @@ mod tests {
         // The glyphs' rectangles in the atlas, their bitmaps padded by a
         // pixel each side: 30 px at 1x, 60 px at 2x.
         let shaped_text1x = Shaping {
-            lines: vec![PositionedLine { glyphs: vec![glyph(32, metrics1x)], line_offset: 0.0 }],
+            glyphs: vec![glyph(32, metrics1x)],
+            lines: smallvec::smallvec![PositionedLine { start: 0, len: 1, line_offset: 0.0 }],
             ..Default::default()
         };
 
         let shaped_text2x = Shaping {
-            lines: vec![PositionedLine { glyphs: vec![glyph(62, metrics2x)], line_offset: 0.0 }],
+            glyphs: vec![glyph(62, metrics2x)],
+            lines: smallvec::smallvec![PositionedLine { start: 0, len: 1, line_offset: 0.0 }],
             ..Default::default()
         };
 
@@ -492,7 +494,8 @@ mod tests {
             group: 0,
         };
         let shaped = Shaping {
-            lines: vec![PositionedLine { glyphs: vec![positioned], line_offset: 0.0 }],
+            glyphs: vec![positioned],
+            lines: smallvec::smallvec![PositionedLine { start: 0, len: 1, line_offset: 0.0 }],
             ..Default::default()
         };
         let quads = glyph_quads(
@@ -524,7 +527,8 @@ mod tests {
         third.x = 10.0;
         // All four glyphs share group 0 spanning [-30, +30] (group center 0.0).
         let shaped = Shaping {
-            lines: vec![PositionedLine { glyphs: vec![first, mark, second, third], line_offset: 0.0 }],
+            glyphs: vec![first, mark, second, third],
+            lines: smallvec::smallvec![PositionedLine { start: 0, len: 4, line_offset: 0.0 }],
             ..Default::default()
         };
         let quads = glyph_quads(

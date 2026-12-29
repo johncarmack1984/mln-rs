@@ -14,11 +14,11 @@
 
 use std::ops::Range;
 
-use mln_style::collections::VecSet;
 use unicode_bidi::{BidiClass, BidiInfo};
 
 use crate::text::bidi_mirroring::BIDI_MIRRORING_GLYPH;
-use crate::text::tagged_string::{SectionIndex, StyledText};
+use crate::text::shaping::{trim_string, trim_vec};
+use crate::text::tagged_string::SectionIndex;
 
 /// Whether the first character in `text` with a strong direction runs right
 /// to left.
@@ -68,12 +68,39 @@ fn write_run(src: &[char], rtl: bool, out: &mut Vec<char>) {
     }
 }
 
-/// Whether the bidi analysis leaves all of `text` at level 0, left to right
-/// in logical order: no character in it runs right to left, is an Arabic
-/// number, or opens an embedding, override or isolate.
-fn is_pure_ltr(text: &[char]) -> bool {
-    use BidiClass::{AL, AN, FSI, LRE, LRI, LRO, R, RLE, RLI, RLO};
-    !text.iter().any(|&c| matches!(unicode_bidi::bidi_class(c), R | AL | AN | LRE | RLE | LRO | RLO | LRI | RLI | FSI))
+/// Classification of a label's characters for the pure-LTR fast path.
+struct LtrScan {
+    /// True when bidi analysis leaves every character at level 0 (left to right
+    /// in logical order): no RTL letters, Arabic numbers, or bidi embeddings,
+    /// overrides or isolates.
+    pure_ltr: bool,
+    has_controls: bool,
+    has_paragraph_sep: bool,
+}
+
+fn scan_ltr(text: &[char]) -> LtrScan {
+    use BidiClass::{AL, AN, B, FSI, LRE, LRI, LRO, R, RLE, RLI, RLO};
+    let mut has_controls = false;
+    let mut has_paragraph_sep = false;
+    for &c in text {
+        if c.is_ascii() {
+            if matches!(c, '\n' | '\r' | '\u{1C}'..='\u{1E}') {
+                has_paragraph_sep = true;
+            }
+            continue;
+        }
+        if is_bidi_control(c) {
+            has_controls = true;
+        }
+        match unicode_bidi::bidi_class(c) {
+            R | AL | AN | LRE | RLE | LRO | RLO | LRI | RLI | FSI => {
+                return LtrScan { pure_ltr: false, has_controls, has_paragraph_sep };
+            }
+            B => has_paragraph_sep = true,
+            _ => {}
+        }
+    }
+    LtrScan { pure_ltr: true, has_controls, has_paragraph_sep }
 }
 
 /// The ends of the paragraphs of `text`: after each paragraph separator,
@@ -84,27 +111,54 @@ fn paragraph_ends(text: &[char]) -> impl Iterator<Item = usize> {
     separators.map(|(i, _)| i + 1).chain([text.len()])
 }
 
-/// The lines of text `len` characters long that end at `line_breaks` and at
-/// `paragraph_ends`, so that no line crosses a paragraph boundary.
-fn lines(
-    len: usize,
-    mut line_breaks: VecSet<usize>,
-    paragraph_ends: impl IntoIterator<Item = usize>,
-) -> impl Iterator<Item = Range<usize>> {
+/// Merges `paragraph_ends` into `line_breaks` in sorted, deduplicated order.
+fn normalize_line_ends(len: usize, line_breaks: &mut Vec<usize>, paragraph_ends: impl IntoIterator<Item = usize>) {
     debug_assert!(
         line_breaks.iter().all(|&point| 0 < point && point <= len),
         "line breaks {line_breaks:?} outside 1..={len}"
     );
-    for end in paragraph_ends {
-        line_breaks.insert(end);
-    }
+    line_breaks.extend(paragraph_ends);
+    line_breaks.sort_unstable();
+    line_breaks.dedup();
+}
+
+/// The line ranges of text `len` characters long ending at sorted `line_ends`.
+fn iter_line_ranges(len: usize, line_ends: &[usize]) -> impl Iterator<Item = Range<usize>> + '_ {
     let mut start = 0;
     // A release build drops points outside the text rather than panic.
-    line_breaks.into_iter().filter(move |&end| 0 < end && end <= len).map(move |end| {
-        let line = start..end;
+    line_ends.iter().copied().filter(move |&end| 0 < end && end <= len).map(move |end| {
+        let range = start..end;
         start = end;
-        line
+        range
     })
+}
+
+/// Reusable working buffers for BiDi line reordering.
+#[derive(Default)]
+pub(crate) struct BidiScratch {
+    pub(crate) text: Vec<char>,
+    pub(crate) styles: Vec<SectionIndex>,
+    pub(crate) ranges: Vec<Range<usize>>,
+    utf8: String,
+    offsets: Vec<usize>,
+}
+
+impl BidiScratch {
+    pub(crate) fn trim(&mut self, max_chars: usize, max_lines: usize, max_utf8: usize) {
+        trim_vec(&mut self.text, max_chars);
+        trim_vec(&mut self.styles, max_chars);
+        trim_vec(&mut self.ranges, max_lines);
+        trim_string(&mut self.utf8, max_utf8);
+        trim_vec(&mut self.offsets, max_chars);
+    }
+}
+
+/// Whether reordered lines borrow the caller's slices directly (pure LTR fast
+/// path) or live in [`BidiScratch::text`] / [`BidiScratch::styles`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ReorderedSource {
+    Borrowed,
+    Scratch,
 }
 
 /// A run of text in one direction, in logical order.
@@ -120,28 +174,28 @@ pub struct BiDiRun {
 /// as UTF-8 or UTF-16 and indexes it by code unit, so the text goes through
 /// UTF-8, and this maps between its byte offsets and the characters'
 /// indices.
-struct Analysis<'text> {
+struct Analysis<'text, 'off> {
     info: BidiInfo<'text>,
     /// The byte offset of each character and of the end of the text; empty
     /// when the text is ASCII, where the two are the same.
-    offsets: Vec<usize>,
+    offsets: &'off [usize],
 }
 
-impl<'text> Analysis<'text> {
-    fn new(text: &[char], utf8: &'text mut String) -> Self {
+impl<'text, 'off> Analysis<'text, 'off> {
+    fn new(text: &[char], utf8: &'text mut String, offsets: &'off mut Vec<usize>) -> Self {
+        utf8.clear();
         utf8.reserve(text.iter().map(|c| c.len_utf8()).sum());
         utf8.extend(text);
-        let offsets = if utf8.len() == text.len() {
-            Vec::new()
-        } else {
-            let mut offsets = Vec::with_capacity(text.len() + 1);
+        offsets.clear();
+        if utf8.len() != text.len() {
+            offsets.reserve(text.len() + 1);
             offsets.push(0);
-            offsets.extend(text.iter().scan(0, |offset, c| {
-                *offset += c.len_utf8();
-                Some(*offset)
-            }));
-            offsets
-        };
+            let mut offset = 0;
+            for c in text {
+                offset += c.len_utf8();
+                offsets.push(offset);
+            }
+        }
         Analysis { info: BidiInfo::new(utf8, None), offsets }
     }
 
@@ -165,117 +219,130 @@ impl<'text> Analysis<'text> {
         self.info.paragraphs.iter().map(|paragraph| self.chars(paragraph.range.clone()))
     }
 
-    /// The lines of the text that end at `line_breaks` and at the ends of its
-    /// paragraphs.
-    fn lines(&self, line_breaks: VecSet<usize>) -> impl Iterator<Item = Range<usize>> {
-        lines(self.char(self.info.text.len()), line_breaks, self.paragraphs().map(|paragraph| paragraph.end))
-    }
-
     /// The visual runs of `line`, a nonempty line of the text within one
     /// paragraph: whether each runs right to left, and its logical range, in
     /// visual order.
-    fn line_runs(&self, line: Range<usize>) -> Vec<(bool, Range<usize>)> {
+    fn line_runs(&self, line: Range<usize>) -> impl Iterator<Item = (bool, Range<usize>)> + '_ {
         let line = self.byte(line.start)..self.byte(line.end);
         let paragraphs = &self.info.paragraphs;
         let paragraph = &paragraphs[paragraphs.partition_point(|p| p.range.end <= line.start)];
         let (levels, runs) = self.info.visual_runs(paragraph, line);
-        runs.into_iter().map(|run| (levels[run.start].is_rtl(), self.chars(run))).collect()
+        runs.into_iter().map(move |run| (levels[run.start].is_rtl(), self.chars(run)))
     }
 }
 
-/// Splits `text`, in logical order, into lines at `line_breaks`, and writes
-/// each line in visual order.
-pub(crate) fn reorder_lines(text: &[char], line_breaks: VecSet<usize>) -> Vec<Vec<char>> {
-    if is_pure_ltr(text) {
-        return lines(text.len(), line_breaks, paragraph_ends(text))
-            .map(|line| {
-                let mut out = Vec::with_capacity(line.len());
-                write_run(&text[line], false, &mut out);
-                out
-            })
-            .collect();
+/// Splits single-section `text`, in logical order, into lines at `line_breaks`
+/// in visual order, writing line ranges into `scratch.ranges` (and any copied
+/// or reordered characters into `scratch.text`).
+pub(crate) fn reorder_lines(text: &[char], line_breaks: &mut Vec<usize>, scratch: &mut BidiScratch) -> ReorderedSource {
+    let scan = scan_ltr(text);
+    if scan.pure_ltr {
+        if scan.has_paragraph_sep {
+            normalize_line_ends(text.len(), line_breaks, paragraph_ends(text));
+        } else {
+            normalize_line_ends(text.len(), line_breaks, [text.len()]);
+        }
+        scratch.ranges.clear();
+        if !scan.has_controls {
+            scratch.ranges.extend(iter_line_ranges(text.len(), line_breaks));
+            return ReorderedSource::Borrowed;
+        }
+        scratch.text.clear();
+        for range in iter_line_ranges(text.len(), line_breaks) {
+            let start = scratch.text.len();
+            write_run(&text[range], false, &mut scratch.text);
+            scratch.ranges.push(start..scratch.text.len());
+        }
+        return ReorderedSource::Scratch;
     }
-    let mut utf8 = String::new();
-    let analysis = Analysis::new(text, &mut utf8);
-    analysis
-        .lines(line_breaks)
-        .map(|line| {
-            let mut out = Vec::with_capacity(line.len());
-            for (rtl, run) in analysis.line_runs(line) {
-                write_run(&text[run], rtl, &mut out);
-            }
-            out
-        })
-        .collect()
+
+    let analysis = Analysis::new(text, &mut scratch.utf8, &mut scratch.offsets);
+    let len = analysis.char(analysis.info.text.len());
+    normalize_line_ends(len, line_breaks, analysis.paragraphs().map(|paragraph| paragraph.end));
+    scratch.text.clear();
+    scratch.ranges.clear();
+    for range in iter_line_ranges(len, line_breaks) {
+        let start = scratch.text.len();
+        for (rtl, run) in analysis.line_runs(range) {
+            write_run(&text[run], rtl, &mut scratch.text);
+        }
+        scratch.ranges.push(start..scratch.text.len());
+    }
+    ReorderedSource::Scratch
 }
 
 /// Like [`reorder_lines`], with each character's style, except that LTR runs
-/// keep their BiDi controls, and an RTL run's first character takes the
-/// style of the chunk after it unless either style is a block.
-pub(crate) fn reorder_styled_lines(input: &StyledText, line_breaks: VecSet<usize>) -> Vec<StyledText> {
-    reorder_styled_lines_with_blocks(input, line_breaks, &input.text, &[])
-}
-
-/// Like [`reorder_styled_lines`], but the bidi analysis reads `bidi_text`,
-/// which is as long as the input's text, and a right-to-left run keeps the
-/// order of the text in the styles that `block_styles` marks, which a shaper
-/// already laid out in visual order.
-pub(crate) fn reorder_styled_lines_with_blocks(
-    input: &StyledText,
-    line_breaks: VecSet<usize>,
+/// keep their BiDi controls, an RTL run's first character takes the style of
+/// the chunk after it unless either style is a block, the bidi analysis reads
+/// `bidi_text`, and a right-to-left run keeps the order of the text in styles
+/// marked in `block_styles`.
+pub(crate) fn reorder_styled_lines(
+    input_text: &[char],
+    input_styles: &[SectionIndex],
+    line_breaks: &mut Vec<usize>,
     bidi_text: &[char],
     block_styles: &[bool],
-) -> Vec<StyledText> {
-    debug_assert_eq!(bidi_text.len(), input.text.len());
-    let input_text = &input.text;
-    let style_indices = &input.styles;
+    scratch: &mut BidiScratch,
+) -> ReorderedSource {
+    debug_assert_eq!(bidi_text.len(), input_text.len());
+    debug_assert_eq!(input_styles.len(), input_text.len());
+    let style_at = |i: usize| input_styles.get(i).copied().unwrap_or(0);
     let is_block = |style: SectionIndex| block_styles.get(style as usize).copied().unwrap_or(false);
 
-    if is_pure_ltr(bidi_text) {
-        return lines(bidi_text.len(), line_breaks, paragraph_ends(bidi_text))
-            .map(|line| StyledText { text: input_text[line.clone()].to_vec(), styles: style_indices[line].to_vec() })
-            .collect();
+    let scan = scan_ltr(bidi_text);
+    if scan.pure_ltr {
+        if scan.has_paragraph_sep {
+            normalize_line_ends(bidi_text.len(), line_breaks, paragraph_ends(bidi_text));
+        } else {
+            normalize_line_ends(bidi_text.len(), line_breaks, [bidi_text.len()]);
+        }
+        scratch.ranges.clear();
+        scratch.ranges.extend(iter_line_ranges(bidi_text.len(), line_breaks));
+        return ReorderedSource::Borrowed;
     }
-    let mut utf8 = String::new();
-    let analysis = Analysis::new(bidi_text, &mut utf8);
-    let mut out = Vec::new();
-    for line_range in analysis.lines(line_breaks) {
-        let mut line = StyledText { text: Vec::new(), styles: Vec::with_capacity(line_range.len()) };
 
-        for (is_reversed, run) in analysis.line_runs(line_range) {
+    let analysis = Analysis::new(bidi_text, &mut scratch.utf8, &mut scratch.offsets);
+    let len = analysis.char(analysis.info.text.len());
+    normalize_line_ends(len, line_breaks, analysis.paragraphs().map(|paragraph| paragraph.end));
+    scratch.text.clear();
+    scratch.styles.clear();
+    scratch.ranges.clear();
+    for range in iter_line_ranges(len, line_breaks) {
+        let line_start = scratch.text.len();
+        for (is_reversed, run) in analysis.line_runs(range) {
             let logical_start = run.start;
             let logical_end = run.end;
+            if logical_start >= logical_end {
+                continue;
+            }
             if is_reversed {
-                // Within this reversed section, iterate logically
-                // backwards. Each time we see a change in style, render
-                // a reversed chunk of everything since the last change.
-                //
+                // Within this reversed section, iterate logically backwards.
+                // Each time we see a change in style, render a reversed chunk
+                // of everything since the last change.
                 let mut style_run_start = logical_end;
-                let mut current_style_index = style_indices[style_run_start - 1];
+                let mut current_style_index = style_at(style_run_start - 1);
                 let mut add_chunk = |start: usize, end: usize, style: SectionIndex| {
-                    // A block's text is already in visual order.
-                    let mut reversed = Vec::new();
+                    let before = scratch.text.len();
                     if is_block(style) {
-                        reversed.extend_from_slice(&input_text[start..end]);
+                        scratch.text.extend_from_slice(&input_text[start..end]);
                     } else {
-                        write_run(&input_text[start..end], true, &mut reversed);
+                        write_run(&input_text[start..end], true, &mut scratch.text);
                     }
-                    line.text.extend_from_slice(&reversed);
-                    line.styles.extend(std::iter::repeat_n(style, reversed.len()));
+                    scratch.styles.extend(std::iter::repeat_n(style, scratch.text.len() - before));
                 };
                 let mut i = logical_end - 1;
                 while i >= logical_start {
-                    if current_style_index != style_indices[i] || i == logical_start {
-                        // The run's first character joins the chunk
-                        // after it even when its style differs, except
-                        // next to a block, which
-                        // holds only its own text.
+                    let style_i = style_at(i);
+                    if current_style_index != style_i || i == logical_start {
+                        // The run's first character joins the chunk after it
+                        // even when its style differs, except next to a block,
+                        // which holds only its own text.
                         let split_first = i == logical_start
-                            && current_style_index != style_indices[i]
-                            && (is_block(current_style_index) || is_block(style_indices[i]));
+                            && current_style_index != style_i
+                            && (is_block(current_style_index) || is_block(style_i));
                         let style_run_end = if i == logical_start && !split_first { i } else { i + 1 };
                         add_chunk(style_run_end, style_run_start, current_style_index);
-                        current_style_index = style_indices[i];
+                        current_style_index = style_i;
                         style_run_start = style_run_end;
                         if split_first {
                             add_chunk(i, i + 1, current_style_index);
@@ -288,14 +355,13 @@ pub(crate) fn reorder_styled_lines_with_blocks(
                     i -= 1;
                 }
             } else {
-                line.text.extend_from_slice(&input_text[logical_start..logical_end]);
-                line.styles.extend_from_slice(&style_indices[logical_start..logical_end]);
+                scratch.text.extend_from_slice(&input_text[logical_start..logical_end]);
+                scratch.styles.extend_from_slice(&input_styles[logical_start..logical_end]);
             }
         }
-
-        out.push(line);
+        scratch.ranges.push(line_start..scratch.text.len());
     }
-    out
+    ReorderedSource::Scratch
 }
 
 /// Splits text in logical order into runs of one direction each, and
@@ -309,19 +375,25 @@ pub fn visual_runs(text: &[char]) -> Vec<BiDiRun> {
     if text.is_empty() {
         return runs;
     }
-    if is_pure_ltr(text) {
-        let mut start = 0;
-        for end in paragraph_ends(text) {
-            if start < end {
-                runs.push(BiDiRun { text: text[start..end].to_vec(), start, rtl: false });
+    let scan = scan_ltr(text);
+    if scan.pure_ltr {
+        if scan.has_paragraph_sep {
+            let mut start = 0;
+            for end in paragraph_ends(text) {
+                if start < end {
+                    runs.push(BiDiRun { text: text[start..end].to_vec(), start, rtl: false });
+                }
+                start = end;
             }
-            start = end;
+        } else {
+            runs.push(BiDiRun { text: text.to_vec(), start: 0, rtl: false });
         }
         return runs;
     }
 
     let mut utf8 = String::new();
-    let analysis = Analysis::new(text, &mut utf8);
+    let mut offsets = Vec::new();
+    let analysis = Analysis::new(text, &mut utf8, &mut offsets);
     for paragraph in analysis.paragraphs() {
         for (rtl, run) in analysis.line_runs(paragraph) {
             if run.is_empty() {
@@ -341,17 +413,46 @@ pub fn visual_runs(text: &[char]) -> Vec<BiDiRun> {
 mod tests {
     use super::*;
     use crate::text::arabic::shape_arabic;
+    use crate::text::tagged_string::StyledText;
 
     fn u(s: &str) -> Vec<char> {
         s.chars().collect()
     }
 
-    fn set(v: &[usize]) -> VecSet<usize> {
-        v.iter().copied().collect()
-    }
-
     fn styled(text: Vec<char>, styles: Vec<SectionIndex>) -> StyledText {
         StyledText { text, styles }
+    }
+
+    fn reorder_lines_vec(text: &[char], breaks: &[usize]) -> Vec<Vec<char>> {
+        let mut breaks = breaks.to_vec();
+        let mut scratch = BidiScratch::default();
+        let source = reorder_lines(text, &mut breaks, &mut scratch);
+        let src = match source {
+            ReorderedSource::Borrowed => text,
+            ReorderedSource::Scratch => &scratch.text,
+        };
+        scratch.ranges.iter().map(|r| src[r.clone()].to_vec()).collect()
+    }
+
+    fn reorder_styled_vec(
+        input: &StyledText,
+        breaks: &[usize],
+        bidi_text: &[char],
+        block_styles: &[bool],
+    ) -> Vec<StyledText> {
+        let mut breaks = breaks.to_vec();
+        let mut scratch = BidiScratch::default();
+        let source =
+            reorder_styled_lines(&input.text, &input.styles, &mut breaks, bidi_text, block_styles, &mut scratch);
+        let (src_text, src_styles) = match source {
+            ReorderedSource::Borrowed => (&input.text[..], &input.styles[..]),
+            ReorderedSource::Scratch => (&scratch.text[..], &scratch.styles[..]),
+        };
+        scratch
+            .ranges
+            .iter()
+            .map(|r| StyledText { text: src_text[r.clone()].to_vec(), styles: src_styles[r.clone()].to_vec() })
+            .collect()
     }
 
     const LIBRARY: &str = "مكتبة الإسكندرية\u{200E}\u{200E} Maktabat al-Iskandarīyah";
@@ -371,7 +472,7 @@ mod tests {
         ];
         for (text, breaks, lines) in cases {
             let lines: Vec<Vec<char>> = lines.iter().map(|line| u(line)).collect();
-            assert_eq!(reorder_lines(&shape_arabic(&u(text)), set(breaks)), lines, "{text:?} at {breaks:?}");
+            assert_eq!(reorder_lines_vec(&shape_arabic(&u(text)), breaks), lines, "{text:?} at {breaks:?}");
         }
     }
 
@@ -392,13 +493,13 @@ mod tests {
             styled(u("Maktabat al-"), vec![2, 3, 3, 3, 3, 3, 4, 5, 5, 5, 5, 6]),
             styled(u("Iskandarīyah"), vec![6, 6, 6, 6, 6, 6, 6, 6, 6, 7, 7, 7]),
         ];
-        assert_eq!(reorder_styled_lines(&input, set(&[5, 18, 30])), expected);
+        assert_eq!(reorder_styled_vec(&input, &[5, 18, 30], &input.text, &[]), expected);
 
         // Left-to-right lines keep their controls.
         let input = styled(u("a\u{200D}b\u{202C}c\nd"), vec![0, 0, 1, 1, 1, 1, 2]);
         let expected =
             [styled(u("a\u{200D}"), vec![0, 0]), styled(u("b\u{202C}c\n"), vec![1, 1, 1, 1]), styled(u("d"), vec![2])];
-        assert_eq!(reorder_styled_lines(&input, set(&[2])), expected);
+        assert_eq!(reorder_styled_vec(&input, &[2], &input.text, &[]), expected);
     }
 
     #[test]
@@ -424,7 +525,7 @@ mod tests {
         // left. Bidi sees them as Hebrew letters, and moves them without
         // reversing them.
         let input = styled(u("XY Erbil"), vec![0, 0, 1, 1, 1, 1, 1, 1]);
-        let lines = reorder_styled_lines_with_blocks(&input, set(&[]), &u("אא Erbil"), &[true, false]);
+        let lines = reorder_styled_vec(&input, &[], &u("אא Erbil"), &[true, false]);
         assert_eq!(lines, [styled(u("Erbil XY"), vec![1, 1, 1, 1, 1, 1, 0, 0])]);
     }
 
@@ -433,8 +534,23 @@ mod tests {
         // The run "-XY" reads right to left, and its first character, "-",
         // is not part of the block.
         let input = styled(u("-XY"), vec![0, 1, 1]);
-        let lines = reorder_styled_lines_with_blocks(&input, set(&[]), &u("-אא"), &[false, true]);
+        let lines = reorder_styled_vec(&input, &[], &u("-אא"), &[false, true]);
         assert_eq!(lines, [styled(u("XY-"), vec![1, 1, 0])]);
+    }
+
+    #[test]
+    fn ascii_fast_path_matches_unicode_bidi_classes() {
+        for b in 0_u8..=127 {
+            let c = char::from(b);
+            let scan = scan_ltr(&[c]);
+            assert!(scan.pure_ltr, "ASCII U+{b:04X} should be pure LTR");
+            assert!(!scan.has_controls, "ASCII U+{b:04X} should not be a bidi control");
+            assert_eq!(
+                scan.has_paragraph_sep,
+                unicode_bidi::bidi_class(c) == BidiClass::B,
+                "ASCII U+{b:04X} paragraph separator mismatch",
+            );
+        }
     }
 
     #[test]

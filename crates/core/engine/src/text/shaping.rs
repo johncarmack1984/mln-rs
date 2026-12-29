@@ -3,11 +3,11 @@
 //!
 //! Positions are in pixels at a font size of `ONE_EM`, with y down.
 
+use std::cell::Cell;
 use std::ops::Range;
 use std::sync::Arc;
 
 use glam::Vec2;
-use mln_style::collections::VecSet;
 use mln_style::i18n;
 use mln_style::image::TextFit;
 use mln_style::padding::Padding;
@@ -19,9 +19,9 @@ use crate::text::glyph::{
     Bounds, Glyph, GlyphFont, GlyphID, GlyphLayout, GlyphPaint, GlyphPositions, PositionedContent, PositionedGlyph,
     PositionedLine, Shaping, StackGlyphs, TextImages, pbf_code,
 };
-use crate::text::line_breaks::{determine_breaks, determine_line_breaks, is_mandatory_break};
+use crate::text::line_breaks::{LineBreakScratch, determine_breaks, determine_line_breaks, is_mandatory_break};
 use crate::text::shaper::{ShapeDirection, ShapedGlyph, ShapedText};
-use crate::text::tagged_string::{SHAPED_GLYPH, Section, SectionIndex, StyledText, TaggedString};
+use crate::text::tagged_string::{SHAPED_GLYPH, Section, SectionIndex, TaggedString};
 use crate::text::{arabic, bidi};
 
 /// How [`shape_text`] lays out a label.
@@ -268,8 +268,8 @@ fn is_trim_whitespace(c: char) -> bool {
 }
 
 impl<'a> Line<'a> {
-    fn new(text: &'a StyledText, sections: &'a [Section]) -> Self {
-        Line { text: &text.text, styles: &text.styles, sections }
+    fn new(text: &'a [char], styles: &'a [SectionIndex], sections: &'a [Section]) -> Self {
+        Line { text, styles, sections }
     }
 
     fn len(&self) -> usize {
@@ -280,12 +280,17 @@ impl<'a> Line<'a> {
         self.text.is_empty()
     }
 
+    fn style(&self, index: usize) -> SectionIndex {
+        self.styles.get(index).copied().unwrap_or(0)
+    }
+
     fn section(&self, index: usize) -> &'a Section {
-        &self.sections[usize::from(self.styles[index])]
+        &self.sections[usize::from(self.style(index))]
     }
 
     fn slice(self, range: Range<usize>) -> Self {
-        Line { text: &self.text[range.clone()], styles: &self.styles[range], sections: self.sections }
+        let styles = if self.styles.is_empty() { &[][..] } else { &self.styles[range.clone()] };
+        Line { text: &self.text[range], styles, sections: self.sections }
     }
 
     /// The line without leading and trailing whitespace, but for that of
@@ -304,9 +309,10 @@ impl<'a> Line<'a> {
         let mut section_start = 0;
         let mut positions = StackGlyphs::default();
         (0..self.len()).map(move |i| {
-            let section_index = usize::from(self.styles[i]);
+            let style = self.style(i);
+            let section_index = usize::from(style);
             let section = &self.sections[section_index];
-            if i == 0 || self.styles[i - 1] != self.styles[i] {
+            if i == 0 || self.style(i - 1) != style {
                 section_start = i;
                 positions = section.options().map_or_default(|opts| glyphs.for_stack(opts.font_stack_hash));
             }
@@ -317,7 +323,7 @@ impl<'a> Line<'a> {
                     let end = glyph_range.end as usize;
                     let offset = start + (i - section_start);
                     let cur = (offset < end).then(|| shaped.glyphs.get(offset).copied()).flatten();
-                    let next = (i + 1 < self.len() && self.styles[i + 1] == self.styles[i] && offset + 1 < end)
+                    let next = (i + 1 < self.len() && self.style(i + 1) == style && offset + 1 < end)
                         .then(|| shaped.glyphs.get(offset + 1).copied())
                         .flatten();
                     (cur.map(|g| g.id), cur, next)
@@ -341,7 +347,8 @@ pub(crate) fn glyph_advances<'a>(
     text_size: f32,
 ) -> impl Iterator<Item = f32> + 'a {
     let mut cluster_advance = 0.0_f32;
-    Line::new(text.styled_text(), text.sections()).chars(glyphs).map(move |c| match c.section {
+    let styles = if text.sections().len() <= 1 { &[][..] } else { &text.styled_text().styles[..] };
+    Line::new(text.text(), styles, text.sections()).chars(glyphs).map(move |c| match c.section {
         Section::Shaped { options, .. } => {
             let Some(shaped) = c.shaped else {
                 cluster_advance = 0.0;
@@ -387,8 +394,7 @@ impl LineContentSize {
         let mut max_scale = 0.0_f32;
         let image_scale = ONE_EM / text_size;
         let (mut max_width, mut max_height) = (0.0_f32, 0.0_f32);
-        for run in line.styles.chunk_by(|a, b| a == b) {
-            let section = &line.sections[usize::from(run[0])];
+        let mut visit = |section: &Section| {
             max_scale = max_scale.max(section.scale());
             if let Section::Image { id, .. } = section
                 && let Some(image) = images.get(id)
@@ -396,6 +402,17 @@ impl LineContentSize {
                 let [width, height] = image.display_size();
                 max_width = max_width.max(width);
                 max_height = max_height.max(height);
+            }
+        };
+        if line.styles.is_empty() {
+            if !line.text.is_empty()
+                && let Some(section) = line.sections.first()
+            {
+                visit(section);
+            }
+        } else {
+            for run in line.styles.chunk_by(|a, b| a == b) {
+                visit(&line.sections[usize::from(run[0])]);
             }
         }
         let max_glyph_size = max_scale * ONE_EM;
@@ -455,7 +472,9 @@ pub fn upright_characters(text: &[char], allow_vertical_placement: bool, is_text
             })
             .collect()
     } else {
-        upright_runs(text, &is_text, |_| false)
+        let mut upright = Vec::with_capacity(text.len());
+        fill_upright_runs(text, &is_text, |_| false, &mut upright);
+        upright
     };
     for i in 1..text.len() {
         if i18n::is_variation_selector(text[i]) || i18n::extends_previous(text[i]) {
@@ -465,22 +484,29 @@ pub fn upright_characters(text: &[char], allow_vertical_placement: bool, is_text
     upright
 }
 
-/// The characters of `text` that stand upright along a vertical line, as
-/// [`upright_characters`] decides without `allow_vertical_placement`:
-/// characters that `is_text` decides on, and those that already stand
-/// (`fixed`), which delimit runs. Keeps words and combining marks together.
-fn upright_runs(text: &[char], is_text: &impl Fn(usize) -> bool, fixed: impl Fn(usize) -> bool) -> Vec<bool> {
-    let mut upright: Vec<bool> =
-        (0..text.len()).map(|i| fixed(i) || (is_text(i) && i18n::has_upright_vertical_orientation(text[i]))).collect();
+/// Writes into `upright` which characters of `text` stand upright along a
+/// vertical line, as [`upright_characters`] decides without
+/// `allow_vertical_placement`: characters that `is_text` decides on, and those
+/// that already stand (`fixed`), which delimit runs. Keeps words and combining
+/// marks together.
+fn fill_upright_runs(
+    text: &[char],
+    is_text: &impl Fn(usize) -> bool,
+    fixed: impl Fn(usize) -> bool,
+    upright: &mut Vec<bool>,
+) {
+    upright.clear();
+    upright
+        .extend((0..text.len()).map(|i| fixed(i) || (is_text(i) && i18n::has_upright_vertical_orientation(text[i]))));
 
     let in_run = |upright: &[bool], i: usize| is_text(i) && !upright[i] && !i18n::is_whitespace(text[i]);
     let mut start = 0;
     while start < text.len() {
-        if !in_run(&upright, start) {
+        if !in_run(upright, start) {
             start += 1;
             continue;
         }
-        let end = (start + 1..text.len()).find(|&i| !in_run(&upright, i)).unwrap_or(text.len());
+        let end = (start + 1..text.len()).find(|&i| !in_run(upright, i)).unwrap_or(text.len());
         if run_is_upright(&text[start..end]) {
             for i in start..end {
                 let c = text[i];
@@ -501,16 +527,6 @@ fn upright_runs(text: &[char], is_text: &impl Fn(usize) -> bool, fixed: impl Fn(
             upright[i] = true;
         }
     }
-    upright
-}
-
-/// Which characters of `line` stand upright along a vertical line: glyphs
-/// that a font shaped top to bottom, and the characters drawn from glyph
-/// PBFs that [`upright_characters`] picks. Images and the other sections
-/// drawn from font files delimit runs.
-fn upright_line_characters(line: Line<'_>) -> Vec<bool> {
-    let is_text = |i: usize| line.section(i).is_pbf_text();
-    upright_runs(line.text, &is_text, |i| line.section(i).is_upright())
 }
 
 /// Moves a line's glyphs left by `justify` of its width.
@@ -536,25 +552,118 @@ struct LineShaper<'a> {
     original_sections: &'a [usize],
 }
 
-/// A line's glyphs, placed.
-struct ShapedLine {
-    glyphs: Vec<PositionedGlyph>,
-    /// Where the pen ends up.
-    end_x: f32,
-    /// How far an inline image reaches below a line of the line's largest
-    /// scale.
-    image_overflow: f32,
+/// High-water element caps for thread-local scratch buffers so pathological
+/// labels do not leave worker threads holding oversized allocations.
+const MAX_SCRATCH_CHARS: usize = 1024;
+const MAX_SCRATCH_LINES: usize = 256;
+const MAX_SCRATCH_UTF8: usize = 4096;
+
+pub(crate) fn trim_vec<T>(v: &mut Vec<T>, max_cap: usize) {
+    v.clear();
+    if v.capacity() > max_cap {
+        v.shrink_to(max_cap);
+    }
+}
+
+pub(crate) fn trim_string(s: &mut String, max_cap: usize) {
+    s.clear();
+    if s.capacity() > max_cap {
+        s.shrink_to(max_cap);
+    }
+}
+
+/// Flat character, style, and line-range buffers reused across labels.
+#[derive(Default)]
+struct LineBuffers {
+    text: Vec<char>,
+    styles: Vec<SectionIndex>,
+    ranges: Vec<Range<usize>>,
+}
+
+impl LineBuffers {
+    fn clear(&mut self) {
+        self.text.clear();
+        self.styles.clear();
+        self.ranges.clear();
+    }
+
+    fn push_line(&mut self, text: &[char], styles: &[SectionIndex]) {
+        let start = self.text.len();
+        self.text.extend_from_slice(text);
+        self.styles.extend_from_slice(styles);
+        self.ranges.push(start..self.text.len());
+    }
+
+    fn push_empty(&mut self) {
+        let pos = self.text.len();
+        self.ranges.push(pos..pos);
+    }
+
+    fn trim(&mut self) {
+        trim_vec(&mut self.text, MAX_SCRATCH_CHARS);
+        trim_vec(&mut self.styles, MAX_SCRATCH_CHARS);
+        trim_vec(&mut self.ranges, MAX_SCRATCH_LINES);
+    }
+}
+
+/// Thread-local scratch reused across calls to [`shape_text`] /
+/// [`shape_text_into`].
+#[derive(Default)]
+struct ShapingScratch {
+    line_breaks: LineBreakScratch,
+    bidi: bidi::BidiScratch,
+    bidi_text: Vec<char>,
+    block_styles: Vec<bool>,
+    logical_chars: Vec<char>,
+    can_break: Vec<bool>,
+    units: Vec<(SectionIndex, u32)>,
+    shaped: LineBuffers,
+    para: LineBuffers,
+    para_breaks: Vec<usize>,
+    upright: Vec<bool>,
+}
+
+impl ShapingScratch {
+    fn trim(&mut self) {
+        self.line_breaks.trim(MAX_SCRATCH_CHARS, MAX_SCRATCH_LINES, MAX_SCRATCH_UTF8);
+        self.bidi.trim(MAX_SCRATCH_CHARS, MAX_SCRATCH_LINES, MAX_SCRATCH_UTF8);
+        trim_vec(&mut self.bidi_text, MAX_SCRATCH_CHARS);
+        trim_vec(&mut self.block_styles, MAX_SCRATCH_LINES);
+        trim_vec(&mut self.logical_chars, MAX_SCRATCH_CHARS);
+        trim_vec(&mut self.can_break, MAX_SCRATCH_CHARS);
+        trim_vec(&mut self.units, MAX_SCRATCH_CHARS);
+        self.shaped.trim();
+        self.para.trim();
+        trim_vec(&mut self.para_breaks, MAX_SCRATCH_LINES);
+        trim_vec(&mut self.upright, MAX_SCRATCH_CHARS);
+    }
+}
+
+thread_local! {
+    static SHARED_SCRATCH: Cell<Option<ShapingScratch>> = const { Cell::new(None) };
 }
 
 impl LineShaper<'_> {
-    /// Places the glyphs of `line`, which isn't empty, on a line at `y`.
-    fn shape_line(&self, line: Line<'_>, y: f32, content_size: &LineContentSize) -> ShapedLine {
+    /// Places the glyphs of `line`, which isn't empty, on a line at `y`,
+    /// appending them to `glyphs_out` and returning `(end_x, image_overflow)`.
+    fn shape_line(
+        &self,
+        line: Line<'_>,
+        y: f32,
+        content_size: &LineContentSize,
+        upright_scratch: &mut Vec<bool>,
+        glyphs_out: &mut Vec<PositionedGlyph>,
+    ) -> (f32, f32) {
         let options = self.options;
         let spacing = options.spacing;
         let vertical_text = options.writing_mode == TextWritingModeType::Vertical;
-        let upright = (vertical_text && !options.allow_vertical_placement).then(|| upright_line_characters(line));
+        let has_upright = vertical_text && !options.allow_vertical_placement;
+        if has_upright {
+            let is_text = |i: usize| line.section(i).is_pbf_text();
+            fill_upright_runs(line.text, &is_text, |i| line.section(i).is_upright(), upright_scratch);
+        }
 
-        let mut glyphs: Vec<PositionedGlyph> = Vec::with_capacity(line.len());
+        let start_len = glyphs_out.len();
         let mut x = 0.0;
         let mut image_overflow = 0.0_f32;
         let mut cluster_advance = 0.0_f32;
@@ -574,16 +683,15 @@ impl LineShaper<'_> {
                         prev_pbf = None;
                         continue;
                     };
-                    vertical = match &upright {
-                        Some(upright) => upright[i],
-                        None => {
-                            vertical_text
-                                && glyph.font == GlyphFont::FontPBF
-                                && !i18n::is_whitespace(c.c)
-                                && !i18n::is_char_in_complex_shaping_script(c.c)
-                        }
+                    vertical = if has_upright {
+                        upright_scratch.get(i).copied().unwrap_or(false)
+                    } else {
+                        vertical_text
+                            && glyph.font == GlyphFont::FontPBF
+                            && !i18n::is_whitespace(c.c)
+                            && !i18n::is_char_in_complex_shaping_script(c.c)
                     };
-                    if upright.is_some()
+                    if has_upright
                         && vertical
                         && !i18n::has_upright_vertical_orientation(c.c)
                         && let Some(form) = i18n::verticalize_punctuation(c.c).and_then(pbf_code)
@@ -623,9 +731,10 @@ impl LineShaper<'_> {
                         continue;
                     };
                     let shaped_upright = c.section.is_upright();
-                    vertical = match &upright {
-                        Some(upright) => upright[i],
-                        None => vertical_text && shaped_upright,
+                    vertical = if has_upright {
+                        upright_scratch.get(i).copied().unwrap_or(false)
+                    } else {
+                        vertical_text && shaped_upright
                     };
                     let logical =
                         self.unshaped.get(logical_range.start as usize..logical_range.end as usize).unwrap_or(&[]);
@@ -701,11 +810,11 @@ impl LineShaper<'_> {
                 }
             }
 
-            if !glyphs.is_empty() && !same_group {
+            if glyphs_out.len() > start_len && !same_group {
                 group += 1;
             }
             let position = if vertical { Vec2::ZERO } else { offset } + Vec2::new(x, y + baseline_offset);
-            glyphs.push(PositionedGlyph {
+            glyphs_out.push(PositionedGlyph {
                 content,
                 x: position.x,
                 y: position.y,
@@ -727,63 +836,75 @@ impl LineShaper<'_> {
                 x += spacing;
             }
         }
-        ShapedLine { glyphs, end_x: x, image_overflow }
+        (x, image_overflow)
     }
 }
 
-/// Places the glyphs of `lines` and aligns them on the anchor.
+/// Places the glyphs of `line_ranges` over `(line_text, line_styles)` and
+/// aligns them on the anchor, writing the result into `out`.
 fn shape_lines(
-    lines: &[StyledText],
+    shaper: &LineShaper<'_>,
+    line_text: &[char],
+    line_styles: &[SectionIndex],
+    line_ranges: &[Range<usize>],
     sections: &[Section],
-    original_sections: &[usize],
-    unshaped: &[char],
-    options: &ShapingOptions,
-    glyphs: &GlyphPositions,
-    images: &ImagePositions,
-) -> Shaping {
-    let shaper = LineShaper { options, glyphs, images, unshaped, original_sections };
+    upright_scratch: &mut Vec<bool>,
+    out: &mut Shaping,
+) {
+    out.clear();
+    let options = shaper.options;
     let justify = justify_factor(options.justify);
-    let mut positioned_lines = Vec::with_capacity(lines.len());
+    let total_chars: usize = line_ranges.iter().map(ExactSizeIterator::len).sum();
+    out.glyphs.reserve(total_chars);
+    out.lines.reserve(line_ranges.len());
     let mut y = Shaping::Y_OFFSET;
     let mut max_line_length = 0.0_f32;
     let mut max_line_height = 0.0_f32;
 
-    for line in lines {
+    for range in line_ranges {
+        let styles = if line_styles.is_empty() { &[][..] } else { &line_styles[range.clone()] };
         // Whitespace at a line's ends would throw off its justification.
-        let line = Line::new(line, sections).trimmed();
+        let line = Line::new(&line_text[range.clone()], styles, sections).trimmed();
         if line.is_empty() {
-            positioned_lines.push(PositionedLine::default());
+            let start = u32::try_from(out.glyphs.len()).unwrap_or(u32::MAX);
+            out.lines.push(PositionedLine { start, len: 0, line_offset: 0.0 });
             y += options.line_height;
             continue;
         }
 
-        let content_size = LineContentSize::new(line, images, options.text_size_at_bucket_zoom);
+        let content_size = LineContentSize::new(line, shaper.images, options.text_size_at_bucket_zoom);
         let max_scale = content_size.max_scale;
-        let ShapedLine { glyphs: mut line_glyphs, end_x, image_overflow } = shaper.shape_line(line, y, &content_size);
-        if !line_glyphs.is_empty() {
+        let glyph_start = out.glyphs.len();
+        let (end_x, image_overflow) = shaper.shape_line(line, y, &content_size, upright_scratch, &mut out.glyphs);
+        let glyph_end = out.glyphs.len();
+        if glyph_end > glyph_start {
             // Not counting the spacing after the last glyph.
             max_line_length = max_line_length.max(end_x - options.spacing);
-            justify_line(&mut line_glyphs, justify);
+            justify_line(&mut out.glyphs[glyph_start..glyph_end], justify);
         }
 
         let line_height = options.line_height * max_scale + image_overflow;
         y += line_height;
         max_line_height = max_line_height.max(line_height);
         let line_offset = image_overflow.max((max_scale - 1.0) * ONE_EM);
-        positioned_lines.push(PositionedLine { glyphs: line_glyphs, line_offset });
+        out.lines.push(PositionedLine {
+            start: u32::try_from(glyph_start).unwrap_or(u32::MAX),
+            len: u32::try_from(glyph_end - glyph_start).unwrap_or(u32::MAX),
+            line_offset,
+        });
     }
 
     let alignment = anchor_alignment(options.anchor);
     let height = y - Shaping::Y_OFFSET;
     let shift_y = if max_line_height == options.line_height {
-        (0.5 - alignment.y * lines.len() as f32) * options.line_height
+        (0.5 - alignment.y * line_ranges.len() as f32) * options.line_height
     } else {
         -height * alignment.y - Shaping::Y_OFFSET
     };
     let shift = Vec2::new((justify - alignment.x) * max_line_length, shift_y);
     let mut verticalizable = false;
     let mut images = TextImages::None;
-    for glyph in positioned_lines.iter_mut().flat_map(|line| &mut line.glyphs) {
+    for glyph in &mut out.glyphs {
         glyph.x += shift.x;
         glyph.y += shift.y;
         verticalizable |= glyph.vertical;
@@ -798,34 +919,36 @@ fn shape_lines(
     let [x, y] = options.offset;
     let left = x - alignment.x * max_line_length;
     let top = y - alignment.y * height;
-    Shaping {
-        lines: positioned_lines,
-        bounds: Bounds { left, top, right: left + max_line_length, bottom: top + height },
-        verticalizable,
-        images,
-    }
+    out.bounds = Bounds { left, top, right: left + max_line_length, bottom: top + height };
+    out.verticalizable = verticalizable;
+    out.images = images;
 }
 
 /// The lines of text that holds shaped sections, broken at `line_breaks`
 /// and the ends of paragraphs, in visual order. The bidi analysis covers the
 /// whole text, and sees each shaped section as characters of the section's
 /// direction, which it moves as a block without reversing them again.
-fn reorder_shaped_lines(text: &StyledText, sections: &[Section], line_breaks: VecSet<usize>) -> Vec<StyledText> {
-    let bidi_text: Vec<char> = text
-        .text
-        .iter()
-        .zip(&text.styles)
-        .map(|(&c, &style)| {
-            let section = &sections[usize::from(style)];
-            match section {
-                _ if !section.is_font_text() => c,
-                Section::Shaped { direction: ShapeDirection::RightToLeft, .. } => '\u{05D0}',
-                _ => 'a',
-            }
-        })
-        .collect();
-    let block_styles: Vec<bool> = sections.iter().map(Section::is_font_text).collect();
-    bidi::reorder_styled_lines_with_blocks(text, line_breaks, &bidi_text, &block_styles)
+fn reorder_shaped_lines(
+    input_text: &[char],
+    input_styles: &[SectionIndex],
+    sections: &[Section],
+    line_breaks: &mut Vec<usize>,
+    bidi_text: &mut Vec<char>,
+    block_styles: &mut Vec<bool>,
+    bidi_scratch: &mut bidi::BidiScratch,
+) -> bidi::ReorderedSource {
+    bidi_text.clear();
+    bidi_text.extend(input_text.iter().zip(input_styles).map(|(&c, &style)| {
+        let section = &sections[usize::from(style)];
+        match section {
+            _ if !section.is_font_text() => c,
+            Section::Shaped { direction: ShapeDirection::RightToLeft, .. } => '\u{05D0}',
+            _ => 'a',
+        }
+    }));
+    block_styles.clear();
+    block_styles.extend(sections.iter().map(Section::is_font_text));
+    bidi::reorder_styled_lines(input_text, input_styles, line_breaks, bidi_text, block_styles, bidi_scratch)
 }
 
 /// Temporary sections created when wrapping splits a `Section::Shaped`,
@@ -911,23 +1034,28 @@ fn slice_shaped_section(
 /// Breaks a `TaggedString` containing shaped sections with `logical_range`
 /// using the original logical characters, HarfRust cluster boundaries, and
 /// `UNSAFE_TO_BREAK` flags, then slices each shaped section onto its line(s)
-/// in visual order.
+/// in visual order into `scratch.shaped`.
 fn break_shaped_lines(
     text: &TaggedString,
     options: &ShapingOptions,
     glyphs: &GlyphPositions,
     images: &ImagePositions,
-) -> (Vec<StyledText>, Option<SplitSections>) {
+    scratch: &mut ShapingScratch,
+) -> Option<SplitSections> {
     let styled = text.styled_text();
     let sections = text.sections();
     let unshaped = text.logical_text();
 
-    let cap = unshaped.len().max(styled.text.len());
-    let mut logical_chars: Vec<char> = Vec::with_capacity(cap);
-    let mut advances: Vec<f32> = Vec::with_capacity(cap);
-    let mut can_break: Vec<bool> = Vec::with_capacity(cap);
-    // `(section_index, logical_offset_within_shaped_section)` for each logical char.
-    let mut units: Vec<(SectionIndex, u32)> = Vec::with_capacity(cap);
+    let logical_chars = &mut scratch.logical_chars;
+    let advances = &mut scratch.line_breaks.advances;
+    let can_break = &mut scratch.can_break;
+    let units = &mut scratch.units;
+    logical_chars.clear();
+    advances.clear();
+    can_break.clear();
+    units.clear();
+    scratch.shaped.clear();
+    scratch.para.clear();
 
     let mut start = 0;
     for run in styled.styles.chunk_by(|a, b| a == b) {
@@ -987,130 +1115,165 @@ fn break_shaped_lines(
         start = end;
     }
 
-    if logical_chars.is_empty() {
-        return (Vec::new(), None);
+    if scratch.logical_chars.is_empty() {
+        return None;
     }
-    let line_breaks = determine_breaks(
-        &logical_chars,
-        &advances,
-        || logical_chars.iter().copied().collect(),
-        |i| matches!(sections[usize::from(units[i].0)], Section::Image { .. }),
-        |i| can_break[i],
+
+    determine_breaks(
+        &scratch.logical_chars,
+        |buf| buf.extend(scratch.logical_chars.iter().copied()),
+        |i| matches!(sections[usize::from(scratch.units[i].0)], Section::Image { .. }),
+        |i| scratch.can_break[i],
         options.max_width,
+        &mut scratch.line_breaks,
     );
 
     let mut split: Option<SplitSections> = None;
-    let mut out_lines: Vec<StyledText> = Vec::with_capacity(line_breaks.len());
-    let mut para_lines: Vec<StyledText> = Vec::new();
-    let flush_paragraph = |para_lines: &mut Vec<StyledText>,
-                           out_lines: &mut Vec<StyledText>,
-                           active_sections: &[Section]| {
-        if para_lines.is_empty() {
+    let flush_paragraph = |scratch: &mut ShapingScratch, active_sections: &[Section]| {
+        if scratch.para.ranges.is_empty() {
             return;
         }
-        let has_rtl_shaped = para_lines.iter().any(|line| {
-            line.styles.iter().any(|&s| {
-                matches!(
-                    active_sections[usize::from(s)],
-                    Section::Shaped { direction: ShapeDirection::RightToLeft, .. }
-                )
-            })
+        let has_rtl_shaped = scratch.para.styles.iter().any(|&s| {
+            matches!(active_sections[usize::from(s)], Section::Shaped { direction: ShapeDirection::RightToLeft, .. })
         });
-        let all_simple = para_lines.iter().all(|line| {
-            line.text.is_empty()
-                || line.styles.first().is_some_and(|&first| {
-                    line.styles.iter().all(|&s| s == first)
+        let all_simple = scratch.para.ranges.iter().all(|range| {
+            range.is_empty()
+                || scratch.para.styles.get(range.start).copied().is_some_and(|first| {
+                    scratch.para.styles[range.clone()].iter().all(|&s| s == first)
                         && (active_sections[usize::from(first)].is_font_text()
-                            || (!has_rtl_shaped && line.text.iter().all(char::is_ascii)))
+                            || (!has_rtl_shaped && scratch.para.text[range.clone()].iter().all(char::is_ascii)))
                 })
         });
         if all_simple {
-            out_lines.append(para_lines);
+            for range in scratch.para.ranges.drain(..) {
+                scratch.shaped.push_line(&scratch.para.text[range.clone()], &scratch.para.styles[range]);
+            }
+            scratch.para.clear();
             return;
         }
         // Reorder the whole paragraph in one BiDi pass so wrapped continuation
         // lines keep the paragraph's embedding level and isolate context.
-        let total_len: usize = para_lines.iter().map(|l| l.text.len()).sum();
-        let mut combined = StyledText { text: Vec::with_capacity(total_len), styles: Vec::with_capacity(total_len) };
-        let mut breaks = VecSet::new();
-        for line in para_lines.drain(..) {
-            combined.text.extend(line.text);
-            combined.styles.extend(line.styles);
-            if !combined.text.is_empty() {
-                breaks.insert(combined.text.len());
+        scratch.para_breaks.clear();
+        for range in &scratch.para.ranges {
+            if range.end > 0 {
+                scratch.para_breaks.push(range.end);
             }
         }
-        if combined.text.is_empty() {
-            out_lines.push(combined);
+        if scratch.para.text.is_empty() {
+            scratch.shaped.push_empty();
         } else {
-            out_lines.extend(reorder_shaped_lines(&combined, active_sections, breaks));
+            let source = reorder_shaped_lines(
+                &scratch.para.text,
+                &scratch.para.styles,
+                active_sections,
+                &mut scratch.para_breaks,
+                &mut scratch.bidi_text,
+                &mut scratch.block_styles,
+                &mut scratch.bidi,
+            );
+            let (src_text, src_styles) = match source {
+                bidi::ReorderedSource::Borrowed => (&scratch.para.text[..], &scratch.para.styles[..]),
+                bidi::ReorderedSource::Scratch => (&scratch.bidi.text[..], &scratch.bidi.styles[..]),
+            };
+            for range in &scratch.bidi.ranges {
+                scratch.shaped.push_line(&src_text[range.clone()], &src_styles[range.clone()]);
+            }
         }
+        scratch.para.clear();
     };
 
     let mut line_start = 0;
-    for line_end in line_breaks {
-        if line_end <= line_start || line_end > units.len() {
+    for bi in 0..scratch.line_breaks.line_breaks.len() {
+        let line_end = scratch.line_breaks.line_breaks[bi];
+        if line_end <= line_start || line_end > scratch.units.len() {
             continue;
         }
         let range = line_start..line_end;
-        let ends_paragraph = is_mandatory_break(logical_chars[line_end - 1]);
+        let ends_paragraph = is_mandatory_break(scratch.logical_chars[line_end - 1]);
         line_start = line_end;
 
-        let keep = |u: usize| !is_trim_whitespace(logical_chars[u]);
-        let Some(trim_start) = range.clone().find(|&u| keep(u)) else {
+        let Some(trim_start) = range.clone().find(|&u| !is_trim_whitespace(scratch.logical_chars[u])) else {
             let active_sections = split.as_ref().map_or(sections, |s| s.sections.as_slice());
-            flush_paragraph(&mut para_lines, &mut out_lines, active_sections);
-            out_lines.push(StyledText::default());
+            flush_paragraph(scratch, active_sections);
+            scratch.shaped.push_empty();
             continue;
         };
-        let trim_end = (trim_start..range.end).rfind(|&u| keep(u)).map_or(trim_start, |u| u + 1);
+        let trim_end = (trim_start..range.end)
+            .rfind(|&u| !is_trim_whitespace(scratch.logical_chars[u]))
+            .map_or(trim_start, |u| u + 1);
 
-        let est = trim_end - trim_start;
-        let mut line_styled = StyledText { text: Vec::with_capacity(est), styles: Vec::with_capacity(est) };
+        let para_start = scratch.para.text.len();
         let mut u = trim_start;
         while u < trim_end {
-            let (sec, first_off) = units[u];
+            let (sec, first_off) = scratch.units[u];
             if !sections[usize::from(sec)].is_font_text() {
-                line_styled.text.push(logical_chars[u]);
-                line_styled.styles.push(sec);
+                scratch.para.text.push(scratch.logical_chars[u]);
+                scratch.para.styles.push(sec);
                 u += 1;
                 continue;
             }
             let mut last_off = first_off;
             u += 1;
-            while u < trim_end && units[u].0 == sec {
-                last_off = units[u].1;
+            while u < trim_end && scratch.units[u].0 == sec {
+                last_off = scratch.units[u].1;
                 u += 1;
             }
             if let Some((target, count)) =
                 slice_shaped_section(sec, first_off as usize..=last_off as usize, sections, &mut split)
             {
-                line_styled.text.extend(std::iter::repeat_n(SHAPED_GLYPH, count));
-                line_styled.styles.extend(std::iter::repeat_n(target, count));
+                scratch.para.text.extend(std::iter::repeat_n(SHAPED_GLYPH, count));
+                scratch.para.styles.extend(std::iter::repeat_n(target, count));
             }
         }
-        para_lines.push(line_styled);
+        scratch.para.ranges.push(para_start..scratch.para.text.len());
         if ends_paragraph {
             let active_sections = split.as_ref().map_or(sections, |s| s.sections.as_slice());
-            flush_paragraph(&mut para_lines, &mut out_lines, active_sections);
+            flush_paragraph(scratch, active_sections);
         }
     }
     let active_sections = split.as_ref().map_or(sections, |s| s.sections.as_slice());
-    flush_paragraph(&mut para_lines, &mut out_lines, active_sections);
-    (out_lines, split)
+    flush_paragraph(scratch, active_sections);
+    split
 }
 
-/// `text` broken into lines, each in visual order, together with any split
-/// sections created while breaking shaped runs.
+/// Where [`break_lines`] placed the broken visual-order lines.
+enum BrokenLines {
+    Empty,
+    /// `scratch.bidi.ranges` slice directly into `text.styled_text()`.
+    BorrowedInput {
+        single_section: bool,
+    },
+    /// `scratch.bidi.ranges` slice into `scratch.bidi.text` (and
+    /// `scratch.bidi.styles` when `!single_section`).
+    BidiScratch {
+        single_section: bool,
+    },
+    /// `scratch.shaped.ranges` slice into `scratch.shaped.text` /
+    /// `scratch.shaped.styles`.
+    ShapedScratch,
+}
+
+impl BrokenLines {
+    fn from_bidi(source: bidi::ReorderedSource, single_section: bool) -> Self {
+        match source {
+            bidi::ReorderedSource::Borrowed => Self::BorrowedInput { single_section },
+            bidi::ReorderedSource::Scratch => Self::BidiScratch { single_section },
+        }
+    }
+}
+
+/// Breaks `text` into lines in visual order, storing line data in `scratch`,
+/// together with any split sections created while breaking shaped runs.
 fn break_lines(
     text: &TaggedString,
     options: &ShapingOptions,
     glyphs: &GlyphPositions,
     images: &ImagePositions,
-) -> (Vec<StyledText>, Option<SplitSections>) {
+    scratch: &mut ShapingScratch,
+) -> (BrokenLines, Option<SplitSections>) {
     let styled = text.styled_text();
     if styled.text.is_empty() {
-        return (Vec::new(), None);
+        return (BrokenLines::Empty, None);
     }
     let has_logical_shaped =
         text.sections().iter().any(|s| matches!(s, Section::Shaped { logical_range, .. } if !logical_range.is_empty()));
@@ -1123,27 +1286,116 @@ fn break_lines(
                 total_width > 0.0 && (total_width / options.max_width).ceil().max(1.0) == 1.0
             });
         if stays_one_line {
-            let lines = match text.sections() {
-                [section] if section.is_font_text() => vec![styled.clone()],
-                sections => reorder_shaped_lines(styled, sections, VecSet::from([styled.text.len()])),
+            let broken = match text.sections() {
+                [section] if section.is_font_text() => {
+                    scratch.bidi.ranges.clear();
+                    scratch.bidi.ranges.push(0..styled.text.len());
+                    BrokenLines::BorrowedInput { single_section: true }
+                }
+                sections => {
+                    scratch.line_breaks.line_breaks.clear();
+                    scratch.line_breaks.line_breaks.push(styled.text.len());
+                    let source = reorder_shaped_lines(
+                        &styled.text,
+                        &styled.styles,
+                        sections,
+                        &mut scratch.line_breaks.line_breaks,
+                        &mut scratch.bidi_text,
+                        &mut scratch.block_styles,
+                        &mut scratch.bidi,
+                    );
+                    BrokenLines::from_bidi(source, false)
+                }
             };
-            return (lines, None);
+            return (broken, None);
         }
-        return break_shaped_lines(text, options, glyphs, images);
+        let split = break_shaped_lines(text, options, glyphs, images, scratch);
+        return (BrokenLines::ShapedScratch, split);
     }
-    let line_breaks =
-        || determine_line_breaks(text, options.spacing, options.max_width, glyphs, images, options.text_size);
-    let lines = match text.sections() {
-        // Legacy shaped section without `logical_range` stays on one line.
-        [section] if section.is_font_text() => vec![styled.clone()],
-        [_] => bidi::reorder_lines(&styled.text, line_breaks())
-            .into_iter()
-            .map(|text| StyledText { styles: vec![0; text.len()], text })
-            .collect(),
-        sections if text.has_font_sections() => reorder_shaped_lines(styled, sections, line_breaks()),
-        _ => bidi::reorder_styled_lines(styled, line_breaks()),
+
+    // Legacy shaped section without `logical_range` stays on one line.
+    if let [section] = text.sections()
+        && section.is_font_text()
+    {
+        scratch.bidi.ranges.clear();
+        scratch.bidi.ranges.push(0..styled.text.len());
+        return (BrokenLines::BorrowedInput { single_section: true }, None);
+    }
+
+    determine_line_breaks(
+        text,
+        options.spacing,
+        options.max_width,
+        glyphs,
+        images,
+        options.text_size,
+        &mut scratch.line_breaks,
+    );
+    let broken = match text.sections() {
+        [_] => {
+            let source = bidi::reorder_lines(&styled.text, &mut scratch.line_breaks.line_breaks, &mut scratch.bidi);
+            BrokenLines::from_bidi(source, true)
+        }
+        sections if text.has_font_sections() => {
+            let source = reorder_shaped_lines(
+                &styled.text,
+                &styled.styles,
+                sections,
+                &mut scratch.line_breaks.line_breaks,
+                &mut scratch.bidi_text,
+                &mut scratch.block_styles,
+                &mut scratch.bidi,
+            );
+            BrokenLines::from_bidi(source, false)
+        }
+        _ => {
+            let source = bidi::reorder_styled_lines(
+                &styled.text,
+                &styled.styles,
+                &mut scratch.line_breaks.line_breaks,
+                &styled.text,
+                &[],
+                &mut scratch.bidi,
+            );
+            BrokenLines::from_bidi(source, false)
+        }
     };
-    (lines, None)
+    (broken, None)
+}
+
+/// Shapes `text` with `options` into `out`, reusing `out`'s glyph buffer
+/// across labels.
+pub fn shape_text_into(
+    text: &TaggedString,
+    options: &ShapingOptions,
+    glyphs: &GlyphPositions,
+    images: &ImagePositions,
+    out: &mut Shaping,
+) {
+    debug_assert!(options.text_size != 0.0);
+    let mut scratch = SHARED_SCRATCH.try_with(Cell::take).ok().flatten().unwrap_or_default();
+    let (broken, split) = break_lines(text, options, glyphs, images, &mut scratch);
+    let (sections, original_sections) = match &split {
+        Some(split) => (split.sections.as_slice(), split.original.as_slice()),
+        None => (text.sections(), &[][..]),
+    };
+    let styled = text.styled_text();
+    let (line_text, line_styles, line_ranges): (&[char], &[SectionIndex], &[Range<usize>]) = match broken {
+        BrokenLines::Empty => (&[], &[], &[]),
+        BrokenLines::BorrowedInput { single_section } => {
+            let styles = if single_section { &[][..] } else { &styled.styles };
+            (&styled.text, styles, &scratch.bidi.ranges)
+        }
+        BrokenLines::BidiScratch { single_section } => {
+            let styles = if single_section { &[][..] } else { &scratch.bidi.styles };
+            (&scratch.bidi.text, styles, &scratch.bidi.ranges)
+        }
+        BrokenLines::ShapedScratch => (&scratch.shaped.text, &scratch.shaped.styles, &scratch.shaped.ranges),
+    };
+    let shaper = LineShaper { options, glyphs, images, unshaped: text.logical_text(), original_sections };
+    shape_lines(&shaper, line_text, line_styles, line_ranges, sections, &mut scratch.upright, out);
+    scratch.trim();
+    let _ = SHARED_SCRATCH.try_with(|shared| shared.set(Some(scratch)));
 }
 
 /// Shapes `text` with `options`, from the glyphs and images it draws.
@@ -1154,13 +1406,9 @@ pub fn shape_text(
     glyphs: &GlyphPositions,
     images: &ImagePositions,
 ) -> Shaping {
-    debug_assert!(options.text_size != 0.0);
-    let (lines, split) = break_lines(text, options, glyphs, images);
-    let (sections, original_sections) = match &split {
-        Some(split) => (split.sections.as_slice(), split.original.as_slice()),
-        None => (text.sections(), &[][..]),
-    };
-    shape_lines(&lines, sections, original_sections, text.logical_text(), options, glyphs, images)
+    let mut out = Shaping::default();
+    shape_text_into(text, options, glyphs, images, &mut out);
+    out
 }
 
 #[cfg(test)]
@@ -1169,7 +1417,8 @@ mod tests {
     use crate::text::tagged_string::SectionOptions;
 
     fn trimmed(text: &TaggedString) -> String {
-        Line::new(text.styled_text(), text.sections()).trimmed().text.iter().collect()
+        let styled = text.styled_text();
+        Line::new(&styled.text, &styled.styles, text.sections()).trimmed().text.iter().collect()
     }
 
     fn u(s: &str) -> Vec<char> {
@@ -1213,5 +1462,27 @@ mod tests {
             assert_eq!(anchor_alignment(anchor).x, justify_factor(anchor_justification(anchor)));
         }
         assert_eq!(anchor_alignment(A::BottomLeft), Vec2::new(0.0, 1.0));
+    }
+
+    #[test]
+    fn scratch_trim_caps_oversized_buffers() {
+        let mut scratch = ShapingScratch::default();
+        scratch.bidi_text.reserve(MAX_SCRATCH_CHARS * 4);
+        scratch.bidi.text.reserve(MAX_SCRATCH_CHARS * 4);
+        scratch.bidi.ranges.reserve(MAX_SCRATCH_LINES * 4);
+        scratch.line_breaks.advances.reserve(MAX_SCRATCH_CHARS * 4);
+        scratch.line_breaks.line_breaks.reserve(MAX_SCRATCH_LINES * 4);
+        scratch.shaped.text.reserve(MAX_SCRATCH_CHARS * 4);
+        scratch.upright.reserve(MAX_SCRATCH_CHARS * 4);
+
+        scratch.trim();
+
+        assert!(scratch.bidi_text.capacity() <= MAX_SCRATCH_CHARS);
+        assert!(scratch.bidi.text.capacity() <= MAX_SCRATCH_CHARS);
+        assert!(scratch.bidi.ranges.capacity() <= MAX_SCRATCH_LINES);
+        assert!(scratch.line_breaks.advances.capacity() <= MAX_SCRATCH_CHARS);
+        assert!(scratch.line_breaks.line_breaks.capacity() <= MAX_SCRATCH_LINES);
+        assert!(scratch.shaped.text.capacity() <= MAX_SCRATCH_CHARS);
+        assert!(scratch.upright.capacity() <= MAX_SCRATCH_CHARS);
     }
 }

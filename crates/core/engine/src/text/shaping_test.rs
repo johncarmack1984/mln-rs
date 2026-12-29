@@ -14,7 +14,7 @@ use crate::text::glyph::{
     PositionedLine, Shaping, TextImages, face_type,
 };
 use crate::text::shaper::{GlyphAdjust, GlyphFlags, ShapedGlyph, ShapedText};
-use crate::text::shaping::{PositionedIcon, ShapingOptions, shape_text};
+use crate::text::shaping::{PositionedIcon, ShapingOptions, shape_text, shape_text_into};
 use crate::text::tagged_string::{Section, SectionOptions, TaggedString, font_stack_hash};
 
 fn u(s: &str) -> Vec<char> {
@@ -86,15 +86,14 @@ fn shape_horizontal(string: &TaggedString) -> Shaping {
 /// Each glyph's orientation in a line label: `U` for upright, `-` for along
 /// the line.
 fn orientations(shaping: &Shaping) -> String {
-    shaping.lines.iter().flat_map(|line| &line.glyphs).map(|glyph| if glyph.vertical { 'U' } else { '-' }).collect()
+    shaping.glyphs.iter().map(|glyph| if glyph.vertical { 'U' } else { '-' }).collect()
 }
 
 /// Each glyph's character: U+FFFC OBJECT REPLACEMENT CHARACTER for an image.
 fn codes(shaping: &Shaping) -> String {
     shaping
-        .lines
+        .glyphs
         .iter()
-        .flat_map(|line| &line.glyphs)
         .map(|glyph| match &glyph.content {
             PositionedContent::Glyph(glyph) => char::from_u32(glyph.code.into()).unwrap(),
             PositionedContent::Image(_) => '\u{FFFC}',
@@ -228,7 +227,7 @@ fn sections_of_another_kind_end_an_upright_run() {
     image_positions.insert("image".into(), ImagePosition::new(RectU16 { x: 0, y: 0, w: 14, h: 26 }, &image));
     let shaping = shape(&with_image, &options(TextWritingModeType::Vertical, false, 4096.0), &image_positions);
     assert_eq!(orientations(&shaping), "UU-UU");
-    assert_eq!(shaping.lines[0].glyphs[2].content, PositionedContent::Image("image".into()));
+    assert_eq!(shaping.line_glyphs(&shaping.lines[0])[2].content, PositionedContent::Image("image".into()));
     assert_eq!(shaping.images, TextImages::Inline);
 
     // So does a section of a font face, whose glyphs turn.
@@ -263,7 +262,7 @@ fn an_inline_image_stands_upright_where_the_layer_places_text_vertically() {
     let shaping =
         shape(&text, &options(TextWritingModeType::Vertical, allow_vertical_placement, 4096.0), &image_positions);
 
-    let image = &shaping.lines[0].glyphs[0];
+    let image = &shaping.line_glyphs(&shaping.lines[0])[0];
     assert_eq!(image.content, PositionedContent::Image("tall-image".into()));
     assert!(image.vertical);
     assert_eq!(image.metrics.advance, 24, "an upright image advances by its height");
@@ -316,7 +315,7 @@ fn a_right_to_left_shaped_section_takes_its_place_in_the_line() {
 fn a_shaped_section_keeps_its_advances_when_it_moves() {
     let adjusts = [GlyphAdjust::new(0.0, 0.0, 5.0), GlyphAdjust::new(0.0, 0.0, 7.0)];
     let shaping = shape_horizontal(&label_with_shaped_section("", true, " 12", &adjusts));
-    let glyphs = &shaping.lines[0].glyphs;
+    let glyphs = shaping.line_glyphs(&shaping.lines[0]);
     assert_eq!(codes(&shaping), "12 XY");
     assert_eq!(glyphs[4].x - glyphs[3].x, 5.0);
 }
@@ -363,7 +362,8 @@ fn wrapped_shaped_section_preserves_original_section_index_and_crlf_breaks_once(
         .lines
         .iter()
         .map(|line| {
-            line.glyphs
+            shaping
+                .line_glyphs(line)
                 .iter()
                 .filter_map(|g| match g.content {
                     PositionedContent::Glyph(id) => id.char(),
@@ -374,10 +374,8 @@ fn wrapped_shaped_section_preserves_original_section_index_and_crlf_breaks_once(
         .collect();
     assert_eq!(line_codes, ["A", "B", "C"]);
     // Every glyph across the split shaped lines retains its original section index (1).
-    for line in &shaping.lines {
-        for glyph in &line.glyphs {
-            assert_eq!(glyph.section_index, 1);
-        }
+    for glyph in &shaping.glyphs {
+        assert_eq!(glyph.section_index, 1);
     }
 }
 
@@ -397,20 +395,18 @@ fn fit_to_text_divides_the_text_and_padding_by_the_icon_size() {
     .unwrap();
     let image = ImagePosition::new(RectU16 { x: 0, y: 0, w: 22, h: 22 }, &image);
     let text = Shaping {
-        lines: vec![PositionedLine {
-            glyphs: vec![PositionedGlyph {
-                content: PositionedContent::Glyph(GlyphID::new(32)),
-                x: 0.0,
-                y: 0.0,
-                vertical: false,
-                scale: 1.0,
-                rect: RectU16::default(),
-                metrics: GlyphLayout::default(),
-                section_index: 0,
-                group: 0,
-            }],
-            line_offset: 0.0,
+        glyphs: vec![PositionedGlyph {
+            content: PositionedContent::Glyph(GlyphID::new(32)),
+            x: 0.0,
+            y: 0.0,
+            vertical: false,
+            scale: 1.0,
+            rect: RectU16::default(),
+            metrics: GlyphLayout::default(),
+            section_index: 0,
+            group: 0,
         }],
+        lines: smallvec::smallvec![PositionedLine { start: 0, len: 1, line_offset: 0.0 }],
         bounds: Bounds { left: -60.0, top: -10.0, right: 20.0, bottom: 30.0 },
         ..Default::default()
     };
@@ -429,4 +425,17 @@ fn fit_to_text_divides_the_text_and_padding_by_the_icon_size() {
     assert_eq!(fit(IconTextFitType::Height, 2.0), Bounds { left: -11.0, top: 1.0, right: 9.0, bottom: 16.0 });
     // An icon of no size keeps the text's size.
     assert_eq!(fit(IconTextFitType::Both, 0.0), fit(IconTextFitType::Both, 1.0));
+}
+
+#[test]
+fn shape_text_into_matches_shape_text_across_reused_output() {
+    let opts = options(TextWritingModeType::Horizontal, false, 4.0 * ONE_EM);
+    let images = ImagePositions::default();
+    let mut reused = Shaping::default();
+    for text in ["Alpha Beta Gamma Delta", "Hi", "", "One Two Three"] {
+        let string = TaggedString::new(u(text), pbf_section(1.0));
+        let glyphs = stub_glyphs(&string);
+        shape_text_into(&string, &opts, &glyphs, &images, &mut reused);
+        assert_eq!(reused, shape_text(&string, &opts, &glyphs, &images), "{text:?}");
+    }
 }

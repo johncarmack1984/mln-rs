@@ -4,13 +4,12 @@
 //! break. Of those places, the breaker picks the set whose lines come out
 //! closest to an even width.
 
-use mln_style::collections::VecSet;
 use mln_style::i18n;
 use unicode_linebreak::{BreakOpportunity, linebreaks};
 
 use crate::text::atlas::ImagePositions;
 use crate::text::glyph::GlyphPositions;
-use crate::text::shaping::glyph_advances;
+use crate::text::shaping::{glyph_advances, trim_string, trim_vec};
 use crate::text::tagged_string::{SHAPED_GLYPH, Section, TaggedString};
 
 /// Zero width space, which suggests where a label may break, as in Japanese
@@ -37,14 +36,20 @@ pub(crate) fn is_mandatory_break(c: char) -> bool {
     matches!(c, '\n' | '\u{0B}' | '\u{0C}' | '\r' | '\u{85}' | '\u{2028}' | '\u{2029}')
 }
 
-/// The text of `text` as line breaking reads it.
-fn line_text(text: &TaggedString) -> String {
-    (0..text.len())
-        .map(|i| match text.text()[i] {
+/// Writes the text of `text` as line breaking reads it into `out`.
+fn fill_line_text(text: &TaggedString, out: &mut String) {
+    out.clear();
+    if !text.has_font_sections() {
+        out.extend(text.text().iter().copied());
+        return;
+    }
+    for (i, &c) in text.text().iter().enumerate() {
+        let c = match c {
             SHAPED_GLYPH if matches!(text.section_of(i), Section::Shaped { .. }) => SHAPED_GLYPH_STAND_IN,
             c => c,
-        })
-        .collect()
+        };
+        out.push(c);
+    }
 }
 
 /// The places in `line` where a line may start, in order, other than its start
@@ -127,14 +132,32 @@ fn evaluate_break(index: usize, x: f32, target_width: f32, prior: &[Break], pena
     best
 }
 
-/// The indices of the characters that start lines when `text`, in logical
-/// order, breaks into lines of about equal width, each at most `max_width`
-/// wide where it can be. A `max_width` of 0 breaks at every opportunity but
-/// those that the text's zero width spaces discourage, and an infinite one
-/// keeps the text on one line but where a line must break.
+/// Reusable working buffers for line breaking.
+#[derive(Default)]
+pub(crate) struct LineBreakScratch {
+    pub(crate) advances: Vec<f32>,
+    pub(crate) line_breaks: Vec<usize>,
+    line_utf8: String,
+    breaks: Vec<Break>,
+}
+
+impl LineBreakScratch {
+    pub(crate) fn trim(&mut self, max_chars: usize, max_lines: usize, max_utf8: usize) {
+        trim_vec(&mut self.advances, max_chars);
+        trim_vec(&mut self.line_breaks, max_lines);
+        trim_string(&mut self.line_utf8, max_utf8);
+        trim_vec(&mut self.breaks, max_chars);
+    }
+}
+
+/// Writes into `scratch.line_breaks` the sorted indices of the characters that
+/// start lines when `text`, in logical order, breaks into lines of about equal
+/// width, each at most `max_width` wide where it can be. A `max_width` of 0
+/// breaks at every opportunity but those that the text's zero width spaces
+/// discourage, and an infinite one keeps the text on one line but where a line
+/// must break.
 ///
 /// Breaking works in logical order because bidi reorders the text by line.
-#[must_use]
 pub(crate) fn determine_line_breaks(
     text: &TaggedString,
     spacing: f32,
@@ -142,36 +165,41 @@ pub(crate) fn determine_line_breaks(
     glyphs: &GlyphPositions,
     image_positions: &ImagePositions,
     layout_text_size: f32,
-) -> VecSet<usize> {
+    scratch: &mut LineBreakScratch,
+) {
+    scratch.line_breaks.clear();
     if text.is_empty() {
-        return VecSet::new();
+        return;
     }
-    let advances: Vec<f32> = glyph_advances(text, spacing, glyphs, image_positions, layout_text_size).collect();
+    scratch.advances.clear();
+    scratch.advances.extend(glyph_advances(text, spacing, glyphs, image_positions, layout_text_size));
     determine_breaks(
         text.text(),
-        &advances,
-        || line_text(text),
+        |buf| fill_line_text(text, buf),
         |i| matches!(text.section_of(i), Section::Image { .. }),
         |_| true,
         max_width,
-    )
+        scratch,
+    );
 }
 
-/// Breaks logical `chars` (with per-character `advances`) into lines up to
-/// `max_width`, allowing breaks after images (`is_image`) and only allowing
-/// non-mandatory breaks where `can_break` returns `true`.
-#[must_use]
+/// Breaks logical `chars` (with per-character advances in `scratch.advances`)
+/// into lines up to `max_width`, allowing breaks after images (`is_image`) and
+/// only allowing non-mandatory breaks where `can_break` returns `true`, writing
+/// the sorted unique break indices into `scratch.line_breaks`.
 pub(crate) fn determine_breaks(
     chars: &[char],
-    advances: &[f32],
-    make_line: impl FnOnce() -> String,
+    fill_line: impl FnOnce(&mut String),
     is_image: impl Fn(usize) -> bool,
     can_break: impl Fn(usize) -> bool,
     max_width: f32,
-) -> VecSet<usize> {
+    scratch: &mut LineBreakScratch,
+) {
+    scratch.line_breaks.clear();
     if chars.is_empty() {
-        return VecSet::new();
+        return;
     }
+    let advances = &scratch.advances;
     let total_width: f32 = advances.iter().sum();
     // The count stays a float: a `max_width` of 0 makes it infinite, and the
     // target width 0. `max` maps the NaN of 0 / 0 to 1.
@@ -179,7 +207,8 @@ pub(crate) fn determine_breaks(
     // Text that fits on one line, without a line that must break, stays on
     // one: any break leaves a line shorter than the target, the whole text.
     if line_count == 1.0 && total_width > 0.0 && !chars.iter().copied().any(is_mandatory_break) {
-        return VecSet::from([chars.len()]);
+        scratch.line_breaks.push(chars.len());
+        return;
     }
     let target_width = total_width / line_count;
 
@@ -197,11 +226,12 @@ pub(crate) fn determine_breaks(
         x
     };
 
-    let mut breaks: Vec<Break> = Vec::new();
+    scratch.breaks.clear();
     // Where the line after the last mandatory break starts.
     let mut paragraph_x = 0.0;
-    let line = make_line();
-    for opportunity in opportunities_for(&line, chars.len(), is_image, can_break) {
+    scratch.line_utf8.clear();
+    fill_line(&mut scratch.line_utf8);
+    for opportunity in opportunities_for(&scratch.line_utf8, chars.len(), is_image, can_break) {
         let x = measure_to(opportunity.index);
         // A break after only whitespace leaves an empty line, which a target
         // width of 0 would score as well as no break.
@@ -212,17 +242,17 @@ pub(crate) fn determine_breaks(
             paragraph_x = x;
         }
         let penalty = penalty(opportunity, chars[opportunity.index - 1], suggests_breaks);
-        breaks.push(evaluate_break(opportunity.index, x, target_width, &breaks, penalty, false));
+        scratch.breaks.push(evaluate_break(opportunity.index, x, target_width, &scratch.breaks, penalty, false));
     }
-    let last = evaluate_break(chars.len(), measure_to(chars.len()), target_width, &breaks, 0.0, true);
+    let last = evaluate_break(chars.len(), measure_to(chars.len()), target_width, &scratch.breaks, 0.0, true);
 
-    let mut line_breaks = VecSet::from([last.index]);
+    scratch.line_breaks.push(last.index);
     let mut prior = last.prior;
     while let Some(k) = prior {
-        line_breaks.insert(breaks[k].index);
-        prior = breaks[k].prior;
+        scratch.line_breaks.push(scratch.breaks[k].index);
+        prior = scratch.breaks[k].prior;
     }
-    line_breaks
+    scratch.line_breaks.reverse();
 }
 
 #[cfg(test)]
@@ -232,6 +262,12 @@ mod tests {
     use super::*;
     use crate::text::glyph::GlyphFont;
     use crate::text::tagged_string::SectionOptions;
+
+    fn line_text(text: &TaggedString) -> String {
+        let mut out = String::new();
+        fill_line_text(text, &mut out);
+        out
+    }
 
     fn indices(text: &str) -> Vec<usize> {
         let text = TaggedString::new(
