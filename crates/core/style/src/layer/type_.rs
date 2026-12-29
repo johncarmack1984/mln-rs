@@ -103,7 +103,7 @@ pub trait PaintSet: Clone + Default + PartialEq + std::fmt::Debug + Wire + Send 
 
     /// The set evaluated for a frame: a value per property, which for a
     /// data-driven one can still differ by feature.
-    type PossiblyEvaluated: Clone + Default + std::fmt::Debug + Wire + Send + Sync + 'static;
+    type PossiblyEvaluated: Clone + Default + PartialEq + std::fmt::Debug + Wire + Send + Sync + 'static;
 
     /// The set's values in transition from earlier values, which evaluate
     /// to [`PossiblyEvaluated`](Self::PossiblyEvaluated) for a frame.

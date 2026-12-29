@@ -632,16 +632,18 @@ impl RenderOrchestrator {
             {
                 let previous_evaluated = Arc::clone(&layer.base().evaluated_properties);
                 layer.evaluate(&clock.evaluation);
-                if let Some(source_idx) = layer_source_index.get(render_idx).copied().flatten() {
-                    source_filtered_dirty[source_idx] = true;
-                }
-                if !previous_evaluated.style().repaints_rows()
-                    && !previous_evaluated.has_same_constants(layer.base().evaluated_properties.as_ref())
-                {
-                    if constants_mask_changed.is_empty() {
-                        constants_mask_changed.resize(layer_count, false);
+                if layer_added_or_changed || !Arc::ptr_eq(&previous_evaluated, &layer.base().evaluated_properties) {
+                    if let Some(source_idx) = layer_source_index.get(render_idx).copied().flatten() {
+                        source_filtered_dirty[source_idx] = true;
                     }
-                    constants_mask_changed[render_idx] = true;
+                    if !previous_evaluated.style().repaints_rows()
+                        && !previous_evaluated.has_same_constants(layer.base().evaluated_properties.as_ref())
+                    {
+                        if constants_mask_changed.is_empty() {
+                            constants_mask_changed.resize(layer_count, false);
+                        }
+                        constants_mask_changed[render_idx] = true;
+                    }
                 }
             }
         }

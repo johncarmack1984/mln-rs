@@ -446,7 +446,8 @@ impl Layer for RenderLineLayer {
         // Check the ramp here rather than in transition(), which has no global
         // state. Each tile's draw builds its own ramp, where the device's
         // texture size is known.
-        if self.color_ramp_state.update(cx.values.transitioning.line_gradient.value(), cx.parameters) {
+        let ramp_changed = self.color_ramp_state.update(cx.values.transitioning.line_gradient.value(), cx.parameters);
+        if ramp_changed {
             self.color_ramp_version += 1;
         }
         let evaluated = &cx.evaluated.paint;
@@ -468,6 +469,7 @@ impl Layer for RenderLineLayer {
                 && alignment != Some(&AlignmentType::Viewport),
             drapes_by_bearing,
             lighting_mix: crate::layers::draped_lighting_mix(*evaluated.line_lighting_mix.uniform()),
+            changed: ramp_changed,
             ..evaluation
         }
     }

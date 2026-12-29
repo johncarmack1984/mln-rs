@@ -426,17 +426,20 @@ impl Layer for RenderColorReliefLayer {
 
     fn evaluate(&mut self, cx: EvaluateCx<'_, Self>) -> Evaluation {
         // Build the ramp here rather than in transition(), which has no global state.
-        if self.color_ramp_state.update(cx.values.transitioning.color_relief_color.value(), cx.parameters) {
+        let ramp_changed =
+            self.color_ramp_state.update(cx.values.transitioning.color_relief_color.value(), cx.parameters);
+        if ramp_changed {
             self.update_color_ramp(cx.values);
         }
         let opacity = *cx.evaluated.paint.color_relief_opacity.uniform();
         if opacity <= 0.0 {
-            return Evaluation::NONE;
+            return Evaluation { changed: ramp_changed, ..Evaluation::NONE };
         }
         let evaluation = if self.draws_opaque(opacity) { Evaluation::OPAQUE } else { Evaluation::TRANSLUCENT };
         Evaluation {
             drapes_by_zoom: false,
             lighting_mix: draped_lighting_mix(*cx.evaluated.paint.color_relief_lighting_mix.uniform()),
+            changed: ramp_changed,
             ..evaluation
         }
     }

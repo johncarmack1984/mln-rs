@@ -563,6 +563,11 @@ pub struct Evaluation {
     /// Explicit layer lighting mix in `[0, 1]`, or `None` to inherit
     /// `light.org.maplibre.mlnrs:ground-lighting-mix` for draped ground layers.
     pub lighting_mix: Option<f32>,
+    /// Whether the layer updated separately evaluated state (such as a color
+    /// ramp) during [`Layer::evaluate`], so the engine must publish a fresh
+    /// [`EvaluatedLayer`] even when `paint`, `crossfade`, and `render_passes`
+    /// compare equal.
+    pub changed: bool,
 }
 
 impl Evaluation {
@@ -583,6 +588,7 @@ impl Evaluation {
         min_elevation_from_buckets: false,
         casts_shadow: false,
         lighting_mix: None,
+        changed: false,
     };
     /// The layer draws, translucent.
     pub const TRANSLUCENT: Evaluation = Evaluation { draws: true, drapes_by_zoom: true, ..Evaluation::NONE };
@@ -1789,10 +1795,21 @@ impl<L: Layer> RenderLayer for Hosted<L> {
         let mut evaluation =
             self.layer.evaluate(EvaluateCx { values: &self.values, parameters, evaluated: &mut evaluated });
         evaluation.blend = L::Style::layer_blend(&evaluated.paint);
-        self.base.passes = evaluation.passes();
+        let changed = evaluation.changed;
+        let passes = evaluation.passes();
+        self.base.passes = passes;
         self.base.evaluation = evaluation;
-        self.values.set_evaluated(&mut self.base, evaluated);
         self.draws_dirty = true;
+        evaluated.render_passes = passes;
+        if !changed
+            && Arc::ptr_eq(&self.values.style, &self.values.evaluated.style)
+            && evaluated.paint == self.values.evaluated.paint
+            && evaluated.crossfade == self.values.evaluated.crossfade
+            && evaluated.render_passes == self.values.evaluated.render_passes
+        {
+            return;
+        }
+        self.values.set_evaluated(&mut self.base, evaluated);
         self.tiles.reset_built();
     }
 

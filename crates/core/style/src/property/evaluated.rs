@@ -263,6 +263,7 @@ impl<T: Clone + Default + ValueConverter> Evaluated<T> {
 }
 
 impl<T> Evaluated<T> {
+    #[inline]
     #[must_use]
     pub fn is_constant(&self) -> bool {
         !matches!(self, Evaluated::PerFeature { .. } | Evaluated::Transition(_))
@@ -319,6 +320,7 @@ impl<T> Evaluated<T> {
 
     /// The share of the way a transition between values that differ by
     /// feature has come; `None` for any other value.
+    #[inline]
     #[must_use]
     pub fn transition_progress(&self) -> Option<f32> {
         match self {
@@ -331,17 +333,33 @@ impl<T> Evaluated<T> {
     /// a value that differs by feature, the default. A transition's is the
     /// value it comes from, which the draws of buckets laid out before it
     /// began show until their tiles are laid out again.
+    #[inline]
     #[must_use]
     pub fn uniform(&self) -> &T {
         match self {
             Evaluated::Constant(value) => value,
             Evaluated::CrossFaded(faded) => &faded.to,
             Evaluated::PerFeature { default, .. } => default,
-            Evaluated::Transition(transition) => transition.from.uniform(),
+            Evaluated::Transition(transition) => transition.from.uniform_transition(),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn uniform_transition(&self) -> &T {
+        let mut current = self;
+        loop {
+            match current {
+                Evaluated::Constant(value) => return value,
+                Evaluated::CrossFaded(faded) => return &faded.to,
+                Evaluated::PerFeature { default, .. } => return default,
+                Evaluated::Transition(transition) => current = &transition.from,
+            }
         }
     }
 
     /// The value, if it is the same for every feature and doesn't fade.
+    #[inline]
     #[must_use]
     pub fn constant(&self) -> Option<T>
     where
@@ -355,6 +373,7 @@ impl<T> Evaluated<T> {
 
     /// The value if it is the same for every feature and doesn't fade, or
     /// `default`.
+    #[inline]
     #[must_use]
     pub fn constant_or(&self, default: &T) -> T
     where
@@ -366,6 +385,7 @@ impl<T> Evaluated<T> {
     /// The values to fade between for every feature: the same value twice
     /// for a constant, or for a value that differs by feature, the default
     /// twice.
+    #[inline]
     #[must_use]
     pub fn faded(&self) -> Faded<&T> {
         match self {
@@ -373,7 +393,22 @@ impl<T> Evaluated<T> {
                 Faded { from: value, to: value }
             }
             Evaluated::CrossFaded(faded) => Faded { from: &faded.from, to: &faded.to },
-            Evaluated::Transition(transition) => transition.to.faded(),
+            Evaluated::Transition(transition) => transition.to.faded_transition(),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn faded_transition(&self) -> Faded<&T> {
+        let mut current = self;
+        loop {
+            match current {
+                Evaluated::Constant(value) | Evaluated::PerFeature { default: value, .. } => {
+                    return Faded { from: value, to: value };
+                }
+                Evaluated::CrossFaded(faded) => return Faded { from: &faded.from, to: &faded.to },
+                Evaluated::Transition(transition) => current = &transition.to,
+            }
         }
     }
 

@@ -317,17 +317,19 @@ impl Layer for RenderHeatmapLayer {
 
     fn evaluate(&mut self, cx: EvaluateCx<'_, Self>) -> Evaluation {
         // Build the ramp here rather than in transition(), which has no global state.
-        if self.color_ramp_state.update(cx.values.transitioning.heatmap_color.value(), cx.parameters) {
+        let ramp_changed = self.color_ramp_state.update(cx.values.transitioning.heatmap_color.value(), cx.parameters);
+        if ramp_changed {
             self.update_color_ramp(cx.values);
         }
         let evaluated = &*cx.evaluated;
         if *evaluated.paint.heatmap_opacity.uniform() > 0.0 {
             Evaluation {
                 lighting_mix: Some(*evaluated.paint.heatmap_lighting_mix.uniform()),
+                changed: ramp_changed,
                 ..Evaluation::TRANSLUCENT
             }
         } else {
-            Evaluation::NONE
+            Evaluation { changed: ramp_changed, ..Evaluation::NONE }
         }
     }
 

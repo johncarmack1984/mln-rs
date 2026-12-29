@@ -285,7 +285,18 @@ impl PropertyExpressionInner {
 
     #[inline(never)]
     fn eq_expr(&self, other: &Self) -> bool {
-        self.base.experimental_style == other.base.experimental_style && self.base.expression == other.base.expression
+        let same_global_state = match (&self.base.captured_global_state, &other.base.captured_global_state) {
+            (None, None) => true,
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a == b,
+            _ => false,
+        };
+        self.base.experimental_style == other.base.experimental_style
+            && self.base.use_integer_zoom == other.base.use_integer_zoom
+            && self.base.global_state_pinned == other.base.global_state_pinned
+            && same_global_state
+            && self.default_value == other.default_value
+            && (Arc::ptr_eq(&self.base.expression, &other.base.expression)
+                || self.base.expression == other.base.expression)
     }
 
     #[inline(never)]
