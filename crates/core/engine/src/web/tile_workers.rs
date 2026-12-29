@@ -597,7 +597,7 @@ pub fn configure(count: Option<u32>, spawn: Option<js_sys::Function>) {
 /// `[session, frame]` requests, `[session, null]` disconnects, and `{ping}`
 /// liveness probes over `Worker.postMessage`. Unless overridden, each map's
 /// data caches divide 32 MiB across its workers, with a 4 MiB floor per worker.
-#[wasm_bindgen::prelude::wasm_bindgen(js_name = mlnWebConfigureTileWorkers)]
+#[cfg_attr(feature = "web-exports", wasm_bindgen::prelude::wasm_bindgen(js_name = mlnWebConfigureTileWorkers))]
 pub fn configure_with_cache_bytes(count: Option<u32>, spawn: Option<js_sys::Function>, data_cache_bytes: Option<u32>) {
     with_pool(|pool| {
         pool.count = count.map(|count| count as usize);
@@ -613,7 +613,7 @@ pub fn configure_with_cache_bytes(count: Option<u32>, spawn: Option<js_sys::Func
 /// Concurrent calls share the in-flight check. Window scopes run this
 /// automatically on `document` `visibilitychange` returning to `visible`;
 /// worker-hosted maps and `WebView` hosts can call it directly on resume.
-#[wasm_bindgen::prelude::wasm_bindgen(js_name = mlnWebEnsureTileWorkers)]
+#[cfg_attr(feature = "web-exports", wasm_bindgen::prelude::wasm_bindgen(js_name = mlnWebEnsureTileWorkers))]
 pub fn ensure_workers(timeout_ms: Option<u32>) -> js_sys::Promise {
     let Some(group) = with_pool(|pool| pool.workers.as_ref().and_then(Weak::upgrade)) else {
         return js_sys::Promise::resolve(&JsValue::UNDEFINED);

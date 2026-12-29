@@ -36,7 +36,7 @@ use crate::{Registry, log_target};
 /// `mlnPanic`, for the JavaScript that runs the instance: wasm32-unknown-unknown
 /// aborts on a panic, which traps the instance, and nothing may call into it
 /// after that.
-#[wasm_bindgen::prelude::wasm_bindgen(js_name = mlnWebSetPanicHook)]
+#[cfg_attr(feature = "web-exports", wasm_bindgen::prelude::wasm_bindgen(js_name = mlnWebSetPanicHook))]
 pub fn set_panic_hook() {
     std::panic::set_hook(Box::new(|info| {
         let message = wasm_bindgen::JsValue::from_str(&info.to_string());

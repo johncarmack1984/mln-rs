@@ -20,7 +20,20 @@ name = "mln_engine"
 doctest = false
 
 [features]
-default = ["font-face-shaper", "mlt", "sqlite-cache", "system-fonts"]
+default = [
+  "font-face-shaper",
+  "mlt",
+  "sqlite-cache",
+  "system-fonts",
+  "web-exports",
+]
+# Exports the browser host's `mlnWeb*` `wasm-bindgen` entry points
+# (`mlnWebConfigureTileWorkers`, `mlnWebEnsureTileWorkers`,
+# `mlnWebTileWorkerMessage`, `mlnWebSetPanicHook`, `mlnWebSetShaperLoader`,
+# `mlnWebStopPump`). Standalone Wasm helper modules that only link a subset of
+# `mln_engine` (such as `ffi/web-shaper`) leave this off so unused tile-worker
+# and layout code is not rooted in their Wasm exports.
+web-exports = []
 # The backends that render targets draw with, each where its platform has it:
 # Metal on Apple's, Vulkan elsewhere but in the browser, D3D12 on Windows,
 # OpenGL ES natively and WebGL2 in browsers, and WebGPU through wgpu

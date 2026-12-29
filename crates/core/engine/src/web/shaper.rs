@@ -103,7 +103,7 @@ pub fn set_loader(loader: js_sys::Function) {
 }
 
 /// [`set_loader`], for the JavaScript that hosts the instance.
-#[wasm_bindgen(js_name = mlnWebSetShaperLoader)]
+#[cfg_attr(feature = "web-exports", wasm_bindgen(js_name = mlnWebSetShaperLoader))]
 pub fn set_loader_js(loader: js_sys::Function) {
     set_loader(loader);
 }

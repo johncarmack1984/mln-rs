@@ -119,7 +119,7 @@ mln_plugin = { workspace = true, optional = true }
 mln_plugin_abi = { workspace = true, optional = true }
 mln_wire = { workspace = true, optional = true }
 # The plugin layer and source types, and the engine types that the C API names.
-mln_engine.workspace = true
+mln_engine = { workspace = true, features = ["web-exports"] }
 # The runtime that the C API's maps and render sessions run on.
 mln_runtime.workspace = true
 mln_style.workspace = true

@@ -688,6 +688,7 @@ mln_mtl = { workspace = true, optional = true }
 mln_engine = { workspace = true, features = [
   "font-face-shaper",
   "system-fonts",
+  "web-exports",
 ] }
 mln_plugin.workspace = true
 mln_style.workspace = true

@@ -78,7 +78,7 @@ geojson.workspace = true
 tracing.workspace = true
 mln_builtins.workspace = true
 mln_gfx.workspace = true
-mln_engine.workspace = true
+mln_engine = { workspace = true, features = ["web-exports"] }
 mln_style.workspace = true
 parking_lot.workspace = true
 serde_json.workspace = true

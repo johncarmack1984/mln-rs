@@ -151,7 +151,7 @@ impl Drop for ActiveJobGuard {
 /// Handles a multiplexed session message (`[session, frame]` or
 /// `[session, null]`) or liveness ping (`{ping: token}`) received on a tile
 /// worker's `onmessage`.
-#[wasm_bindgen(js_name = mlnWebTileWorkerMessage)]
+#[cfg_attr(feature = "web-exports", wasm_bindgen(js_name = mlnWebTileWorkerMessage))]
 pub fn on_message(data: &JsValue) {
     if let Some(pair) = data.dyn_ref::<js_sys::Array>()
         && pair.length() == 2

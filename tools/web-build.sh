@@ -64,6 +64,7 @@ web_build() {
             ;;
         demo-shaper)
             packages=(-p mln-rs-web-shaper)
+            immediate_abort=true
             ;;
         *)
             echo "error: unknown browser build $build" >&2

@@ -364,7 +364,7 @@ pub fn take_pool_time() -> Duration {
 
 /// Stops running slices, for good: for the JavaScript that runs an instance
 /// and gives up on it, such as once another instance it works with panicked.
-#[wasm_bindgen(js_name = mlnWebStopPump)]
+#[cfg_attr(feature = "web-exports", wasm_bindgen(js_name = mlnWebStopPump))]
 pub fn stop() {
     PUMP.with(|pump| {
         pump.stopped.set(true);
