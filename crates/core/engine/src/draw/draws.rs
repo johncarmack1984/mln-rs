@@ -938,8 +938,13 @@ impl Group {
             self.uploaded_clip_depth = clip_depth;
         }
         if self.meshes_dirty {
+            let dynamic_epoch = context.dynamic_upload_epoch();
+            let static_epoch = context.static_upload_epoch();
             for draw in &self.draws {
-                draw.mesh.upload(gpu, context);
+                if !context.mesh(&draw.mesh).is_some_and(|objects| objects.is_upload_clean(dynamic_epoch, static_epoch))
+                {
+                    draw.mesh.upload(gpu, context);
+                }
             }
             self.meshes_dirty = false;
         }

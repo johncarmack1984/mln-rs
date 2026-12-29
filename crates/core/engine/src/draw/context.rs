@@ -39,6 +39,35 @@ use crate::draw::vertex_attribute::Uniforms;
 use crate::draw::vertices::{VertexBuffer, VertexStore, Vertices};
 use crate::log_target;
 
+/// Monotonic epochs tracking external mutations to shared GPU resources in
+/// [`Context`] so meshes can skip redundant per-frame upload work.
+pub(crate) struct ResourceEpochs {
+    /// Bumped when any dynamic vertex or index buffer becomes dirty, after a
+    /// failed submission (`write_dynamic_vertices_again`), or whenever
+    /// `static_upload` bumps.
+    dynamic_upload: u64,
+    /// Bumped when a non-dynamic vertex buffer is updated or an existing
+    /// texture receives a pending image/texels upload.
+    static_upload: u64,
+}
+
+impl Default for ResourceEpochs {
+    fn default() -> Self {
+        Self { dynamic_upload: 1, static_upload: 1 }
+    }
+}
+
+impl ResourceEpochs {
+    pub(crate) fn bump_dynamic_upload(&mut self) {
+        self.dynamic_upload = self.dynamic_upload.wrapping_add(1);
+    }
+
+    pub(crate) fn bump_static_upload(&mut self) {
+        self.static_upload = self.static_upload.wrapping_add(1);
+        self.dynamic_upload = self.dynamic_upload.wrapping_add(1);
+    }
+}
+
 /// What the renderer draws with: its device, and the stores of the
 /// textures, vertices, indexes, meshes and targets that draws share, which
 /// the GPU objects of each are made from and released with.
@@ -46,6 +75,7 @@ pub struct Context {
     style_textures: HashMap<String, style_textures::Sample>,
     device: Device,
     caps: Caps,
+    epochs: ResourceEpochs,
     global_uniform_buffers: UniformBufferArray,
     /// The sampler of each state a texture is sampled with.
     samplers: HashMap<SamplerState, SamplerId>,
@@ -104,6 +134,7 @@ impl Context {
         Context {
             device: Device::default(),
             caps,
+            epochs: ResourceEpochs::default(),
             global_uniform_buffers: UniformBufferArray::default(),
             samplers: HashMap::default(),
             shaders: HashMap::default(),
@@ -142,6 +173,21 @@ impl Context {
     #[must_use]
     pub(crate) fn caps(&self) -> &Caps {
         &self.caps
+    }
+
+    /// Epoch bumped when any dynamic buffer or shared uploadable resource changes.
+    #[inline]
+    #[must_use]
+    pub(crate) fn dynamic_upload_epoch(&self) -> u64 {
+        self.epochs.dynamic_upload
+    }
+
+    /// Epoch bumped only when a static vertex buffer or existing texture's
+    /// pending image changes.
+    #[inline]
+    #[must_use]
+    pub(crate) fn static_upload_epoch(&self) -> u64 {
+        self.epochs.static_upload
     }
 
     /// The channel type of a render target's color texture, which draws
@@ -323,7 +369,14 @@ impl Context {
 
     /// Replaces dynamic indexes of `handle` in place when `data` fits.
     pub(crate) fn update_indexes(&mut self, handle: &IndexBuffer, data: &[u16]) -> bool {
-        self.indexes.get_mut(handle).is_some_and(|indexes| indexes.update(data))
+        let Context { indexes, epochs, .. } = self;
+        indexes.get_mut(handle).is_some_and(|indexes| {
+            let ok = indexes.update(data);
+            if ok && indexes.needs_upload() {
+                epochs.bump_dynamic_upload();
+            }
+            ok
+        })
     }
 
     /// Writes the indexes of `handle` to a buffer, unless they have one.
@@ -372,7 +425,15 @@ impl Context {
     /// which the next upload writes over their buffer's. Returns false,
     /// leaving them be, for another number of vertices.
     pub(crate) fn update_vertices<V: bytemuck::Pod>(&mut self, buffer: &VertexBuffer, data: &[V]) -> bool {
-        self.vertices.update(buffer, data)
+        let (ok, became_dirty, was_dynamic) = self.vertices.update(buffer, data);
+        if became_dirty {
+            if was_dynamic {
+                self.epochs.bump_dynamic_upload();
+            } else {
+                self.epochs.bump_static_upload();
+            }
+        }
+        ok
     }
 
     /// Makes the next uploads of dynamic vertices write all of them, after
@@ -384,6 +445,7 @@ impl Context {
         self.vertices.write_dynamic_again();
         self.indexes.values_mut().for_each(Indexes::write_all_again);
         self.device.invalidate_uniform_writes();
+        self.epochs.bump_dynamic_upload();
     }
 
     /// The buffer of the vertices of `shared`, made of them by their first
@@ -402,7 +464,7 @@ impl Context {
     /// the returned handle lasts.
     pub(crate) fn add_texture_with(&mut self, setup: impl FnOnce(&mut TextureMut<'_>)) -> Texture {
         let mut texture = Texture2D::new();
-        setup(&mut TextureMut::new(&mut texture));
+        setup(&mut TextureMut::new(&mut texture, None));
         self.textures.add(texture, &self.device.queue)
     }
 
@@ -414,7 +476,8 @@ impl Context {
 
     /// The texture of `handle`, to set up.
     pub(crate) fn texture_mut(&mut self, handle: &Texture) -> Option<TextureMut<'_>> {
-        Some(TextureMut::new(self.textures.get_mut(handle)?))
+        let Context { textures, epochs, .. } = self;
+        Some(TextureMut::new(textures.get_mut(handle)?, Some(epochs)))
     }
 
     /// The texture of `handle` and what changes it, or the error of a handle

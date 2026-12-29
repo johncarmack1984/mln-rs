@@ -45,7 +45,7 @@ use crate::draw::uniform_buffer::UniformBufferArray;
 use crate::draw::upload::{self, AttributeBindingArray, AttributeSlots};
 use crate::draw::vertex::{VertexBinding, attributes_of, replace_attributes};
 use crate::draw::vertex_attribute::VertexAttributeArray;
-use crate::draw::vertices::VertexBuffer;
+use crate::draw::vertices::{VertexBuffer, Vertices};
 use crate::log_target;
 use crate::render::paint_parameters::{DrawTarget, PaintParameters};
 
@@ -392,6 +392,8 @@ pub(crate) struct DrawObjects {
     instance_slots_of: AttributeSlots,
     /// The textures it binds, by slot.
     textures: Textures,
+    /// Whether any slot in `textures` holds a texture.
+    has_textures: bool,
     /// The states it samples them with, by slot, in place of the textures'
     /// own.
     samplers: PerTexture<Option<SamplerState>>,
@@ -400,6 +402,17 @@ pub(crate) struct DrawObjects {
     storage_vertices: Vec<(VerticesBinding, VertexBuffer, Option<BufferId>)>,
     /// How often a buffer of `storage_vertices` changed.
     storage_epoch: u64,
+    /// Whether the mesh itself changed or has not yet completed a clean upload.
+    upload_dirty: bool,
+    /// Whether any vertex, instance, storage, or index buffer read by this
+    /// mesh is dynamic.
+    has_dynamic_buffers: bool,
+    /// Whether `indexes` is a dynamic index buffer.
+    has_dynamic_indexes: bool,
+    /// The context upload epoch (`dynamic_upload_epoch` when
+    /// `has_dynamic_buffers`, else `static_upload_epoch`) at the last clean
+    /// upload.
+    uploaded_epoch: u64,
     color_mode: ColorMode,
     cull_face_mode: CullFaceMode,
 
@@ -447,6 +460,7 @@ impl DrawObjects {
         textures: Textures,
     ) -> Self {
         let DrawGeometry { vertices, vertex_count, mode, indexes, ranges, instances } = geometry;
+        let has_textures = textures.iter().any(|(_, texture)| texture.is_some());
         DrawObjects {
             id: SimpleIdentity::new(),
             handle: WeakShared::default(),
@@ -458,9 +472,14 @@ impl DrawObjects {
             vertex_slots_of: AttributeSlots::default(),
             instance_slots_of: AttributeSlots::default(),
             textures,
+            has_textures,
             samplers: PerTexture::default(),
             storage_vertices: Vec::new(),
             storage_epoch: 0,
+            upload_dirty: true,
+            has_dynamic_buffers: false,
+            has_dynamic_indexes: false,
+            uploaded_epoch: 0,
             color_mode,
             cull_face_mode,
             mode,
@@ -477,21 +496,41 @@ impl DrawObjects {
         }
     }
 
+    /// Whether this mesh's buffers and textures are already uploaded for the
+    /// given context upload epochs and need no work in [`upload`](Self::upload).
+    #[inline]
+    #[must_use]
+    pub(crate) fn is_upload_clean(&self, dynamic_epoch: u64, static_epoch: u64) -> bool {
+        if self.upload_dirty {
+            return false;
+        }
+        let target_epoch = if self.has_dynamic_buffers { dynamic_epoch } else { static_epoch };
+        self.uploaded_epoch == target_epoch
+    }
+
     /// Uploads the indexes, vertex attributes, vertices read as storage
     /// buffers and textures, where they changed since the last upload.
     pub(crate) fn upload(&mut self, gpu: &mut dyn Gpu, context: &mut Context) {
+        if self.is_upload_clean(context.dynamic_upload_epoch(), context.static_upload_epoch()) {
+            return;
+        }
         if let Err(error) = self.upload_in(gpu, context) {
             context.fail(format!("Uploading {} failed: {error}", self.shader.program().name));
         }
     }
 
     fn upload_in(&mut self, gpu: &mut dyn Gpu, context: &mut Context) -> Result<(), GpuError> {
+        let was_dirty = self.upload_dirty;
         let program = self.shader.program();
-        if self.indexes.buffer(context).is_none() && self.indexes.len(context) == 0 {
-            debug_assert!(false, "a draw of {} has no index data", program.name);
-            return Ok(());
+        let mut all_uploaded = true;
+        if was_dirty || self.has_dynamic_indexes {
+            if self.indexes.buffer(context).is_none() && self.indexes.len(context) == 0 {
+                debug_assert!(false, "a draw of {} has no index data", program.name);
+                return Ok(());
+            }
+            self.indexes.upload(gpu, context)?;
+            all_uploaded = self.indexes.buffer(context).is_some();
         }
-        self.indexes.upload(gpu, context)?;
 
         // An attribute binds again where its array changed, or where the
         // upload writes what it reads, which may be new. A failed upload
@@ -555,10 +594,33 @@ impl DrawObjects {
             }
         }
 
-        for texture in self.textures.iter().filter_map(|(_, texture)| texture.as_ref()) {
-            if let Err(error) = context.upload_texture(gpu, texture) {
-                context.fail(format!("Uploading a texture failed: {error}"));
+        if self.has_textures {
+            for texture in self.textures.iter().filter_map(|(_, texture)| texture.as_ref()) {
+                if let Err(error) = context.upload_texture(gpu, texture) {
+                    all_uploaded = false;
+                    context.fail(format!("Uploading a texture failed: {error}"));
+                }
             }
+        }
+
+        if was_dirty {
+            self.has_dynamic_indexes = self.indexes.is_dynamic(context);
+            self.has_dynamic_buffers = self.has_dynamic_indexes
+                || upload::has_dynamic_vertices(context, &self.vertex_attributes, &self.vertex_slots_of)
+                || self
+                    .instance_attributes
+                    .as_ref()
+                    .is_some_and(|attrs| upload::has_dynamic_vertices(context, attrs, &self.instance_slots_of))
+                || self
+                    .storage_vertices
+                    .iter()
+                    .any(|(_, vertices, _)| context.vertices(vertices).is_some_and(Vertices::is_dynamic));
+        }
+
+        if all_uploaded {
+            self.upload_dirty = false;
+            self.uploaded_epoch =
+                if self.has_dynamic_buffers { context.dynamic_upload_epoch() } else { context.static_upload_epoch() };
         }
 
         Ok(())
@@ -768,6 +830,7 @@ impl DrawObjects {
     /// whose buffers a change may drop.
     pub(crate) fn vertex_attributes_mut(&mut self) -> &mut VertexAttributeArray {
         self.vertex_attributes_changed = true;
+        self.upload_dirty = true;
         if self.vertex_attributes.has_own() {
             self.geometry = None;
         }
@@ -783,6 +846,7 @@ impl DrawObjects {
             None => (&mut self.vertex_attributes, &mut self.vertex_attributes_changed),
         };
         *changed = true;
+        self.upload_dirty = true;
         if attributes.has_own() {
             self.geometry = None;
         }
@@ -798,6 +862,7 @@ impl DrawObjects {
         if let Some(vertices) = vertices {
             self.storage_vertices.push((id, vertices, None));
         }
+        self.upload_dirty = true;
         self.storage_epoch += 1;
     }
 
@@ -826,6 +891,8 @@ impl DrawObjects {
         let bound = &mut self.textures[slot];
         if bound.as_ref() != texture {
             *bound = texture.cloned();
+            self.has_textures = self.textures.iter().any(|(_, t)| t.is_some());
+            self.upload_dirty = true;
         }
     }
 
@@ -842,6 +909,7 @@ impl DrawObjects {
         }
         self.indexes = indexes;
         self.ranges = ranges;
+        self.upload_dirty = true;
     }
 
     /// Culls faces as `cull_face_mode` says from the next draw on.
@@ -879,6 +947,7 @@ impl DrawObjects {
         self.shader_id = None;
         self.pipelines.clear();
         self.geometry = None;
+        self.upload_dirty = true;
         self.storage_epoch += 1;
     }
 }
@@ -1001,6 +1070,11 @@ impl Mesh {
 
     /// See `DrawObjects::upload`.
     pub(crate) fn upload(&self, gpu: &mut dyn Gpu, context: &mut Context) {
+        if context.mesh(self).is_some_and(|objects| {
+            objects.is_upload_clean(context.dynamic_upload_epoch(), context.static_upload_epoch())
+        }) {
+            return;
+        }
         self.update(context, |objects, context| objects.upload(gpu, context));
     }
 

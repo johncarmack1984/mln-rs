@@ -342,3 +342,109 @@ fn a_draw_binds_the_vertices_it_reads_as_a_storage_buffer() {
         assert!(mesh.storage_buffer(context, ID).is_none());
     });
 }
+
+// After a mesh has uploaded, subsequent uploads still write updated dynamic
+// indexes, re-upload dynamic buffers after a failed submission, and upload
+// replaced texture images on otherwise static meshes.
+#[test]
+fn mesh_upload_still_writes_mutated_dynamic_buffers_and_textures() {
+    use std::rc::Rc;
+
+    use mln_gfx::shaders::bindings::TextureSlot;
+    use mln_gfx::texture2d::SamplerState;
+    use mln_gfx::{AttributeDataType, ColorMode, CullFaceMode, DrawMode};
+    use mln_style::bitmap::PremultipliedImage;
+    use mln_style::size::Size as StyleSize;
+
+    use crate::draw::objects::{DrawGeometry, Mesh, Textures};
+    use crate::draw::resources::Resources;
+    use crate::draw::vertex_attribute::{SharedAttribute, Uniforms, VertexAttributeArray};
+
+    with_context(|gpu, context| {
+        let variant = mln_gfx::projection_variant::ProjectionVariant::Mercator;
+        let shader = context.shader_key(&crate::shaders::programs::CLIPPING_MASK, Uniforms::default(), variant);
+        let vertex = |x: i16| RasterLayoutVertex { a1: [x, x], a2: [0, 0] };
+        let stride = size_of::<RasterLayoutVertex>() as u32;
+
+        // Static mesh with a texture.
+        let static_verts = context.add_vertices(vec![vertex(0), vertex(1), vertex(2)]);
+        let static_idx = context.add_indexes(crate::draw::indexes::Indexes::new(vec![0, 1, 2]));
+        let image = Rc::new(PremultipliedImage::new(StyleSize::new(2, 2)));
+        let texture = {
+            let mut res = Resources::new(gpu, context);
+            res.image_texture(Rc::clone(&image), SamplerState::default())
+        };
+        let mut static_attrs = VertexAttributeArray::new();
+        static_attrs.set_shared("pos", SharedAttribute::new(static_verts, AttributeDataType::Short2, 0, stride));
+        let mut textures = Textures::default();
+        textures[TextureSlot::default()] = Some(texture.clone());
+        let static_mesh = Mesh::new(
+            context,
+            shader.clone(),
+            ColorMode::alpha_blended(),
+            CullFaceMode::disabled(),
+            DrawGeometry {
+                vertices: static_attrs,
+                vertex_count: 3,
+                mode: DrawMode::Triangles(),
+                indexes: DrawIndexes::Shared(static_idx),
+                ranges: vec![DrawRange::indexes(0)],
+                instances: None,
+            },
+            textures,
+        );
+
+        // Dynamic mesh with dynamic indexes.
+        let dyn_verts = context.add_dynamic_vertices(&[vertex(0), vertex(1), vertex(2)]);
+        let dyn_idx = context.add_indexes(crate::draw::indexes::Indexes::dynamic(&[0, 1, 2], 6));
+        let mut dyn_attrs = VertexAttributeArray::new();
+        dyn_attrs.set_shared("pos", SharedAttribute::new(dyn_verts.clone(), AttributeDataType::Short2, 0, stride));
+        let dyn_mesh = Mesh::new(
+            context,
+            shader,
+            ColorMode::alpha_blended(),
+            CullFaceMode::disabled(),
+            DrawGeometry {
+                vertices: dyn_attrs,
+                vertex_count: 3,
+                mode: DrawMode::Triangles(),
+                indexes: DrawIndexes::Shared(dyn_idx.clone()),
+                ranges: vec![DrawRange::indexes(0)],
+                instances: None,
+            },
+            Textures::default(),
+        );
+
+        static_mesh.upload(gpu, context);
+        dyn_mesh.upload(gpu, context);
+
+        // Updating dynamic indexes writes the new indexes on the next upload.
+        assert!(context.update_indexes(&dyn_idx, &[0, 2, 1]));
+        let updates_before = context.rendering_stats().buffer_updates;
+        dyn_mesh.upload(gpu, context);
+        assert_eq!(context.rendering_stats().buffer_updates, updates_before + 1);
+
+        // Failed submission forces re-upload of dynamic buffers on the next upload.
+        context.write_dynamic_vertices_again();
+        let updates_before = context.rendering_stats().buffer_updates;
+        dyn_mesh.upload(gpu, context);
+        assert!(context.rendering_stats().buffer_updates > updates_before);
+
+        // Updating a texture image uploads the new image on a static mesh.
+        let image2 = Rc::new(PremultipliedImage::new(StyleSize::new(2, 2)));
+        Resources::new(gpu, context).set_image(&texture, image2);
+        let tex_updates_before = context.rendering_stats().num_texture_updates;
+        static_mesh.upload(gpu, context);
+        assert_eq!(context.rendering_stats().num_texture_updates, tex_updates_before + 1);
+
+        // Repeated upload with no further mutations performs no extra writes.
+        let updates_before = context.rendering_stats().buffer_updates;
+        let tex_updates_before = context.rendering_stats().num_texture_updates;
+        static_mesh.upload(gpu, context);
+        dyn_mesh.upload(gpu, context);
+        assert_eq!(context.rendering_stats().buffer_updates, updates_before);
+        assert_eq!(context.rendering_stats().num_texture_updates, tex_updates_before);
+
+        assert_eq!(dyn_verts.count(), 3);
+    });
+}

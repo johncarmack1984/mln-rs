@@ -178,6 +178,12 @@ impl Vertices {
         !matches!(self.data, VertexData::Written(_) | VertexData::Freed)
     }
 
+    /// Whether these vertices were created as dynamic vertices.
+    #[must_use]
+    pub(crate) fn is_dynamic(&self) -> bool {
+        matches!(self.data, VertexData::Dynamic(_) | VertexData::Written(_))
+    }
+
     /// The bytes of the vertices while they are in wasm memory.
     #[cfg(test)]
     #[must_use]
@@ -319,6 +325,11 @@ impl VertexStore {
         self.0.get(&shared.handle)
     }
 
+    /// The vertices of `shared`, to change.
+    pub(crate) fn get_mut(&mut self, shared: &VertexBuffer) -> Option<&mut Vertices> {
+        self.0.get_mut(&shared.handle)
+    }
+
     /// Whether the store has the vertices `key`.
     #[cfg(test)]
     pub(crate) fn contains(&self, key: VerticesKey) -> bool {
@@ -326,13 +337,15 @@ impl VertexStore {
     }
 
     /// Replaces the vertices of `buffer` with a copy of `data`, as many,
-    /// as [`Vertices::update`] does.
-    pub(crate) fn update<V: bytemuck::Pod>(&mut self, buffer: &VertexBuffer, data: &[V]) -> bool {
-        let Some(entry) = self.0.get_mut(&buffer.handle) else {
-            return false;
+    /// as [`Vertices::update`] does. Returns `(updated, became_dirty, was_dynamic)`.
+    pub(crate) fn update<V: bytemuck::Pod>(&mut self, buffer: &VertexBuffer, data: &[V]) -> (bool, bool, bool) {
+        let Some(entry) = self.get_mut(buffer) else {
+            return (false, false, false);
         };
         debug_assert_eq!(entry.vertex_size(), size_of::<V>());
-        entry.update(bytemuck::cast_slice(data))
+        let was_dynamic = entry.is_dynamic();
+        let ok = entry.update(bytemuck::cast_slice(data));
+        (ok, ok && entry.needs_upload(), was_dynamic)
     }
 
     /// The buffer of the vertices of `shared`, as [`Vertices::upload`]

@@ -54,6 +54,9 @@ pub(crate) struct AttributeSlots {
     /// The slot of each of the shader's attributes that the array has and
     /// the variant reads.
     slots: [Option<u8>; MAX_ATTRIBUTES],
+    /// Compact list of populated slot indices in `slots` for fast iteration.
+    used_slots: [u8; MAX_ATTRIBUTES],
+    used_len: u8,
 }
 
 impl AttributeSlots {
@@ -64,12 +67,21 @@ impl AttributeSlots {
             return;
         }
         self.slots = [None; MAX_ATTRIBUTES];
+        self.used_len = 0;
         for (slot, attribute) in self.slots.iter_mut().zip(attributes) {
-            *slot = shader
+            let found = shader
                 .reads(attribute)
                 .then(|| array.slot_of(attribute.name))
                 .flatten()
                 .and_then(|slot| u8::try_from(slot).ok());
+            *slot = found;
+            if let Some(found) = found {
+                let len = usize::from(self.used_len);
+                if len < MAX_ATTRIBUTES {
+                    self.used_slots[len] = found;
+                    self.used_len += 1;
+                }
+            }
         }
         self.layout = Some(array.layout());
     }
@@ -77,6 +89,11 @@ impl AttributeSlots {
     /// The slot of the shader's attribute at `index`.
     fn get(&self, index: usize) -> Option<usize> {
         self.slots.get(index).copied().flatten().map(usize::from)
+    }
+
+    /// Populated attribute array slots read by the shader.
+    fn used(&self) -> &[u8] {
+        &self.used_slots[..usize::from(self.used_len)]
     }
 }
 
@@ -164,8 +181,22 @@ fn binding(
 /// [`AttributeSource::needs_upload`]: crate::draw::vertex_attribute::AttributeSource::needs_upload
 pub(crate) fn needs_upload(context: &Context, overrides: &VertexAttributeArray, slots: &AttributeSlots) -> bool {
     slots
-        .slots
+        .used()
         .iter()
-        .flatten()
         .any(|&slot| overrides.at(usize::from(slot)).is_some_and(|attribute| attribute.needs_upload(context)))
+}
+
+/// Whether any read attribute in `overrides` at `slots` references dynamic vertices.
+pub(crate) fn has_dynamic_vertices(
+    context: &Context,
+    overrides: &VertexAttributeArray,
+    slots: &AttributeSlots,
+) -> bool {
+    slots.used().iter().any(|&slot| {
+        matches!(
+            overrides.at(usize::from(slot)),
+            Some(AttributeSource::Shared(shared))
+                if context.vertices(&shared.vertices).is_some_and(crate::draw::vertices::Vertices::is_dynamic)
+        )
+    })
 }

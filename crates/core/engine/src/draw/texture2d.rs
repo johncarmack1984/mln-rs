@@ -10,6 +10,7 @@ use mln_gfx::rendering_stats::RenderingStats;
 use mln_gfx::texture2d::SamplerState;
 use mln_style::bitmap::PremultipliedImage;
 
+use crate::draw::context::ResourceEpochs;
 use crate::draw::resources::{Device, SharedGpuTexture};
 use crate::tile_store::raster::RasterImage;
 
@@ -279,11 +280,12 @@ impl Texture2D {
 /// backend's texture let go of that.
 pub(crate) struct TextureMut<'a> {
     texture: &'a mut Texture2D,
+    epochs: Option<&'a mut ResourceEpochs>,
 }
 
 impl<'a> TextureMut<'a> {
-    pub(crate) fn new(texture: &'a mut Texture2D) -> TextureMut<'a> {
-        TextureMut { texture }
+    pub(crate) fn new(texture: &'a mut Texture2D, epochs: Option<&'a mut ResourceEpochs>) -> TextureMut<'a> {
+        TextureMut { texture, epochs }
     }
 
     pub(crate) fn set_read_only(&mut self) {
@@ -335,7 +337,11 @@ impl<'a> TextureMut<'a> {
             self.set_size(image.size());
             self.set_format(TextureFormat::Rgba8Unorm);
         }
+        let has_image = image.is_some();
         self.texture.image = image;
+        if has_image && let Some(epochs) = &mut self.epochs {
+            epochs.bump_static_upload();
+        }
     }
 
     /// Sets the texels, of the texture's format, that the next upload
@@ -343,6 +349,9 @@ impl<'a> TextureMut<'a> {
     pub(crate) fn set_texels(&mut self, texels: Vec<u8>, size: Size) {
         self.set_size(size);
         self.texture.image = Some(TextureImage::Texels(texels, size));
+        if let Some(epochs) = &mut self.epochs {
+            epochs.bump_static_upload();
+        }
     }
 }
 

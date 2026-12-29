@@ -75,6 +75,22 @@ impl Indexes {
         true
     }
 
+    /// Whether these indexes can be updated in place.
+    #[must_use]
+    pub(crate) fn is_dynamic(&self) -> bool {
+        matches!(self.place, Place::Dynamic { .. })
+    }
+
+    /// Whether the next upload needs to create or write these indexes' buffer.
+    #[must_use]
+    pub(crate) fn needs_upload(&self) -> bool {
+        match &self.place {
+            Place::Buffer(_) => false,
+            Place::Data(_) => true,
+            Place::Dynamic { buffer, dirty, capacity, .. } => *dirty || (buffer.is_none() && *capacity > 0),
+        }
+    }
+
     /// Marks uploaded dynamic indexes dirty after a failed GPU submission.
     pub(crate) fn write_all_again(&mut self) {
         if let Place::Dynamic { data, buffer: Some(_), dirty, .. } = &mut self.place {
@@ -213,6 +229,12 @@ impl DrawIndexes {
     #[must_use]
     pub(crate) fn buffer(&self, context: &Context) -> Option<BufferId> {
         self.indexes(context).and_then(Indexes::buffer)
+    }
+
+    /// Whether these indexes can be updated in place.
+    #[must_use]
+    pub(crate) fn is_dynamic(&self, context: &Context) -> bool {
+        self.indexes(context).is_some_and(Indexes::is_dynamic)
     }
 
     /// What geometry made of the indexes holds: the store's indexes, which
