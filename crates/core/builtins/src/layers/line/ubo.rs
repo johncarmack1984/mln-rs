@@ -11,6 +11,10 @@ uniform_block! {
     pub struct LineDrawableUBO {
         /// Origin and XY scale mapping the visible part to a full tile.
         pub tile_part: [f32; 4],
+        /// Rows 0..=7 of the 16×16 uncovered-cell bitmask (`cy >> 1` selects word).
+        pub tile_mask_0: [u32; 4],
+        /// Rows 8..=15 of the 16×16 uncovered-cell bitmask.
+        pub tile_mask_1: [u32; 4],
         pub shadow_flat: [f32; 4],
         pub shadow_globe: [f32; 4],
         pub ratio: f32,
@@ -39,6 +43,10 @@ uniform_block! {
     pub struct LinePatternDrawableUBO {
         /// Origin and XY scale mapping the visible part to a full tile.
         pub tile_part: [f32; 4],
+        /// Rows 0..=7 of the 16×16 uncovered-cell bitmask (`cy >> 1` selects word).
+        pub tile_mask_0: [u32; 4],
+        /// Rows 8..=15 of the 16×16 uncovered-cell bitmask.
+        pub tile_mask_1: [u32; 4],
         pub shadow_flat: [f32; 4],
         pub shadow_globe: [f32; 4],
         pub ratio: f32,
@@ -79,6 +87,10 @@ uniform_block! {
     pub struct LineSDFDrawableUBO {
         /// Origin and XY scale mapping the visible part to a full tile.
         pub tile_part: [f32; 4],
+        /// Rows 0..=7 of the 16×16 uncovered-cell bitmask (`cy >> 1` selects word).
+        pub tile_mask_0: [u32; 4],
+        /// Rows 8..=15 of the 16×16 uncovered-cell bitmask.
+        pub tile_mask_1: [u32; 4],
         pub shadow_flat: [f32; 4],
         pub shadow_globe: [f32; 4],
         pub patternscale_a: [f32; 2],
@@ -146,14 +158,14 @@ uniform_block! {
 }
 
 /// Any line per-drawable uniform block, as large as the largest,
-/// `LineSDFDrawableUBO`'s 112 bytes: the element of the buffer that the draws
+/// `LineSDFDrawableUBO`'s 144 bytes: the element of the buffer that the draws
 /// of a layer's programs write.
 #[derive(Clone, Copy, Pod, Zeroable)]
 #[repr(C, align(16))]
 pub struct LineDrawableUnionUBO {
-    bytes: [u8; 112],
+    bytes: [u8; 144],
 }
-const _: () = assert!(size_of::<LineDrawableUnionUBO>() == 7 * 16);
+const _: () = assert!(size_of::<LineDrawableUnionUBO>() == 9 * 16);
 
 /// Any line per-tile uniform block, as large as the largest,
 /// `LinePatternTilePropsUBO`'s 64 bytes: the element of the buffer that the

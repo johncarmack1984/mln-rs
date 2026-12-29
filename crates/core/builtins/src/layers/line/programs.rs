@@ -47,7 +47,7 @@ const LINE_COLOR_RAMP: ProgramTexture =
 /// A line program's buffer of draws, of `T`s: the draws of a layer's line
 /// programs write one buffer of draws and one of tiles.
 const fn line_drawable<T: UniformBlock>() -> ProgramBuffer {
-    ProgramBuffer::union_storage::<T, LineDrawableUnionUBO>("drawableVector", Stages::Vertex)
+    ProgramBuffer::union_storage::<T, LineDrawableUnionUBO>("drawableVector", Stages::Vertex).shared_with_fragment()
 }
 
 /// A line program's buffer of tiles, of `T`s.

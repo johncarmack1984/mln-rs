@@ -20,7 +20,7 @@ use crate::shaders::IMAGE;
 /// uniform block too: the patterns', and those of the variants that color by
 /// elevation, which light each fragment.
 const FILL_EXTRUSION_DRAWABLE: ProgramBuffer =
-    ProgramBuffer::storage::<FillExtrusionDrawableUBO>("drawableVector", Stages::Vertex);
+    ProgramBuffer::storage::<FillExtrusionDrawableUBO>("drawableVector", Stages::Vertex).shared_with_fragment();
 
 const FILL_EXTRUSION_PROPS: ProgramBuffer = ProgramBuffer::uniform::<FillExtrusionPropsUBO>("props", 1, Stages::Both);
 

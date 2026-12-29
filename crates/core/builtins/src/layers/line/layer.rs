@@ -48,6 +48,7 @@ use crate::layers::line::ubo::{
 use crate::layers::pattern_layout::{LineLayoutSpec, PatternLayout};
 use crate::layers::segments::SegmentBase;
 use crate::layers::shader_tile_clip;
+use crate::layers::tile_coverage::{TileClip, tile_clips};
 use crate::log_target;
 
 /// The slots of the programs' textures that the draws bind.
@@ -225,20 +226,26 @@ impl LineBlocks {
         tile: OverscaledTileID,
         projection: &ProjectionUBO,
         draw: Draw,
-        mask: &TileMask,
+        clips: &[TileClip],
     ) {
-        for tile_part in mask.iter().map(crate::layers::tile_coverage::tile_part) {
+        for clip in clips {
             match self {
                 LineBlocks::Simple(mut drawable) => {
-                    drawable.tile_part = tile_part;
+                    drawable.tile_part = clip.part;
+                    drawable.tile_mask_0 = clip.mask_0;
+                    drawable.tile_mask_1 = clip.mask_1;
                     group.push_at(mesh, tile, projection, draw, drawable);
                 }
                 LineBlocks::Pattern(mut drawable, props) => {
-                    drawable.tile_part = tile_part;
+                    drawable.tile_part = clip.part;
+                    drawable.tile_mask_0 = clip.mask_0;
+                    drawable.tile_mask_1 = clip.mask_1;
                     group.push_at(mesh, tile, projection, draw, (drawable, props));
                 }
                 LineBlocks::Sdf(mut drawable, props) => {
-                    drawable.tile_part = tile_part;
+                    drawable.tile_part = clip.part;
+                    drawable.tile_mask_0 = clip.mask_0;
+                    drawable.tile_mask_1 = clip.mask_1;
                     group.push_at(mesh, tile, projection, draw, (drawable, props));
                 }
             }
@@ -594,7 +601,7 @@ impl Layer for RenderLineLayer {
             {
                 rows.update(res, &binders.interleaved_vertex_buffer);
             }
-            let mask = if raised { tile.mask() } else { &TileMask::Whole };
+            let clips = tile_clips(if raised { tile.mask() } else { &TileMask::Whole });
             let tile = LineUniformTile { tile_id: tile_id.to_unwrapped(), bucket: render_data, binders };
             let transform = TileTransform {
                 translate: *paint.line_translate.uniform(),
@@ -620,21 +627,21 @@ impl Layer for RenderLineLayer {
                         atlases.bind(mesh, res, cx.frame);
                     }
                 }
-                blocks.push(out.main(), &cached.mesh, tile_id, &projection, draw, mask);
+                blocks.push(out.main(), &cached.mesh, tile_id, &projection, draw, &clips);
                 let depth = Depth::Volume { mask: DepthMaskType::ReadWrite };
                 if cached.map_aligned
                     && let (Some(shadow), Some(caster)) = (depth_passes.shadow, &cached.depth)
                 {
                     let projection = shadow.caster_projection(&tile.tile_id, transform);
                     let cast = Draw { order: caster.seq(), opaque: true, depth, ..draw };
-                    blocks.push(out.shadow(), caster, tile_id, &projection, cast, mask);
+                    blocks.push(out.shadow(), caster, tile_id, &projection, cast, &clips);
                     casts = true;
                 }
                 if depth_passes.scene
                     && let Some(mesh) = &cached.depth
                 {
                     let projection = tile_projection_ubo_with_depth(&tile.tile_id, cx.frame, transform, true, 0.0);
-                    blocks.push(out.late_depth(), mesh, tile_id, &projection, Draw { depth, ..draw }, mask);
+                    blocks.push(out.late_depth(), mesh, tile_id, &projection, Draw { depth, ..draw }, &clips);
                 }
             }
         }
@@ -1040,6 +1047,8 @@ impl RenderLineLayer {
         let blocks = match cached.line_type {
             LineType::Simple | LineType::Gradient => LineBlocks::Simple(LineDrawableUBO {
                 tile_part: [0.0; 4],
+                tile_mask_0: [0; 4],
+                tile_mask_1: [0; 4],
                 shadow_flat: receiver.flat,
                 shadow_globe: receiver.globe,
                 ratio,
@@ -1060,6 +1069,8 @@ impl RenderLineLayer {
                     cached.mesh.texture(res, IMAGE_SLOT).map_or_default(|texture| res.texture_size(texture));
                 let drawable = LinePatternDrawableUBO {
                     tile_part: [0.0; 4],
+                    tile_mask_0: [0; 4],
+                    tile_mask_1: [0; 4],
                     shadow_flat: receiver.flat,
                     shadow_globe: receiver.globe,
                     ratio,
@@ -1131,6 +1142,8 @@ impl RenderLineLayer {
 
                 let drawable = LineSDFDrawableUBO {
                     tile_part: [0.0; 4],
+                    tile_mask_0: [0; 4],
+                    tile_mask_1: [0; 4],
                     shadow_flat: receiver.flat,
                     shadow_globe: receiver.globe,
                     patternscale_a: sdf.patternscale_a,

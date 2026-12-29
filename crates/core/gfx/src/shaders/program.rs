@@ -272,6 +272,15 @@ impl ProgramBuffer {
         ProgramBuffer { variants, ..self }
     }
 
+    /// Exposes this buffer to the fragment stage too while keeping its
+    /// existing binding slot (for example, [`VERTEX_DRAW_ID`] when uniform
+    /// slot 0 or another `Stages::Both` buffer already occupies
+    /// [`FIRST_UNIFORM_ID`]).
+    #[must_use]
+    pub const fn shared_with_fragment(self) -> ProgramBuffer {
+        ProgramBuffer { stages: Stages::Both, ..self }
+    }
+
     /// The block the shaders read of it, or of each of its elements; `None`
     /// for a vertex buffer.
     #[must_use]

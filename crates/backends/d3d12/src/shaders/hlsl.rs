@@ -110,6 +110,7 @@ fn declare_struct(out: &mut String, structs: &mut Vec<(&'static str, usize)>, bl
             MemberType::Vec2 => "float2",
             MemberType::Vec3 => "float3",
             MemberType::Vec4 => "float4",
+            MemberType::UVec4 => "uint4",
             MemberType::Mat4 => "column_major float4x4",
             MemberType::Vec4Array(count) => {
                 let _ = writeln!(out, "    float4 {field}[{count}];");

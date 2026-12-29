@@ -77,6 +77,7 @@ fn declare_struct(out: &mut String, block: &Block, size: usize) {
             MemberType::Vec2 => writeln!(out, "    float2 {name};"),
             MemberType::Vec3 => writeln!(out, "    packed_float3 {name};"),
             MemberType::Vec4 => writeln!(out, "    float4 {name};"),
+            MemberType::UVec4 => writeln!(out, "    uint4 {name};"),
             MemberType::Mat4 => writeln!(out, "    float4x4 {name};"),
             MemberType::Vec4Array(count) => writeln!(out, "    float4 {name}[{count}];"),
         };

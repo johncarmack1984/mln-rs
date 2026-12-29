@@ -446,6 +446,15 @@ unsafe fn upload_struct_fields(gl: &Gl, fields: &[UniformField], bytes: &[u8]) {
                     ];
                     gl.uniform_4_f32_slice(loc, &v);
                 }
+                MemberType::UVec4 => {
+                    let v = [
+                        u32::from_ne_bytes(word(off)),
+                        u32::from_ne_bytes(word(off + 4)),
+                        u32::from_ne_bytes(word(off + 8)),
+                        u32::from_ne_bytes(word(off + 12)),
+                    ];
+                    gl.uniform_4_u32_slice(loc, &v);
+                }
                 MemberType::Mat4 => {
                     let slice = bytes.get(off..).unwrap_or(&[]);
                     with_words(slice, 16, f32::from_ne_bytes, |m| gl.uniform_matrix_4_f32_slice(loc, false, m));

@@ -3,7 +3,7 @@
 use mln_gfx::shaders::block::uniform_block;
 
 uniform_block! {
-    /// The fill extrusion shader's per-drawable uniform block (`112` bytes).
+    /// The fill extrusion shader's per-drawable uniform block (`144` bytes).
     pub struct FillExtrusionDrawableUBO {
         pub pixel_coord_upper: [f32; 2],
         pub pixel_coord_lower: [f32; 2],
@@ -33,6 +33,10 @@ uniform_block! {
         pub shadow_globe: [f32; 4],
         /// Origin and scale mapping the uncovered part to a full tile.
         pub tile_part: [f32; 4],
+        /// Rows 0..=7 of the 16×16 uncovered-cell bitmask (`cy >> 1` selects word).
+        pub tile_mask_0: [u32; 4],
+        /// Rows 8..=15 of the 16×16 uncovered-cell bitmask.
+        pub tile_mask_1: [u32; 4],
     }
 }
 

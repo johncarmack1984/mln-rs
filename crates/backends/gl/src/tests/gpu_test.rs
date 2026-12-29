@@ -320,6 +320,7 @@ mln_gfx::uniform_block! {
         pub scalar: f32,
         pub pad1: [f32; 2],
         pub frames: [[f32; 4]; 2],
+        pub bits: [u32; 4],
     }
 }
 
@@ -349,7 +350,8 @@ void main() {
         && all(lessThan(abs(MLN_mixed_pair_hi - vec2(0.125, 0.875)), vec2(0.001)))
         && abs(MLN_mixed_scalar - 0.75) < 0.001
         && all(lessThan(abs(MLN_mixed_frames(0) - vec4(1.0, 2.0, 3.0, 4.0)), vec4(0.001)))
-        && all(lessThan(abs(MLN_mixed_frames(1) - vec4(5.0, 6.0, 7.0, 8.0)), vec4(0.001)));
+        && all(lessThan(abs(MLN_mixed_frames(1) - vec4(5.0, 6.0, 7.0, 8.0)), vec4(0.001)))
+        && MLN_mixed_bits == uvec4(0x12345678u, 0x9abcdef0u, 0x00000001u, 0xffffffffu);
     highp uint expected_large = 67890u;
     if (floats_ok && MLN_mixed_signed_val == -7 && MLN_mixed_unsigned_val == 7u) {
         fragColor = vec4(0.0, 1.0, 0.0, 1.0);
@@ -383,6 +385,7 @@ fn packed_uvec4_storage_windows_unpack_integers_and_floats_accurately() {
         scalar: 0.75,
         pad1: [99.0, -99.0],
         frames: [[1.0, 2.0, 3.0, 4.0], [5.0, 6.0, 7.0, 8.0]],
+        bits: [0x1234_5678, 0x9abc_def0, 0x0000_0001, 0xffff_ffff],
     };
 
     for windows in [StorageWindows::Single, StorageWindows::DefaultUniforms] {

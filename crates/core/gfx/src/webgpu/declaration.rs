@@ -240,6 +240,7 @@ impl Structs {
                 MemberType::Vec2 => "vec2<f32>".to_owned(),
                 MemberType::Vec3 => "vec3<f32>".to_owned(),
                 MemberType::Vec4 => "vec4<f32>".to_owned(),
+                MemberType::UVec4 => "vec4<u32>".to_owned(),
                 MemberType::Mat4 => "mat4x4<f32>".to_owned(),
                 MemberType::Vec4Array(n) => format!("array<vec4<f32>, {n}>"),
             };

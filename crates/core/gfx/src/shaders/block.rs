@@ -44,6 +44,8 @@ pub enum MemberType {
     Vec3,
     /// `[f32; 4]`.
     Vec4,
+    /// `[u32; 4]`.
+    UVec4,
     /// `[f32; 16]`, a column-major 4 by 4 matrix.
     Mat4,
     /// `[[f32; 4]; n]`.
@@ -111,7 +113,7 @@ pub trait MemberValue: bytemuck::Pod {
     const ALIGN: usize = match Self::TYPE {
         MemberType::Float | MemberType::Int | MemberType::Uint => 4,
         MemberType::Vec2 => 8,
-        MemberType::Vec3 | MemberType::Vec4 | MemberType::Mat4 | MemberType::Vec4Array(_) => 16,
+        MemberType::Vec3 | MemberType::Vec4 | MemberType::UVec4 | MemberType::Mat4 | MemberType::Vec4Array(_) => 16,
     };
 }
 
@@ -137,6 +139,10 @@ impl MemberValue for [f32; 3] {
 
 impl MemberValue for [f32; 4] {
     const TYPE: MemberType = MemberType::Vec4;
+}
+
+impl MemberValue for [u32; 4] {
+    const TYPE: MemberType = MemberType::UVec4;
 }
 
 impl MemberValue for [f32; 16] {
@@ -235,13 +241,14 @@ mod tests {
             pub scale: [f32; 2],
             pub count: u32,
             pub pad1: f32,
+            pub bits: [u32; 4],
         }
     }
 
     #[test]
     fn a_block_has_its_members_at_their_offsets() {
         let block = TestUBO::BLOCK;
-        assert_eq!((block.name, block.size), ("TestUBO", 128));
+        assert_eq!((block.name, block.size), ("TestUBO", 144));
         let members: Vec<_> = block.members.iter().map(|member| (member.name, member.ty, member.offset)).collect();
         assert_eq!(
             members,
@@ -253,6 +260,7 @@ mod tests {
                 ("scale", MemberType::Vec2, 112),
                 ("count", MemberType::Uint, 120),
                 ("pad1", MemberType::Float, 124),
+                ("bits", MemberType::UVec4, 128),
             ]
         );
     }

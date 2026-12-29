@@ -107,6 +107,7 @@ pub fn checksum(program: &Program, compressed: &[u8]) -> [u8; 32] {
                     hash.update([7]);
                     hash.update(number(n));
                 }
+                MemberType::UVec4 => hash.update([8]),
             }
         }
     }

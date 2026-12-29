@@ -51,7 +51,10 @@ pub(crate) fn default_storage_uniform(buffer: &str) -> String {
 /// packing and `uintBitsToFloat` so small integers are never flushed as
 /// subnormal floats on FTZ hardware.
 pub(crate) fn block_has_integers(block: &Block) -> bool {
-    block.members.iter().any(|m| !precision::is_pad(m) && matches!(m.ty, MemberType::Int | MemberType::Uint))
+    block
+        .members
+        .iter()
+        .any(|m| !precision::is_pad(m) && matches!(m.ty, MemberType::Int | MemberType::Uint | MemberType::UVec4))
 }
 
 /// The engine's declarations that `stage`'s prelude reads: in the vertex stage
@@ -254,6 +257,9 @@ fn declare_packed_member_macro(out: &mut String, array_expr: &str, prefix: &str,
             let expr = float_expr(&vec_at(slot_idx));
             let _ = writeln!(out, "#define {prefix}_{field} {expr}");
         }
+        MemberType::UVec4 => {
+            let _ = writeln!(out, "#define {prefix}_{field} {}", vec_at(slot_idx));
+        }
         MemberType::Vec4Array(_) => {
             let expr = float_expr(&vec_at(format!("{slot_idx} + int(mln_i)")));
             let _ = writeln!(out, "#define {prefix}_{field}(mln_i) {expr}");
@@ -278,6 +284,7 @@ fn declare_member(out: &mut String, declarations: &GlslEsDeclarations, block: &B
         MemberType::Vec2 => writeln!(out, "    {precision} vec2 {name};"),
         MemberType::Vec3 => writeln!(out, "    {precision} vec3 {name};"),
         MemberType::Vec4 => writeln!(out, "    {precision} vec4 {name};"),
+        MemberType::UVec4 => writeln!(out, "    {precision} uvec4 {name};"),
         MemberType::Mat4 => writeln!(out, "    {precision} mat4 {name};"),
         MemberType::Vec4Array(count) => writeln!(out, "    {precision} vec4 {name}[{count}];"),
     };

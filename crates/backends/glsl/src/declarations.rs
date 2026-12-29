@@ -227,6 +227,7 @@ fn members(out: &mut String, block: &Block, stride: usize) {
             MemberType::Vec2 => writeln!(out, "    vec2 {name};"),
             MemberType::Vec3 => writeln!(out, "    vec3 {name};"),
             MemberType::Vec4 => writeln!(out, "    vec4 {name};"),
+            MemberType::UVec4 => writeln!(out, "    uvec4 {name};"),
             MemberType::Mat4 => writeln!(out, "    mat4 {name};"),
             MemberType::Vec4Array(count) => writeln!(out, "    vec4 {name}[{count}];"),
         };

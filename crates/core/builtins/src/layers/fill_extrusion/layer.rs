@@ -77,7 +77,7 @@ use mln_engine::draw::{
 };
 use mln_engine::layer::{
     EvaluateCx, EvaluatedLayer, Evaluation, Features, FrameTile, GroundDepth, Hit, Layer, LayerValues, OnTerrain,
-    PrepareCx, QueryRegion, ShadersCx, TileCx, TileData, TileMask, bucket_indexes, bucket_vertices, derived_vertices,
+    PrepareCx, QueryRegion, ShadersCx, TileCx, TileData, bucket_indexes, bucket_vertices, derived_vertices,
 };
 use mln_engine::tile::{OverscaledTileID, UnwrappedTileID};
 use mln_gfx::gpu::{Caps, ShaderKey};
@@ -108,6 +108,7 @@ use crate::layers::fill_extrusion::ubo::{FillExtrusionDrawableUBO, FillExtrusion
 use crate::layers::pattern::pattern_pixel_coord;
 use crate::layers::pattern_layout::PatternLayout;
 use crate::layers::segments::SegmentBase;
+use crate::layers::tile_coverage::{TileClip, tile_clips};
 
 /// The ids of the buffers that the draws bind.
 const WALL_VERTICES_ID: VerticesBinding = programs::FILL_EXTRUSION_PULLED.vertices_binding("wallVertices");
@@ -920,6 +921,7 @@ impl Layer for RenderFillExtrusionLayer {
                 cached.shadow_map_id = Some(shadow.map().id());
             }
             let clip = !tile.mask().is_whole();
+            let clips = tile_clips(tile.mask());
             // A drape holds the ground, not what stands on it.
             for draw in cached.draws.iter().filter(|_| !in_drape) {
                 draw.mesh.set_shader_define(res, programs::PARTIAL_TILE, clip);
@@ -942,7 +944,7 @@ impl Layer for RenderFillExtrusionLayer {
                     atlases.bind(&draw.mesh, res, cx.frame);
                 }
                 let pattern = has_pattern.then(|| uniforms.tile_props(&draw.mesh, res));
-                for drawable in uniforms.drawables(tile.mask()) {
+                for drawable in uniforms.drawables(&clips) {
                     if let Some(props) = pattern {
                         out.main().push_at(&draw.mesh, tile_id, &projection, frame_draw, (drawable, props));
                     } else {
@@ -964,7 +966,7 @@ impl Layer for RenderFillExtrusionLayer {
                         clip: false,
                     };
                     let pattern = has_pattern.then(|| uniforms.tile_props(&caster.mesh, res));
-                    for drawable in uniforms.drawables(tile.mask()) {
+                    for drawable in uniforms.drawables(&clips) {
                         if let Some(props) = pattern {
                             out.shadow().push_at(&caster.mesh, tile_id, &caster_proj, caster_draw, (drawable, props));
                         } else {
@@ -1009,7 +1011,7 @@ impl Layer for RenderFillExtrusionLayer {
                 depth: Depth::Volume { mask: DepthMaskType::ReadOnly },
                 clip: true,
             };
-            for drawable in uniforms.drawables(tile.mask()) {
+            for drawable in uniforms.drawables(&clips) {
                 out.target(target).push_at(&ground.occluded, tile_id, &uniforms.projection_zero, into_target, drawable);
                 out.main().push_at(&ground.resolve, tile_id, &projection, onto_frame, drawable);
                 occluded = true;
@@ -1445,10 +1447,12 @@ struct ExtrusionTileUniforms {
 
 impl ExtrusionTileUniforms {
     /// Keep buffered walls and roofs intact on whole tiles. Only a fallback
-    /// shared with finer tiles needs to cut its mesh into disjoint parts.
-    fn drawables(&self, mask: &TileMask) -> impl Iterator<Item = FillExtrusionDrawableUBO> {
-        mask.iter().map(|part| FillExtrusionDrawableUBO {
-            tile_part: crate::layers::tile_coverage::tile_part(part),
+    /// shared with finer tiles needs fragment clipping against its mask.
+    fn drawables<'a>(&'a self, clips: &'a [TileClip]) -> impl Iterator<Item = FillExtrusionDrawableUBO> + 'a {
+        clips.iter().map(|clip| FillExtrusionDrawableUBO {
+            tile_part: clip.part,
+            tile_mask_0: clip.mask_0,
+            tile_mask_1: clip.mask_1,
             ..self.drawable
         })
     }
@@ -1509,6 +1513,8 @@ impl ExtrusionTileUniforms {
             ground_occlusion_intensity,
             ground_occlusion_radius,
             tile_part: [0.0; 4],
+            tile_mask_0: [0; 4],
+            tile_mask_1: [0; 4],
             shadow_flat: shadow_tile.flat,
             shadow_globe: [shadow_tile.globe[0], shadow_tile.globe[1], shadow_tile.globe[2], units_per_meter],
         };
