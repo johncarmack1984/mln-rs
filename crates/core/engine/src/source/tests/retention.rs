@@ -213,3 +213,94 @@ fn zooming_back_out_fades_to_the_parents_again() {
         assert_eq!(tile.tile.id.canonical.z == 2, fade.fade_in, "{}: {fade:?}", tile.tile.id);
     }
 }
+
+/// A portrait mobile viewport zooming from z10.5 to z15.5 retains the
+/// lower-zoom tiles in cache so zooming back out does not evict and reload them.
+#[test]
+fn a_portrait_zoom_cycle_retains_tiles_without_eviction() {
+    let mut frames = Frames::new("mercator", Size::new(384, 763), 0);
+    frames.latitude = 37.788;
+    frames.prefetch_zoom_delta = 4;
+    frames.load(-122.4075, 10.5);
+    let z10_tiles: Vec<_> = frames.pyramid().cover().filter(|t| t.id.canonical.z == 10).map(|t| t.id).collect();
+    assert_ne!(z10_tiles.len(), 0);
+
+    for step in 1..=10 {
+        let zoom = 10.5 + 0.5 * f64::from(step);
+        frames.load(-122.4075, zoom);
+    }
+    let requests_before_return = frames.requests.load(std::sync::atomic::Ordering::SeqCst);
+    frames.update(-122.4075, 10.5);
+    let pyramid = frames.pyramid();
+    assert!(
+        z10_tiles.iter().all(|id| pyramid.tile(id).is_some_and(Tile::is_renderable)),
+        "z10 tiles should stay warm across a portrait zoom-in to z15.5"
+    );
+    assert_eq!(
+        frames.requests.load(std::sync::atomic::Ordering::SeqCst),
+        requests_before_return,
+        "returning to z10.5 should not refetch cached tiles"
+    );
+}
+
+/// A narrow portrait viewport orbiting 360 degrees at steep pitch retains
+/// earlier bearings' tiles in cache even when pitch dips back toward 60 degrees.
+#[test]
+fn a_portrait_pitched_orbit_retains_tiles_across_360_degrees() {
+    use mln_style::geo::LatLng;
+
+    use crate::camera::{CameraLimits, CameraOptions, PitchLimit};
+
+    let mut frames = Frames::new("mercator", Size::new(384, 763), 0);
+    let limits = CameraLimits { max_pitch: PitchLimit::Fixed(85.0), ..*frames.test.transform.state().limits() };
+    frames.test.transform.set_limits(limits).unwrap();
+    let center = LatLng::new(37.788, -122.4075).unwrap();
+
+    let load_pose = |frames: &mut Frames, bearing: f64, pitch: f64| {
+        frames.test.transform.jump_to(&CameraOptions {
+            center: Some(center),
+            zoom: Some(16.0),
+            bearing: Some(bearing),
+            pitch: Some(pitch),
+            ..Default::default()
+        });
+        let file_source: std::sync::Arc<dyn crate::storage::FileSource> =
+            std::sync::Arc::<crate::storage::stub_file_source::StubFileSource>::clone(&frames.file_source);
+        for _ in 0..100 {
+            let mut params =
+                frames.test.parameters(crate::map::MapMode::Continuous, Some(std::sync::Arc::clone(&file_source)));
+            params.tile_lod_zoom_tolerance = 0.0;
+            let (store, source, layers) = (&mut frames.store, frames.source.clone(), &frames.layers);
+            frames.render_source.update(store, source, layers, true, false, &params);
+            frames.file_source.respond_to_all();
+            crate::tests::update(&mut frames.store);
+            if frames.pyramid().is_loaded() {
+                return;
+            }
+        }
+        panic!("orbit pose did not settle");
+    };
+
+    // Visit a full 360° orbit while pitching from 60° up to 77° and back down.
+    for step in 0..16 {
+        let t = f64::from(step) / 16.0;
+        let bearing = t * 360.0;
+        let pitch = 60.0 + 17.0 * (std::f64::consts::PI * t).sin();
+        load_pose(&mut frames, bearing, pitch);
+    }
+
+    // A second orbit over the same poses must reuse every tile from cache
+    // without issuing new tile requests.
+    let requests_before_second_orbit = frames.requests.load(std::sync::atomic::Ordering::SeqCst);
+    for step in 0..16 {
+        let t = f64::from(step) / 16.0;
+        let bearing = t * 360.0;
+        let pitch = 60.0 + 17.0 * (std::f64::consts::PI * t).sin();
+        load_pose(&mut frames, bearing, pitch);
+    }
+    assert_eq!(
+        frames.requests.load(std::sync::atomic::Ordering::SeqCst),
+        requests_before_second_orbit,
+        "a warmed portrait pitched orbit should not evict and refetch tiles mid-orbit"
+    );
+}

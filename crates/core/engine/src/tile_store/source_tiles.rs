@@ -52,6 +52,14 @@ use crate::worker::job::SourceStyle;
 /// How many times the tiles in view the cache keeps, at least.
 const VIEWS_CACHED: usize = 3;
 
+/// Upper bound on the horizontal-FOV wedge multiplier applied to pitched views,
+/// so narrow portrait viewports retain tiles across a full 360-degree orbit
+/// without growing unboundedly on extreme aspect ratios.
+const MAX_ORBIT_WEDGES: f64 = 20.0;
+
+/// Cap on the view-derived tile cache size for pitched orbits.
+const MAX_VIEW_CACHE_SIZE: usize = 256;
+
 /// The coarsest zoom a source can start at and still have its whole first
 /// level kept loaded on the globe: four tiles, no more than a view's prefetch
 /// cover holds.
@@ -189,6 +197,10 @@ pub(crate) struct SourceTiles {
     cache_clock: u64,
     animated: Vec<crate::draw::identity::SimpleIdentity>,
     cache_size: usize,
+    /// Peak view-derived cache size observed while pitched, preventing mid-orbit
+    /// eviction when `ideal.len()` dips at shallower pitch or cardinal bearings.
+    /// Cleared when pitch returns to zero, memory is reduced, or tiles clear.
+    pitched_cache_high_water: usize,
     /// Number of tiles currently in `Place::Cached`.
     cached_count: usize,
     /// Whether the active world wraps horizontally across the antimeridian.
@@ -230,6 +242,7 @@ impl SourceTiles {
             cache_clock: 0,
             animated: Vec::new(),
             cache_size: 0,
+            pitched_cache_high_water: 0,
             cached_count: 0,
             world_wraps: true,
             rendered: VecMap::default(),
@@ -823,16 +836,42 @@ impl SourceTiles {
         let tile_size = update.cover.tile_size;
         if self.cache_enabled {
             let size = parameters.view.size();
-            let conservative_cache_size = (f64::max(f64::from(size.width) / f64::from(tile_size), 1.0)
-                * f64::max(f64::from(size.height) / f64::from(tile_size), 1.0)
-                * (parameters.max_zoom - parameters.min_zoom + 1.0)
-                * 0.5) as usize;
-            // A tilted view holds more tiles than its size suggests, and as it
-            // turns it passes over more again.
-            let view_cache_size =
-                (desired.ideal.len() + update.terrain_reads.len() + update.aux_reads.len()) * VIEWS_CACHED;
-            self.cache_set_size(conservative_cache_size.max(view_cache_size), ctx);
+            // Add one tile per axis for grid-boundary straddling so narrow
+            // portrait viewports retain enough zoom levels across zoom cycles.
+            let width_tiles = f64::from(size.width) / f64::from(tile_size) + 1.0;
+            let height_tiles = f64::from(size.height) / f64::from(tile_size) + 1.0;
+            let conservative_cache_size =
+                (width_tiles * height_tiles * (parameters.max_zoom - parameters.min_zoom + 1.0) * 0.5) as usize;
+            // A tilted view sees farther along a narrower horizontal wedge; as
+            // it orbits 360 degrees it visits a ring of tiles proportional to
+            // `2π / hfov`. Hold the pitched high-water mark while tilted so
+            // momentary dips in `ideal.len()` do not evict warm orbit tiles.
+            let pitch = parameters.view.pitch().abs();
+            let pitch_factor = 1.0 - pitch.cos();
+            let orbit_views = if pitch_factor > 0.0 && size.width > 0 && size.height > 0 {
+                let aspect = f64::from(size.width) / f64::from(size.height);
+                let hfov = 2.0 * ((parameters.view.fov() * 0.5).tan() * aspect).atan();
+                let wedges = if hfov > 0.0 {
+                    (std::f64::consts::TAU / hfov).clamp(VIEWS_CACHED as f64, MAX_ORBIT_WEDGES)
+                } else {
+                    VIEWS_CACHED as f64
+                };
+                VIEWS_CACHED as f64 + pitch_factor * (wedges - VIEWS_CACHED as f64) * 0.75
+            } else {
+                VIEWS_CACHED as f64
+            };
+            let view_tiles = desired.ideal.len() + update.terrain_reads.len() + update.aux_reads.len();
+            let view_cache_size = ((view_tiles as f64 * orbit_views).ceil() as usize).min(MAX_VIEW_CACHE_SIZE);
+            let pitched_cache_size = if pitch > 0.0 {
+                self.pitched_cache_high_water = self.pitched_cache_high_water.max(view_cache_size);
+                self.pitched_cache_high_water
+            } else {
+                self.pitched_cache_high_water = 0;
+                view_cache_size
+            };
+            self.cache_set_size(conservative_cache_size.max(pitched_cache_size), ctx);
         } else {
+            self.pitched_cache_high_water = 0;
             self.cache_set_size(0, ctx);
         }
 
@@ -1224,6 +1263,7 @@ impl SourceTiles {
     }
 
     pub(crate) fn reduce_memory_use(&mut self, ctx: &mut StoreContext) {
+        self.pitched_cache_high_water = 0;
         self.cache_clear(ctx);
     }
 
@@ -1299,6 +1339,7 @@ impl SourceTiles {
         self.info.data_version += 1;
         self.info.height_ranges.clear();
         self.max_content_elevation = 0.0;
+        self.pitched_cache_high_water = 0;
         self.cached_count = 0;
         self.rendered.clear();
         self.occluders.clear();
