@@ -180,6 +180,13 @@ impl SourceFeatures {
     pub fn into_features(self) -> Vec<Feature> {
         self.features
     }
+
+    /// The features and their optional heights, consuming the collection so
+    /// callers can move property maps and drop input geometries as they convert.
+    #[must_use]
+    pub fn into_parts(self) -> (Vec<Feature>, Option<Vec<Heights>>) {
+        (self.features, self.heights)
+    }
 }
 
 /// The GeoJSON source type.

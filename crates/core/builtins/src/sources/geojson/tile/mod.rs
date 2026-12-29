@@ -24,15 +24,14 @@ mod simplify;
 use std::borrow::Cow;
 use std::sync::Arc;
 
-use clip::{NONE_WHOLE, clip as clip_axis};
-use geometry::{Bbox, Feature, X, Y};
+use clip::{ClipResult, NONE_WHOLE, clip as clip_axis};
+use geometry::{Bbox, FeaturePool, X, Y};
 use mln_engine::tile::FeatureParts;
 use mln_engine::tile::cut::WHOLE_POLYGON_TILES;
 use mln_style::crs::WorldMapping;
-use mln_style::feature::Heights;
 use mln_style::hash::HashMap;
 use mln_style::sources::geojson::SourceFeatures;
-use output::Tile;
+use output::{OutputScratch, Tile};
 use parking_lot::{Mutex, RwLock};
 
 use crate::sources::geojson::TileFeatures;
@@ -143,7 +142,21 @@ struct Node {
     bbox: Bbox,
     /// The features it was cut from, while the tiles below it aren't cut.
     /// Cutting them holds the lock, so that they're cut once.
-    source: Mutex<Box<[Feature]>>,
+    source: Mutex<FeaturePool>,
+}
+
+/// Scratch pools reused across siblings at each recursion depth of
+/// [`TileIndex::cut_below`].
+#[derive(Default)]
+struct LevelScratch {
+    column: FeaturePool,
+    quadrant: FeaturePool,
+}
+
+#[derive(Default)]
+struct CutScratch {
+    free_levels: Vec<LevelScratch>,
+    output: OutputScratch,
 }
 
 /// GeoJSON features, cut into tiles up to a maximum zoom. Tiles can be cut
@@ -159,43 +172,50 @@ impl std::fmt::Debug for TileIndex {
     }
 }
 
+fn squared_tolerances(options: &Options) -> ([f64; MAX_ZOOM as usize + 1], usize) {
+    let tile = &options.tile;
+    let mut tolerances = [0.0; MAX_ZOOM as usize + 1];
+    let len = usize::from(options.max_zoom) + 1;
+    for (z, squared) in tolerances[..len].iter_mut().enumerate() {
+        let tolerance = tile.tolerance / (f64::from(tile.extent) * 2f64.powi(z as i32));
+        *squared = tolerance * tolerance;
+    }
+    (tolerances, len)
+}
+
 impl TileIndex {
     /// Indexes `features`, whose positions are their places in the world
     /// square, for tiles. It keeps what lies within the tile buffer above
     /// and below the square, and in a world that doesn't wrap, beside it.
     #[must_use]
     pub fn new(features: &[mln_style::feature::Feature<f64>], options: Options) -> Self {
-        Self::build(features, None, options)
+        let options = Options { max_zoom: options.max_zoom.min(MAX_ZOOM), ..options };
+        let (tolerances, len) = squared_tolerances(&options);
+        let pool = convert::convert(features, &tolerances[..len], options.tile.line_metrics);
+        Self::finish_build(pool, options)
     }
 
     /// Indexes a source in the map's world square, retaining its heights.
-    pub(super) fn from_source(features: &SourceFeatures, world: &WorldMapping, options: Options) -> Self {
-        Self::build(features.features(), features.heights().map(|h| (h, world)), options)
+    pub(super) fn from_source(features: SourceFeatures, world: &WorldMapping, options: Options) -> Self {
+        let options = Options { max_zoom: options.max_zoom.min(MAX_ZOOM), ..options };
+        let (tolerances, len) = squared_tolerances(&options);
+        let pool = convert::convert_source(features, world, &tolerances[..len], options.tile.line_metrics);
+        Self::finish_build(pool, options)
     }
 
-    fn build(
-        features: &[mln_style::feature::Feature<f64>],
-        heights: Option<(&[Heights], &WorldMapping)>,
-        options: Options,
-    ) -> Self {
-        let options = Options { max_zoom: options.max_zoom.min(MAX_ZOOM), ..options };
+    fn finish_build(pool: FeaturePool, options: Options) -> Self {
         let tile = &options.tile;
-        let mut tolerances = [0.0; MAX_ZOOM as usize + 1];
-        let tolerances = &mut tolerances[..=usize::from(options.max_zoom)];
-        for (z, squared) in tolerances.iter_mut().enumerate() {
-            let tolerance = tile.tolerance / (f64::from(tile.extent) * 2f64.powi(z as i32));
-            *squared = tolerance * tolerance;
-        }
         let buffer = f64::from(tile.buffer) / f64::from(tile.extent);
-        let features = convert::convert(features, heights, tolerances, tile.line_metrics);
-        let features = if options.wrap {
-            clip::wrap(features, buffer, tile.line_metrics)
+        let pool = if options.wrap {
+            clip::wrap(pool, buffer, tile.line_metrics)
         } else {
-            clip::clip_to_world::<X>(features, buffer, tile.line_metrics)
+            clip::clip_to_world::<X>(pool, buffer, tile.line_metrics)
         };
-        let features = clip::clip_to_world::<Y>(features, buffer, tile.line_metrics);
+        let pool = clip::clip_to_world::<Y>(pool, buffer, tile.line_metrics);
         let index = TileIndex { options, tiles: RwLock::new(HashMap::default()) };
-        index.add(Cow::Owned(features), TileId::ROOT, None);
+        let mut scratch = CutScratch::default();
+        let bbox = pool.bbox();
+        index.add(Cow::Owned(pool), bbox, TileId::ROOT, None, &mut scratch);
         index
     }
 
@@ -244,7 +264,8 @@ impl TileIndex {
             }
             let features = std::mem::take(&mut *source);
             if !features.is_empty() {
-                self.cut_below(&features, ancestor, node.bbox, Some(id));
+                let mut scratch = CutScratch::default();
+                self.cut_below(Cow::Owned(features), ancestor, node.bbox, Some(id), &mut scratch);
             }
             drop(source);
             return Ok(self.tiles.read().get(&id).map_or_else(Arc::default, |node| Arc::clone(&node.features)));
@@ -253,7 +274,23 @@ impl TileIndex {
 
     /// Adds tile `id`, cut from `features`, and cuts the tiles below it: down
     /// to `target` with one, or down to the index's limits without.
-    fn add(&self, mut features: Cow<'_, [Feature]>, id: TileId, target: Option<TileId>) {
+    fn add(
+        &self,
+        features: Cow<'_, FeaturePool>,
+        bbox: Bbox,
+        id: TileId,
+        target: Option<TileId>,
+        scratch: &mut CutScratch,
+    ) {
+        if features.is_empty() {
+            let node = Arc::new(Node {
+                features: Arc::default(),
+                bbox: Bbox::EMPTY,
+                source: Mutex::new(FeaturePool::default()),
+            });
+            self.tiles.write().insert(id, node);
+            return;
+        }
         let options = &self.options;
         let tolerance = if id.z == options.max_zoom {
             0.0
@@ -261,63 +298,109 @@ impl TileIndex {
             options.tile.tolerance / (2f64.powi(i32::from(id.z)) * f64::from(options.tile.extent))
         };
         let whole_under = options.tile.whole_polygon_tiles() / 2f64.powi(i32::from(id.z));
-        let tile = Tile::new(&features, id, options.tile.extent, tolerance, whole_under, options.tile.line_metrics);
-        let mut bbox = Bbox::EMPTY;
-        for feature in features.iter() {
-            bbox.extend(feature.bbox);
-        }
+        let tile = Tile::new(
+            &features,
+            id,
+            options.tile.extent,
+            tolerance,
+            whole_under,
+            options.tile.line_metrics,
+            &mut scratch.output,
+        );
 
-        let deeper = !features.is_empty() && id.z < options.max_zoom;
+        let deeper = id.z < options.max_zoom;
         let cut_below = deeper
             && match target {
                 None => id.z < options.index_max_zoom && tile.num_points > options.index_max_points,
                 Some(target) => id.z < target.z && id.contains(target),
             };
-        let source = if deeper && !cut_below {
-            let mut source = std::mem::take(&mut features).into_owned().into_boxed_slice();
-            for feature in &mut source {
-                feature.geometry.shrink_to_fit();
-            }
-            source
-        } else {
-            Box::default()
-        };
         let parts = FeatureParts {
             features: Arc::new(tile.features),
             whole_polygons: tile.whole_polygons,
             heights: tile.heights,
             line_distances: tile.line_distances,
         };
-        let node = Arc::new(Node { features: Arc::new(parts), bbox, source: Mutex::new(source) });
-        // A request that finds the tile before the tiles below it are cut
-        // waits for them.
-        let cutting = cut_below.then(|| node.source.lock());
-        self.tiles.write().insert(id, Arc::clone(&node));
         if cut_below {
-            self.cut_below(&features, id, bbox, target);
+            let node = Arc::new(Node { features: Arc::new(parts), bbox, source: Mutex::new(FeaturePool::default()) });
+            // A request that finds the tile before the tiles below it are cut
+            // waits for them.
+            let cutting = node.source.lock();
+            self.tiles.write().insert(id, Arc::clone(&node));
+            self.cut_below(features, id, bbox, target, scratch);
+            drop(cutting);
+        } else {
+            let source = if deeper {
+                let mut source = features.into_owned();
+                source.shrink_to_fit();
+                source
+            } else {
+                FeaturePool::default()
+            };
+            let node = Arc::new(Node { features: Arc::new(parts), bbox, source: Mutex::new(source) });
+            self.tiles.write().insert(id, node);
         }
-        drop(cutting);
     }
 
     /// Cuts the four tiles below tile `id` from `features`, its features,
     /// which `bbox` bounds.
-    fn cut_below(&self, features: &[Feature], id: TileId, bbox: Bbox, target: Option<TileId>) {
+    fn cut_below(
+        &self,
+        features: Cow<'_, FeaturePool>,
+        id: TileId,
+        bbox: Bbox,
+        target: Option<TileId>,
+        scratch: &mut CutScratch,
+    ) {
         let line_metrics = self.options.tile.line_metrics;
         let z2 = 2f64.powi(i32::from(id.z));
         let p = 0.5 * f64::from(self.options.tile.buffer) / f64::from(self.options.tile.extent);
         // The tiles below are half as wide.
         let whole = 0.5 * self.options.tile.whole_polygon_tiles() / z2;
+        let mut level = scratch.free_levels.pop().unwrap_or_default();
+        let mut features = Some(features);
         for dx in 0..2 {
             let x = f64::from(id.x) + 0.5 * f64::from(dx);
             let (x1, x2) = ((x - p) / z2, (x + 0.5 + p) / z2);
-            let column = clip_axis::<X>(features, x1, x2, bbox.min.x, bbox.max.x, whole, line_metrics);
+            let clipped = clip_axis::<X>(
+                features.as_deref().unwrap_or(FeaturePool::empty()),
+                x1,
+                x2,
+                bbox.min.x,
+                bbox.max.x,
+                whole,
+                line_metrics,
+                &mut level.column,
+            );
+            // Drop an owned parent pool once the second column no longer borrows it.
+            if dx == 1 && !matches!(clipped, ClipResult::Borrowed) {
+                features = None;
+            }
+            let (column, col_bbox) = match clipped {
+                ClipResult::Borrowed => (features.as_deref().unwrap_or(FeaturePool::empty()), bbox),
+                ClipResult::Empty => (FeaturePool::empty(), Bbox::EMPTY),
+                ClipResult::Clipped(col_bbox) => (&level.column, col_bbox),
+            };
             for dy in 0..2 {
                 let y = f64::from(id.y) + 0.5 * f64::from(dy);
                 let (y1, y2) = ((y - p) / z2, (y + 0.5 + p) / z2);
-                let quadrant = clip_axis::<Y>(&column, y1, y2, bbox.min.y, bbox.max.y, whole, line_metrics);
-                self.add(quadrant, id.child(dx, dy), target);
+                let (quadrant, quad_bbox) = match clip_axis::<Y>(
+                    column,
+                    y1,
+                    y2,
+                    col_bbox.min.y,
+                    col_bbox.max.y,
+                    whole,
+                    line_metrics,
+                    &mut level.quadrant,
+                ) {
+                    ClipResult::Borrowed => (column, col_bbox),
+                    ClipResult::Empty => (FeaturePool::empty(), Bbox::EMPTY),
+                    ClipResult::Clipped(quad_bbox) => (&level.quadrant, quad_bbox),
+                };
+                self.add(Cow::Borrowed(quadrant), quad_bbox, id.child(dx, dy), target, scratch);
             }
         }
+        scratch.free_levels.push(level);
     }
 }
 
@@ -342,7 +425,7 @@ pub fn cut_tile(
     let z2 = 2f64.powi(i32::from(z));
     let tolerance = options.tolerance / f64::from(options.extent) / z2;
     let buffer = f64::from(options.buffer) / f64::from(options.extent);
-    let mut features = convert::convert(features, None, &[tolerance * tolerance], options.line_metrics);
+    let mut features = convert::convert(features, &[tolerance * tolerance], options.line_metrics);
     if wrap {
         features = clip::wrap(features, buffer, options.line_metrics);
     }
@@ -353,16 +436,35 @@ pub fn cut_tile(
     let (before, after) = (-f64::from(i16::MIN / 2) / extent, f64::from(i16::MAX / 2) / extent - 1.0);
     let (before, after) =
         if clip || options.line_metrics { (buffer.min(before), buffer.min(after)) } else { (before, after) };
-    let mut bbox = Bbox::EMPTY;
-    for feature in &features {
-        bbox.extend(feature.bbox);
-    }
+    let bbox = features.bbox();
     let line_metrics = options.line_metrics;
     let (x1, x2) = ((f64::from(x) - before) / z2, (f64::from(x) + 1.0 + after) / z2);
     let (y1, y2) = ((f64::from(y) - before) / z2, (f64::from(y) + 1.0 + after) / z2);
-    let column = clip_axis::<X>(&features, x1, x2, bbox.min.x, bbox.max.x, NONE_WHOLE, line_metrics);
-    let features = clip_axis::<Y>(&column, y1, y2, bbox.min.y, bbox.max.y, NONE_WHOLE, line_metrics);
-    Tile::new(&features, TileId { z, x, y }, options.extent, tolerance, NONE_WHOLE, line_metrics).features
+    let mut col_pool = FeaturePool::default();
+    let (column, col_bbox) =
+        match clip_axis::<X>(&features, x1, x2, bbox.min.x, bbox.max.x, NONE_WHOLE, line_metrics, &mut col_pool) {
+            ClipResult::Borrowed => (&features, bbox),
+            ClipResult::Empty => (FeaturePool::empty(), Bbox::EMPTY),
+            ClipResult::Clipped(col_bbox) => (&col_pool, col_bbox),
+        };
+    let mut quad_pool = FeaturePool::default();
+    let tile_features = match clip_axis::<Y>(
+        column,
+        y1,
+        y2,
+        col_bbox.min.y,
+        col_bbox.max.y,
+        NONE_WHOLE,
+        line_metrics,
+        &mut quad_pool,
+    ) {
+        ClipResult::Borrowed => column,
+        ClipResult::Empty => FeaturePool::empty(),
+        ClipResult::Clipped(_) => &quad_pool,
+    };
+    let mut out_scratch = OutputScratch::default();
+    Tile::new(tile_features, TileId { z, x, y }, options.extent, tolerance, NONE_WHOLE, line_metrics, &mut out_scratch)
+        .features
 }
 
 #[cfg(test)]

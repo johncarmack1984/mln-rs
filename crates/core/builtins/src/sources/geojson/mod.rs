@@ -280,7 +280,7 @@ fn create(
         }
         bounds
     });
-    let index = tile::TileIndex::from_source(&features, world, tile_options);
+    let index = tile::TileIndex::from_source(features, world, tile_options);
     Ok(Arc::new(IndexData { index, height_range, world: world.clone() }))
 }
 

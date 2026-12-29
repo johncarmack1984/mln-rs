@@ -5,7 +5,7 @@ use super::*;
 #[test]
 fn the_points_that_matter_at_a_tolerance_are_the_simplified_line() {
     #[rustfmt::skip]
-    let mut points: Vec<Vertex> = [
+    let coords: Vec<[f64; 2]> = [
         (0.22455, 0.25015), (0.22691, 0.24419), (0.23331, 0.24145), (0.23498, 0.23606),
         (0.24421, 0.23276), (0.26259, 0.21531), (0.26776, 0.21381), (0.27357, 0.20184),
         (0.27312, 0.19216), (0.27762, 0.18903), (0.28036, 0.18141), (0.28651, 0.17774),
@@ -32,9 +32,10 @@ fn the_points_that_matter_at_a_tolerance_are_the_simplified_line() {
         (0.84409, 0.41988), (0.83951, 0.43276), (0.84133, 0.44104), (0.84762, 0.44922),
         (0.84716, 0.45844), (0.85138, 0.46279), (0.85397, 0.47115), (0.86636, 0.48077),
     ]
-    .iter()
-    .map(|&(x, y)| Vertex::new(x, y, 0.0))
+    .into_iter()
+    .map(Into::into)
     .collect();
+    let mut min_zoom = vec![u8::MAX; coords.len()];
 
     #[rustfmt::skip]
     let simplified: Vec<(f64, f64)> = vec![
@@ -49,20 +50,21 @@ fn the_points_that_matter_at_a_tolerance_are_the_simplified_line() {
         (0.85397, 0.47115), (0.86636, 0.48077),
     ];
 
-    simplify(&mut points, &[0.005 * 0.005, 0.001 * 0.001], 0.0);
+    simplify(&coords, &mut min_zoom, &[], &[0.005 * 0.005, 0.001 * 0.001], 0.0, &mut Vec::new());
 
-    let result: Vec<&Vertex> = points.iter().filter(|p| p.min_zoom == 0).collect();
+    let result: Vec<[f64; 2]> = coords.iter().zip(&min_zoom).filter(|&(_, &mz)| mz == 0).map(|(&c, _)| c).collect();
 
     assert_eq!(result.len(), simplified.len());
     for (a, b) in result.iter().zip(&simplified) {
-        assert_ulps_eq!(a.x, b.0);
-        assert_ulps_eq!(a.y, b.1);
+        assert_ulps_eq!(a[0], b.0);
+        assert_ulps_eq!(a[1], b.1);
     }
 }
 
 #[test]
 fn a_point_just_beyond_the_tolerance_survives_at_that_zoom() {
-    let mut points = [Vertex::new(0., 0., 0.), Vertex::new(0.5, 0.25_f64.next_up(), 0.), Vertex::new(1., 0., 0.)];
-    simplify(&mut points, &[0.25, 0.0625, 0.015_625], 0.);
-    assert_eq!(points[1].min_zoom, 1);
+    let coords = [[0., 0.], [0.5, 0.25_f64.next_up()], [1., 0.]];
+    let mut min_zoom = [u8::MAX; 3];
+    simplify(&coords, &mut min_zoom, &[], &[0.25, 0.0625, 0.015_625], 0., &mut Vec::new());
+    assert_eq!(min_zoom[1], 1);
 }

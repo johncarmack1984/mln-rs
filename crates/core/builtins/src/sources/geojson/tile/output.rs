@@ -7,8 +7,19 @@ use mln_engine::tile::WholePolygon;
 use mln_style::feature::{Feature as TileFeature, Heights, LineDistances, PropertyMap, Value};
 
 use super::TileId;
-use super::geometry::{Feature, Geometry as VtGeometry, Line, Parts, Polygon as VtPolygon, Ring, Vertex, Whole};
+use super::geometry::{
+    Feature, FeaturePool, Geometry as VtGeometry, Line, Polygon as VtPolygon, Range, Ring, Vertices, Whole,
+};
 use crate::sources::geojson::TileFeatures;
+
+/// Reusable scratch buffers for [`Tile::new`].
+#[derive(Default)]
+pub(super) struct OutputScratch {
+    coords: Vec<Coord<i16>>,
+    interiors: Vec<LineString<i16>>,
+    polygons: Vec<Polygon<i16>>,
+    lines: Vec<(Line, LineString<i16>)>,
+}
 
 /// A tile's features.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -24,19 +35,23 @@ pub(super) struct Tile {
 }
 
 impl Tile {
-    /// Writes `features` in the coordinates of tile `id`, `extent` units
+    /// Writes `src` in the coordinates of tile `id`, `extent` units
     /// wide, leaving out what simplifying with `tolerance` (in the unit
     /// square) drops. A polygon that the tile holds a part of, and that is
     /// less than `whole_under` across (in the unit square), is written whole
     /// as well.
     pub(super) fn new(
-        features: &[Feature],
+        src: &FeaturePool,
         id: TileId,
         extent: u16,
         tolerance: f64,
         whole_under: f64,
         line_metrics: bool,
+        scratch: &mut OutputScratch,
     ) -> Self {
+        if src.is_empty() {
+            return Tile::default();
+        }
         let writer = Writer {
             zoom: id.z,
             z2: 2f64.powi(i32::from(id.z)),
@@ -48,10 +63,10 @@ impl Tile {
             whole_under,
             line_metrics,
         };
-        let mut tile = Tile { features: Vec::with_capacity(features.len()), ..Tile::default() };
-        for feature in features {
+        let mut tile = Tile { features: Vec::with_capacity(src.features.len()), ..Tile::default() };
+        for feature in &src.features {
             tile.num_points += feature.num_points;
-            writer.write(feature, &mut tile);
+            writer.write(src, feature, &mut tile, scratch);
         }
         tile
     }
@@ -70,29 +85,48 @@ struct Writer {
 }
 
 impl Writer {
-    fn write(&self, feature: &Feature, out: &mut Tile) {
+    fn write(&self, src: &FeaturePool, feature: &Feature, out: &mut Tile, scratch: &mut OutputScratch) {
         let mut properties = Arc::clone(&feature.properties);
         let mut heights = feature.height_mode.map(|mode| Heights { mode, meters: Vec::new() });
-        let geometry = match &feature.geometry {
-            VtGeometry::Points(points) => match points[..] {
-                [] => return,
-                [p] => Geometry::Point(Point(self.transform(p, &mut heights))),
-                _ => Geometry::MultiPoint(MultiPoint(
-                    points.iter().map(|&p| Point(self.transform(p, &mut heights))).collect(),
-                )),
-            },
-            VtGeometry::Lines(lines) => {
-                let mut kept: Parts<(&Line, LineString<i16>)> = lines
-                    .iter()
-                    .filter(|line| line.length > self.tolerance)
-                    .map(|line| (line, LineString(self.kept(&line.points, &mut heights))))
-                    .collect();
-                match kept.len() {
+        let geometry = match feature.geometry {
+            VtGeometry::Points(range) => {
+                let r = range.as_usize();
+                let coords = src.vertices.coords.get(r.clone()).unwrap_or_default();
+                let meters = if heights.is_some() { src.vertices.meters.get(r).unwrap_or_default() } else { &[] };
+                match coords {
+                    [] => return,
+                    &[xy] => {
+                        if let Some(h) = &mut heights {
+                            h.meters.push(meters.first().copied().unwrap_or_default());
+                        }
+                        Geometry::Point(Point(self.project(xy)))
+                    }
+                    coords => {
+                        let mut out_points = Vec::with_capacity(coords.len());
+                        for (i, &xy) in coords.iter().enumerate() {
+                            if let Some(h) = &mut heights {
+                                h.meters.push(meters.get(i).copied().unwrap_or_default());
+                            }
+                            out_points.push(Point(self.project(xy)));
+                        }
+                        Geometry::MultiPoint(MultiPoint(out_points))
+                    }
+                }
+            }
+            VtGeometry::Lines(range) => {
+                scratch.lines.clear();
+                for &line in src.lines(range) {
+                    if line.length > self.tolerance {
+                        self.kept_into(&src.vertices, line.points, &mut heights, &mut scratch.coords);
+                        scratch.lines.push((line, LineString(scratch.coords.clone())));
+                    }
+                }
+                match scratch.lines.len() {
                     0 => return,
                     1 => {
-                        let (line, coords) = kept.swap_remove(0);
+                        let Some((line, coords)) = scratch.lines.pop() else { return };
                         if self.line_metrics {
-                            properties = Arc::new(with_clip_range(&feature.properties, line));
+                            properties = Arc::new(with_clip_range(&feature.properties, &line));
                             // Preserve the source distances before rounding and
                             // simplification change the length of this piece.
                             if line.start > 0.0 || line.end < line.length {
@@ -107,24 +141,44 @@ impl Writer {
                         }
                         Geometry::LineString(coords)
                     }
-                    _ => Geometry::MultiLineString(MultiLineString(kept.into_iter().map(|(_, l)| l).collect())),
+                    len => {
+                        let mut lines = Vec::with_capacity(len);
+                        lines.extend(scratch.lines.drain(..).map(|(_, l)| l));
+                        Geometry::MultiLineString(MultiLineString(lines))
+                    }
                 }
             }
-            VtGeometry::Polygons(polygons) => {
-                let mut parts: Parts<Polygon<i16>> = Parts::new();
-                for polygon in polygons {
-                    let Some(part) = self.polygon(&polygon.rings, &mut heights) else { continue };
+            VtGeometry::Polygons(range) => {
+                scratch.polygons.clear();
+                for polygon in src.polygons(range) {
+                    let Some(part) = self.polygon(&src.vertices, src.rings(polygon.rings), &mut heights, scratch)
+                    else {
+                        continue;
+                    };
                     // The polygon again, as it was before it was cut.
-                    if let Some(polygon) = self.whole(polygon).and_then(|rings| self.polygon(rings, &mut None)) {
-                        let (feature, part) = (out.features.len() as u32, parts.len() as u32);
-                        out.whole_polygons.push(WholePolygon { feature, part, polygon });
+                    if let Some(whole) = self.whole(polygon)
+                        && let Some(whole_poly) = self.polygon(&whole.vertices, &whole.rings, &mut None, scratch)
+                    {
+                        let (feature_idx, part_idx) = (out.features.len() as u32, scratch.polygons.len() as u32);
+                        out.whole_polygons.push(WholePolygon {
+                            feature: feature_idx,
+                            part: part_idx,
+                            polygon: whole_poly,
+                        });
                     }
-                    parts.push(part);
+                    scratch.polygons.push(part);
                 }
-                match parts.len() {
+                match scratch.polygons.len() {
                     0 => return,
-                    1 => Geometry::Polygon(parts.swap_remove(0)),
-                    _ => Geometry::MultiPolygon(MultiPolygon(parts.into_vec())),
+                    1 => {
+                        let Some(poly) = scratch.polygons.pop() else { return };
+                        Geometry::Polygon(poly)
+                    }
+                    len => {
+                        let mut parts = Vec::with_capacity(len);
+                        parts.append(&mut scratch.polygons);
+                        Geometry::MultiPolygon(MultiPolygon(parts))
+                    }
                 }
             }
         };
@@ -134,42 +188,77 @@ impl Writer {
         out.features.push(TileFeature { geometry: Some(geometry), properties, id: feature.id.clone() });
     }
 
-    /// The rings of `polygon` before it was cut, if it was and the tile has
-    /// it whole.
-    fn whole<'a>(&self, polygon: &'a VtPolygon) -> Option<&'a [Ring]> {
-        let whole = polygon.whole.as_ref().filter(|whole| Whole::is_under(whole.bbox, self.whole_under))?;
-        Some(&whole.rings)
+    /// The polygon before it was cut, if it was and the tile has it whole.
+    fn whole<'a>(&self, polygon: &'a VtPolygon) -> Option<&'a Whole> {
+        polygon.whole.as_deref().filter(|whole| Whole::is_under(whole.bbox, self.whole_under))
     }
 
-    fn transform(&self, p: Vertex, heights: &mut Option<Heights>) -> Coord<i16> {
-        if let Some(heights) = heights {
-            heights.meters.push(p.meters);
-        }
+    #[inline]
+    fn project(&self, xy: [f64; 2]) -> Coord<i16> {
         Coord {
-            x: ((p.x * self.z2 - self.x) * self.extent).round() as i16,
-            y: ((p.y * self.z2 - self.y) * self.extent).round() as i16,
+            x: ((xy[0] * self.z2 - self.x) * self.extent).round() as i16,
+            y: ((xy[1] * self.z2 - self.y) * self.extent).round() as i16,
         }
     }
 
-    /// Positions retained by simplification at this zoom.
-    fn kept(&self, points: &[Vertex], heights: &mut Option<Heights>) -> Vec<Coord<i16>> {
-        points.iter().filter(|p| p.min_zoom <= self.zoom).map(|&p| self.transform(p, heights)).collect()
+    /// Positions retained by simplification at this zoom, written into `out`.
+    fn kept_into(&self, points: &Vertices, range: Range, heights: &mut Option<Heights>, out: &mut Vec<Coord<i16>>) {
+        out.clear();
+        let r = range.as_usize();
+        let coords = points.coords.get(r.clone()).unwrap_or_default();
+        let min_zoom = points.min_zoom.get(r.clone()).unwrap_or_default();
+        let meters = if heights.is_some() { points.meters.get(r).unwrap_or_default() } else { &[] };
+        for (i, &mz) in min_zoom.iter().enumerate() {
+            if mz <= self.zoom
+                && let Some(&xy) = coords.get(i)
+            {
+                if let Some(h) = heights {
+                    h.meters.push(meters.get(i).copied().unwrap_or_default());
+                }
+                out.push(self.project(xy));
+            }
+        }
     }
 
     /// The polygon of the rings larger than the tolerance, if any is.
-    fn polygon(&self, rings: &[Ring], heights: &mut Option<Heights>) -> Option<Polygon<i16>> {
-        let mut kept = rings.iter().enumerate().filter(|(_, ring)| ring.area > self.sq_tolerance).map(|(i, ring)| {
-            let mut coords = self.kept(&ring.points, heights);
-            if rewind(&mut coords, i == 0)
+    fn polygon(
+        &self,
+        vertices: &Vertices,
+        rings: &[Ring],
+        heights: &mut Option<Heights>,
+        scratch: &mut OutputScratch,
+    ) -> Option<Polygon<i16>> {
+        let mut exterior = None;
+        scratch.interiors.clear();
+        for (i, ring) in rings.iter().enumerate() {
+            if ring.area <= self.sq_tolerance {
+                continue;
+            }
+            self.kept_into(vertices, ring.points, heights, &mut scratch.coords);
+            if rewind(&mut scratch.coords, i == 0)
                 && let Some(heights) = heights
             {
-                let start = heights.meters.len() - coords.len();
-                heights.meters[start..].reverse();
+                let start = heights.meters.len().saturating_sub(scratch.coords.len());
+                if let Some(slice) = heights.meters.get_mut(start..) {
+                    slice.reverse();
+                }
             }
-            LineString(coords)
-        });
-        let exterior = kept.next()?;
-        Some(Polygon::new(exterior, kept.collect()))
+            let ring_coords = LineString(scratch.coords.clone());
+            if exterior.is_none() {
+                exterior = Some(ring_coords);
+            } else {
+                scratch.interiors.push(ring_coords);
+            }
+        }
+        let exterior = exterior?;
+        let interiors = if scratch.interiors.is_empty() {
+            Vec::new()
+        } else {
+            let mut v = Vec::with_capacity(scratch.interiors.len());
+            v.append(&mut scratch.interiors);
+            v
+        };
+        Some(Polygon::new(exterior, interiors))
     }
 }
 

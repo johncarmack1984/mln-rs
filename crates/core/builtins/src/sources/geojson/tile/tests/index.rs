@@ -287,7 +287,7 @@ fn raised_index(data: &str, tile: TileOptions) -> TileIndex {
     )
     .unwrap()
     .into_world(&MERCATOR);
-    TileIndex::from_source(&features, &MERCATOR, Options { tile, ..Options::default() })
+    TileIndex::from_source(features, &MERCATOR, Options { tile, ..Options::default() })
 }
 
 #[test]
