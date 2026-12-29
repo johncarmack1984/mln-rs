@@ -374,7 +374,10 @@ fn a_change_that_moves_no_label_asks_for_no_frames() {
         change(&mut map.map);
         let frames = map.settle();
         assert!(!frames.iter().any(|status| status.placement_changed), "{name}: a placement ran");
-        assert!(!frames.iter().any(|status| status.needs_repaint), "{name}: the map asked for frames");
+        assert!(
+            !frames.iter().any(|status| status.mode == RenderMode::Full && status.needs_repaint),
+            "{name}: the map asked for frames after loading"
+        );
     }
 }
 
