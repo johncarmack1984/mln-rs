@@ -802,8 +802,13 @@ impl Layer for RenderFillLayer {
         let layer = &*cx.values.evaluated;
         let can_tile_clip =
             cx.res.caps().shader_tile_clip && !cx.frame.is_drape() && !cx.frame.view.is_globe() && !cx.frame.terrain;
-        let all_tiles_shader_clipped =
-            can_tile_clip && render_tiles.iter().all(|tile| tile.mask().is_whole() || tile.mask().is_empty());
+        // Draw all fills before outlines whenever the tiles fit inside one
+        // stencil pass (<= 255 tiles) or clip in the shader, avoiding per-tile
+        // program and depth-range switches. Only when stencil masks would
+        // overflow into multiple runs do fills and outlines stay adjacent per
+        // tile to share one stencil run.
+        let group_fills_first = u8::try_from(render_tiles.len()).is_ok()
+            || (can_tile_clip && render_tiles.iter().all(|tile| tile.mask().is_whole() || tile.mask().is_empty()));
         for &tile in render_tiles {
             if tile.mask().is_empty() {
                 continue;
@@ -844,14 +849,6 @@ impl Layer for RenderFillLayer {
                 let Some(blocks) = uniforms.blocks(draw, outline, &cx.res) else {
                     continue;
                 };
-                // When every drawn tile clips in the shader rather than per-tile
-                // stencil masks, draw all fills before outlines so opaque fills
-                // and translucent outlines do not alternate viewport depth
-                // ranges or pipelines on every tile in the translucent pass.
-                // When any tile uses stencil clipping (partial masks, globe, or
-                // hardware-line outlines), keep each tile's fill and outline
-                // adjacent so they share one stencil reference and bundle run.
-                let group_fills_first = all_tiles_shader_clipped && !cached.hardware_line_outline;
                 let order = if group_fills_first && !outline {
                     draw.mesh.seq().saturating_sub(i64::MAX)
                 } else {

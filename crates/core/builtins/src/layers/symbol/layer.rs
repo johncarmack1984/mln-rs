@@ -28,7 +28,6 @@ use mln_gfx::shaders::program::{Program, Variants};
 use mln_gfx::{AttributeDataType, ColorMode, CullFaceMode, DrawMode};
 use mln_style::StyleValue as _;
 use mln_style::color::Color;
-use mln_style::hash::HashMap;
 use mln_style::layer::ErasedLayerStyle as _;
 use mln_style::layers::Symbol;
 use mln_style::layers::symbol_layer::SymbolLayerPaintPropertyOverrides;
@@ -123,6 +122,9 @@ struct SymbolDrawData {
     /// The segment of those triangles the draw draws, for a layer that
     /// sorts its features by key, or all of them.
     segment: Option<usize>,
+    /// The feature sort key for cross-tile draw ordering (`0.0` when the layer
+    /// has no `symbol-sort-key`).
+    sort_key: f32,
 }
 
 impl SymbolDrawData {
@@ -558,36 +560,34 @@ impl SymbolTile {
     }
 }
 
-/// One segment, or all the segments, of the triangles of a buffer of a
-/// tile's bucket, which the update builds draws of in the order of
-/// [`SegmentGroup::draw_order`].
-struct SegmentGroup {
+/// Sort key ordering visible symbol draws across all tiles in a frame.
+#[derive(Clone, Copy)]
+struct DrawOrderKey {
     sort_key: f32,
-    kind: SymbolType,
-    /// Of the triangles of the icons that turn with the map.
-    map_aligned: bool,
-    /// The tile's index among the layer's tiles of the frame.
-    tile_index: usize,
+    is_text: bool,
     tile_id: UnwrappedTileID,
-    overscaled_z: u8,
-    /// One segment, for a layer that sorts its features by key, or all
-    /// segments of the buffer.
-    segment: Option<usize>,
 }
 
-impl SegmentGroup {
-    /// At equal keys, text draws over icons. Both kinds of icon follow the
-    /// same tile order and keep their insertion order within a tile.
+impl DrawOrderKey {
+    /// At equal keys, text draws over icons, tiles follow `UnwrappedTileID`
+    /// order, and draws within a tile keep their insertion order via stable sort.
     fn draw_order(&self, other: &Self) -> Ordering {
-        let tie_break = |group: &Self| (group.kind == SymbolType::Text, group.tile_id);
-        compare_sort_keys(self.sort_key, other.sort_key).then_with(|| tie_break(self).cmp(&tie_break(other)))
+        compare_sort_keys(self.sort_key, other.sort_key)
+            .then_with(|| (self.is_text, self.tile_id).cmp(&(other.is_text, other.tile_id)))
     }
 }
 
+/// One visible symbol draw indexed into `render_tiles` and its cached draws.
+#[derive(Clone, Copy)]
+struct OrderedDraw {
+    key: DrawOrderKey,
+    tile_index: usize,
+    draw_index: usize,
+}
+
 pub(crate) struct RenderSymbolLayer {
-    /// The segments of the tiles the update builds draws of, as it sorts
-    /// them, kept from frame to frame for their memory.
-    renderable_segments: Vec<SegmentGroup>,
+    /// Scratch buffer for sorting visible draws across tiles each frame.
+    ordered_draws: Vec<OrderedDraw>,
 
     /// The passes the layer's draws were built for.
     draws_passes: Passes,
@@ -707,10 +707,11 @@ impl RenderSymbolLayer {
     }
 
     /// Pushes into `out` the frame's draws of the layer's draws of `tiles`
-    /// in `cx.tiles` that show any symbols, in `passes`, in the order their
-    /// meshes were made, which hide behind the ground in front of them
-    /// where they draw with a variant that stands on terrain (`stands`).
+    /// in `cx.tiles` that show any symbols, in `passes`, sorted across all
+    /// tiles by [`DrawOrderKey::draw_order`] so icons group before text and
+    /// `symbol-sort-key` holds across tile loads.
     fn push_draws(
+        &mut self,
         cx: &mut PrepareCx<'_, '_, Self>,
         tiles: &[FrameTile<'_, RenderSymbolLayer>],
         passes: Passes,
@@ -722,27 +723,56 @@ impl RenderSymbolLayer {
         let frame = cx.frame;
         let ground = frame.ground.as_deref().filter(|_| stands);
         let depth = ground.and_then(FrameGround::depth);
-        for tile in tiles {
+        let opaque = passes.contains(Pass::Opaque);
+
+        self.ordered_draws.clear();
+        for (tile_index, tile) in tiles.iter().enumerate() {
             let tile_id = tile.id();
-            let Some(cached) = cx.tiles.get_mut(&tile_id) else {
+            let Some(cached) = cx.tiles.get(&tile_id) else {
+                continue;
+            };
+            let unwrapped = tile.render_tile().id();
+            for (draw_index, draw) in cached.draws.iter().enumerate() {
+                if !draw.visible {
+                    continue;
+                }
+                self.ordered_draws.push(OrderedDraw {
+                    key: DrawOrderKey {
+                        sort_key: draw.data.sort_key,
+                        is_text: draw.data.symbol_type == SymbolType::Text,
+                        tile_id: unwrapped,
+                    },
+                    tile_index,
+                    draw_index,
+                });
+            }
+        }
+        self.ordered_draws.sort_by(|a, b| a.key.draw_order(&b.key));
+
+        for (rank, entry) in self.ordered_draws.iter().enumerate() {
+            let Some(tile) = tiles.get(entry.tile_index) else {
+                continue;
+            };
+            let tile_id = tile.id();
+            let Some(cached) = cx.tiles.get(&tile_id) else {
+                continue;
+            };
+            let Some(draw) = cached.draws.get(entry.draw_index) else {
                 continue;
             };
             let bucket = tile.data().map(|bucket| bucket.bucket);
-            debug_assert!(bucket.is_some() || cached.draws.is_empty());
-            for draw in cached.draws.iter().filter(|draw| draw.visible) {
-                let Some((blocks, projection)) =
-                    bucket.and_then(|bucket| Self::uniforms(layer_id, layer, &tile_id, bucket, draw, frame, &cx.res))
-                else {
-                    continue;
-                };
-                if let Some(depth) = depth {
-                    draw.mesh.set_texture(&mut cx.res, GROUND_DEPTH_SLOT, Some(depth));
-                }
-                let opaque = passes.contains(Pass::Opaque);
-                let frame_draw = Draw { order: draw.mesh.seq(), opaque, ..Draw::DEFAULT };
-                draw.atlases.bind(&draw.mesh, &mut cx.res, frame);
-                out.main().push_at(&draw.mesh, tile_id, &projection, frame_draw, blocks);
+            debug_assert!(bucket.is_some());
+            let Some((blocks, projection)) =
+                bucket.and_then(|bucket| Self::uniforms(layer_id, layer, &tile_id, bucket, draw, frame, &cx.res))
+            else {
+                continue;
+            };
+            if let Some(depth) = depth {
+                draw.mesh.set_texture(&mut cx.res, GROUND_DEPTH_SLOT, Some(depth));
             }
+            let frame_draw = Draw { order: rank as i64, opaque, ..Draw::DEFAULT };
+            draw.atlases.bind(&draw.mesh, &mut cx.res, frame);
+            out.main().push_at(&draw.mesh, tile_id, &projection, frame_draw, blocks);
         }
 
         out.main().block(&props(&layer.paint));
@@ -789,7 +819,7 @@ impl Layer for RenderSymbolLayer {
     const TERRAIN: OnTerrain = OnTerrain::Stands(GroundDepth::Occlusion);
 
     fn new(_values: &LayerValues<Symbol>) -> Self {
-        RenderSymbolLayer { renderable_segments: Vec::new(), draws_passes: Passes::EMPTY }
+        RenderSymbolLayer { ordered_draws: Vec::new(), draws_passes: Passes::EMPTY }
     }
 
     fn evaluate(&mut self, cx: EvaluateCx<'_, Self>) -> Evaluation {
@@ -852,12 +882,9 @@ impl Layer for RenderSymbolLayer {
         }
     }
 
-    /// Pushes the frame's draws of the layer: those of each of its tiles,
-    /// which it builds for a tile it keeps none of and refreshes where the
-    /// tile's bucket changed. It builds them here rather than in
-    /// [`tile`](Layer::tile): their meshes, whose
-    /// [`seq`](Mesh::seq) orders the frame's draws, are made in the order of
-    /// the segments sorted across the tiles.
+    /// Pushes the frame's draws of the layer: builds draws for tiles without
+    /// cached draws, refreshes cached tiles when their bucket or placement
+    /// changed, and emits all visible draws sorted across tiles.
     fn prepare(
         &mut self,
         cx: &mut PrepareCx<'_, '_, Self>,
@@ -885,11 +912,10 @@ impl Layer for RenderSymbolLayer {
         let constant_sort_key = layout.symbol_sort_key.is_constant();
         let projection = cx.base.projection_variant;
         let is_offset = !layout.icon_offset.is_undefined();
+        let color_mode =
+            if passes.contains(Pass::Translucent) { ColorMode::alpha_blended() } else { ColorMode::unblended() };
 
-        let mut renderable_segments = std::mem::take(&mut self.renderable_segments);
-        renderable_segments.clear();
-
-        for (tile_index, tile) in render_tiles.iter().enumerate() {
+        for tile in render_tiles {
             let tile_id = tile.id();
 
             let render_data = tile.data_for_any_pass(passes);
@@ -920,10 +946,10 @@ impl Layer for RenderSymbolLayer {
                 continue;
             }
 
+            let placed = cx.placement::<SymbolPlacement>().and_then(|p| p.bucket_state(render_data.id(), tile_id.wrap));
+
             // A tile the layer keeps draws of refreshes them.
             if has_cached {
-                let placed =
-                    cx.placement::<SymbolPlacement>().and_then(|p| p.bucket_state(render_data.id(), tile_id.wrap));
                 if let Some(cached) = cx.tiles.get_mut(&tile_id) {
                     let refresh_cx = RefreshCx { geometry: render_data.geometry(), bucket, placed, layer_id, refresh };
                     cached.refresh(&mut cx.res, &refresh_cx);
@@ -931,27 +957,23 @@ impl Layer for RenderSymbolLayer {
                 continue;
             }
 
-            let mut serial_key = 1.0_f32;
+            let Some(bucket_paint_properties) = bucket.paint_properties.get(layer_id) else {
+                continue;
+            };
+            let evaluated = &render_data.layer.paint;
+            let bucket_layout = &*bucket.layout;
+            let atlases = render_data.atlas_textures();
+
             // A bucket laid out before a layout change can still have the
             // previous sort-key expression until it is rebuilt.
             let sort_segments =
                 sort_features_by_key || (constant_sort_key && !bucket.layout.symbol_sort_key.is_constant());
-            let mut add_renderables = |buffer: &Buffer, kind: SymbolType| {
-                let group = |map_aligned, sort_key, segment| SegmentGroup {
-                    sort_key,
-                    kind,
-                    map_aligned,
-                    tile_index,
-                    tile_id: tile.render_tile().id(),
-                    overscaled_z: tile_id.overscaled_z,
-                    segment,
-                };
+            let mut tile_groups: Vec<(SymbolType, bool, f32, Option<usize>)> = Vec::new();
+            let mut collect = |buffer: &Buffer, kind: SymbolType| {
                 // Icons of both alignments draw each segment of either apart,
                 // in the order of their vertices, which is the order of the
                 // features.
                 if sort_segments || buffer.mixes_alignments() {
-                    // Features need to be rendered in a specific order, so we
-                    // add each segment individually
                     let mut segments: Vec<(bool, usize, &SegmentBase)> = [false, true]
                         .into_iter()
                         .flat_map(|map_aligned| {
@@ -961,220 +983,182 @@ impl Layer for RenderSymbolLayer {
                         .collect();
                     segments.sort_by_key(|(_, _, segment)| segment.vertex_offset);
                     for (map_aligned, i, segment) in segments {
-                        let sort_key = if sort_segments || constant_sort_key { segment.sort_key } else { serial_key };
-                        renderable_segments.push(group(map_aligned, sort_key, Some(i)));
-                        serial_key += 1.0;
+                        let sort_key = if sort_segments || constant_sort_key { segment.sort_key } else { 0.0 };
+                        tile_groups.push((kind, map_aligned, sort_key, Some(i)));
                     }
                 } else if let Some((map_aligned, first)) = [false, true].into_iter().find_map(|map_aligned| {
                     buffer.triangles(map_aligned).segments.first().map(|first| (map_aligned, first))
                 }) {
-                    // Features can be rendered in the order produced, and as
-                    // grouped by the bucket. With an explicit constant key,
-                    // the segment's key keeps text above icons across tiles.
-                    let sort_key = if constant_sort_key { first.sort_key } else { serial_key };
-                    renderable_segments.push(group(map_aligned, sort_key, None));
-                    serial_key += 1.0;
+                    let sort_key = if constant_sort_key { first.sort_key } else { 0.0 };
+                    tile_groups.push((kind, map_aligned, sort_key, None));
                 }
             };
 
-            let atlases = render_data.atlas_textures();
-            let has_icon_texture = atlases.icon().is_some();
-            let has_glyph_texture = atlases.glyph().is_some();
-
-            if has_icon_texture {
-                add_renderables(&bucket.icon, SymbolType::IconRGBA);
-                add_renderables(&bucket.sdf_icon, SymbolType::IconSDF);
+            if atlases.icon().is_some() {
+                collect(&bucket.icon, SymbolType::IconRGBA);
+                collect(&bucket.sdf_icon, SymbolType::IconSDF);
             }
-            if has_glyph_texture {
-                add_renderables(&bucket.text, SymbolType::Text);
+            if atlases.glyph().is_some() {
+                collect(&bucket.text, SymbolType::Text);
             }
-        }
-
-        renderable_segments.sort_by(SegmentGroup::draw_order);
-
-        // Renderables come across tiles, out of order, so the atlases' textures
-        // given to a tile's draws are kept by tile.
-        let mut tile_atlases: HashMap<UnwrappedTileID, TileAtlases> = HashMap::default();
-        let color_mode =
-            if passes.contains(Pass::Translucent) { ColorMode::alpha_blended() } else { ColorMode::unblended() };
-
-        for group in &renderable_segments {
-            let is_text = group.kind == SymbolType::Text;
-            let sdf_icons = group.kind == SymbolType::IconSDF;
-
-            let Some(tile) = render_tiles.get(group.tile_index) else {
-                continue;
-            };
-            let tile_id = tile.render_tile().id().overscale_to(group.overscaled_z);
-            let Some(render_data) = tile.data_for_any_pass(passes) else {
-                continue;
-            };
-            let bucket = render_data.bucket;
-            let buffer = group.kind.buffer(bucket);
-
-            let evaluated = &render_data.layer.paint;
-            let layer_id = render_data.layer.style.base().id.as_str();
-            let Some(bucket_paint_properties) = bucket.paint_properties.get(layer_id) else {
-                continue;
-            };
-
-            let placed = cx.placement::<SymbolPlacement>().and_then(|p| p.bucket_state(render_data.id(), tile_id.wrap));
-            let placed_buf = group.kind.placed_buffer(placed);
-
-            let triangles = buffer.triangles(group.map_aligned);
-            let indexes_slice = placed_buf.map_or(&triangles.indexes[..], |p| p.indexes(buffer, group.map_aligned));
-            if indexes_slice.is_empty() {
-                continue;
-            }
-            let opacities = placed_buf.map_or(&[][..], BufferPlacementState::opacity_attribute_data);
-            let visible = buffer.segment_has_visible_vertices(opacities, group.map_aligned, group.segment);
-
-            let bucket_layout = &*bucket.layout;
-            let values = if is_text {
-                text_property_values(bucket_layout)
-            } else {
-                icon_property_values(
-                    bucket_layout,
-                    if group.map_aligned { Alignment::Map } else { Alignment::Viewport },
-                )
-            };
-
-            let atlases = render_data.atlas_textures();
 
             let text_halo = evaluated.text_halo_color.constant_or(&Color::black()).alpha() > 0.0
                 && evaluated.text_halo_width.constant_or(&1.0) != 0.0;
             let text_fill = evaluated.text_color.constant_or(&Color::black()).alpha() > 0.0
                 || bucket.text_images == TextImages::FixedColor;
-
             let icon_halo = evaluated.icon_halo_color.constant_or(&Color::black()).alpha() > 0.0
                 && evaluated.icon_halo_width.constant_or(&1.0) != 0.0;
             let icon_fill = evaluated.icon_color.constant_or(&Color::black()).alpha() > 0.0;
-
-            let (halo, fill) = if is_text {
-                (text_halo, text_fill)
-            } else if sdf_icons {
-                (icon_halo, icon_fill)
-            } else {
-                (false, true)
-            };
-            if !halo && !fill {
-                continue;
-            }
-            let Some(entry) = cx.tiles.entry(&tile_id) else {
-                continue;
-            };
-            let SymbolTile { draws, shared, text_rows, icon_rows } =
-                entry.value.get_or_insert_with(SymbolTile::default);
-            let rows = if is_text { text_rows } else { icon_rows };
-            let slot = &mut shared[group.kind as usize];
-            let shared = if let Some(shared) = slot {
-                shared
-            } else {
-                let program =
-                    group.kind.program(bucket.text_images != TextImages::None, cx.res.caps().binds_vertex_buffers);
-                let (uniforms, source_only, row_layout, values) = if is_text {
-                    let b = &bucket_paint_properties.text_binders;
-                    (b.row_uniforms(evaluated), b.source_rows(), b.row_layout(), &b.interleaved_vertex_buffer)
-                } else {
-                    let b = &bucket_paint_properties.icon_binders;
-                    (b.row_uniforms(evaluated), b.source_rows(), b.row_layout(), &b.interleaved_vertex_buffer)
-                };
-                let shader = row_shader(cx.res.shader_key(program, uniforms, projection), source_only);
-                let indexed = shader.includes(Variants::PerVertex);
-                let geometry = render_data.geometry();
-                if indexed && rows.is_none() {
-                    *rows = FeatureRows::upload(&mut cx.res, geometry, values);
-                    if rows.is_none() {
-                        continue;
-                    }
-                }
-                let Some(vertices) = SymbolVertices::new(&mut cx.res, geometry, buffer, placed_buf, layer_id, indexed)
-                else {
-                    continue;
-                };
-                slot.insert(SharedVertices { vertices, shader, row_layout, indexes: [None, None], revision: 0 })
-            };
-
-            // The draws of a tile share the atlases' textures.
-            let tile_atlases = tile_atlases.entry(tile.render_tile().id()).or_default();
-            let draw_atlases = if is_text {
-                tile_atlases.text.get_or_insert_with(|| {
-                    let text_size_is_zoom_constant = bucket.text_images < TextImages::Foreground
-                        && bucket.text_size_binder.evaluate_for_zoom(transform.zoom()).kind.is_zoom_constant();
-                    AtlasBinding::text(
-                        atlases,
-                        TEXTURE_ICON_SLOT,
-                        TEXTURE_SLOT,
-                        values.alignment.rotation,
-                        text_size_is_zoom_constant,
-                    )
-                })
-            } else {
-                tile_atlases.icons[usize::from(group.map_aligned)].get_or_insert_with(|| {
-                    let icon_scaled = bucket_layout.icon_size.constant_or(&1.0) != 1.0 || bucket.icons_need_linear;
-                    AtlasBinding::icon(
-                        atlases,
-                        TEXTURE_ICON_SLOT,
-                        TEXTURE_SLOT,
-                        values.alignment.rotation,
-                        sdf_icons || icon_scaled,
-                    )
-                })
-            };
-
-            let segments = match group.segment {
-                Some(i) => triangles.segments.get(i..=i).unwrap_or_default(),
-                None => &triangles.segments,
-            };
-            // A draw's instances keep its halos under its fills only within
-            // one draw call, which draws one segment, so the halos and the
-            // fills of several segments draw apart, all halos first.
-            let halo_and_fill: &[(bool, bool)] =
-                if halo && fill && segments.len() > 1 { &[(true, false), (false, true)] } else { &[(halo, fill)] };
             let has_variable_placement = placed.is_some_and(|p| p.has_variable_placement);
-            for &(halo, fill) in halo_and_fill {
-                let data = SymbolDrawData {
-                    halo,
-                    fill,
-                    bucket_variable_placement: has_variable_placement,
-                    row_layout: shared.row_layout,
-                    symbol_type: group.kind,
-                    alignment: values.alignment,
-                    along_line: values.along_line,
-                    text_fit: *bucket_layout.icon_text_fit.uniform(),
-                    is_offset,
-                    map_aligned: group.map_aligned,
-                    segment: group.segment,
+
+            let mut tile_atlases = TileAtlases::default();
+            let mut cached = SymbolTile::default();
+            for (kind, map_aligned, sort_key, segment) in tile_groups {
+                let is_text = kind == SymbolType::Text;
+                let sdf_icons = kind == SymbolType::IconSDF;
+                let (halo, fill) = if is_text {
+                    (text_halo, text_fill)
+                } else if sdf_icons {
+                    (icon_halo, icon_fill)
+                } else {
+                    (false, true)
                 };
-                let res = &mut cx.res;
-                let shader = shared.shader.clone();
-                let textures = draw_atlases.textures(&shader);
-                let (indexes, ranges) = shared.indexes(res, buffer, placed_buf, &data);
-                let mesh = res.mesh(MeshDesc {
-                    shader,
-                    color_mode,
-                    cull_face_mode: CullFaceMode::disabled(),
-                    mode: DrawMode::Triangles(),
-                    vertices: shared.vertices.bindings().cloned().collect(),
-                    vertex_count: buffer.attribute_data.len(),
-                    instances: None,
-                    indexes,
-                    ranges,
-                    textures,
-                });
-                if shared.shader.includes(Variants::PerVertex)
-                    && let Some(rows) = rows.as_ref()
-                {
-                    rows.bind(res, &mesh, ROW_BUFFER, ROW_TEXTURE);
+                if !halo && !fill {
+                    continue;
                 }
-                let atlases = draw_atlases.clone();
-                let bound = shared.revision;
-                draws.push(SymbolDraw { mesh, atlases, data, visible, bound, changes: BucketChanges::default() });
+
+                let buffer = kind.buffer(bucket);
+                let placed_buf = kind.placed_buffer(placed);
+                let triangles = buffer.triangles(map_aligned);
+                let indexes_slice = placed_buf.map_or(&triangles.indexes[..], |p| p.indexes(buffer, map_aligned));
+                if indexes_slice.is_empty() {
+                    continue;
+                }
+                let opacities = placed_buf.map_or(&[][..], BufferPlacementState::opacity_attribute_data);
+                let visible = buffer.segment_has_visible_vertices(opacities, map_aligned, segment);
+
+                let values = if is_text {
+                    text_property_values(bucket_layout)
+                } else {
+                    icon_property_values(bucket_layout, if map_aligned { Alignment::Map } else { Alignment::Viewport })
+                };
+
+                let SymbolTile { draws, shared, text_rows, icon_rows } = &mut cached;
+                let rows = if is_text { text_rows } else { icon_rows };
+                let slot = &mut shared[kind as usize];
+                let shared = if let Some(shared) = slot {
+                    shared
+                } else {
+                    let program =
+                        kind.program(bucket.text_images != TextImages::None, cx.res.caps().binds_vertex_buffers);
+                    let (uniforms, source_only, row_layout, values) = if is_text {
+                        let b = &bucket_paint_properties.text_binders;
+                        (b.row_uniforms(evaluated), b.source_rows(), b.row_layout(), &b.interleaved_vertex_buffer)
+                    } else {
+                        let b = &bucket_paint_properties.icon_binders;
+                        (b.row_uniforms(evaluated), b.source_rows(), b.row_layout(), &b.interleaved_vertex_buffer)
+                    };
+                    let shader = row_shader(cx.res.shader_key(program, uniforms, projection), source_only);
+                    let indexed = shader.includes(Variants::PerVertex);
+                    let geometry = render_data.geometry();
+                    if indexed && rows.is_none() {
+                        *rows = FeatureRows::upload(&mut cx.res, geometry, values);
+                        if rows.is_none() {
+                            continue;
+                        }
+                    }
+                    let Some(vertices) =
+                        SymbolVertices::new(&mut cx.res, geometry, buffer, placed_buf, layer_id, indexed)
+                    else {
+                        continue;
+                    };
+                    slot.insert(SharedVertices { vertices, shader, row_layout, indexes: [None, None], revision: 0 })
+                };
+
+                let draw_atlases = if is_text {
+                    tile_atlases.text.get_or_insert_with(|| {
+                        let text_size_is_zoom_constant = bucket.text_images < TextImages::Foreground
+                            && bucket.text_size_binder.evaluate_for_zoom(transform.zoom()).kind.is_zoom_constant();
+                        AtlasBinding::text(
+                            atlases,
+                            TEXTURE_ICON_SLOT,
+                            TEXTURE_SLOT,
+                            values.alignment.rotation,
+                            text_size_is_zoom_constant,
+                        )
+                    })
+                } else {
+                    tile_atlases.icons[usize::from(map_aligned)].get_or_insert_with(|| {
+                        let icon_scaled = bucket_layout.icon_size.constant_or(&1.0) != 1.0 || bucket.icons_need_linear;
+                        AtlasBinding::icon(
+                            atlases,
+                            TEXTURE_ICON_SLOT,
+                            TEXTURE_SLOT,
+                            values.alignment.rotation,
+                            sdf_icons || icon_scaled,
+                        )
+                    })
+                };
+
+                let segments = match segment {
+                    Some(i) => triangles.segments.get(i..=i).unwrap_or_default(),
+                    None => &triangles.segments,
+                };
+                // A draw's instances keep its halos under its fills only within
+                // one draw call, which draws one segment, so the halos and the
+                // fills of several segments draw apart, all halos first.
+                let halo_and_fill: &[(bool, bool)] =
+                    if halo && fill && segments.len() > 1 { &[(true, false), (false, true)] } else { &[(halo, fill)] };
+                for &(halo, fill) in halo_and_fill {
+                    let data = SymbolDrawData {
+                        halo,
+                        fill,
+                        bucket_variable_placement: has_variable_placement,
+                        row_layout: shared.row_layout,
+                        symbol_type: kind,
+                        alignment: values.alignment,
+                        along_line: values.along_line,
+                        text_fit: *bucket_layout.icon_text_fit.uniform(),
+                        is_offset,
+                        map_aligned,
+                        segment,
+                        sort_key,
+                    };
+                    let res = &mut cx.res;
+                    let shader = shared.shader.clone();
+                    let textures = draw_atlases.textures(&shader);
+                    let (indexes, ranges) = shared.indexes(res, buffer, placed_buf, &data);
+                    let mesh = res.mesh(MeshDesc {
+                        shader,
+                        color_mode,
+                        cull_face_mode: CullFaceMode::disabled(),
+                        mode: DrawMode::Triangles(),
+                        vertices: shared.vertices.bindings().cloned().collect(),
+                        vertex_count: buffer.attribute_data.len(),
+                        instances: None,
+                        indexes,
+                        ranges,
+                        textures,
+                    });
+                    if shared.shader.includes(Variants::PerVertex)
+                        && let Some(rows) = rows.as_ref()
+                    {
+                        rows.bind(res, &mesh, ROW_BUFFER, ROW_TEXTURE);
+                    }
+                    let atlases = draw_atlases.clone();
+                    let bound = shared.revision;
+                    draws.push(SymbolDraw { mesh, atlases, data, visible, bound, changes: BucketChanges::default() });
+                }
+            }
+
+            if !cached.draws.is_empty()
+                && let Some(entry) = cx.tiles.entry(&tile_id)
+            {
+                *entry.value = Some(cached);
             }
         }
 
-        self.renderable_segments = renderable_segments;
-        Self::push_draws(cx, render_tiles, passes, projection.stands(), out);
+        self.push_draws(cx, render_tiles, passes, projection.stands(), out);
     }
 }
 
@@ -1182,37 +1166,45 @@ impl Layer for RenderSymbolLayer {
 mod tests {
     use std::cmp::Ordering::{Equal, Less};
 
-    use super::SymbolType::{IconRGBA, IconSDF, Text};
     use super::*;
 
-    fn group(sort_key: f32, kind: SymbolType, x: i64) -> SegmentGroup {
-        SegmentGroup {
-            sort_key,
-            kind,
-            tile_id: UnwrappedTileID::new(1, x, 0),
-            tile_index: 0,
-            overscaled_z: 1,
-            map_aligned: false,
-            segment: None,
-        }
+    fn key(sort_key: f32, is_text: bool, x: i64) -> DrawOrderKey {
+        DrawOrderKey { sort_key, is_text, tile_id: UnwrappedTileID::new(1, x, 0) }
     }
 
     #[test]
     fn both_icon_kinds_have_the_same_draw_order_relative_to_other_tiles() {
-        let plain = group(5.0, IconRGBA, 0);
-        let sdf = group(5.0, IconSDF, 0);
-        let next = group(5.0, IconRGBA, 1);
+        let plain = key(5.0, false, 0);
+        let sdf = key(5.0, false, 0);
+        let next = key(5.0, false, 1);
         assert_eq!(plain.draw_order(&sdf), Equal);
         assert_eq!(plain.draw_order(&next), Less);
         assert_eq!(sdf.draw_order(&next), Less);
-        assert_eq!(next.draw_order(&group(5.0, Text, 0)), Less);
+        assert_eq!(next.draw_order(&key(5.0, true, 0)), Less);
     }
 
     #[test]
     fn draw_order_puts_nan_first_and_treats_both_zeros_as_equal() {
-        let first = group(f32::NAN, Text, 1);
-        let zero = group(0.0, IconRGBA, 0);
+        let first = key(f32::NAN, true, 1);
+        let zero = key(0.0, false, 0);
         assert_eq!(first.draw_order(&zero), Less);
-        assert_eq!(zero.draw_order(&group(-0.0, IconRGBA, 0)), Equal);
+        assert_eq!(zero.draw_order(&key(-0.0, false, 0)), Equal);
+    }
+
+    #[test]
+    fn cross_tile_sort_groups_all_icons_before_text_regardless_of_arrival_order() {
+        // Tiles arriving on different frames with no explicit symbol-sort-key
+        // still draw all icons before all text.
+        let mut draws = [
+            (key(0.0, false, 2), "t2_icon"),
+            (key(0.0, true, 2), "t2_text"),
+            (key(0.0, false, 0), "t0_icon"),
+            (key(0.0, true, 0), "t0_text"),
+            (key(0.0, false, 1), "t1_icon"),
+            (key(0.0, true, 1), "t1_text"),
+        ];
+        draws.sort_by(|a, b| a.0.draw_order(&b.0));
+        let names: Vec<&str> = draws.iter().map(|(_, name)| *name).collect();
+        assert_eq!(names, ["t0_icon", "t1_icon", "t2_icon", "t0_text", "t1_text", "t2_text"]);
     }
 }
