@@ -372,7 +372,10 @@ pub fn create_geojson_data_in(
 /// The data of GeoJSON text `data`, built with `options`. Text that isn't
 /// GeoJSON, or GeoJSON that can't be built, is logged and builds nothing.
 fn build_geojson(data: &[u8], options: &GeoJsonSourceOptions, world: &WorldMapping) -> Option<Arc<dyn GeoJSONData>> {
-    match serde_json::from_slice(data) {
+    let parsed = std::str::from_utf8(data)
+        .map_err(|e| e.to_string())
+        .and_then(|text| serde_json::from_str(text).map_err(|e| e.to_string()));
+    match parsed {
         Ok(geojson) => build_logged(geojson, options, world),
         Err(e) => {
             tracing::error!(target: PARSE_STYLE, error = %e, "Failed to parse GeoJSON data");

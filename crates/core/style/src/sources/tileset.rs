@@ -116,7 +116,8 @@ impl TilesetSourceOptions {
     /// When `tilejson` isn't a valid TileJSON, or neither it nor the style
     /// lists tiles.
     pub fn tileset_with_tilejson(&self, tilejson: &[u8], tiles: SourceKind) -> Result<Tileset, String> {
-        let document: serde_json::Value = serde_json::from_slice(tilejson).map_err(|e| e.to_string())?;
+        let text = std::str::from_utf8(tilejson).map_err(|e| e.to_string())?;
+        let document: serde_json::Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
         let document = convert_tileset(&Convertible::from(&document), tiles)?;
         let tileset = self.tileset.clone().or(document);
         if tileset.tiles.is_none() {

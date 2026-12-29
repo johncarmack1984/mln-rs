@@ -182,7 +182,8 @@ pub fn load_sprite(id: String, image: Data, json: Data, respond: Respond<Result<
 /// wrong type is logged and treated as absent, and an image whose metrics
 /// don't fit the sheet is logged and skipped.
 pub fn parse_sprite(id: &str, image: &PremultipliedImage, json: &[u8]) -> Result<Vec<Arc<StyleImage>>, Error> {
-    let doc: JSValue = serde_json::from_slice(json).map_err(|e| Error::failed(format!("Failed to parse JSON: {e}")))?;
+    let text = std::str::from_utf8(json).map_err(|e| Error::failed(format!("Failed to parse JSON: {e}")))?;
+    let doc: JSValue = serde_json::from_str(text).map_err(|e| Error::failed(format!("Failed to parse JSON: {e}")))?;
     let JSValue::Object(entries) = doc else {
         return Err(Error::failed("Sprite JSON root must be an object"));
     };

@@ -18,7 +18,15 @@ name = "mln_regex"
 [dependencies]
 mln_plugin.workspace = true
 parking_lot.workspace = true
-regex.workspace = true
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+regex = { workspace = true, features = ["std", "perf", "unicode"] }
+
+# Omit regex's extra DFA, Aho-Corasick, and backtracker engines on wasm32:
+# PikeVM with `perf-cache` keeps full Unicode regex semantics and linear-time
+# matching while avoiding ~250 KiB of browser Wasm code.
+[target.'cfg(target_family = "wasm")'.dependencies]
+regex = { workspace = true, features = ["std", "perf-cache", "unicode"] }
 
 [dev-dependencies]
 mln_engine.workspace = true

@@ -45,7 +45,7 @@ mln_engine = { workspace = true, features = [
 mln_style.workspace = true
 parking_lot.workspace = true
 percent-encoding.workspace = true
-regex.workspace = true
+regex = { workspace = true, features = ["std", "perf", "unicode"] }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

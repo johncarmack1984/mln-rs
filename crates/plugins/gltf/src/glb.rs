@@ -118,7 +118,9 @@ pub(crate) fn parse_glb(bytes: &[u8]) -> Result<DecodedModel<'_>> {
     }
 
     let json_bytes = json_chunk.ok_or_else(|| Error::invalid_argument("GLB missing JSON chunk"))?;
-    let doc: Value = serde_json::from_slice(json_bytes)
+    let json_text = std::str::from_utf8(json_bytes)
+        .map_err(|e| Error::invalid_argument(format!("invalid glTF JSON chunk: {e}")))?;
+    let doc: Value = serde_json::from_str(json_text)
         .map_err(|e| Error::invalid_argument(format!("invalid glTF JSON chunk: {e}")))?;
     let root = doc.as_object().ok_or_else(|| Error::invalid_argument("glTF JSON root must be an object"))?;
 

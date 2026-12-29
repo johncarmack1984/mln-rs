@@ -461,11 +461,18 @@ impl Runner {
             ("center", json!([header.center_longitude, header.center_latitude, header.center_zoom])),
         ];
         let encoding = (header.tile_type == TileType::Mlt).then(|| ("encoding", json!("mlt")));
-        let metadata = match serde_json::from_slice(data) {
-            _ if data.is_empty() => serde_json::Map::new(),
-            Ok(Json::Object(metadata)) => metadata,
-            Ok(_) => return Next::Finish(err_response("Error parsing PMTiles metadata: not a JSON object")),
-            Err(e) => return Next::Finish(err_response(format!("Error parsing PMTiles metadata: {e}"))),
+        let metadata = if data.is_empty() {
+            serde_json::Map::new()
+        } else {
+            let text = match std::str::from_utf8(data) {
+                Ok(text) => text,
+                Err(e) => return Next::Finish(err_response(format!("Error parsing PMTiles metadata: {e}"))),
+            };
+            match serde_json::from_str(text) {
+                Ok(Json::Object(metadata)) => metadata,
+                Ok(_) => return Next::Finish(err_response("Error parsing PMTiles metadata: not a JSON object")),
+                Err(e) => return Next::Finish(err_response(format!("Error parsing PMTiles metadata: {e}"))),
+            }
         };
         let tilejson = archive_tilejson(members.into_iter().chain(encoding), metadata);
         let bytes = Arc::new(tilejson.into_bytes());

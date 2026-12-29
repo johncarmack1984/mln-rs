@@ -210,7 +210,7 @@ syn = { version = "2.0.119", features = ["full"] }
 # The windows of window targets (mln_gfx::Window), as winit and others hand them out.
 # `alloc`: an `Arc` of a window is one too.
 raw-window-handle = { version = "0.6.2", features = ["alloc"] }
-regex = { version = "1.13.2" }
+regex = { version = "1.13.2", default-features = false }
 # tools/render-test's JSON (with serde_json), mln_engine's sprite index, and
 # the types that cross to a tile worker in another wasm instance (rc: the
 # values behind their `Arc`s).
