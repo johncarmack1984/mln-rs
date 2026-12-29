@@ -662,6 +662,19 @@ impl Placement for SymbolPlacement {
     }
 
     fn begin(&mut self, cx: &mut PlaceCx<'_>) {
+        for placing in self.placing.iter().rev() {
+            let Some(layer) = self.layers[..self.active].iter().find(|layer| layer.key == placing.key) else {
+                continue;
+            };
+            self.index.update_layer_viewports(
+                layer.id(),
+                &layer.placement_data,
+                cx.view,
+                cx.ground,
+                cx.buckets,
+                &mut self.bucket_states,
+            );
+        }
         self.collect_buckets(cx.buckets);
         let current = std::mem::take(&mut self.current);
         let run = &mut self.run;

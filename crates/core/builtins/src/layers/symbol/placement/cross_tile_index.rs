@@ -15,9 +15,9 @@
 //! its bucket's order. Each id goes to at most one symbol per zoom, so two
 //! symbols of a child never take one parent symbol's id. A symbol without a
 //! match takes a new id. In an overscaled tile, symbols outside the viewport
-//! take no id until the bucket is added again with them in view, and each add
-//! gives up the ids of symbols that left the viewport while symbols that stay
-//! in view keep theirs.
+//! take no id until a placement refreshes the tile's viewport with them in
+//! view; each refresh gives up the ids of symbols that left the viewport while
+//! symbols that stay in view keep theirs.
 //!
 //! The index runs in the frame's placement step, reading buckets immutably
 //! ([`LaidBuckets`]) and writing per-world-copy ids into
@@ -31,7 +31,6 @@ use mln_engine::camera::{TileProjector, View};
 use mln_engine::draw::ground::TerrainElevation;
 use mln_engine::placement::{LaidBuckets, SimpleIdentity};
 use mln_engine::tile::OverscaledTileID;
-use mln_style::collections::VecMap;
 use mln_style::constants::EXTENT;
 use mln_style::geometry::Point;
 use mln_style::hash::{HashMap, HashSet};
@@ -53,7 +52,7 @@ pub(crate) struct AddLayerResult {
 /// The index of every symbol layer the renderer places.
 #[derive(Debug, Default)]
 pub(crate) struct CrossTileSymbolIndex {
-    layers: VecMap<String, LayerIndex>,
+    layers: HashMap<String, LayerIndex>,
     /// Ids are unique across layers, and outlive [`reset`](Self::reset).
     ids: IdAllocator,
     /// The instance ids of the buckets a layer places, as `index_layer`
@@ -62,10 +61,12 @@ pub(crate) struct CrossTileSymbolIndex {
 }
 
 impl CrossTileSymbolIndex {
-    /// Gives the symbols of the buckets the layer `id` places, `placed`, of
+    /// Gives the symbols of new buckets the layer `id` places, `placed`, of
     /// `buckets`, their cross-tile ids in `bucket_states`, and forgets the
-    /// buckets of the layer it no longer places. `ground` is the ground the
-    /// symbols stand on, where terrain draws.
+    /// buckets of the layer it no longer places. Already-indexed buckets keep
+    /// their ids until [`update_layer_viewports`](Self::update_layer_viewports)
+    /// runs before a placement. `ground` is the ground the symbols stand on,
+    /// where terrain draws.
     pub(crate) fn index_layer(
         &mut self,
         id: &str,
@@ -75,31 +76,85 @@ impl CrossTileSymbolIndex {
         buckets: &dyn LaidBuckets,
         bucket_states: &mut HashMap<(SimpleIdentity, i16), SymbolPlacementState>,
     ) -> AddLayerResult {
-        let index = self.layers.get_or_insert_with(id, LayerIndex::default);
+        let index = match self.layers.get_mut(id) {
+            Some(index) => index,
+            None => self.layers.entry(id.to_owned()).or_default(),
+        };
 
         self.current_bucket_ids.clear();
         let mut buckets_added = false;
         for item in placed {
-            let Some(bucket_id) = buckets.id(&item.bucket) else {
+            // A bucket split by sort key indexes once, from its first range.
+            if item.sort_key_range.is_some_and(|range| range.start != 0) {
                 continue;
-            };
-            let Some(bucket) = buckets.get::<SymbolBucket>(&item.bucket) else {
+            }
+            let Some(bucket_id) = buckets.id(&item.bucket) else {
                 continue;
             };
             let Some(state) = bucket_states.get_mut(&(bucket_id, item.tile.id.wrap)) else {
                 continue;
             };
+            let tile = &item.tile;
+            if state.bucket_instance_id != 0 && index.mark_existing(tile.overscaled_id, state.bucket_instance_id) {
+                self.current_bucket_ids.insert(state.bucket_instance_id);
+                continue;
+            }
+            let Some(bucket) = buckets.get::<SymbolBucket>(&item.bucket) else {
+                continue;
+            };
             if state.bucket_instance_id == 0 {
                 state.bucket_instance_id = mln_engine::placement::next_bucket_instance_id();
             }
-            let tile = &item.tile;
-            let projector = TileProjector::with_data(view, &tile.id, tile.projection);
-            let heights = SymbolHeights::new(ground, tile.id, &bucket.layout);
-            buckets_added |= index.add_bucket(tile.overscaled_id, &projector, bucket, state, &mut self.ids, heights);
+            buckets_added |= index.add_bucket(tile.overscaled_id, bucket, state, &mut self.ids, || {
+                (
+                    TileProjector::with_data(view, &tile.id, tile.projection),
+                    SymbolHeights::new(ground, tile.id, &bucket.layout),
+                )
+            });
             self.current_bucket_ids.insert(state.bucket_instance_id);
         }
         let buckets_removed = index.remove_stale_buckets(&self.current_bucket_ids);
         AddLayerResult { buckets_added, buckets_removed }
+    }
+
+    /// Refreshes viewport-scoped cross-tile ids for already-indexed overscaled
+    /// buckets of layer `id` right before a placement runs.
+    pub(crate) fn update_layer_viewports(
+        &mut self,
+        id: &str,
+        placed: &[BucketPlacementData],
+        view: &View,
+        ground: Option<&TerrainElevation>,
+        buckets: &dyn LaidBuckets,
+        bucket_states: &mut HashMap<(SimpleIdentity, i16), SymbolPlacementState>,
+    ) {
+        let Some(index) = self.layers.get_mut(id) else {
+            return;
+        };
+        for item in placed {
+            if item.sort_key_range.is_some_and(|range| range.start != 0) {
+                continue;
+            }
+            let tile = &item.tile;
+            if tile.overscaled_id.overscale_factor() <= 1 {
+                continue;
+            }
+            let Some(bucket_id) = buckets.id(&item.bucket) else {
+                continue;
+            };
+            let Some(state) = bucket_states.get_mut(&(bucket_id, tile.id.wrap)) else {
+                continue;
+            };
+            let Some(bucket) = buckets.get::<SymbolBucket>(&item.bucket) else {
+                continue;
+            };
+            index.refresh_viewport(tile.overscaled_id, bucket, state, &mut self.ids, || {
+                (
+                    TileProjector::with_data(view, &tile.id, tile.projection),
+                    SymbolHeights::new(ground, tile.id, &bucket.layout),
+                )
+            });
+        }
     }
 
     /// Shifts every indexed tile's wrap by `wrap_delta` when the camera crosses
@@ -160,39 +215,49 @@ impl LayerIndex {
         self.tiles.binary_search_by(|index| index.tile.cmp(tile))
     }
 
-    /// Gives `bucket`'s symbols, in `tile`, their ids in `state`, and indexes
-    /// them in place of the bucket indexed for `tile` before. Returns whether
-    /// that changed the index: not when the bucket is indexed already and no
-    /// symbol of it came into view or left it, standing at `heights`.
-    fn add_bucket(
-        &mut self,
-        tile: OverscaledTileID,
-        projector: &TileProjector<'_>,
-        bucket: &SymbolBucket,
-        state: &mut SymbolPlacementState,
-        ids: &mut IdAllocator,
-        heights: SymbolHeights<'_>,
-    ) -> bool {
+    /// Returns `true` if `bucket_instance_id` is already indexed for `tile`
+    /// (rewrapping an existing entry across globe-to-Mercator wrap changes if
+    /// needed), marking overscaled entries due for a viewport refresh on the
+    /// next placement.
+    fn mark_existing(&mut self, tile: OverscaledTileID, bucket_instance_id: u32) -> bool {
         let previous = match self.position(&tile) {
             Ok(at) => Some(at),
             // During globe-to-Mercator blending, individual tiles can change
             // wrap without a global wrap jump; `SymbolPlacement::prepare`
             // migrates their state (and `bucket_instance_id`), so rekey the
             // matching index entry here.
-            Err(_) => self.rewrap(tile, state.bucket_instance_id),
+            Err(_) => self.rewrap(tile, bucket_instance_id),
         };
         if let Some(at) = previous
-            && self.tiles[at].bucket_instance_id == state.bucket_instance_id
+            && self.tiles[at].bucket_instance_id == bucket_instance_id
         {
-            if tile.overscale_factor() <= 1 && !state.has_uninitialized_symbols {
-                return false;
+            if tile.overscale_factor() > 1 {
+                self.tiles[at].viewport_current = false;
             }
-            return self.update_viewport(at, projector, bucket, state, ids, heights);
+            return true;
         }
-        if let Some(existing) = previous.and_then(|at| self.tiles.get(at)) {
+        false
+    }
+
+    /// Gives `bucket`'s symbols, in `tile`, their ids in `state`, and indexes
+    /// them in place of the bucket indexed for `tile` before. Returns `false`
+    /// immediately when `bucket` is already indexed for `tile` (deferring
+    /// overscaled viewport refreshes to [`refresh_viewport`](Self::refresh_viewport)).
+    fn add_bucket<'a>(
+        &mut self,
+        tile: OverscaledTileID,
+        bucket: &SymbolBucket,
+        state: &mut SymbolPlacementState,
+        ids: &mut IdAllocator,
+        viewport: impl FnOnce() -> (TileProjector<'a>, SymbolHeights<'a>),
+    ) -> bool {
+        if self.mark_existing(tile, state.bucket_instance_id) {
+            return false;
+        }
+        if let Ok(at) = self.position(&tile) {
             // The new bucket replaces this one, and may take its ids. Its
             // symbols stay indexed until the new ones have matched them.
-            for id in existing.ids() {
+            for id in self.tiles[at].ids() {
                 self.used.remove(&(tile.overscaled_z, id));
             }
         }
@@ -204,16 +269,21 @@ impl LayerIndex {
         // The symbols still without an id, in the bucket's order.
         let mut unmatched: Vec<usize> = Vec::with_capacity(bucket.symbol_instances.len());
         state.has_uninitialized_symbols = false;
-        let check_viewport = tile.overscale_factor() > 1;
-        for (i, symbol) in bucket.symbol_instances.iter().enumerate() {
-            // An overscaled tile might be only partly in view: the symbols
-            // out of view, where they stand, wait for a later add.
-            if check_viewport && !symbol_in_viewport(projector, heights, symbol) {
-                changed |= state.set_cross_tile_id(i, None);
-                state.has_uninitialized_symbols = true;
-            } else {
-                unmatched.push(i);
+        if tile.overscale_factor() > 1 {
+            let (projector, heights) = viewport();
+            for (i, symbol) in bucket.symbol_instances.iter().enumerate() {
+                // An overscaled tile might be only partly in view: the symbols
+                // out of view, where they stand, wait for a later viewport
+                // refresh.
+                if symbol_in_viewport(&projector, heights, symbol) {
+                    unmatched.push(i);
+                } else {
+                    changed |= state.set_cross_tile_id(i, None);
+                    state.has_uninitialized_symbols = true;
+                }
             }
+        } else {
+            unmatched.extend(0..bucket.symbol_instances.len());
         }
         changed |= self.match_symbols(tile, bucket, state, unmatched, ids);
         if changed {
@@ -221,6 +291,33 @@ impl LayerIndex {
         }
         self.store(tile, bucket, state);
         true
+    }
+
+    /// Refreshes the viewport-scoped ids of an already-indexed overscaled
+    /// bucket for `tile`, skipping buckets whose viewport was already checked
+    /// in the same frame's [`add_bucket`](Self::add_bucket). Returns whether
+    /// any id changed.
+    fn refresh_viewport<'a>(
+        &mut self,
+        tile: OverscaledTileID,
+        bucket: &SymbolBucket,
+        state: &mut SymbolPlacementState,
+        ids: &mut IdAllocator,
+        viewport: impl FnOnce() -> (TileProjector<'a>, SymbolHeights<'a>),
+    ) -> bool {
+        if tile.overscale_factor() <= 1 && !state.has_uninitialized_symbols {
+            return false;
+        }
+        let Ok(at) = self.position(&tile) else {
+            return false;
+        };
+        if self.tiles[at].bucket_instance_id != state.bucket_instance_id || self.tiles[at].viewport_current {
+            return false;
+        }
+        let (projector, heights) = viewport();
+        let changed = self.update_viewport(at, &projector, bucket, state, ids, heights);
+        self.tiles[at].viewport_current = true;
+        changed
     }
 
     /// Brings the ids of `bucket`, indexed already for `tile`, an
@@ -395,6 +492,9 @@ struct TileIndex {
     tile: OverscaledTileID,
     bucket_instance_id: u32,
     bucket_leader_id: Arc<str>,
+    /// Whether this bucket's viewport-scoped ids were already evaluated for the
+    /// current frame (by a fresh `add_bucket` or by `refresh_viewport`).
+    viewport_current: bool,
     /// The keys of `symbols`, end to end, in one allocation rather than one
     /// each.
     keys: Vec<u8>,
@@ -418,6 +518,7 @@ impl TileIndex {
             tile,
             bucket_instance_id: state.bucket_instance_id,
             bucket_leader_id: Arc::clone(&bucket.bucket_leader_id),
+            viewport_current: true,
             keys: Vec::new(),
             symbols: Vec::new(),
         };
@@ -499,6 +600,7 @@ fn key_of<'a>(keys: &'a [u8], symbol: &IndexedSymbol) -> &'a [u8] {
 #[cfg(test)]
 mod tests {
     use mln_engine::camera::ViewProjection;
+    use mln_style::collections::VecMap;
     use mln_style::geo::UnwrappedLatLng;
     use mln_style::layers::symbol_layer_properties::SymbolLayoutProperties;
     use mln_style::property::stage::PossiblyEvaluated;
@@ -598,8 +700,22 @@ mod tests {
             bucket: &SymbolBucket,
             state: &mut SymbolPlacementState,
         ) -> bool {
-            let projector = TileProjector::new(&self.camera, &tile.to_unwrapped());
-            self.index.add_bucket(tile, &projector, bucket, state, &mut self.ids, SymbolHeights::default())
+            let camera = &self.camera;
+            self.index.add_bucket(tile, bucket, state, &mut self.ids, || {
+                (TileProjector::new(camera, &tile.to_unwrapped()), SymbolHeights::default())
+            })
+        }
+
+        fn refresh_viewport(
+            &mut self,
+            tile: OverscaledTileID,
+            bucket: &SymbolBucket,
+            state: &mut SymbolPlacementState,
+        ) -> bool {
+            let camera = &self.camera;
+            self.index.refresh_viewport(tile, bucket, state, &mut self.ids, || {
+                (TileProjector::new(camera, &tile.to_unwrapped()), SymbolHeights::default())
+            })
         }
 
         fn keep_only(&mut self, buckets: &[u32]) -> bool {
@@ -683,41 +799,50 @@ mod tests {
             let tile = OverscaledTileID::with_zxy(7, 0, 6, 18, 24);
             let (bucket, mut state) = bucket(&[(1000.0, 1000.0, "Washington"), (2000.0, 2000.0, "Richmond")], 1);
             fixture.camera = camera_at(60.0, 25.0, 7.0, globe);
-            fixture.add_tile(tile, &bucket, &mut state);
+            assert!(fixture.add_tile(tile, &bucket, &mut state));
             assert_eq!(ids_of(&state), [None, None], "globe {globe}");
 
+            // Prepare skips viewport reindexing for already-indexed buckets;
+            // placement refreshes the viewport right before placing.
             fixture.camera = camera_at(39.0, -76.0, 7.0, globe);
-            fixture.add_tile(tile, &bucket, &mut state);
+            assert!(!fixture.add_tile(tile, &bucket, &mut state), "globe {globe}");
+            assert_eq!(ids_of(&state), [None, None], "globe {globe}");
+
+            assert!(fixture.refresh_viewport(tile, &bucket, &mut state), "globe {globe}");
             assert_eq!(ids_of(&state), [Some(1), Some(2)], "globe {globe}");
         }
     }
 
-    // An overscaled tile with symbols off the screen registers again each
-    // frame. Under the same camera that changes nothing, and the index says
-    // so; a camera that leaves a symbol and comes back gives it a new one.
-    // Placement keys symbols by their ids, so the bucket's revision counts
-    // the changes.
+    // Re-adding an already-indexed overscaled tile leaves its ids untouched
+    // until a placement refreshes its viewport. Under the same camera that
+    // changes nothing, and the index says so; a camera that leaves a symbol
+    // and comes back gives it a new one. Placement keys symbols by their ids,
+    // so the bucket's revision counts the changes.
     #[test]
-    fn registering_again_revises_the_ids_only_when_they_change() {
+    fn refreshing_viewport_revises_the_ids_only_when_they_change() {
         let mut fixture = Fixture::new();
         let tile = OverscaledTileID::with_zxy(7, 0, 6, 18, 24);
         let (bucket, mut state) = bucket(&[(1000.0, 1000.0, "Pittsburgh"), (8000.0, 8000.0, "Norfolk")], 1);
         let over = camera_at(40.5, -78.0, 7.0, false);
         let away = camera_at(60.0, 25.0, 7.0, false);
-        let mut register = |camera: &View| {
+        let mut frame = |camera: &View, refresh: bool| {
             fixture.camera = camera.clone();
-            let changed = fixture.add_tile(tile, &bucket, &mut state);
-            (changed, ids_of(&state), state.cross_tile_ids_revision)
+            let added = fixture.add_tile(tile, &bucket, &mut state);
+            let refreshed = refresh && fixture.refresh_viewport(tile, &bucket, &mut state);
+            (added || refreshed, ids_of(&state), state.cross_tile_ids_revision)
         };
 
-        let (changed, ids, revision) = register(&over);
+        let (changed, ids, revision) = frame(&over, true);
         assert!(changed);
         assert_eq!(ids[1], None, "a symbol off the screen");
-        assert_eq!(register(&over), (false, ids.clone(), revision), "the same camera");
+        assert_eq!(frame(&over, true), (false, ids.clone(), revision), "the same camera");
 
-        assert_eq!(register(&away), (true, vec![None, None], revision.wrapping_add(1)));
-        assert!(!register(&away).0, "the same camera, away");
-        let (changed, back, back_revision) = register(&over);
+        // A non-placement frame only calls `add_tile`, leaving ids unchanged.
+        assert_eq!(frame(&away, false), (false, ids.clone(), revision));
+
+        assert_eq!(frame(&away, true), (true, vec![None, None], revision.wrapping_add(1)));
+        assert!(!frame(&away, true).0, "the same camera, away");
+        let (changed, back, back_revision) = frame(&over, true);
         assert!(changed);
         assert_ne!(back, ids, "a new id for the symbol the camera left");
         assert_ne!(back_revision, revision);
@@ -726,7 +851,7 @@ mod tests {
     // As the view pans back and forth over an overscaled tile, a symbol
     // that stays in view keeps its id, one that comes into view takes one,
     // and one that leaves gives its id up — even after every symbol in the
-    // bucket had entered view; the frames between change nothing.
+    // bucket had entered view; placements between change nothing.
     #[test]
     fn panning_over_an_overscaled_tile_changes_only_the_ids_that_enter_or_leave_the_view() {
         let mut fixture = Fixture::new();
@@ -737,19 +862,20 @@ mod tests {
         let (symbols, mut state) = bucket(&[(1000.0, 1000.0, "Pittsburgh"), (8000.0, 8000.0, "Norfolk")], 1);
         let west = camera_at(40.5, -78.0, 7.0, false);
         let middle = camera_at(38.5, -76.0, 7.0, false);
-        let mut register = |camera: &View| {
+        let mut place_at = |camera: &View| {
             fixture.camera = camera.clone();
-            let changed = fixture.add_tile(tile, &symbols, &mut state);
-            (changed, ids_of(&state), state.has_uninitialized_symbols)
+            let added = fixture.add_tile(tile, &symbols, &mut state);
+            let refreshed = fixture.refresh_viewport(tile, &symbols, &mut state);
+            (added || refreshed, ids_of(&state), state.has_uninitialized_symbols)
         };
 
-        assert_eq!(register(&west), (true, vec![Some(1), None], true));
-        assert_eq!(register(&west), (false, vec![Some(1), None], true), "a frame that moves nothing");
-        assert_eq!(register(&middle), (true, vec![Some(1), Some(2)], false), "Norfolk comes into view");
-        assert_eq!(register(&middle), (false, vec![Some(1), Some(2)], false));
-        assert_eq!(register(&west), (true, vec![Some(1), None], true), "Norfolk leaves the view");
-        assert_eq!(register(&west), (false, vec![Some(1), None], true));
-        assert_eq!(register(&middle), (true, vec![Some(1), Some(3)], false), "Norfolk comes back");
+        assert_eq!(place_at(&west), (true, vec![Some(1), None], true));
+        assert_eq!(place_at(&west), (false, vec![Some(1), None], true), "a frame that moves nothing");
+        assert_eq!(place_at(&middle), (true, vec![Some(1), Some(2)], false), "Norfolk comes into view");
+        assert_eq!(place_at(&middle), (false, vec![Some(1), Some(2)], false));
+        assert_eq!(place_at(&west), (true, vec![Some(1), None], true), "Norfolk leaves the view");
+        assert_eq!(place_at(&west), (false, vec![Some(1), None], true));
+        assert_eq!(place_at(&middle), (true, vec![Some(1), Some(3)], false), "Norfolk comes back");
     }
 
     // A parent arriving after a child matches symmetrically even when their
