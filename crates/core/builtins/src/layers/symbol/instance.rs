@@ -1,11 +1,8 @@
 //! A feature's symbol at one anchor: what layout makes of it, and what its
 //! bucket keeps for placement.
 
-use std::sync::Arc;
-
 use mln_engine::text::anchor_justification;
 use mln_engine::text::glyph::Shaping;
-use mln_style::feature::GeometryCoordinates;
 use mln_style::types::{SymbolAnchorType, TextJustifyType, TextWritingModeType, VariableAnchorOffsetCollection};
 use mln_wire::payload::pod;
 
@@ -131,20 +128,43 @@ impl ShapedTextOrientations {
     }
 }
 
-/// The quads of a symbol's text and icon, which the symbols at each anchor
-/// of a line share.
+/// Reusable scratch quads for one feature's text and icon, shared across all
+/// anchors of a feature and reused across features in a symbol bucket.
 #[derive(Debug, Default)]
 pub(crate) struct SymbolQuadSet {
-    pub(crate) line: GeometryCoordinates,
     pub(crate) single_line: bool,
     /// By justification; single-line text has only right-justified quads.
     pub(crate) horizontal: [SymbolQuads; 3],
     pub(crate) vertical: SymbolQuads,
-    pub(crate) icon: Option<SymbolQuads>,
-    pub(crate) vertical_icon: Option<SymbolQuads>,
+    pub(crate) icon: SymbolQuads,
+    pub(crate) has_icon: bool,
+    pub(crate) vertical_icon: SymbolQuads,
+    pub(crate) has_vertical_icon: bool,
 }
 
 impl SymbolQuadSet {
+    pub(crate) fn clear(&mut self) {
+        self.single_line = false;
+        for quads in &mut self.horizontal {
+            quads.clear();
+        }
+        self.vertical.clear();
+        self.icon.clear();
+        self.has_icon = false;
+        self.vertical_icon.clear();
+        self.has_vertical_icon = false;
+    }
+
+    pub(crate) fn shrink_to(&mut self, max_quads: usize) {
+        self.clear();
+        for quads in &mut self.horizontal {
+            quads.shrink_to(max_quads);
+        }
+        self.vertical.shrink_to(max_quads);
+        self.icon.shrink_to(max_quads);
+        self.vertical_icon.shrink_to(max_quads);
+    }
+
     pub(crate) fn has_text(&self) -> bool {
         self.text_writing_modes() != WritingMode::None
     }
@@ -155,18 +175,6 @@ impl SymbolQuadSet {
         let vertical = !self.vertical.is_empty();
         WritingMode::new(horizontal, vertical)
     }
-}
-
-/// A symbol as layout makes it: its bucket's symbol, whose runs the bucket
-/// sets as it adds the quads, with the index of its feature among the
-/// layout's.
-#[derive(Debug)]
-pub(crate) struct LaidOutSymbol {
-    pub(crate) symbol: SymbolInstance,
-    pub(crate) quads: Arc<SymbolQuadSet>,
-    pub(crate) feature: usize,
-    pub(crate) text_offset: [f32; 2],
-    pub(crate) icon_offset: [f32; 2],
 }
 
 /// The runs of a symbol's text in its bucket's text buffer: each run is a

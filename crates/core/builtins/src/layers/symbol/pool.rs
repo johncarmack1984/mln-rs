@@ -15,6 +15,13 @@ pub(crate) struct PoolRange {
 }
 
 impl PoolRange {
+    /// A range covering `len` items starting at `start` that were already
+    /// appended to a pool.
+    pub(crate) fn from_range(start: usize, len: usize) -> Self {
+        debug_assert!(u32::try_from(start).is_ok() && u32::try_from(len).is_ok());
+        PoolRange { start: start as u32, len: len as u32 }
+    }
+
     /// An empty range at the end of `pool`, which [`push`](Self::push) grows.
     pub(crate) fn at_end<T>(pool: &[T]) -> Self {
         debug_assert!(u32::try_from(pool.len()).is_ok());

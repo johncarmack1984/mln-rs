@@ -47,8 +47,9 @@ pub(crate) enum VerticalText {
 #[derive(Clone, Debug)]
 pub(crate) struct SymbolFeature {
     feature_type: FeatureType,
-    /// The geometry to lay out, which `merge_lines` merges.
-    geometry: GeometryCollection,
+    /// The geometry to lay out, which `merge_lines` merges, or `None` when
+    /// geometry is decoded on demand during bucket building.
+    geometry: Option<GeometryCollection>,
     /// Text sizes at the tile zoom and one zoom higher, shared by color
     /// glyph selection and label shaping.
     pub(crate) text_sizes: [f32; 2],
@@ -70,7 +71,24 @@ impl SymbolFeature {
     pub(crate) fn new(feature_type: FeatureType, geometry: GeometryCollection) -> Self {
         SymbolFeature {
             feature_type,
-            geometry,
+            geometry: Some(geometry),
+            text_sizes: [0.0; 2],
+            text_language: None,
+            formatted_text: None,
+            vertical_text: None,
+            icon: None,
+            sort_key: 0.0,
+            index: 0,
+            in_ancestor_units: false,
+        }
+    }
+
+    /// A layout feature whose geometry stays in the source layer until bucket
+    /// building decodes it.
+    pub(crate) fn deferred(feature_type: FeatureType) -> Self {
+        SymbolFeature {
+            feature_type,
+            geometry: None,
             text_sizes: [0.0; 2],
             text_language: None,
             formatted_text: None,
@@ -86,13 +104,14 @@ impl SymbolFeature {
         self.feature_type
     }
 
-    /// The geometry to lay out.
-    pub(crate) fn geometry(&self) -> &GeometryCollection {
-        &self.geometry
+    /// The stored geometry, if materialized during layout (`Line` or uncut
+    /// ancestor features).
+    pub(crate) fn geometry(&self) -> Option<&GeometryCollection> {
+        self.geometry.as_ref()
     }
 
-    /// The geometry to lay out, to change.
+    /// The stored geometry, to change (initializing an empty one if absent).
     pub(crate) fn geometry_mut(&mut self) -> &mut GeometryCollection {
-        &mut self.geometry
+        self.geometry.get_or_insert_with(GeometryCollection::new)
     }
 }

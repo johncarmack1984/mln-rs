@@ -55,25 +55,58 @@ pub(crate) fn clip_to_box(
     .then_some(segment)
 }
 
-/// Clips `lines` to the box `[x1, x2) × [y1, y2)`. A segment that crosses
-/// the box is cut where it meets an edge, so it can end on `x2` or `y2`.
-/// Consecutive clipped segments that meet are joined into one line, also
-/// across the input lines.
-#[must_use]
-pub(crate) fn clip_lines(lines: &GeometryCollection, x1: i16, y1: i16, x2: i16, y2: i16) -> GeometryCollection {
-    let mut clipped_lines = GeometryCollection::new();
+/// Reusable flat buffer for [`clip_lines`].
+#[derive(Default)]
+pub(crate) struct ClippedLinesScratch {
+    points: Vec<GeometryCoordinate>,
+    ranges: Vec<std::ops::Range<usize>>,
+}
+
+impl ClippedLinesScratch {
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &[GeometryCoordinate]> + '_ {
+        self.ranges.iter().map(|range| &self.points[range.clone()])
+    }
+
+    pub(crate) fn shrink_to(&mut self, max_points: usize, max_ranges: usize) {
+        self.points.clear();
+        self.points.shrink_to(max_points);
+        self.ranges.clear();
+        self.ranges.shrink_to(max_ranges);
+    }
+}
+
+/// Clips `lines` to the box `[x1, x2) × [y1, y2)` into `out`. A segment that
+/// crosses the box is cut where it meets an edge, so it can end on `x2` or
+/// `y2`. Consecutive clipped segments that meet are joined into one line,
+/// also across the input lines.
+pub(crate) fn clip_lines(
+    lines: &GeometryCollection,
+    x1: i16,
+    y1: i16,
+    x2: i16,
+    y2: i16,
+    out: &mut ClippedLinesScratch,
+) {
+    out.points.clear();
+    out.ranges.clear();
     for line in lines.iter() {
         for segment in line.windows(2) {
             let Some([p0, p1]) = clip_to_box([segment[0], segment[1]], x1, y1, x2, y2, false) else {
                 continue;
             };
-            match clipped_lines.last_mut() {
-                Some(last) if last.last() == Some(&p0) => last.push(p1),
-                _ => clipped_lines.push(vec![p0, p1]),
+            if let Some(last_range) = out.ranges.last_mut()
+                && out.points.get(last_range.end.saturating_sub(1)) == Some(&p0)
+            {
+                out.points.push(p1);
+                last_range.end += 1;
+            } else {
+                let start = out.points.len();
+                out.points.push(p0);
+                out.points.push(p1);
+                out.ranges.push(start..out.points.len());
             }
         }
     }
-    clipped_lines
 }
 
 #[cfg(test)]
@@ -96,7 +129,10 @@ mod tests {
         #[case] lines: GeometryCollection,
         #[case] expected: GeometryCollection,
     ) {
-        assert_eq!(clip_lines(&lines, 0, 0, 10, 10), expected);
+        let mut scratch = ClippedLinesScratch::default();
+        clip_lines(&lines, 0, 0, 10, 10, &mut scratch);
+        let actual: GeometryCollection = scratch.iter().map(<[GeometryCoordinate]>::to_vec).collect::<Vec<_>>().into();
+        assert_eq!(actual, expected);
     }
 
     #[test]

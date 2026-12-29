@@ -7,6 +7,8 @@ mod instances;
 mod shaping;
 
 use std::borrow::Cow;
+use std::cell::Cell;
+use std::ops::Range;
 use std::sync::Arc;
 
 use glam::Vec2;
@@ -41,13 +43,70 @@ use mln_style::types::{
 use mln_style::{PropertyEvaluationParameters, StyleValue as _, i18n};
 
 use self::glyph_table::GlyphTypeTables;
+use crate::layers::clip_lines::ClippedLinesScratch;
 use crate::layers::sort_by_sort_key;
 use crate::layers::symbol::anchor::Anchor;
-use crate::layers::symbol::bucket::{CameraFilter, SortKeyRange, SymbolBucket};
+use crate::layers::symbol::anchors::LineAnchor;
+use crate::layers::symbol::bucket::{CameraFilter, SymbolBucket};
 use crate::layers::symbol::feature::{JoiningLine, SymbolFeature, VerticalText};
-use crate::layers::symbol::instance::{LaidOutSymbol, SymbolInstancePools};
+use crate::layers::symbol::instance::SymbolQuadSet;
 use crate::layers::symbol::merge_lines::merge_joined_lines;
 use crate::layers::symbol::placement::collision::{icon_overlap, text_overlap};
+use crate::layers::symbol::polylabel::PolylabelScratch;
+
+/// Reusable scratch buffers for line clipping, line anchor resampling, and
+/// polygon label placement within a symbol bucket.
+#[derive(Default)]
+pub(super) struct AnchorScratch {
+    pub(super) clipped_lines: ClippedLinesScratch,
+    pub(super) line_anchors: Vec<LineAnchor>,
+    pub(super) polylabel: PolylabelScratch,
+    pub(super) ring_order: Vec<usize>,
+    pub(super) polygon_ranges: Vec<Range<usize>>,
+}
+
+impl AnchorScratch {
+    fn shrink_to_cap(&mut self) {
+        self.clipped_lines.shrink_to(1024, 128);
+        self.line_anchors.clear();
+        self.line_anchors.shrink_to(128);
+        self.polylabel.shrink_to(256);
+        self.ring_order.clear();
+        self.ring_order.shrink_to(128);
+        self.polygon_ranges.clear();
+        self.polygon_ranges.shrink_to(64);
+    }
+}
+
+/// Reusable scratch buffers shared across features in a symbol bucket (and
+/// across symbol buckets laid out on the same worker thread).
+#[derive(Default)]
+pub(super) struct SymbolBuildScratch {
+    pub(super) quads: SymbolQuadSet,
+    pub(super) key: String,
+    pub(super) anchors: AnchorScratch,
+}
+
+thread_local! {
+    static SHARED_SYMBOL_SCRATCH: Cell<Option<SymbolBuildScratch>> = const { Cell::new(None) };
+}
+
+impl SymbolBuildScratch {
+    pub(super) fn with_shared<R>(f: impl FnOnce(&mut SymbolBuildScratch) -> R) -> R {
+        let mut scratch = SHARED_SYMBOL_SCRATCH.try_with(Cell::take).ok().flatten().unwrap_or_default();
+        let result = f(&mut scratch);
+        scratch.shrink_to_cap();
+        let _ = SHARED_SYMBOL_SCRATCH.try_with(|shared| shared.set(Some(scratch)));
+        result
+    }
+
+    fn shrink_to_cap(&mut self) {
+        self.quads.shrink_to(256);
+        self.key.clear();
+        self.key.shrink_to(256);
+        self.anchors.shrink_to_cap();
+    }
+}
 
 /// How a cut tile's ancestor's units map to the tile's.
 #[derive(Clone, Copy, Debug)]
@@ -171,9 +230,6 @@ pub(crate) struct SymbolLayout {
     pub(crate) layer_paint_properties: VecMap<String, Arc<EvaluatedLayer<Symbol>>>,
     /// Shared by the bucket and the query records of its placed symbols.
     pub(crate) bucket_leader_id: Arc<str>,
-    symbols: Vec<LaidOutSymbol>,
-    symbol_instance_pools: SymbolInstancePools,
-    pub(crate) sort_key_ranges: Vec<SortKeyRange>,
 
     compare_text: VecMap<String, Vec<Anchor>>,
 
@@ -240,9 +296,6 @@ impl SymbolLayout {
         let mut this = SymbolLayout {
             layer_paint_properties: VecMap::new(),
             bucket_leader_id: Arc::from(leader.id.as_str()),
-            symbols: Vec::new(),
-            symbol_instance_pools: SymbolInstancePools::default(),
-            sort_key_ranges: Vec::new(),
             compare_text: VecMap::new(),
             source_layer_name: Arc::from(cx.source_layer_name()),
             camera_filter: None,
@@ -304,22 +357,18 @@ impl SymbolLayout {
                 || *layout.text_ignore_placement.uniform()
                 || *layout.icon_ignore_placement.uniform());
         if *layout.symbol_placement.uniform() == SymbolPlacementType::Point {
-            let modes = layout.text_writing_mode.uniform().clone();
             // Remove duplicates and preserve order.
-            let mut seen: Vec<TextWritingModeType> = Vec::new();
             let mut placement_modes = Vec::new();
-            for placement_mode in modes {
+            for &placement_mode in layout.text_writing_mode.uniform() {
                 this.allow_vertical_placement =
                     this.allow_vertical_placement || placement_mode == TextWritingModeType::Vertical;
-                if !seen.contains(&placement_mode) {
-                    seen.push(placement_mode);
+                if !placement_modes.contains(&placement_mode) {
                     placement_modes.push(placement_mode);
                 }
             }
             this.placement_modes = placement_modes;
         }
 
-        this.layer_paint_properties = layers_by_id(layers);
         let geometry_layer = cx.source_layer()?;
         let canonical_id = this.canonical_id;
         let world = cx.world();
@@ -342,6 +391,9 @@ impl SymbolLayout {
         let placement = *layout.symbol_placement.uniform();
         let uncut = geometry_layer.uncut();
         this.cut = uncut.map(|uncut| CutTransform { scale: uncut.scale(), origin: uncut.to_cut([0.0, 0.0]) });
+        let all_pbf = glyph_type_tables.is_all_pbf();
+        let mut chars_scratch: Vec<char> = Vec::new();
+        let mut sub_string_scratch: Vec<char> = Vec::new();
         // A feature that only joins the lines of those in the tile: its own
         // lines don't reach it, so it takes none of its symbols.
         let mut joining = Vec::new();
@@ -360,10 +412,12 @@ impl SymbolLayout {
                 let text_transform = layout.text_transform.evaluate(&context);
                 let language = layout.text_language.evaluate(&context);
                 ft.text_language = (!language.is_empty()).then(|| Arc::from(language));
-                let base_font_stack: Cow<'_, [String]> = if layout.text_font.is_constant() {
-                    Cow::Borrowed(layout.text_font.uniform())
+                let evaluated_font_stack;
+                let base_font_stack = if layout.text_font.is_constant() {
+                    layout.text_font.uniform().as_slice()
                 } else {
-                    Cow::Owned(layout.text_font.evaluate(&context))
+                    evaluated_font_stack = layout.text_font.evaluate(&context);
+                    evaluated_font_stack.as_slice()
                 };
                 let [current, next] = ft.text_sizes;
                 let feature_text_size = current.max(next);
@@ -402,28 +456,25 @@ impl SymbolLayout {
                     // Only the sections that draw from glyph PBFs take their
                     // Arabic presentation forms. A font file needs the
                     // letters themselves, to apply its own joining rules.
-                    let chars: Vec<char> = text.chars().collect();
+                    chars_scratch.clear();
+                    chars_scratch.extend(text.chars());
                     let section_scale = section.font_scale.unwrap_or(1.0);
-                    let section_font_stack = section.font_stack.as_deref().unwrap_or(&base_font_stack);
+                    let section_font_stack = section.font_stack.as_deref().unwrap_or(base_font_stack);
                     let color_scale = color_scale_bucket(feature_text_size * section_scale as f32 * this.pixel_ratio);
-                    let glyph_types = glyph_type_tables.get(section_font_stack);
-                    let char_types = glyph_types.assign(&chars, upright);
-                    let mut sub_string: Vec<char> = Vec::new();
-                    let mut sub_string_type = char_types.first().copied().unwrap_or(GlyphFont::FontPBF);
 
                     let mut add_sub_string =
-                        |sub_string: &mut Vec<char>,
+                        |sub_string: &[char],
                          sub_string_type: GlyphFont,
                          key_section: bool,
                          formatted_text: &mut TaggedString| {
                             if sub_string.is_empty() {
                                 return;
                             }
-                            if sub_string_type == GlyphFont::FontPBF
-                                && let Cow::Owned(shaped) = shape_arabic(sub_string)
-                            {
-                                *sub_string = shaped;
-                            }
+                            let shaped = if sub_string_type == GlyphFont::FontPBF {
+                                shape_arabic(sub_string)
+                            } else {
+                                Cow::Borrowed(sub_string)
+                            };
                             let mut options = SectionOptions::new(
                                 section_scale as f32,
                                 section_font_stack.to_vec(),
@@ -434,7 +485,7 @@ impl SymbolLayout {
                             options.vertical_align = section.vertical_align.unwrap_or_default();
                             options.color_scale = color_scale;
                             if sub_string_type == GlyphFont::FontPBF {
-                                let ids = sub_string.iter().flat_map(|&c| {
+                                let ids = shaped.iter().flat_map(|&c| {
                                     let vertical = if upright { i18n::verticalize_punctuation(c) } else { None };
                                     GlyphID::from_char(c).into_iter().chain(vertical.and_then(GlyphID::from_char))
                                 });
@@ -453,23 +504,32 @@ impl SymbolLayout {
                                     .or_default()
                                     .entry((sub_string_type, TextOrientation::Horizontal, ft.text_language.clone()))
                                     .or_default()
-                                    .entry(sub_string.clone())
+                                    .entry(shaped.as_ref().to_vec())
                                     .or_default() |= color_scale;
                             }
-                            formatted_text.add_text_section(sub_string, options);
+                            formatted_text.add_text_section(shaped.as_ref(), options);
                         };
 
-                    for (ch, ch_type) in chars.into_iter().zip(char_types) {
-                        if ch_type != sub_string_type {
-                            add_sub_string(&mut sub_string, sub_string_type, false, &mut formatted_text);
-                            sub_string.clear();
-                            sub_string_type = ch_type;
+                    if all_pbf {
+                        add_sub_string(&chars_scratch, GlyphFont::FontPBF, true, &mut formatted_text);
+                    } else {
+                        let glyph_types = glyph_type_tables.get(section_font_stack);
+                        let char_types = glyph_types.assign(&chars_scratch, upright);
+                        sub_string_scratch.clear();
+                        let mut sub_string_type = char_types.first().copied().unwrap_or(GlyphFont::FontPBF);
+
+                        for (&ch, ch_type) in chars_scratch.iter().zip(char_types) {
+                            if ch_type != sub_string_type {
+                                add_sub_string(&sub_string_scratch, sub_string_type, false, &mut formatted_text);
+                                sub_string_scratch.clear();
+                                sub_string_type = ch_type;
+                            }
+
+                            sub_string_scratch.push(ch);
                         }
 
-                        sub_string.push(ch);
+                        add_sub_string(&sub_string_scratch, sub_string_type, true, &mut formatted_text);
                     }
-
-                    add_sub_string(&mut sub_string, sub_string_type, true, &mut formatted_text);
                 }
 
                 // A label that font faces shape and that may be laid out
@@ -548,11 +608,13 @@ impl SymbolLayout {
                 })
                 .and_then(|uncut| uncut.geometry(i));
             let in_ancestor_units = whole.is_some();
-            let geometry = match whole {
-                Some(geometry) => geometry,
-                None => feature.geometry()?.into_owned(),
+            let mut ft = match whole {
+                Some(geometry) => SymbolFeature::new(feature.feature_type(), geometry),
+                None if placement == SymbolPlacementType::Line => {
+                    SymbolFeature::new(feature.feature_type(), feature.geometry()?.into_owned())
+                }
+                None => SymbolFeature::deferred(feature.feature_type()),
             };
-            let mut ft = SymbolFeature::new(feature.feature_type(), geometry);
             ft.index = i;
             ft.in_ancestor_units = in_ancestor_units;
             add(ft, &feature, false);
@@ -570,6 +632,10 @@ impl SymbolLayout {
             }
         }
         drop(geometry_layer);
+
+        if !this.features.is_empty() {
+            this.layer_paint_properties = layers_by_id(cx.layers());
+        }
 
         if this.sort_features_by_key {
             sort_by_sort_key(&mut this.features, |f| f.sort_key);
@@ -605,23 +671,27 @@ impl Layout<Symbol> for SymbolLayout {
     }
 
     /// With `resolved`, applies the shaping of the text that font faces
-    /// draw and prepares the symbols, and has no bucket without symbols.
+    /// draw and builds the bucket in one streaming pass over its features.
     fn build(mut self, cx: &mut BuildCx<'_, Symbol>) -> Result<Option<SymbolBucket>, Error> {
         if self.features.is_empty() {
             return Ok(None);
         }
+        let Some(resolved) = cx.resolved() else {
+            return Ok(None);
+        };
         let source_layer = cx.source_layer()?;
-        if let Some(resolved) = cx.resolved() {
-            if self.has_font_text {
-                self.finalize_symbols(resolved.shaping());
-            }
-            self.prepare_symbols(&source_layer, resolved.glyphs(), resolved.icons())?;
-            if self.symbols.is_empty() {
-                return Ok(None);
-            }
+        if self.has_font_text {
+            self.finalize_symbols(resolved.shaping());
         }
-        let bucket = self.build_bucket(&source_layer, cx.first_load(), cx.canonical(), cx.world())?;
-        Ok(bucket.has_data().then_some(bucket))
+        let bucket = self.build_bucket(
+            &source_layer,
+            resolved.glyphs(),
+            resolved.icons(),
+            cx.first_load(),
+            cx.canonical(),
+            cx.world(),
+        )?;
+        Ok(bucket.filter(SymbolBucket::has_data))
     }
 }
 

@@ -64,7 +64,7 @@ pub(crate) fn merge_lines(features: &mut [SymbolFeature]) -> Vec<usize> {
         // whose text is formatted differently don't merge.
         let Some(text) = text else { continue };
         let in_ancestor_units = features[k].in_ancestor_units;
-        let Some(line) = features[k].geometry().first() else { continue };
+        let Some(line) = features[k].geometry().and_then(|g| g.first()) else { continue };
         let (Some(&first), Some(&last)) = (line.first(), line.last()) else { continue };
         let (start, finish) = (end(text, in_ancestor_units, first), end(text, in_ancestor_units, last));
 
@@ -77,7 +77,7 @@ pub(crate) fn merge_lines(features: &mut [SymbolFeature]) -> Vec<usize> {
                 (moved_to[k], moved_to[after]) = (after, before);
                 by_end.remove(&start);
                 by_start.remove(&finish);
-                if let Some(&last) = features[before].geometry()[0].last() {
+                if let Some(&last) = features[before].geometry().and_then(|g| g.first()).and_then(|l| l.last()) {
                     by_end.insert(end(text, in_ancestor_units, last), before);
                 }
             }
@@ -187,7 +187,8 @@ mod tests {
         let mut features: Vec<SymbolFeature> =
             input.iter().map(|&(line, text)| labeled(collection(&[line]), text)).collect();
         merge_lines(&mut features);
-        let merged: Vec<GeometryCollection> = features.into_iter().map(|feature| feature.geometry().clone()).collect();
+        let merged: Vec<GeometryCollection> =
+            features.into_iter().map(|feature| feature.geometry().cloned().unwrap_or_default()).collect();
         let expected: Vec<GeometryCollection> = expected.iter().map(|line| collection(&[line])).collect();
         assert_eq!(merged, expected);
     }
@@ -205,7 +206,7 @@ mod tests {
     fn a_feature_without_lines_is_left_alone() {
         let mut features = vec![labeled(GeometryCollection::new(), "a")];
         merge_lines(&mut features);
-        assert_eq!(*features[0].geometry(), GeometryCollection::new());
+        assert_eq!(features[0].geometry().cloned().unwrap_or_default(), GeometryCollection::new());
     }
 
     #[test]
@@ -219,7 +220,7 @@ mod tests {
         ];
         merge_joined_lines(&mut features, joining);
         assert_eq!(features.len(), 1);
-        let points: Vec<_> = features[0].geometry()[0].iter().map(|p| (p.x, p.y)).collect();
+        let points: Vec<_> = features[0].geometry().unwrap()[0].iter().map(|p| (p.x, p.y)).collect();
         assert_eq!(points, [(6000, 100), (5500, 100), (5000, 100), (1000, 100)]);
     }
 }

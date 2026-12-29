@@ -1,37 +1,42 @@
-use std::sync::Arc;
+use std::borrow::Cow;
 
 use glam::Vec2;
 use mln_engine::MapMode;
 use mln_engine::text::atlas::ImagePositions;
 use mln_engine::text::glyph::Shaping;
 use mln_engine::text::shaping::PositionedIcon;
+use mln_engine::tile::Feature;
 use mln_style::constants::{EXTENT, TILE_SIZE_D};
-use mln_style::feature::{GeometryCoordinate, GeometryCoordinates, GeometryTileFeature};
+use mln_style::error::Error;
+use mln_style::feature::{GeometryCollection, GeometryCoordinate, GeometryTileFeature, signed_area};
 use mln_style::geometry::{FeatureType, Point};
 use mln_style::layers::symbol_layer_properties::SymbolLayoutProperties;
 use mln_style::padding::Padding;
 use mln_style::types::{IconTextFitType, SymbolPlacementType, TextRotationAlignmentType};
+use smallvec::SmallVec;
 
+use super::bucket_writer::BucketWriter;
 use super::shaping::ShapedFeature;
-use super::{CutTransform, SymbolLayout, evaluate_size, feature_context};
+use super::{AnchorScratch, CutTransform, SymbolBuildScratch, SymbolLayout, evaluate_size, feature_context};
 use crate::layers::clip_lines::clip_lines;
 use crate::layers::symbol::alignment::{Alignment, icon_rotation};
 use crate::layers::symbol::anchor::{Anchor, line_around, line_length, point_along};
-use crate::layers::symbol::anchors::{LineAnchor, LineLabel, center_anchor, line_anchors, line_anchors_where};
-use crate::layers::symbol::bucket::SortKeyRange;
+use crate::layers::symbol::anchors::{LineAnchor, LineLabel, center_anchor, line_anchors_where};
 use crate::layers::symbol::feature::SymbolFeature;
 use crate::layers::symbol::instance::{
-    IconPart, Justification, LaidOutSymbol, SymbolInstance, SymbolInstancePools, SymbolQuadSet, TextPart, TextRuns,
+    IconPart, Justification, SymbolInstance, SymbolInstancePools, SymbolQuadSet, TextPart, TextRuns,
 };
 use crate::layers::symbol::placement::collision_feature::{AlongLine, BoxLayout, CollisionBox, CollisionFeature};
 use crate::layers::symbol::polylabel;
 use crate::layers::symbol::pool::PoolRange;
-use crate::layers::symbol::quads::{SymbolQuads, glyph_quads, icon_quads};
+use crate::layers::symbol::quads::{GlyphQuadLayout, SymbolQuads, glyph_quads, icon_quads};
 
 /// What the symbols of one feature share: its shapes, and how its quads and
 /// collision boxes are laid out.
-struct FeatureSymbols<'a> {
-    shaped: &'a ShapedFeature,
+pub(super) struct FeatureSymbols<'a> {
+    pub(super) feature: &'a SymbolFeature,
+    pub(super) tile_feature: &'a dyn GeometryTileFeature,
+    pub(super) shaped: &'a ShapedFeature,
     /// The icon fitted to the vertical text.
     vertical_icon: Option<&'a PositionedIcon>,
     icons: &'a ImagePositions,
@@ -50,56 +55,64 @@ struct FeatureSymbols<'a> {
     height_offset: f32,
     sort_index: usize,
     key: &'a str,
-    feature_index: usize,
-    data_feature_index: usize,
 }
 
 impl FeatureSymbols<'_> {
-    /// The quads of the feature's symbols along `line`.
-    fn quads(&self, line: GeometryCoordinates) -> Arc<SymbolQuadSet> {
+    /// Writes the quads of the feature's symbols into `out`, reusing its
+    /// buffers across features.
+    fn fill_quads(&self, out: &mut SymbolQuadSet) {
+        out.clear();
         let text = &self.shaped.text;
-        let glyphs = |shaping: &Shaping| {
-            glyph_quads(
-                shaping,
-                self.shaped.text_offset,
-                self.text_rotate,
-                self.text_rotation_alignment,
-                self.text_placement,
-                self.icons,
-                self.allow_vertical_placement,
-            )
+        let quad_layout = GlyphQuadLayout {
+            offset: self.shaped.text_offset,
+            rotate: self.text_rotate,
+            rotation_alignment: self.text_rotation_alignment,
+            placement: self.text_placement,
+            allow_vertical_placement: self.allow_vertical_placement,
         };
-        let icon =
-            |icon: &PositionedIcon| icon_quads(icon, self.shaped.icon_size, self.icon_rotate, self.has_icon_text_fit);
-        let mut horizontal: [SymbolQuads; 3] = Default::default();
+        let glyphs = |shaping: &Shaping, target: &mut SymbolQuads| {
+            glyph_quads(shaping, &quad_layout, self.icons, target);
+        };
+        let icon = |icon: &PositionedIcon, target: &mut SymbolQuads| {
+            icon_quads(icon, self.shaped.icon_size, self.icon_rotate, self.has_icon_text_fit, target);
+        };
+        out.single_line = text.single_line;
         if text.single_line {
             if let Some(shaping) = text.any_horizontal() {
-                horizontal[Justification::Right as usize] = glyphs(shaping);
+                glyphs(shaping, &mut out.horizontal[Justification::Right as usize]);
             }
         } else {
             for justification in Justification::ALL {
                 let shaping = text.get(justification);
                 if !shaping.is_empty() {
-                    horizontal[justification as usize] = glyphs(shaping);
+                    glyphs(shaping, &mut out.horizontal[justification as usize]);
                 }
             }
         }
-        Arc::new(SymbolQuadSet {
-            line,
-            single_line: text.single_line,
-            horizontal,
-            vertical: if text.vertical.is_empty() { SymbolQuads::new() } else { glyphs(&text.vertical) },
-            icon: self.shaped.icon.as_ref().map(icon),
-            vertical_icon: self.shaped.icon.as_ref().and(self.vertical_icon).map(icon),
-        })
+        if !text.vertical.is_empty() {
+            glyphs(&text.vertical, &mut out.vertical);
+        }
+        if let Some(shaped_icon) = self.shaped.icon.as_ref() {
+            icon(shaped_icon, &mut out.icon);
+            out.has_icon = true;
+            if let Some(vertical_icon) = self.vertical_icon {
+                icon(vertical_icon, &mut out.vertical_icon);
+                out.has_vertical_icon = true;
+            }
+        }
     }
 
     /// The feature's symbol at `anchor`, whose collision boxes and key go to
     /// `pools`.
-    fn symbol(&self, anchor: Anchor, quads: Arc<SymbolQuadSet>, pools: &mut SymbolInstancePools) -> LaidOutSymbol {
+    pub(super) fn symbol(
+        &self,
+        anchor: Anchor,
+        line: &[GeometryCoordinate],
+        quads: &SymbolQuadSet,
+        pools: &mut SymbolInstancePools,
+    ) -> SymbolInstance {
         // Vertical text turns its boxes a quarter.
         const VERTICAL_ROTATION: f32 = 90.0;
-        let line = &quads.line;
         let along_line = (self.text_placement != SymbolPlacementType::Point).then_some(AlongLine {
             line,
             overscaling: self.overscaling,
@@ -135,36 +148,85 @@ impl FeatureSymbols<'_> {
             sdf: icon.image.sdf,
             rotation: self.icon_rotation,
         });
-        LaidOutSymbol {
-            symbol: SymbolInstance {
-                anchor,
-                key: PoolRange::extend(&mut pools.keys, self.key.bytes()),
-                data_feature_index: self.data_feature_index,
-                sort_index: self.sort_index,
-                height_offset: self.height_offset,
-                text: text_part,
-                icon: icon_part,
-            },
-            quads,
-            feature: self.feature_index,
-            text_offset: self.shaped.text_offset,
-            icon_offset: self.shaped.icon_offset,
+        SymbolInstance {
+            anchor,
+            key: PoolRange::extend(&mut pools.keys, self.key.bytes()),
+            data_feature_index: self.feature.index,
+            sort_index: self.sort_index,
+            height_offset: self.height_offset,
+            text: text_part,
+            icon: icon_part,
         }
     }
 }
 
+/// Parameters for laying out a cut tile's whole ancestor-unit feature.
+#[derive(Clone, Copy)]
+struct WholePlacement<'a> {
+    cut: CutTransform,
+    placement: SymbolPlacementType,
+    line_label: &'a LineLabel,
+    spacing: f32,
+    max_angle: f32,
+}
+
+/// Classifies `geometry`'s rings into polygon ranges inside `ring_order` /
+/// `polygon_ranges` without cloning rings, mirroring `classify_rings`.
+fn classify_ring_indices(
+    geometry: &GeometryCollection,
+    ring_order: &mut Vec<usize>,
+    polygon_ranges: &mut Vec<std::ops::Range<usize>>,
+) {
+    ring_order.clear();
+    polygon_ranges.clear();
+    if geometry.len() <= 1 {
+        if !geometry.is_empty() {
+            ring_order.push(0);
+            polygon_ranges.push(0..1);
+        }
+        return;
+    }
+    let mut exterior = None;
+    let mut poly_start = 0;
+    for (idx, ring) in geometry.iter().enumerate() {
+        let area = signed_area(ring);
+        if area == 0.0 {
+            continue;
+        }
+        let clockwise = area > 0.0;
+        if *exterior.get_or_insert(clockwise) == clockwise && ring_order.len() > poly_start {
+            polygon_ranges.push(poly_start..ring_order.len());
+            poly_start = ring_order.len();
+        }
+        ring_order.push(idx);
+    }
+    if ring_order.len() > poly_start {
+        polygon_ranges.push(poly_start..ring_order.len());
+    }
+}
+
 impl SymbolLayout {
-    /// Adds the symbols of `feature`, the layout's feature `feature_index`,
-    /// at each of its anchors.
+    /// Adds the symbols of `feature` at each of its anchors, streaming them
+    /// directly into `writer` while reusing `scratch`'s working buffers.
     pub(super) fn add_feature(
         &mut self,
-        feature_index: usize,
         feature: &SymbolFeature,
-        tile_feature: &dyn GeometryTileFeature,
-        shaped: ShapedFeature,
+        tile_feature: &Feature<'_>,
+        mut shaped: ShapedFeature,
         icons: &ImagePositions,
-    ) {
+        writer: &mut BucketWriter<'_>,
+        scratch: &mut SymbolBuildScratch,
+    ) -> Result<(), Error> {
         const GLYPH_SIZE: f32 = 24.0;
+        let geometry: Cow<'_, GeometryCollection> = match feature.geometry() {
+            Some(geometry) => Cow::Borrowed(geometry),
+            None => tile_feature.geometry()?,
+        };
+        let geometry: &GeometryCollection = geometry.as_ref();
+        if geometry.is_empty() {
+            return Ok(());
+        }
+
         let layout = &self.layout;
         let context = feature_context(self.zoom, tile_feature, &self.canonical_id, &self.world);
 
@@ -186,7 +248,6 @@ impl SymbolLayout {
             placement
         };
 
-        let mut shaped = shaped;
         let icon_text_fit = *layout.icon_text_fit.uniform();
         let has_icon_text_fit = icon_text_fit != IconTextFitType::None;
         let font_scale = shaped.text_size / GLYPH_SIZE;
@@ -231,9 +292,14 @@ impl SymbolLayout {
         let height_offset =
             if placement == SymbolPlacementType::Point { layout.symbol_height_offset.evaluate(&context) } else { 0.0 };
 
-        let key: String =
-            feature.formatted_text.as_ref().map_or_else(String::new, |text| text.logical_text().iter().collect());
+        scratch.key.clear();
+        if let Some(text) = feature.formatted_text.as_ref() {
+            scratch.key.extend(text.logical_text().iter().copied());
+        }
+        let key = scratch.key.as_str();
         let symbols = FeatureSymbols {
+            feature,
+            tile_feature,
             shaped: &shaped,
             vertical_icon: vertical_icon.as_ref(),
             icons,
@@ -250,11 +316,11 @@ impl SymbolLayout {
             icon_box_scale: self.tile_pixel_ratio * shaped.icon_size,
             icon_padding,
             height_offset,
-            sort_index: self.symbols.len(),
-            key: &key,
-            feature_index,
-            data_feature_index: feature.index,
+            sort_index: writer.symbol_count(),
+            key,
         };
+        symbols.fill_quads(&mut scratch.quads);
+        let quads = &scratch.quads;
 
         let text_shaping =
             if shaped.text.vertical.is_empty() { shaped.text.any_horizontal() } else { Some(&shaped.text.vertical) };
@@ -265,29 +331,46 @@ impl SymbolLayout {
             box_scale: text_max_box_scale,
         };
 
+        let anchors = &mut scratch.anchors;
         if feature.in_ancestor_units
             && let Some(cut) = self.cut
             && self.add_whole_feature(
-                cut,
+                WholePlacement {
+                    cut,
+                    placement,
+                    line_label: &line_label,
+                    spacing: symbol_spacing,
+                    max_angle: text_max_angle,
+                },
                 &symbols,
-                feature,
-                (placement, &line_label, symbol_spacing, text_max_angle),
-                &key,
+                geometry,
+                quads,
+                writer,
+                anchors,
             )
         {
-            return;
+            return Ok(());
         }
 
         match placement {
             SymbolPlacementType::Line => {
-                for line in clip_lines(feature.geometry(), 0, 0, EXTENT as i16, EXTENT as i16).iter() {
-                    let anchors = line_anchors(line, &line_label, symbol_spacing, text_max_angle, self.overscaling);
-                    let quads = symbols.quads(line.clone());
-                    for anchor in anchors {
+                clip_lines(geometry, 0, 0, EXTENT as i16, EXTENT as i16, &mut anchors.clipped_lines);
+                for line in anchors.clipped_lines.iter() {
+                    line_anchors_where(
+                        line,
+                        &line_label,
+                        symbol_spacing,
+                        text_max_angle,
+                        self.overscaling,
+                        |_| true,
+                        &mut anchors.line_anchors,
+                    );
+                    for found in &anchors.line_anchors {
+                        let anchor = found.anchor;
                         let too_close = feature.formatted_text.is_some()
-                            && self.anchor_is_too_close(&key, symbol_spacing / 2.0, &anchor);
+                            && self.anchor_is_too_close(key, symbol_spacing / 2.0, &anchor);
                         if !too_close {
-                            self.add_symbol_instance(&symbols, feature, anchor, &quads);
+                            writer.add_symbol(anchor, line, quads, &symbols);
                         }
                     }
                 }
@@ -295,50 +378,44 @@ impl SymbolLayout {
             SymbolPlacementType::LineCenter => {
                 // Each line takes a label at its center, unclipped; a line of
                 // one point takes none.
-                for line in feature.geometry().iter().filter(|line| line.len() > 1) {
-                    let anchor = center_anchor(line, &line_label, text_max_angle);
-                    if let Some(anchor) = anchor {
-                        self.add_symbol_instance(&symbols, feature, anchor, &symbols.quads(line.clone()));
+                for line in geometry.iter().filter(|line| line.len() > 1) {
+                    if let Some(anchor) = center_anchor(line, &line_label, text_max_angle) {
+                        writer.add_symbol(anchor, line, quads, &symbols);
                     }
                 }
             }
-            SymbolPlacementType::Point => {
-                // Point labels only need their anchors. All the feature's
-                // anchors draw the same quads and none follows a line.
-                let quads = symbols.quads(Vec::new());
-                match feature.feature_type() {
-                    FeatureType::Polygon => {
-                        for polygon in mln_style::feature::classify_rings(feature.geometry()) {
-                            let rings: polylabel::Polygon<f64> = polygon
-                                .iter()
-                                .map(|ring| ring.iter().map(|p| Point::new(f64::from(p.x), f64::from(p.y))).collect())
-                                .collect();
-                            // To a pixel, in tile units.
-                            let Some(poi) = polylabel::polylabel(&rings, f64::from(EXTENT) / TILE_SIZE_D) else {
-                                continue;
-                            };
-                            let anchor = Anchor::new(poi.x as f32, poi.y as f32, 0.0, None);
-                            self.add_symbol_instance(&symbols, feature, anchor, &quads);
-                        }
+            SymbolPlacementType::Point => match feature.feature_type() {
+                FeatureType::Polygon => {
+                    classify_ring_indices(geometry, &mut anchors.ring_order, &mut anchors.polygon_ranges);
+                    let precision = f64::from(EXTENT) / TILE_SIZE_D;
+                    for range in &anchors.polygon_ranges {
+                        let rings: SmallVec<[&[Point<i16>]; 8]> =
+                            anchors.ring_order[range.clone()].iter().map(|&idx| geometry[idx].as_slice()).collect();
+                        let Some(poi) = polylabel::polylabel(&rings, precision, &mut anchors.polylabel) else {
+                            continue;
+                        };
+                        let anchor = Anchor::new(poi.x as f32, poi.y as f32, 0.0, None);
+                        writer.add_symbol(anchor, &[], quads, &symbols);
                     }
-                    FeatureType::LineString => {
-                        for line in feature.geometry().iter() {
-                            if let Some(start) = line.first() {
-                                let anchor = Anchor::new(f32::from(start.x), f32::from(start.y), 0.0, None);
-                                self.add_symbol_instance(&symbols, feature, anchor, &quads);
-                            }
-                        }
-                    }
-                    FeatureType::Point => {
-                        for &point in feature.geometry().iter().flat_map(|points| points.iter()) {
-                            let anchor = Anchor::new(f32::from(point.x), f32::from(point.y), 0.0, None);
-                            self.add_symbol_instance(&symbols, feature, anchor, &quads);
-                        }
-                    }
-                    FeatureType::Unknown => {}
                 }
-            }
+                FeatureType::LineString => {
+                    for line in geometry.iter() {
+                        if let Some(start) = line.first() {
+                            let anchor = Anchor::new(f32::from(start.x), f32::from(start.y), 0.0, None);
+                            writer.add_symbol(anchor, &[], quads, &symbols);
+                        }
+                    }
+                }
+                FeatureType::Point => {
+                    for &point in geometry.iter().flat_map(|points| points.iter()) {
+                        let anchor = Anchor::new(f32::from(point.x), f32::from(point.y), 0.0, None);
+                        writer.add_symbol(anchor, &[], quads, &symbols);
+                    }
+                }
+                FeatureType::Unknown => {}
+            },
         }
+        Ok(())
     }
 
     /// Adds the symbols of a cut tile's `feature`, whose geometry is whole,
@@ -349,12 +426,14 @@ impl SymbolLayout {
     /// out so; a feature that keeps its geometry in the tile wasn't.
     fn add_whole_feature(
         &mut self,
-        cut: CutTransform,
+        whole: WholePlacement<'_>,
         symbols: &FeatureSymbols<'_>,
-        feature: &SymbolFeature,
-        (placement, line_label, symbol_spacing, text_max_angle): (SymbolPlacementType, &LineLabel, f32, f32),
-        key: &str,
+        geometry: &GeometryCollection,
+        quads: &SymbolQuadSet,
+        writer: &mut BucketWriter<'_>,
+        anchors: &mut AnchorScratch,
     ) -> bool {
+        let cut = whole.cut;
         let scale = cut.scale as f32;
         // In tile mode the tile keeps the symbols that reach into it, which
         // are no further away than a tile.
@@ -366,96 +445,81 @@ impl SymbolLayout {
             keep.contains(&point.x) && keep.contains(&point.y)
         };
         // The ancestor's layout, at this tile's zoom.
-        let label = LineLabel { box_scale: line_label.box_scale / scale, ..*line_label };
+        let label = LineLabel { box_scale: whole.line_label.box_scale / scale, ..*whole.line_label };
         // The line around a label: twice its length on either side, and its
         // offset along the line, which holds its glyphs and collision circles
         // at any size it draws at nearby, but no more than a tile.
         // The text's size here may be larger than the one that spaces the
         // anchors, which comes from a high zoom.
-        let text_box_scale = line_label.box_scale.max(symbols.text_box_scale) / scale;
-        let text_length = LineLabel { box_scale: text_box_scale, ..*line_label }.length();
-        let icon_length = line_label.icon_width * symbols.icon_box_scale / scale;
+        let text_box_scale = whole.line_label.box_scale.max(symbols.text_box_scale) / scale;
+        let text_length = LineLabel { box_scale: text_box_scale, ..*whole.line_label }.length();
+        let icon_length = whole.line_label.icon_width * symbols.icon_box_scale / scale;
         let text_offset = symbols.shaped.text_offset[0].abs() * text_box_scale;
         let icon_offset = symbols.shaped.icon_offset[0].abs() * symbols.icon_box_scale / scale;
         let reach = (2.0 * text_length.max(icon_length) + text_offset.max(icon_offset)).min(EXTENT as f32 / scale);
-        let add_along = |this: &mut Self, line: &[GeometryCoordinate], found: LineAnchor| {
+        let mut add_along = |this: &mut Self, line: &[GeometryCoordinate], found: LineAnchor| {
             let (around, anchor) =
                 line_around(line, found.distance, (reach, reach), found.anchor.angle, |point| cut.to_cut(point));
             // Labels repeated along a line keep apart from others of the
             // same text; a line's center label doesn't.
-            let too_close = placement == SymbolPlacementType::Line
-                && feature.formatted_text.is_some()
-                && this.anchor_is_too_close(key, symbol_spacing / 2.0, &anchor);
+            let too_close = whole.placement == SymbolPlacementType::Line
+                && symbols.feature.formatted_text.is_some()
+                && this.anchor_is_too_close(symbols.key, whole.spacing / 2.0, &anchor);
             if !too_close {
-                this.add_symbol_instance(symbols, feature, anchor, &symbols.quads(around));
+                writer.add_symbol(anchor, &around, quads, symbols);
             }
         };
-        match placement {
+        match whole.placement {
             SymbolPlacementType::Line => {
-                for line in clip_lines(feature.geometry(), 0, 0, EXTENT as i16, EXTENT as i16).iter() {
-                    let spacing = symbol_spacing / scale;
-                    let overscaling = self.overscaling * scale;
-                    for found in line_anchors_where(line, &label, spacing, text_max_angle, overscaling, kept) {
+                clip_lines(geometry, 0, 0, EXTENT as i16, EXTENT as i16, &mut anchors.clipped_lines);
+                let spacing = whole.spacing / scale;
+                let overscaling = self.overscaling * scale;
+                for line in anchors.clipped_lines.iter() {
+                    line_anchors_where(
+                        line,
+                        &label,
+                        spacing,
+                        whole.max_angle,
+                        overscaling,
+                        kept,
+                        &mut anchors.line_anchors,
+                    );
+                    for &found in &anchors.line_anchors {
                         add_along(self, line, found);
                     }
                 }
             }
             SymbolPlacementType::LineCenter => {
-                for line in feature.geometry().iter().filter(|line| line.len() > 1) {
-                    let Some(anchor) = center_anchor(line, &label, text_max_angle) else { continue };
+                for line in geometry.iter().filter(|line| line.len() > 1) {
+                    let Some(anchor) = center_anchor(line, &label, whole.max_angle) else { continue };
                     let distance = line_length(line) / 2.0;
                     if point_along(line, distance).is_some_and(kept) {
                         add_along(self, line, LineAnchor { anchor, distance });
                     }
                 }
             }
-            SymbolPlacementType::Point if feature.feature_type() == FeatureType::Polygon => {
-                for polygon in mln_style::feature::classify_rings(feature.geometry()) {
-                    let rings: polylabel::Polygon<f64> = polygon
-                        .iter()
-                        .map(|ring| ring.iter().map(|p| Point::new(f64::from(p.x), f64::from(p.y))).collect())
-                        .collect();
+            SymbolPlacementType::Point if symbols.feature.feature_type() == FeatureType::Polygon => {
+                classify_ring_indices(geometry, &mut anchors.ring_order, &mut anchors.polygon_ranges);
+                let precision = f64::from(EXTENT) / TILE_SIZE_D;
+                for range in &anchors.polygon_ranges {
+                    let rings: SmallVec<[&[Point<i16>]; 8]> =
+                        anchors.ring_order[range.clone()].iter().map(|&idx| geometry[idx].as_slice()).collect();
                     // To a pixel of the ancestor, in its units, so that the
                     // label stays put as the map zooms past it.
-                    let Some(poi) = polylabel::polylabel(&rings, f64::from(EXTENT) / TILE_SIZE_D) else {
+                    let Some(poi) = polylabel::polylabel(&rings, precision, &mut anchors.polylabel) else {
                         continue;
                     };
                     let poi = Vec2::new(poi.x as f32, poi.y as f32);
                     if kept(poi) {
                         let point = to_tile(poi);
                         let anchor = Anchor::new(point.x, point.y, 0.0, None);
-                        self.add_symbol_instance(symbols, feature, anchor, &symbols.quads(Vec::new()));
+                        writer.add_symbol(anchor, &[], quads, symbols);
                     }
                 }
             }
             SymbolPlacementType::Point => return false,
         }
         true
-    }
-
-    /// Adds `symbols`' symbol at `anchor`. Outside tile mode, only a symbol
-    /// anchored inside the tile is added: its neighbors add the others. Tile
-    /// mode adds them all, so that the tile draws the symbols that reach
-    /// into it and collides with its neighbors' symbols.
-    fn add_symbol_instance(
-        &mut self,
-        symbols: &FeatureSymbols<'_>,
-        feature: &SymbolFeature,
-        anchor: Anchor,
-        quads: &Arc<SymbolQuadSet>,
-    ) {
-        let tile = 0.0..EXTENT as f32;
-        if self.mode != MapMode::Tile && !(tile.contains(&anchor.point.x) && tile.contains(&anchor.point.y)) {
-            return;
-        }
-        self.symbols.push(symbols.symbol(anchor, Arc::clone(quads), &mut self.symbol_instance_pools));
-        if self.sort_features_by_key {
-            let len = self.symbols.len();
-            match self.sort_key_ranges.last_mut() {
-                Some(last) if last.sort_key == feature.sort_key => last.end = len,
-                _ => self.sort_key_ranges.push(SortKeyRange { sort_key: feature.sort_key, start: len - 1, end: len }),
-            }
-        }
     }
 
     /// Whether a label of `text` was added within `repeat_distance` of
@@ -472,6 +536,8 @@ impl SymbolLayout {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use geo_types::{Geometry, LineString, Polygon};
     use mln_engine::bench::TileLayout;
     use mln_engine::tile::TileData;

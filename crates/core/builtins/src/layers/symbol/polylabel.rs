@@ -7,8 +7,10 @@ use std::collections::BinaryHeap;
 use mln_style::geometry::Point;
 
 /// A closed ring of points.
+#[cfg(test)]
 pub(crate) type LinearRing<T> = Vec<Point<T>>;
 /// The exterior ring, then the holes.
+#[cfg(test)]
 pub(crate) type Polygon<T> = Vec<LinearRing<T>>;
 
 // get squared distance from a point to a segment
@@ -40,22 +42,26 @@ pub(crate) fn seg_dist_sq(p: &Point<f64>, a: &Point<f64>, b: &Point<f64>) -> f64
 // signed distance from point to polygon outline (negative if point is
 // outside)
 #[must_use]
-pub(crate) fn point_to_polygon_dist(point: &Point<f64>, polygon: &Polygon<f64>) -> f64 {
+pub(crate) fn point_to_polygon_dist<T: Copy + Into<f64>, R: AsRef<[Point<T>]>>(
+    point: &Point<f64>,
+    polygon: &[R],
+) -> f64 {
     let mut inside = false;
     let mut min_dist_sq = f64::INFINITY;
 
     for ring in polygon {
+        let ring = ring.as_ref();
         let len = ring.len();
         let mut j = len.wrapping_sub(1);
         for i in 0..len {
-            let a = &ring[i];
-            let b = &ring[j];
+            let a = Point::new(ring[i].x.into(), ring[i].y.into());
+            let b = Point::new(ring[j].x.into(), ring[j].y.into());
 
             if (a.y > point.y) != (b.y > point.y) && (point.x < (b.x - a.x) * (point.y - a.y) / (b.y - a.y) + a.x) {
                 inside = !inside;
             }
 
-            min_dist_sq = f64::min(min_dist_sq, seg_dist_sq(point, a, b));
+            min_dist_sq = f64::min(min_dist_sq, seg_dist_sq(point, &a, &b));
             j = i;
         }
     }
@@ -78,14 +84,14 @@ pub(crate) struct Cell {
 
 impl Cell {
     #[must_use]
-    pub(crate) fn new(c: Point<f64>, h: f64, polygon: &Polygon<f64>) -> Self {
+    pub(crate) fn new<T: Copy + Into<f64>, R: AsRef<[Point<T>]>>(c: Point<f64>, h: f64, polygon: &[R]) -> Self {
         let d = point_to_polygon_dist(&c, polygon);
         Cell { c, h, d, max: d + h * std::f64::consts::SQRT_2 }
     }
 }
 
 /// A [`Cell`] in the cell queue, ordered by `max`.
-struct QueuedCell(Cell);
+pub(crate) struct QueuedCell(Cell);
 
 impl Ord for QueuedCell {
     fn cmp(&self, other: &Self) -> Ordering {
@@ -107,17 +113,30 @@ impl PartialEq for QueuedCell {
 
 impl Eq for QueuedCell {}
 
+/// Reusable scratch queue for [`polylabel`].
+#[derive(Default)]
+pub(crate) struct PolylabelScratch {
+    queue: BinaryHeap<QueuedCell>,
+}
+
+impl PolylabelScratch {
+    pub(crate) fn shrink_to(&mut self, max_cells: usize) {
+        self.queue.clear();
+        self.queue.shrink_to(max_cells);
+    }
+}
+
 // get polygon centroid, or `None` for an empty polygon or outer ring
-pub(crate) fn centroid_cell(polygon: &Polygon<f64>) -> Option<Cell> {
+pub(crate) fn centroid_cell<T: Copy + Into<f64>, R: AsRef<[Point<T>]>>(polygon: &[R]) -> Option<Cell> {
     let mut area = 0.0;
     let mut c = Point::new(0.0, 0.0);
-    let ring = polygon.first()?;
+    let ring = polygon.first()?.as_ref();
 
     let len = ring.len();
     let mut j = len.wrapping_sub(1);
     for i in 0..len {
-        let a = &ring[i];
-        let b = &ring[j];
+        let a = Point::new(ring[i].x.into(), ring[i].y.into());
+        let b = Point::new(ring[j].x.into(), ring[j].y.into());
         let f = a.x * b.y - b.x * a.y;
         c.x += (a.x + b.x) * f;
         c.y += (a.y + b.y) * f;
@@ -125,49 +144,60 @@ pub(crate) fn centroid_cell(polygon: &Polygon<f64>) -> Option<Cell> {
         j = i;
     }
 
-    let centre = if area == 0.0 { *ring.first()? } else { Point::new(c.x / area, c.y / area) };
+    let centre = if area == 0.0 {
+        let first = ring.first()?;
+        Point::new(first.x.into(), first.y.into())
+    } else {
+        Point::new(c.x / area, c.y / area)
+    };
     Some(Cell::new(centre, 0.0, polygon))
 }
 
 /// The bounding box of `ring`: (min, max).
-fn envelope(ring: &LinearRing<f64>) -> (Point<f64>, Point<f64>) {
+fn envelope<T: Copy + Into<f64>>(ring: &[Point<T>]) -> (Point<f64>, Point<f64>) {
     let mut min = Point::new(f64::INFINITY, f64::INFINITY);
     let mut max = Point::new(f64::NEG_INFINITY, f64::NEG_INFINITY);
     for point in ring {
-        if min.x > point.x {
-            min.x = point.x;
+        let (x, y) = (point.x.into(), point.y.into());
+        if min.x > x {
+            min.x = x;
         }
-        if min.y > point.y {
-            min.y = point.y;
+        if min.y > y {
+            min.y = y;
         }
-        if max.x < point.x {
-            max.x = point.x;
+        if max.x < x {
+            max.x = x;
         }
-        if max.y < point.y {
-            max.y = point.y;
+        if max.y < y {
+            max.y = y;
         }
     }
     (min, max)
 }
 
 /// The pole of inaccessibility of `polygon`, to within `precision`, or `None`
-/// for an empty polygon or outer ring.
-pub(crate) fn polylabel(polygon: &Polygon<f64>, precision: f64) -> Option<Point<f64>> {
+/// for an empty polygon or outer ring, reusing `scratch`'s cell queue.
+pub(crate) fn polylabel<T: Copy + Into<f64>, R: AsRef<[Point<T>]>>(
+    polygon: &[R],
+    precision: f64,
+    scratch: &mut PolylabelScratch,
+) -> Option<Point<f64>> {
     // find the bounding box of the outer ring
-    let (min, max) = envelope(polygon.first()?);
+    let (min, max) = envelope(polygon.first()?.as_ref());
 
     let size = Point::new(max.x - min.x, max.y - min.y);
 
     let cell_size = f64::min(size.x, size.y);
     let mut h = cell_size / 2.0;
 
-    // a priority queue of cells in order of their "potential" (max distance
-    // to polygon)
-    let mut cell_queue = BinaryHeap::new();
-
     if cell_size == 0.0 {
         return Some(min);
     }
+
+    // a priority queue of cells in order of their "potential" (max distance
+    // to polygon)
+    let cell_queue = &mut scratch.queue;
+    cell_queue.clear();
 
     // cover polygon with initial cells
     let mut x = min.x;

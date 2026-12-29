@@ -67,6 +67,9 @@ impl Layout<Circle> for CircleLayout {
     }
 
     fn build(self, cx: &mut BuildCx<'_, Circle>) -> Result<Option<CircleBucket>, Error> {
+        if self.features.is_empty() {
+            return Ok(None);
+        }
         let source_layer = cx.source_layer()?;
         let mut bucket = CircleBucket { paint_property_binders: cx.binders(), ..CircleBucket::default() };
         let mode = cx.mode();

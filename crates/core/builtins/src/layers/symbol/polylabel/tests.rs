@@ -1,6 +1,6 @@
 use mln_style::geometry::Point;
 
-use super::{Polygon, polylabel};
+use super::{Polygon, PolylabelScratch, polylabel};
 
 /// A polygon of polylabel's fixtures (testdata/polylabel).
 fn fixture(name: &str) -> Polygon<f64> {
@@ -16,13 +16,20 @@ fn ring(points: &[(f64, f64)]) -> Polygon<f64> {
 
 #[test]
 fn polylabel_finds_the_pole_of_inaccessibility_to_its_precision() {
-    assert_eq!(polylabel(&fixture("water1.json"), 1.0), Some(Point::new(3_865.850_097_656_25, 2_124.878_417_968_75)));
-    assert_eq!(polylabel(&fixture("water1.json"), 50.0), Some(Point::new(3_854.296_875, 2_123.828_125)));
-    assert_eq!(polylabel(&fixture("water2.json"), 1.0), Some(Point::new(3263.5, 3263.5)));
-    // Degenerate polygons, without an inside, still have a pole.
-    assert_eq!(polylabel(&ring(&[(0.0, 0.0), (1.0, 0.0), (2.0, 0.0), (0.0, 0.0)]), 1.0), Some(Point::new(0.0, 0.0)));
+    let mut scratch = PolylabelScratch::default();
     assert_eq!(
-        polylabel(&ring(&[(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (1.0, 0.0), (0.0, 0.0)]), 1.0),
+        polylabel(&fixture("water1.json"), 1.0, &mut scratch),
+        Some(Point::new(3_865.850_097_656_25, 2_124.878_417_968_75))
+    );
+    assert_eq!(polylabel(&fixture("water1.json"), 50.0, &mut scratch), Some(Point::new(3_854.296_875, 2_123.828_125)));
+    assert_eq!(polylabel(&fixture("water2.json"), 1.0, &mut scratch), Some(Point::new(3263.5, 3263.5)));
+    // Degenerate polygons, without an inside, still have a pole.
+    assert_eq!(
+        polylabel(&ring(&[(0.0, 0.0), (1.0, 0.0), (2.0, 0.0), (0.0, 0.0)]), 1.0, &mut scratch),
+        Some(Point::new(0.0, 0.0))
+    );
+    assert_eq!(
+        polylabel(&ring(&[(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (1.0, 0.0), (0.0, 0.0)]), 1.0, &mut scratch),
         Some(Point::new(0.0, 0.0))
     );
 }

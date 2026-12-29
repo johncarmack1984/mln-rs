@@ -18,7 +18,7 @@ use mln_style::crs::WorldMapping;
 use mln_style::error::Error;
 use mln_style::expression::{EvaluationContext, Image};
 use mln_style::feature::{GeometryCollection, GeometryTileFeature};
-use mln_style::layer::StyleLayerType;
+use mln_style::layer::{ErasedLayerStyle as _, StyleLayerType};
 #[cfg(feature = "layer-fill")]
 use mln_style::layers::Fill;
 #[cfg(feature = "layer-line")]
@@ -47,6 +47,15 @@ use crate::layers::tile_units_per_ground_meter;
 enum Features {
     Indexes(Vec<usize>),
     Evaluated(Vec<PatternFeature>),
+}
+
+impl Features {
+    fn is_empty(&self) -> bool {
+        match self {
+            Features::Indexes(indexes) => indexes.is_empty(),
+            Features::Evaluated(features) => features.is_empty(),
+        }
+    }
 }
 
 struct PatternFeature {
@@ -103,7 +112,7 @@ pub(crate) trait PatternLayoutSpec: Send + Sized + 'static {
 
 pub(crate) struct PatternLayout<S: PatternLayoutSpec> {
     features: Features,
-    pub(crate) layout: S::Layout,
+    layout: Option<S::Layout>,
 }
 
 impl<S: PatternLayoutSpec> Layout<S::Type> for PatternLayout<S> {
@@ -124,7 +133,6 @@ impl<S: PatternLayoutSpec> Layout<S::Type> for PatternLayout<S> {
         let zoom = cx.zoom();
         let canonical = cx.tile().canonical;
         let world = cx.world();
-        let layout = S::evaluate_layout(&group[0], &cx.parameters());
 
         let mut data_driven = Vec::new();
         for layer_properties in group {
@@ -142,16 +150,19 @@ impl<S: PatternLayoutSpec> Layout<S::Type> for PatternLayout<S> {
         let context = cx.filter_context();
         let selection = cx.select(&tile_layer, context);
         if !sorted && data_driven.is_empty() {
-            let features = Features::Indexes(selection.indexes(&tile_layer)?);
-            return Ok(PatternLayout { features, layout });
+            let indexes = selection.indexes(&tile_layer)?;
+            let layout = (!indexes.is_empty()).then(|| S::evaluate_layout(&group[0], &cx.parameters()));
+            return Ok(PatternLayout { features: Features::Indexes(indexes), layout });
         }
 
+        let mut layout: Option<S::Layout> = None;
         let mut features: Vec<PatternFeature> = Vec::new();
         for i in selection.candidates(tile_layer.len()) {
             let feature = tile_layer.feature(i)?;
             if !S::draws(&feature) || !selection.selects(&feature) {
                 continue;
             }
+            let evaluated_layout = layout.get_or_insert_with(|| S::evaluate_layout(&group[0], &cx.parameters()));
             let mut pattern_dependency_map = PatternLayerMap::default();
             for &(layer_id, pattern_property) in &data_driven {
                 let at = |zoom| {
@@ -179,7 +190,7 @@ impl<S: PatternLayoutSpec> Layout<S::Type> for PatternLayout<S> {
                 });
             }
 
-            let sort_key = if sorted { S::sort_key(&layout, &feature, zoom, &canonical, world) } else { 0.0 };
+            let sort_key = if sorted { S::sort_key(evaluated_layout, &feature, zoom, &canonical, world) } else { 0.0 };
             features.push(PatternFeature { i, sort_key, patterns: pattern_dependency_map });
         }
         if sorted {
@@ -190,9 +201,15 @@ impl<S: PatternLayoutSpec> Layout<S::Type> for PatternLayout<S> {
     }
 
     fn build(self, cx: &mut BuildCx<'_, S::Type>) -> Result<Option<S::Bucket>, Error> {
+        if self.features.is_empty() {
+            return Ok(None);
+        }
+        let Some(layout) = self.layout else {
+            return Ok(None);
+        };
         let pattern_positions = cx.pattern_positions();
         let source_layer = cx.source_layer()?;
-        let mut bucket = S::create_bucket(&self.layout, cx);
+        let mut bucket = S::create_bucket(&layout, cx);
 
         let record_sdf_pattern = |bucket: &mut S::Bucket, layer_id: &str, image_id: &str| {
             if let Some(position) = pattern_positions.get(image_id) {
@@ -200,10 +217,11 @@ impl<S: PatternLayoutSpec> Layout<S::Type> for PatternLayout<S> {
             }
         };
 
-        for (layer_id, layer_properties) in &cx.layers_by_id() {
+        for layer_properties in cx.layers() {
             let pattern_property = S::pattern_property(layer_properties);
             if pattern_property.is_constant() {
                 let pattern = pattern_property.faded();
+                let layer_id = &layer_properties.style.base().id;
                 record_sdf_pattern(&mut bucket, layer_id, pattern.from.id());
                 record_sdf_pattern(&mut bucket, layer_id, pattern.to.id());
             }

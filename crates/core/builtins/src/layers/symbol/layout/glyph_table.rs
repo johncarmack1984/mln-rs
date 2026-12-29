@@ -247,6 +247,12 @@ impl GlyphTypeTables {
         GlyphTypeTables { faces: faces.filter(|faces| !faces.is_empty()), glyph_pbfs, tables: Vec::new() }
     }
 
+    /// Whether no font faces are configured, so every character resolves to
+    /// [`GlyphFont::FontPBF`].
+    pub(super) fn is_all_pbf(&self) -> bool {
+        self.faces.is_none()
+    }
+
     pub(super) fn get(&mut self, stack: &[String]) -> &GlyphTypeTable {
         let Some(faces) = &self.faces else {
             static EMPTY: GlyphTypeTable = GlyphTypeTable {

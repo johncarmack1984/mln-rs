@@ -138,18 +138,16 @@ impl<'a> StretchAxis<'a> {
     }
 }
 
-/// The quads of `shaped_icon`, laid out at `icon_size` and rotated by
-/// `icon_rotate` degrees. An icon fitted to its text with stretchable parts
-/// is cut into a quad for each part, so that only the stretchable ones
-/// stretch and the fixed ones scale with `icon_size`. Other icons scale as a
-/// whole.
-#[must_use]
+/// Writes the quads of `shaped_icon`, laid out at `icon_size` and rotated by
+/// `icon_rotate` degrees, into `out` (clearing `out` first).
 pub(crate) fn icon_quads(
     shaped_icon: &PositionedIcon,
     icon_size: f32,
     icon_rotate: f32,
     has_icon_text_fit: bool,
-) -> SymbolQuads {
+    out: &mut SymbolQuads,
+) {
+    out.clear();
     let image = &shaped_icon.image;
     // Image pixels to the pixels that the shader doesn't scale.
     let fixed_scale = icon_size / image.pixel_ratio;
@@ -201,39 +199,48 @@ pub(crate) fn icon_quads(
     if !has_icon_text_fit || (image.stretch_x.is_empty() && image.stretch_y.is_empty()) {
         // The whole image, and the border around it.
         let start = Cut { fixed: 0.0, stretch: -1.0 };
-        vec![quad(
+        out.push(quad(
             start,
             start,
             Cut { fixed: 0.0, stretch: image_width + 1.0 },
             Cut { fixed: 0.0, stretch: image_height + 1.0 },
-        )]
+        ));
     } else {
         let (x_cuts, y_cuts) = (x.cuts(), y.cuts());
-        x_cuts
-            .windows(2)
-            .flat_map(|x| y_cuts.windows(2).map(move |y| (x, y)))
-            .map(|(x, y)| quad(x[0], y[0], x[1], y[1]))
-            .collect()
+        out.extend(
+            x_cuts
+                .windows(2)
+                .flat_map(|x| y_cuts.windows(2).map(move |y| (x, y)))
+                .map(|(x, y)| quad(x[0], y[0], x[1], y[1])),
+        );
     }
 }
 
-/// The quads of the glyphs and images in `shaped_text`. A glyph without
-/// area has none.
-#[must_use]
+/// Layout parameters shared by [`glyph_quads`] across a feature's text
+/// orientations.
+#[derive(Clone, Copy)]
+pub(crate) struct GlyphQuadLayout {
+    pub(crate) offset: [f32; 2],
+    pub(crate) rotate: f32,
+    pub(crate) rotation_alignment: TextRotationAlignmentType,
+    pub(crate) placement: SymbolPlacementType,
+    pub(crate) allow_vertical_placement: bool,
+}
+
+/// Writes the quads of the glyphs and images in `shaped_text` into `quads`
+/// (clearing `quads` first). A glyph without area has none.
 pub(crate) fn glyph_quads(
     shaped_text: &Shaping,
-    text_offset: [f32; 2],
-    text_rotate: f32,
-    text_rotation_alignment: TextRotationAlignmentType,
-    placement: SymbolPlacementType,
+    layout: &GlyphQuadLayout,
     icons: &ImagePositions,
-    allow_vertical_placement: bool,
-) -> SymbolQuads {
-    let text_rotation = (text_rotate != 0.0).then(|| Vec2::from_angle(deg2radf(text_rotate)));
-    let along_line =
-        text_rotation_alignment != TextRotationAlignmentType::Viewport && placement != SymbolPlacementType::Point;
+    quads: &mut SymbolQuads,
+) {
+    quads.clear();
+    let text_rotation = (layout.rotate != 0.0).then(|| Vec2::from_angle(deg2radf(layout.rotate)));
+    let along_line = layout.rotation_alignment != TextRotationAlignmentType::Viewport
+        && layout.placement != SymbolPlacementType::Point;
 
-    let mut quads = SymbolQuads::with_capacity(shaped_text.glyphs.len());
+    quads.reserve(shaped_text.glyphs.len());
 
     for line in &shaped_text.lines {
         for group_glyphs in shaped_text.line_glyphs(line).chunk_by(|a, b| a.group == b.group) {
@@ -285,11 +292,11 @@ pub(crate) fn glyph_quads(
                     PositionedContent::Glyph(_) => ([GLYPH_RECT_BUFFER, GLYPH_RECT_BUFFER], 1.0, true, None),
                 };
 
-                let rotate_vertical_glyph = (along_line || allow_vertical_placement) && glyph.vertical;
+                let rotate_vertical_glyph = (along_line || layout.allow_vertical_placement) && glyph.vertical;
                 let half_advance = glyph.metrics.advance as f32 * glyph.scale / 2.0;
 
                 // Align images and scaled glyphs in the middle of a vertical line.
-                let line_offset = if allow_vertical_placement && shaped_text.verticalizable {
+                let line_offset = if layout.allow_vertical_placement && shaped_text.verticalizable {
                     line.line_offset / 2.0
                         + match image_width {
                             Some(width) => (ONE_EM - width as f32 * glyph.scale) / 2.0,
@@ -315,7 +322,7 @@ pub(crate) fn glyph_quads(
                 let label_offset = if along_line {
                     Vec2::ZERO
                 } else {
-                    Vec2::new(glyph.x + half_advance + text_offset[0], glyph.y + text_offset[1] - line_offset)
+                    Vec2::new(glyph.x + half_advance + layout.offset[0], glyph.y + layout.offset[1] - line_offset)
                 };
                 // A vertical glyph is rotated first and moved to its offset after.
                 let (built_in_offset, verticalized_label_offset) =
@@ -387,8 +394,6 @@ pub(crate) fn glyph_quads(
             }
         }
     }
-
-    quads
 }
 
 #[cfg(test)]
@@ -397,6 +402,23 @@ mod tests {
     use mln_engine::text::glyph::{GlyphID, GlyphLayout, GlyphPaint, PositionedGlyph, PositionedLine};
 
     use super::*;
+
+    fn quads_for(
+        shaped: &Shaping,
+        rotation_alignment: TextRotationAlignmentType,
+        placement: SymbolPlacementType,
+    ) -> SymbolQuads {
+        let mut quads = SymbolQuads::new();
+        let layout = GlyphQuadLayout {
+            offset: [0.0, 0.0],
+            rotate: 0.0,
+            rotation_alignment,
+            placement,
+            allow_vertical_placement: false,
+        };
+        glyph_quads(shaped, &layout, &ImagePositions::default(), &mut quads);
+        quads
+    }
 
     /// The glyph `A` at the rectangle `size` × `size` in the atlas.
     fn glyph(size: u16, metrics: GlyphLayout) -> PositionedGlyph {
@@ -441,25 +463,8 @@ mod tests {
             ..Default::default()
         };
 
-        let image_map = ImagePositions::default();
-        let quads1x = glyph_quads(
-            &shaped_text1x,
-            [0.0, 0.0],
-            0.0,
-            TextRotationAlignmentType::Auto,
-            SymbolPlacementType::Point,
-            &image_map,
-            false,
-        );
-        let quads2x = glyph_quads(
-            &shaped_text2x,
-            [0.0, 0.0],
-            0.0,
-            TextRotationAlignmentType::Auto,
-            SymbolPlacementType::Point,
-            &image_map,
-            false,
-        );
+        let quads1x = quads_for(&shaped_text1x, TextRotationAlignmentType::Auto, SymbolPlacementType::Point);
+        let quads2x = quads_for(&shaped_text2x, TextRotationAlignmentType::Auto, SymbolPlacementType::Point);
 
         assert_eq!(quads1x.len(), 1);
         assert_eq!(quads2x.len(), 1);
@@ -498,15 +503,7 @@ mod tests {
             lines: smallvec::smallvec![PositionedLine { start: 0, len: 1, line_offset: 0.0 }],
             ..Default::default()
         };
-        let quads = glyph_quads(
-            &shaped,
-            [0.0, 0.0],
-            0.0,
-            TextRotationAlignmentType::Auto,
-            SymbolPlacementType::Point,
-            &ImagePositions::default(),
-            false,
-        );
+        let quads = quads_for(&shaped, TextRotationAlignmentType::Auto, SymbolPlacementType::Point);
         let q = &quads[0];
         assert_ulps_eq!(q.tr.x - q.tl.x, 25.0);
         assert_ulps_eq!(q.bl.y - q.tl.y, 26.0);
@@ -531,15 +528,7 @@ mod tests {
             lines: smallvec::smallvec![PositionedLine { start: 0, len: 4, line_offset: 0.0 }],
             ..Default::default()
         };
-        let quads = glyph_quads(
-            &shaped,
-            [0.0, 0.0],
-            0.0,
-            TextRotationAlignmentType::Map,
-            SymbolPlacementType::Line,
-            &ImagePositions::default(),
-            false,
-        );
+        let quads = quads_for(&shaped, TextRotationAlignmentType::Map, SymbolPlacementType::Line);
         assert_eq!(quads.len(), 4);
         for q in &quads {
             assert_ulps_eq!(q.glyph_offset.x, 0.0);
