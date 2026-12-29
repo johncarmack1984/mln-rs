@@ -75,6 +75,9 @@ pub(crate) struct TransformParameters {
     pub(crate) proj_matrix: DMat4,
     pub(crate) aligned_proj_matrix: DMat4,
     pub(crate) near_clipped_proj_matrix: DMat4,
+    /// Largest visible clip w for this projection. Orthographic drapes
+    /// have w = 1 regardless of the map camera's pitch.
+    max_clip_w: f32,
     pub(crate) view: View,
     /// The pixel scale that the draws size what they size in pixels at
     /// ([`Projection::pixel_scale`]): `view`'s, or in a drape over the globe
@@ -103,6 +106,7 @@ impl TransformParameters {
             proj_matrix,
             aligned_proj_matrix,
             near_clipped_proj_matrix,
+            max_clip_w: state.far_z() as f32,
             pixel_scale: state.projection().pixel_scale(&state),
             view: state,
             tile_projections: TileProjections::default(),
@@ -131,6 +135,7 @@ impl TransformParameters {
             proj_matrix,
             aligned_proj_matrix: proj_matrix,
             near_clipped_proj_matrix: proj_matrix,
+            max_clip_w: 1.0,
             view: view.clone(),
             pixel_scale,
             tile_projections: TileProjections::default(),
@@ -570,7 +575,7 @@ impl<'a> PaintParameters<'a> {
         let proj = &transform.proj_matrix;
         let pixels_to_gl_units =
             [(proj.x_axis.x / transform.pixel_scale) as f32, (proj.y_axis.y / transform.pixel_scale) as f32];
-        global_paint_params_ubo(&transform.view, Size::new(0, 0), pixels_to_gl_units, 0.0, 1.0, &Fog::NONE, None)
+        global_paint_params_ubo(transform, Size::new(0, 0), pixels_to_gl_units, 0.0, 1.0, &Fog::NONE, None)
     }
 
     /// The frame as a layer reads it, to make its draws.
@@ -604,7 +609,7 @@ impl<'a> PaintParameters<'a> {
         let ground_light = (!matches!(self.into, DrawsInto::Drape { .. }))
             .then(|| crate::render::light::GroundLight::of(self.light, self.view()));
         global_paint_params_ubo(
-            self.view(),
+            self.transform_params,
             self.renderable_size,
             self.pixels_to_gl_units,
             self.pixel_ratio,
@@ -1136,7 +1141,7 @@ pub(crate) fn drape_pixel_ratio(pixels_to_gl_units: [f32; 2], size: Size) -> f32
 }
 
 fn global_paint_params_ubo(
-    view: &View,
+    transform: &TransformParameters,
     size: Size,
     pixels_to_gl_units: [f32; 2],
     pixel_ratio: f32,
@@ -1144,6 +1149,7 @@ fn global_paint_params_ubo(
     fog: &Fog,
     ground_light: Option<&crate::render::light::GroundLight>,
 ) -> GlobalPaintParamsUBO {
+    let view = &transform.view;
     let (light_ambient, light_direct, light_globe_dir) = match ground_light {
         Some(light) => (
             [light.ambient[0], light.ambient[1], light.ambient[2], light.flat_ndotl],
@@ -1161,7 +1167,7 @@ fn global_paint_params_ubo(
         pixel_ratio,
         map_zoom: view.zoom() as f32,
         shows_horizon: i32::from(view.shows_horizon()),
-        pad2: 0.0,
+        far_z: transform.max_clip_w,
         pad3: 0.0,
         fog_color: fog.fog_color,
         fog_horizon_color: fog.horizon_color,

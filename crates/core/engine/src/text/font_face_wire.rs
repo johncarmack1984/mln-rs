@@ -49,7 +49,7 @@ impl WireGlyph {
 
 /// A rasterized glyph's metrics and its bitmap's size: `[width, height,
 /// left, top, advance, texture_scale_x, texture_scale_y, color_planes,
-/// bitmap width, bitmap height]` as `f64`.
+/// bitmap width, bitmap height]` as `f64`. An outline field uses -1 for color planes.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct WireMetrics {
     pub metrics: GlyphMetrics,
@@ -71,7 +71,7 @@ impl WireMetrics {
             f64::from(m.advance),
             f64::from(sx),
             f64::from(sy),
-            f64::from(m.paint.planes()),
+            if m.paint == GlyphPaint::OUTLINE { -1.0 } else { f64::from(m.paint.planes()) },
             f64::from(self.bitmap.width),
             f64::from(self.bitmap.height),
         ]
@@ -99,7 +99,11 @@ impl WireMetrics {
                 top: top as f32,
                 advance: advance as u32,
                 texture_scale: [texture_scale_x as f32, texture_scale_y as f32],
-                paint: GlyphPaint::from_planes(color_planes as u32),
+                paint: if color_planes < 0.0 {
+                    GlyphPaint::OUTLINE
+                } else {
+                    GlyphPaint::from_planes(color_planes as u32)
+                },
             },
             bitmap: Size::new(bitmap_width as u32, bitmap_height as u32),
         }
@@ -109,13 +113,6 @@ impl WireMetrics {
     #[must_use]
     pub fn records(wire: &[f64]) -> &[[f64; Self::LEN]] {
         wire.as_chunks().0
-    }
-
-    /// The one record `wire` holds: `None` unless it is exactly one record
-    /// long.
-    #[must_use]
-    pub fn decode_one(wire: &[f64]) -> Option<Self> {
-        <[f64; Self::LEN]>::try_from(wire).ok().map(Self::decode)
     }
 }
 
@@ -153,16 +150,20 @@ mod tests {
     }
 
     #[test]
-    fn records_leave_out_a_trailing_partial_record() {
-        assert_eq!(WireGlyph::records(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0]), &[[1.0, 2.0, 3.0, 4.0, 5.0]]);
-        assert_eq!(WireMetrics::records(&[0.0; 19]).len(), 1);
+    fn the_atlas_distinguishes_outline_fields_from_platform_coverage() {
+        for paint in [GlyphPaint::OUTLINE, GlyphPaint::SDF] {
+            let glyph = WireMetrics {
+                metrics: GlyphMetrics { paint, texture_scale: [4.0 / 3.0; 2], ..GlyphMetrics::default() },
+                bitmap: Size::new(42, 52),
+            };
+            assert_eq!(WireMetrics::decode(glyph.encode()), glyph);
+            assert!(!paint.is_color());
+        }
     }
 
     #[test]
-    fn decode_one_needs_exactly_one_record() {
-        for len in [0, 9, 11, 20] {
-            assert_eq!(WireMetrics::decode_one(&vec![0.0; len]), None, "{len} values");
-        }
-        assert!(WireMetrics::decode_one(&[0.0; 10]).is_some());
+    fn records_leave_out_a_trailing_partial_record() {
+        assert_eq!(WireGlyph::records(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0]), &[[1.0, 2.0, 3.0, 4.0, 5.0]]);
+        assert_eq!(WireMetrics::records(&[0.0; 19]).len(), 1);
     }
 }

@@ -23,7 +23,7 @@ fn inked_rows(text: &str) -> Vec<(f32, f32)> {
         .glyphs
         .iter()
         .map(|glyph| {
-            let metrics = shaper.rasterize_glyph(glyph.id).metrics;
+            let metrics = shaper.atlas_glyph(glyph.id, crate::text::glyph::DEFAULT_COLOR_SCALE).metrics;
             // The bitmap has a border on each side, and y offsets grow down.
             let top = metrics.top - border - glyph.adjust.y_offset;
             (top - (metrics.height as f32 - 2.0 * border), top)

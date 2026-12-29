@@ -10,6 +10,7 @@ use std::num::NonZeroU16;
 
 use approx::assert_abs_diff_eq;
 
+use super::ink;
 use crate::text::glyph::{FontData, Glyph, GlyphFont};
 use crate::text::weight::{REGULAR_WEIGHT, Variation, at_weight, with_variations};
 use crate::text::{GlyphAdjust, ShapeDirection, ShapedText, Shaper};
@@ -27,13 +28,9 @@ fn shape(font: &[u8]) -> (Vec<GlyphAdjust>, Vec<Glyph>) {
     shaper.shape(&['中', 'A'], ShapeDirection::LeftToRight, None, &mut shaped);
     assert_eq!(shaped.glyphs.len(), 2);
     let adjusts = shaped.glyphs.iter().map(|g| g.adjust).collect();
-    let glyphs = shaped.glyphs.iter().map(|g| shaper.rasterize_glyph(g.id)).collect();
+    let glyphs =
+        shaped.glyphs.iter().map(|g| shaper.atlas_glyph(g.id, crate::text::glyph::DEFAULT_COLOR_SCALE)).collect();
     (adjusts, glyphs)
-}
-
-/// The glyph's coverage: the sum of its alpha values.
-fn ink(glyph: &Glyph) -> u64 {
-    glyph.bitmap.data().iter().map(|&alpha| u64::from(alpha)).sum()
 }
 
 #[test]
@@ -66,7 +63,7 @@ fn only_a_font_off_regular_weight_gets_a_location() {
 /// The glyph of "中" that `font` draws, loaded at `weight`.
 fn drawn_at(font: &[u8], weight: u16) -> Glyph {
     let shaper = Shaper::at_weight(GlyphFont::face(NonZeroU16::MIN), font.to_vec(), f32::from(weight));
-    shaper.rasterize_glyph(shaper.glyph_of('中').expect("a glyph for 中"))
+    shaper.atlas_glyph(shaper.glyph_of('中').expect("a glyph for 中"), crate::text::glyph::DEFAULT_COLOR_SCALE)
 }
 
 #[test]
@@ -97,7 +94,7 @@ fn platform_variations_override_requested_weight() {
     let draw = |variations: Vec<Variation>, requested: u16| {
         let data = FontData::from(VARIABLE.to_vec()).with_variations(variations);
         let shaper = Shaper::at_weight(GlyphFont::face(NonZeroU16::MIN), data, f32::from(requested));
-        shaper.rasterize_glyph(shaper.glyph_of('中').expect("a glyph for 中"))
+        shaper.atlas_glyph(shaper.glyph_of('中').expect("a glyph for 中"), crate::text::glyph::DEFAULT_COLOR_SCALE)
     };
     let thin_var = vec![Variation::new(*b"wght", 100.0).unwrap()];
     let regular_var = vec![Variation::new(*b"wght", 400.0).unwrap()];
@@ -178,6 +175,7 @@ fn italic_turns_on_the_ital_or_slnt_axis() {
 fn shaper_at_style_opens_valid_faces() {
     let shaper = Shaper::at_style(GlyphFont::face(NonZeroU16::MIN), VARIABLE.to_vec(), 700.0, true);
     assert!(shaper.valid());
-    let bold_italic = shaper.rasterize_glyph(shaper.glyph_of('中').expect("a glyph for 中"));
+    let bold_italic =
+        shaper.atlas_glyph(shaper.glyph_of('中').expect("a glyph for 中"), crate::text::glyph::DEFAULT_COLOR_SCALE);
     assert_eq!(ink(&bold_italic), ink(&drawn_at(VARIABLE, 700)));
 }

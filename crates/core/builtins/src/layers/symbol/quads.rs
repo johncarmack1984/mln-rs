@@ -2,7 +2,7 @@ use glam::Vec2;
 use mln_engine::text::PositionedIcon;
 use mln_engine::text::atlas::{ImagePosition, ImagePositions, RectU16};
 use mln_engine::text::constants::ONE_EM;
-use mln_engine::text::glyph::{PositionedContent, Shaping};
+use mln_engine::text::glyph::{GlyphPaint, PositionedContent, Shaping};
 use mln_style::image::ImageStretch;
 use mln_style::math::deg2radf;
 use mln_style::types::{SymbolPlacementType, TextRotationAlignmentType};
@@ -28,8 +28,8 @@ pub(crate) struct SymbolQuad {
     /// is the shared group center.
     pub(crate) glyph_center_x: f32,
     pub(crate) is_sdf: bool,
-    /// The glyph's ordered color planes, or zero for a single image.
-    pub(crate) color_planes: u32,
+    /// Glyph paint determines the atlas margin and any additional planes.
+    pub(crate) paint: GlyphPaint,
     pub(crate) section_index: usize,
     /// The smallest scale of a stretched icon, where its fixed parts fill it.
     pub(crate) min_font_scale: Vec2,
@@ -190,7 +190,7 @@ pub(crate) fn icon_quads(
             glyph_offset: Vec2::ZERO,
             glyph_center_x: 0.0,
             is_sdf: image.sdf,
-            color_planes: 0,
+            paint: if image.sdf { GlyphPaint::SDF } else { GlyphPaint::FIXED },
             section_index: 0,
             min_font_scale,
         }
@@ -289,7 +289,10 @@ pub(crate) fn glyph_quads(
                         let padding = f32::from(ImagePosition::PADDING);
                         ([padding / scale_x, padding / scale_y], 1.0, false, None)
                     }
-                    PositionedContent::Glyph(_) => ([GLYPH_RECT_BUFFER, GLYPH_RECT_BUFFER], 1.0, true, None),
+                    PositionedContent::Glyph(_) if glyph.metrics.paint == GlyphPaint::OUTLINE => {
+                        ([6.0; 2], 1.0, true, None)
+                    }
+                    PositionedContent::Glyph(_) => ([GLYPH_RECT_BUFFER; 2], 1.0, true, None),
                 };
 
                 let rotate_vertical_glyph = (along_line || layout.allow_vertical_placement) && glyph.vertical;
@@ -387,7 +390,7 @@ pub(crate) fn glyph_quads(
                     glyph_offset,
                     glyph_center_x,
                     is_sdf,
-                    color_planes: glyph.metrics.paint.planes(),
+                    paint: glyph.metrics.paint,
                     section_index: glyph.section_index,
                     min_font_scale: Vec2::ZERO,
                 });
@@ -399,7 +402,7 @@ pub(crate) fn glyph_quads(
 #[cfg(test)]
 mod tests {
     use approx::assert_ulps_eq;
-    use mln_engine::text::glyph::{GlyphID, GlyphLayout, GlyphPaint, PositionedGlyph, PositionedLine};
+    use mln_engine::text::glyph::{GlyphID, GlyphLayout, PositionedGlyph, PositionedLine};
 
     use super::*;
 

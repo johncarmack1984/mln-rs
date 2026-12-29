@@ -1045,12 +1045,16 @@ impl FontFaceShaper for LetterShaper {
         Some(GlyphID::with_type(c as u16, self.font))
     }
 
-    fn rasterize(&self, glyph: GlyphID) -> Glyph {
+    fn rasterize_sdf_batch(&self, ids: &[GlyphID]) -> Vec<Glyph> {
         // Keep the face glyph observable even when the store assigns
         // the character's code point to the rasterized glyph.
-        let mut raster = stub_glyph(glyph);
-        raster.metrics.advance = u32::from(glyph.code);
-        raster
+        ids.iter()
+            .map(|&glyph| {
+                let mut raster = stub_glyph(glyph);
+                raster.metrics.advance = u32::from(glyph.code);
+                raster
+            })
+            .collect()
     }
 }
 
@@ -1407,6 +1411,61 @@ fn pbf_range_loads_preserve_shape_cache() {
 /// Distinct font stacks referencing the same font face share one loaded shaper
 /// and one cached shaping entry.
 #[test]
+fn aliases_in_one_tile_share_the_font_file_and_glyphs() {
+    let engine = Arc::new(DeferredEngine::default());
+    let fixture = font_face_fixture(&engine);
+    let faces = ["Heading", "Label"].map(|name| FontFace::new(name, "test://face.ttf", vec![]));
+    let mut deps = GlyphDependencies::default();
+    for face in &faces {
+        let stack = vec![face.name.clone()];
+        deps.record_pbf_glyphs(&stack, 0, [GlyphID::with_type(0, face.font)]);
+        deps.shapes.entry(stack).or_default().entry(horizontal(face.font)).or_default().insert(FACE_TEXT.to_vec(), 0);
+    }
+    let [heading, label] = faces.each_ref().map(|face| font_stack_hash(&vec![face.name.clone()]));
+    let id = GlyphID::with_type(5, faces[0].font);
+    fixture.glyphs().set_font_faces(Some(Arc::new(faces.into())));
+    engine.report(&Ok(()));
+    let answer = fixture.answered(deps);
+    assert_eq!(fixture.requests(), 1);
+    assert!(Arc::ptr_eq(answer.glyphs[&heading][&id].as_ref().unwrap(), answer.glyphs[&label][&id].as_ref().unwrap()));
+}
+
+#[test]
+fn a_tile_keeps_its_whole_batch_while_the_cache_keeps_only_what_fits() {
+    let (fixture, _) = letter_fixture(&DeviceFonts::new(|_| Some("font")), LetterEngine::default());
+    let id = |c: char| GlyphID::with_type(c as u16, device_type("font"));
+    fixture.glyphs().monochrome.set_budget(stub_glyph(id('a')).bitmap.data().len());
+    let answer = fixture.answered(system_text("ab"));
+    let a = Arc::downgrade(&glyph_of(&answer, id('a')).unwrap());
+    let b = Arc::downgrade(&glyph_of(&answer, id('b')).unwrap());
+    drop(answer);
+    assert!(a.upgrade().is_none());
+    assert!(b.upgrade().is_some());
+    fixture.glyphs().reduce_memory_use();
+    assert!(b.upgrade().is_none());
+    let again = fixture.answered(system_text("ab"));
+    assert!(glyph_of(&again, id('a')).is_some() && glyph_of(&again, id('b')).is_some());
+}
+
+#[test]
+fn pressure_releases_idle_local_glyphs_and_reuses_live_atlas_bins() {
+    use crate::draw::dynamic_texture_atlas::DynamicTextureAtlas;
+    use crate::image::image_store::ImageMap;
+    let fixture = Fixture::new(local(CjkRasterizer), ResponseType::Synchronous);
+    let mut atlas = DynamicTextureAtlas::new(512);
+    let idle = Arc::downgrade(&glyph(&fixture.answered(dependencies(&['文'])), '文').unwrap());
+    let first = fixture.answered(dependencies(&['中']));
+    let live = Arc::downgrade(&glyph(&first, '中').unwrap());
+    let _tile = atlas.pack_tile(&first.glyphs, &first.color_glyphs, &ImageMap::new(), &ImageMap::new());
+    drop(first);
+    fixture.glyphs().reduce_memory_use();
+    assert!(idle.upgrade().is_none());
+    let next = fixture.answered(dependencies(&['中', '文']));
+    assert!(Arc::ptr_eq(&live.upgrade().unwrap(), &glyph(&next, '中').unwrap()));
+    assert!(glyph(&next, '文').is_some());
+}
+
+#[test]
 fn font_face_shaper_and_shaping_are_shared_across_font_stacks() {
     let engine = Arc::new(DeferredEngine::default());
     let fixture = font_face_fixture(&engine);
@@ -1518,8 +1577,8 @@ fn background_font_face_loading_runs_off_render_thread() {
         fn glyph_of(&self, _: char) -> Option<GlyphID> {
             None
         }
-        fn rasterize(&self, glyph: GlyphID) -> Glyph {
-            stub_glyph(glyph)
+        fn rasterize_sdf_batch(&self, ids: &[GlyphID]) -> Vec<Glyph> {
+            ids.iter().copied().map(stub_glyph).collect()
         }
     }
     impl FontFaceEngine for BackgroundEngine {
@@ -1831,8 +1890,17 @@ impl FontFaceShaper for ColorShaper {
         true
     }
 
-    fn rasterize(&self, glyph: GlyphID) -> Glyph {
-        if self.outline_fallback { stub_glyph(glyph) } else { color_glyph(glyph) }
+    fn rasterize_sdf_batch(&self, ids: &[GlyphID]) -> Vec<Glyph> {
+        ids.iter()
+            .copied()
+            .map(|glyph| {
+                if self.outline_fallback {
+                    super::to_sdf_with(stub_glyph(glyph), &mut super::SdfScratch::default())
+                } else {
+                    color_glyph(glyph)
+                }
+            })
+            .collect()
     }
 }
 
@@ -1870,7 +1938,7 @@ fn color_dependencies(scales: u8) -> GlyphDependencies {
 }
 
 #[test]
-fn color_glyph_alpha_fallback_is_sdf_transformed_and_scale_scoped() {
+fn color_glyph_outline_fallback_stays_scale_scoped() {
     use crate::draw::dynamic_texture_atlas::DynamicTextureAtlas;
     use crate::image::image_store::ImageMap;
 
@@ -1884,8 +1952,7 @@ fn color_glyph_alpha_fallback_is_sdf_transformed_and_scale_scoped() {
     );
     let fallback = answer.color_glyphs[&stack_hash].get(&(mono_id, 2)).expect("scale-scoped fallback");
     assert!(!fallback.metrics.paint.is_color());
-    let alpha = fallback.bitmap.as_alpha().expect("monochrome fallback");
-    assert!(alpha.data.iter().any(|&v| v != 0 && v != 255), "binary coverage was converted to distances");
+    assert!(fallback.bitmap.as_alpha().is_some());
 
     // Packing routes the alpha fallback to the alpha page (not RGBA) and
     // records it only for the requested scale, not other scales.
@@ -2037,18 +2104,15 @@ fn color_glyph_resolve_returns_complete_batch_even_when_exceeding_cache_budget()
     }
 }
 
-/// An existing custom `FontFaceShaper` that relies on the default
-/// `is_color_glyph() -> false` and returns `GlyphBitmap::Color` from
-/// `rasterize` still packs onto the RGBA page instead of being dropped.
 #[test]
-fn legacy_shaper_returning_color_bitmap_from_rasterize_packs_onto_rgba_page() {
+fn a_color_glyph_in_a_default_scale_batch_packs_onto_the_rgba_page() {
     use crate::draw::dynamic_texture_atlas::DynamicTextureAtlas;
     use crate::image::image_store::ImageMap;
 
-    struct LegacyColorShaper {
+    struct MixedShaper {
         font: GlyphFont,
     }
-    impl FontFaceShaper for LegacyColorShaper {
+    impl FontFaceShaper for MixedShaper {
         fn shape(&self, text: &[char], _: ShapeDirection, _: Option<&str>, shaped: &mut ShapedText) {
             for (cluster, &c) in text.iter().enumerate() {
                 shaped.glyphs.push(ShapedGlyph {
@@ -2062,28 +2126,28 @@ fn legacy_shaper_returning_color_bitmap_from_rasterize_packs_onto_rgba_page() {
         fn glyph_of(&self, c: char) -> Option<GlyphID> {
             Some(GlyphID::with_type(c as u16, self.font))
         }
-        fn rasterize(&self, glyph: GlyphID) -> Glyph {
-            color_glyph(glyph)
+        fn rasterize_sdf_batch(&self, ids: &[GlyphID]) -> Vec<Glyph> {
+            ids.iter().copied().map(color_glyph).collect()
         }
     }
-    struct LegacyEngine;
-    impl FontFaceEngine for LegacyEngine {
+    struct MixedEngine;
+    impl FontFaceEngine for MixedEngine {
         fn prepare(&self, ready: Box<dyn FnOnce(Result<(), String>) + Send>) {
             ready(Ok(()));
         }
         fn load(&self, font: GlyphFont, _: FontData, _: u16, _: bool) -> Option<Box<dyn FontFaceShaper>> {
-            Some(Box::new(LegacyColorShaper { font }))
+            Some(Box::new(MixedShaper { font }))
         }
     }
 
-    let fixture = color_fixture(LegacyEngine, "Test Stack", ResponseType::Synchronous);
+    let fixture = color_fixture(MixedEngine, "Test Stack", ResponseType::Synchronous);
     let answer = fixture.answered(color_dependencies(2));
     let stack_hash = font_stack_hash(&test_stack());
     let id = GlyphID::with_type(u16::from(b'a'), font_face());
     let mut atlas = DynamicTextureAtlas::new(512);
     let (glyph_page, image_page) =
         atlas.pack_tile(&answer.glyphs, &answer.color_glyphs, &ImageMap::default(), &ImageMap::default());
-    let pos = glyph_page.positions.for_stack(stack_hash).lookup(id, 2).expect("legacy color glyph packed");
+    let pos = glyph_page.positions.for_stack(stack_hash).lookup(id, 2).expect("color glyph packed");
     assert!(pos.metrics.paint.is_color());
     assert!(pos.rect.w > 0 && pos.rect.h > 0);
     assert_eq!(image_page.lease.texture_handles().len(), 1);
@@ -2115,8 +2179,8 @@ fn missing_mark_in_primary_face_falls_back_whole_cluster_per_font_stack() {
         fn glyph_of(&self, c: char) -> Option<GlyphID> {
             (self.has_marks || c != '\u{0301}').then(|| GlyphID::with_type(c as u16, self.font))
         }
-        fn rasterize(&self, glyph: GlyphID) -> Glyph {
-            stub_glyph(glyph)
+        fn rasterize_sdf_batch(&self, ids: &[GlyphID]) -> Vec<Glyph> {
+            ids.iter().copied().map(stub_glyph).collect()
         }
     }
     struct MarkEngine {

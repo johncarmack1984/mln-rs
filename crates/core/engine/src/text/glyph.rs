@@ -201,6 +201,9 @@ pub struct GlyphPaint(NonZeroU32);
 impl GlyphPaint {
     /// A signed distance field in the alpha atlas.
     pub const SDF: Self = Self(NonZeroU32::MAX);
+    /// A 32 px/em outline field with a six-unit margin including atlas
+    /// padding. Plane stacks use at most 30 bits.
+    pub const OUTLINE: Self = Self(NonZeroU32::new(1 << 30).unwrap());
     /// A single RGBA bitmap with its own colors.
     pub const FIXED: Self = Self(NonZeroU32::MIN);
 
@@ -211,7 +214,7 @@ impl GlyphPaint {
     /// Whether the glyph draws from the RGBA atlas.
     #[must_use]
     pub fn is_color(self) -> bool {
-        self != Self::SDF
+        self.planes() != 0
     }
 
     /// Number of equally sized planes in the padded atlas rectangle.
@@ -232,7 +235,7 @@ impl GlyphPaint {
     /// contribution before compositing.
     #[must_use]
     pub const fn planes(self) -> u32 {
-        if self.0.get() == Self::SDF.0.get() { 0 } else { self.0.get() }
+        if self.0.get() >= Self::OUTLINE.0.get() { 0 } else { self.0.get() }
     }
 }
 
@@ -244,8 +247,8 @@ pub struct GlyphMetrics {
     pub top: f32,
     pub advance: u32,
     /// Horizontal and vertical ratios of bitmap texels to logical 24 px/em
-    /// glyph units (`[1.0, 1.0]` for standard 24 px SDF glyphs, `[2.0, 2.0]`
-    /// for 48 px local glyphs, `[s, s]` for demand-scaled `COLR` glyphs, or
+    /// glyph units (`[1.0; 2]` for standard 24 px SDF glyphs, `[4.0 / 3.0; 2]`
+    /// for 32 px local outlines, `[s, s]` for demand-scaled `COLR` glyphs, or
     /// `[ppem_x / 24.0, ppem_y / 24.0]` for bitmap color strikes).
     pub texture_scale: [f32; 2],
     pub paint: GlyphPaint,
@@ -279,8 +282,8 @@ impl GlyphMetrics {
 /// premultiplied RGBA color bitmap.
 #[derive(Clone, PartialEq, Debug, mln_wire::Wire)]
 pub enum GlyphBitmap {
-    /// Coverage before SDF conversion, or a signed distance field with border
-    /// (`Glyph::BORDER_SIZE`).
+    /// Coverage or a signed distance field. Outline fields have a wider
+    /// border than the three pixels in supplied PBFs.
     Alpha(AlphaImage),
     /// Premultiplied RGBA pixels of a color glyph (`COLRv0`/`COLRv1`).
     Color(PremultipliedImage),
@@ -343,8 +346,7 @@ impl GlyphBitmap {
 #[derive(Clone, PartialEq, Debug, Default, mln_wire::Wire)]
 pub struct Glyph {
     pub id: GlyphID,
-    /// A signed distance field of the glyph with a border (`BORDER_SIZE`), or
-    /// premultiplied RGBA pixels for a color glyph.
+    /// Coverage, signed distances or premultiplied RGBA color planes.
     pub bitmap: GlyphBitmap,
     pub metrics: GlyphMetrics,
 }
@@ -682,7 +684,7 @@ impl FontFace {
     }
 
     fn with_options(name: &str, url: &str, ranges: Vec<FontFaceRange>, options: FontFaceLoadOptions) -> Self {
-        let font = face_type_with_options(url, name, &ranges, &options);
+        let font = face_type_with_options(url, name, &ranges, &options, 0);
         Self { font, name: name.to_owned(), url: url.to_owned(), ranges, data: None, options }
     }
 
@@ -705,7 +707,13 @@ impl FontFace {
 
     fn refresh_font_type(&mut self) {
         if self.font != GlyphFont::FontPBF && self.font != GlyphFont::SYSTEM {
-            self.font = face_type_with_options(&self.url, &self.name, &self.ranges, &self.options);
+            self.font = face_type_with_options(
+                &self.url,
+                &self.name,
+                &self.ranges,
+                &self.options,
+                self.data.as_ref().map_or(0, FontData::face_index),
+            );
         }
     }
 
@@ -745,7 +753,11 @@ impl FontFace {
     /// The URL is still used to tell fonts apart, so give each font its own.
     #[must_use]
     pub fn with_data(mut self, data: FontData) -> Self {
+        let changed = self.data.as_ref().map_or(0, FontData::face_index) != data.face_index();
         self.data = Some(data);
+        if changed {
+            self.refresh_font_type();
+        }
         self
     }
 }
@@ -955,7 +967,10 @@ impl<'a> StackGlyphs<'a> {
 /// Everything that distinguishes one face's cached glyphs from another's.
 struct FaceKey {
     url: String,
-    name: String,
+    face_index: u32,
+    // Names select a face. Named aliases can share its shaper and atlas bins,
+    // but a fallback can occupy a different position in the same stack.
+    fallback: bool,
     ranges: Vec<FontFaceRange>,
     options: FontFaceLoadOptions,
 }
@@ -971,22 +986,32 @@ static FACE_TYPES: Mutex<FaceTypes> = Mutex::new(FaceTypes { last: 0, types: Vec
 
 #[cfg(test)]
 pub(crate) fn face_type(url: &str, font: &str, ranges: &[FontFaceRange]) -> GlyphFont {
-    face_type_with_options(url, font, ranges, &FontFaceLoadOptions::default())
+    face_type_with_options(url, font, ranges, &FontFaceLoadOptions::default(), 0)
 }
 
-fn face_type_with_options(url: &str, font: &str, ranges: &[FontFaceRange], options: &FontFaceLoadOptions) -> GlyphFont {
+fn face_type_with_options(
+    url: &str,
+    font: &str,
+    ranges: &[FontFaceRange],
+    options: &FontFaceLoadOptions,
+    face_index: u32,
+) -> GlyphFont {
+    let fallback = font.is_empty();
     let mut types = FACE_TYPES.lock();
-    let found = types
-        .types
-        .iter()
-        .find(|(key, _)| key.url == url && key.name == font && key.ranges == ranges && &key.options == options);
+    let found = types.types.iter().find(|(key, _)| {
+        key.url == url
+            && key.face_index == face_index
+            && key.fallback == fallback
+            && key.ranges == ranges
+            && &key.options == options
+    });
     if let Some(&(_, id)) = found {
         return GlyphFont::Face(id);
     }
     // Neither 0 (`FontPBF`) nor `u16::MAX` (`SYSTEM`).
     types.last = if types.last >= u16::MAX - 1 { 1 } else { types.last + 1 };
     let id = NonZeroU16::new(types.last).unwrap_or(NonZeroU16::MIN);
-    let key = FaceKey { url: url.to_owned(), name: font.to_owned(), ranges: ranges.to_vec(), options: options.clone() };
+    let key = FaceKey { url: url.to_owned(), face_index, fallback, ranges: ranges.to_vec(), options: options.clone() };
     types.types.push((key, id));
     GlyphFont::Face(id)
 }
@@ -994,6 +1019,21 @@ fn face_type_with_options(url: &str, font: &str, ranges: &[FontFaceRange], optio
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn aliases_share_only_equivalent_font_instances() {
+        let url = "app://collection.ttc";
+        let first = FontFace::new("Heading", url, vec![]);
+        let alias = FontFace::new("Label", url, vec![]);
+        assert_eq!(first.font, alias.font);
+        assert_ne!(first.name, alias.name);
+        assert_ne!(first.font, FontFace::fallback(url, vec![]).font);
+        assert_ne!(first.font, FontFace::new("Label", url, vec![(0, 127)]).font);
+        assert_ne!(first.font, alias.clone().with_palette(FontPalette::Light).font);
+        let other = alias.with_data(FontData::default().with_face_index(1));
+        assert_ne!(first.font, other.font);
+        assert_eq!(first.font, other.with_data(FontData::default()).font);
+    }
 
     #[test]
     fn changing_axes_on_the_same_face_selects_different_cached_glyphs() {

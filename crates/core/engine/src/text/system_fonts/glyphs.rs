@@ -223,7 +223,7 @@ mod tests {
         let data = face.data.expect("a device face holds its file");
         let shaper = Shaper::with_options(face.font, data, &face.options);
         let id = shaper.glyph_of(c).unwrap_or_else(|| panic!("no glyph for {c} in {}", face.url));
-        Some(shaper.rasterize_glyph(id))
+        Some(shaper.atlas_glyph(id, crate::text::glyph::DEFAULT_COLOR_SCALE))
     }
 
     #[test]
@@ -266,7 +266,7 @@ mod tests {
                 println!("{c} for {name:?}: {:?}", glyph.as_ref().map(|glyph| glyph.metrics));
                 if let Some(glyph) = glyph {
                     assert!(glyph.metrics.advance > 0, "{c} for {name:?}");
-                    assert!(glyph.bitmap.data().iter().any(|&alpha| alpha > 0), "{c} for {name:?}");
+                    assert!(crate::text::tests::ink(&glyph) > 0, "{c} for {name:?}");
                 }
             }
         }
@@ -281,7 +281,7 @@ mod tests {
             let Some((family, _)) = picked.flatten() else { continue };
             let ink = |name: &str| {
                 let glyph = chosen_glyph(&[name], c)?;
-                Some(glyph.bitmap.data().iter().map(|&alpha| u64::from(alpha)).sum::<u64>())
+                Some(crate::text::tests::ink(&glyph))
             };
             let named = |name: &str| {
                 let found =

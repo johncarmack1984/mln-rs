@@ -287,19 +287,11 @@ impl Shaper {
         Some(GlyphID::with_type(self.face.glyph_of(c)?, self.font))
     }
 
-    /// The glyph's coverage at 24 px, before the signed distance field, or its
-    /// default-scale color bitmap.
+    /// A glyph ready for the atlas. Only color bitmaps depend on the
+    /// requested scale. Outlines always produce a 32 px/em distance field.
     #[must_use]
-    pub fn rasterize_glyph(&self, glyph: GlyphID) -> Glyph {
-        self.face.rasterize_glyph(glyph)
-    }
-
-    /// Rasterizes a color glyph at the requested physical scale bucket (`1`,
-    /// `2`, `4`, or `8`), falling back to monochrome coverage if the glyph has
-    /// no color definition.
-    #[must_use]
-    pub fn rasterize_color_glyph(&self, glyph: GlyphID, scale: u8) -> Glyph {
-        self.face.rasterize_color_glyph(glyph, scale)
+    pub fn atlas_glyph(&self, glyph: GlyphID, color_scale: u8) -> Glyph {
+        crate::text::rasterize::atlas_glyph(&self.face, glyph, color_scale)
     }
 
     fn plan(

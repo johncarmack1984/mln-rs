@@ -12,8 +12,7 @@
 use std::num::NonZeroU16;
 
 use mln_engine::text::font_face_wire::{WireGlyph, WireMetrics};
-use mln_engine::text::glyph::{FontData, Glyph, GlyphFont, GlyphID};
-use mln_engine::text::tiny_sdf::{SdfScratch, to_sdf_with};
+use mln_engine::text::glyph::{DEFAULT_COLOR_SCALE, FontData, Glyph, GlyphFont, GlyphID};
 use mln_engine::text::{ShapeDirection, ShapedText, Shaper};
 use wasm_bindgen::prelude::*;
 
@@ -93,17 +92,6 @@ impl Face {
         codes.iter().copied().filter(|&code| self.is_color_glyph(code)).collect()
     }
 
-    /// Rasterizes the glyph `code` as `[metrics, bitmap]`, the metrics a
-    /// `Float64Array` of one [`WireMetrics`] record, the bitmap a
-    /// `Uint8Array`.
-    pub fn rasterize(&self, code: u16) -> js_sys::Array {
-        let glyph = self.shaper.rasterize_glyph(GlyphID::with_type(code, self.font));
-        let metrics = WireMetrics { metrics: glyph.metrics, bitmap: glyph.bitmap.size() }.encode();
-        let metrics = js_sys::Float64Array::from(&metrics[..]);
-        let bitmap = js_sys::Uint8Array::from(glyph.bitmap.data());
-        js_sys::Array::of2(&metrics, &bitmap)
-    }
-
     /// Shapes a batch of concatenated UTF-8 runs in `language`, as `shape`
     /// does, in one Wasm call, each in the direction `ShapeDirection::code`
     /// numbers, returning `[counts: Uint32Array, glyphs: Float32Array]` with
@@ -145,7 +133,9 @@ impl Face {
     /// [`WireMetrics`] record per glyph and all bitmaps concatenated.
     #[wasm_bindgen(js_name = rasterizeSdfBatch)]
     pub fn rasterize_sdf_batch(&self, codes: &[u16]) -> js_sys::Array {
-        encode_batch(codes.iter().map(|&code| self.shaper.rasterize_glyph(GlyphID::with_type(code, self.font))))
+        encode_batch(
+            codes.iter().map(|&code| self.shaper.atlas_glyph(GlyphID::with_type(code, self.font), DEFAULT_COLOR_SCALE)),
+        )
     }
 
     /// Rasterizes a batch of color glyphs at per-request physical scale
@@ -157,7 +147,7 @@ impl Face {
             codes
                 .iter()
                 .zip(scales)
-                .map(|(&code, &scale)| self.shaper.rasterize_color_glyph(GlyphID::with_type(code, self.font), scale)),
+                .map(|(&code, &scale)| self.shaper.atlas_glyph(GlyphID::with_type(code, self.font), scale)),
         )
     }
 }
@@ -165,9 +155,7 @@ impl Face {
 fn encode_batch(glyphs: impl ExactSizeIterator<Item = Glyph>) -> js_sys::Array {
     let mut metrics = Vec::with_capacity(glyphs.len() * WireMetrics::LEN);
     let mut bitmaps = Vec::new();
-    let mut scratch = SdfScratch::default();
     for glyph in glyphs {
-        let glyph = to_sdf_with(glyph, &mut scratch);
         metrics.extend(WireMetrics { metrics: glyph.metrics, bitmap: glyph.bitmap.size() }.encode());
         bitmaps.extend_from_slice(glyph.bitmap.data());
     }

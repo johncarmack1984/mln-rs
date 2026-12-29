@@ -206,9 +206,9 @@ Varyings main(",
         projectionScaling = lerp(projectionScaling, 1.0 / circumferenceRatioAtTileY(anchor_pos_tile_y) * drawableVector[ubo_index].pitched_scale, MLN_PROJECTION.projection_transition);
     }
 #endif
-    float2 posOffset = ",
+",
             $pos_offset,
-            r";
+            r"
     float4 pos = mul(drawableVector[ubo_index].coord_matrix, float4(projected_pos.xy / projected_pos.w + variable_shift + mul(rotation_matrix, posOffset) * projectionScaling, z, 1.0));
     if (pitch_with_map != 0) {
         pos = projectTileWithElevation(pos.xy, pos.z);
@@ -232,11 +232,11 @@ Varyings main(",
     };
 }
 
-/// Shared SDF vertex tail (`gamma_scaled`, `halo_edge`, `is_halo`, colors).
-macro_rules! symbol_sdf_vertex_tail {
-    ($($extra:expr)?) => {
-        concat!(
-            r"
+/// Leave one bilinear footprint beyond the visible edge. For pitched
+/// labels the far plane bounds clip w across the entire quad.
+macro_rules! symbol_sdf_offset {
+    () => {
+        r"
 #if defined(HAS_UNIFORM_u_halo_width)
     float halo_width = is_text_prop != 0 ? props.text_halo_width : props.icon_halo_width;
 #else
@@ -247,7 +247,28 @@ macro_rules! symbol_sdf_vertex_tail {
 #else
     float halo_blur = row_number(ROW_DATA, input.a_feature, drawableVector[ubo_index].row_layout, 20u, drawableVector[ubo_index].halo_blur_t);
 #endif
-    float EDGE_GAMMA = 0.105 / paintParams.pixel_ratio;
+    float4 offset = float4(input.a_pixeloffset);
+    bool outline = is_text_prop != 0 && offset.w != 0.0;
+    float EDGE_GAMMA = (outline ? 0.0798 : 0.105) / paintParams.pixel_ratio;
+    float2 posOffset = a_offset / 32.0 * fontScale;
+    if (outline) {
+        float max_gamma = pitch_with_map != 0 ? paintParams.far_z / drawableVector[ubo_index].gamma_scale : 1.0;
+        float extent = (is_halo ? halo_width : 0.0) + max_gamma * (EDGE_GAMMA * SDF_PX + (is_halo ? 1.19 * halo_blur : 0.0));
+        float inset = max(0.0, 5.25 - extent / max(fontScale, 0.001)) * (4.0 / 3.0);
+        posOffset += offset.xy * (fontScale * inset / 2048.0);
+        a_tex += offset.zw * inset;
+    } else if (is_text_prop == 0) {
+        posOffset += offset.xy;
+    }
+"
+    };
+}
+
+/// Shared SDF vertex tail (`gamma_scaled`, `halo_edge`, `is_halo`, colors).
+macro_rules! symbol_sdf_vertex_tail {
+    ($($extra:expr)?) => {
+        concat!(
+            r"
     output.is_halo = is_halo ? 1 : 0;
     float haloBlurGamma = is_halo ? halo_blur * 1.19 / SDF_PX : 0.0;
     output.gamma_scaled = (haloBlurGamma + EDGE_GAMMA) / (fontScale * drawableVector[ubo_index].gamma_scale) * pos.w;
@@ -343,7 +364,7 @@ struct Varyings {
             header: "",
             params: "VertexInput input",
             early_cull: "",
-            pos_offset: "a_offset * max(float4(input.a_pixeloffset).zw / 256.0, fontScale) / 32.0 + float4(input.a_pixeloffset).xy / 16.0",
+            pos_offset: "    float2 posOffset = a_offset * max(float4(input.a_pixeloffset).zw / 256.0, fontScale) / 32.0 + float4(input.a_pixeloffset).xy / 16.0;\n",
             texsize: "drawableVector[ubo_index].texsize",
             tail: "",
         },
@@ -378,7 +399,7 @@ pub(crate) const SYMBOL_SDF: HlslSource = HlslSource {
             header: "#define SDF_PX 8.0\n",
             params: "VertexInput input, uint instance_id : SV_InstanceID",
             early_cull: "    bool is_halo = drawableVector[ubo_index].draws_halo != 0 && (instance_id + first_instance) == 0u;\n",
-            pos_offset: "a_offset / 32.0 * fontScale + float2(input.a_pixeloffset.xy)",
+            pos_offset: symbol_sdf_offset!(),
             texsize: "drawableVector[ubo_index].texsize",
             tail: symbol_sdf_vertex_tail!(),
         },
@@ -461,7 +482,7 @@ pub(crate) const SYMBOL_TEXT_AND_ICON: HlslSource = HlslSource {
             header: "#define SDF_PX 8.0\n",
             params: "VertexInput input, uint instance_id : SV_InstanceID",
             early_cull: text_and_icon_cull!(),
-            pos_offset: "a_offset / 32.0 * fontScale",
+            pos_offset: symbol_sdf_offset!(),
             texsize: "is_icon ? drawableVector[ubo_index].texsize_icon : drawableVector[ubo_index].texsize",
             tail: symbol_sdf_vertex_tail!("    output.planes = is_icon ? max(1u, uint(input.a_pixeloffset.x) | (uint(input.a_pixeloffset.y) << 15u)) : 0u;\n    output.plane_step = float(input.a_pixeloffset.z) / texsize.y;\n"),
         },

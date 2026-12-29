@@ -1,0 +1,45 @@
+{
+  "version": 8,
+  "metadata": {
+    "test": {
+      "width": 320,
+      "height": 160,
+      "pixelRatio": 2,
+      "description": "Rotated glyphs keep the full width of each feature's halo, including the soft edge."
+    }
+  },
+  "font-faces": {"Noto": "local://font/NotoSerifCJKjp-Regular.woff2"},
+  "sources": {
+    "points": {
+      "type": "geojson",
+      "data": {
+        "type": "FeatureCollection",
+        "features": [
+          {"type": "Feature", "properties": {"width": 1}, "geometry": {"type": "Point", "coordinates": [-50, 0]}},
+          {"type": "Feature", "properties": {"width": 8}, "geometry": {"type": "Point", "coordinates": [50, 0]}}
+        ]
+      }
+    }
+  },
+  "layers": [
+    {"id": "background", "type": "background", "paint": {"background-color": "#8ca5bc"}},
+    {
+      "id": "labels",
+      "type": "symbol",
+      "source": "points",
+      "layout": {
+        "text-field": "Ag",
+        "text-font": ["Noto"],
+        "text-size": 48,
+        "text-rotate": -28,
+        "text-allow-overlap": true
+      },
+      "paint": {
+        "text-color": "#183452",
+        "text-halo-color": "#ffffff",
+        "text-halo-width": ["get", "width"],
+        "text-halo-blur": 1
+      }
+    }
+  ]
+}

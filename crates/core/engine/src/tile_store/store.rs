@@ -940,6 +940,7 @@ impl TileStore {
         for source in self.sources.values_mut() {
             source.reduce_memory_use(&mut self.ctx);
         }
+        self.ctx.glyphs.reduce_memory_use();
     }
 
     pub(crate) fn dump_debug_logs(&self) {

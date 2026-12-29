@@ -28,7 +28,7 @@ fn shape(font: &[u8]) -> (Vec<GlyphID>, Vec<GlyphAdjust>, Vec<crate::text::glyph
     shaper.shape(&text, ShapeDirection::LeftToRight, None, &mut shaped);
     let ids: Vec<GlyphID> = shaped.glyphs.iter().map(|g| g.id).collect();
     let adjusts: Vec<GlyphAdjust> = shaped.glyphs.iter().map(|g| g.adjust).collect();
-    let glyphs = ids.iter().map(|&id| shaper.rasterize_glyph(id)).collect();
+    let glyphs = ids.iter().map(|&id| shaper.atlas_glyph(id, crate::text::glyph::DEFAULT_COLOR_SCALE)).collect();
     (ids, adjusts, glyphs)
 }
 

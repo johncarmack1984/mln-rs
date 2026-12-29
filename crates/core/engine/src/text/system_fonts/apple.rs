@@ -434,12 +434,12 @@ mod tests {
         let ink = |weight: f32| {
             let shaper = Shaper::at_weight(GlyphFont::SYSTEM, data.clone(), weight);
             let id = shaper.glyph_of('\u{4E2D}').expect("a glyph for the ideograph");
-            let glyph = shaper.rasterize_glyph(id);
+            let glyph = shaper.atlas_glyph(id, crate::text::glyph::DEFAULT_COLOR_SCALE);
             let location = parsed.axes().location([("wght", weight)]);
             let size = skrifa::instance::Size::new(SDF_FONT_SIZE as f32);
             let advance = parsed.glyph_metrics(size, &location).advance_width(skrifa::GlyphId::new(id.code.into()));
             assert_eq!(Some(glyph.metrics.advance as f32), advance.map(f32::round), "at {weight}");
-            glyph.bitmap.data().iter().map(|&coverage| u32::from(coverage)).sum::<u32>()
+            crate::text::tests::ink(&glyph)
         };
         let (regular, semibold) = (ink(400.0), ink(600.0));
         assert!(0 < regular && regular < semibold, "{regular} {semibold}");

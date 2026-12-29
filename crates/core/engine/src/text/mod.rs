@@ -1,8 +1,9 @@
 //! Text shaping and glyphs.
 //!
-//! Font faces shape with HarfRust and draw their glyphs from skrifa's
-//! hinted outlines (`shaper.rs`). Arabic text drawn with glyph PBFs takes
-//! presentation forms instead (`arabic.rs`).
+//! HarfRust shapes font faces at 24 px/em. The atlas stores monochrome
+//! outlines as 32 px/em distance fields and color glyphs as bitmaps at
+//! the requested scale. Arabic text drawn with glyph PBFs takes
+//! presentation forms (`arabic.rs`).
 //!
 //! Glyph requests (`glyph_store`), the font-face engine
 //! ([`font_face_engine`]) and the device's fonts ([`system_fonts`], with the

@@ -80,7 +80,7 @@ fn main(",
     var out: VertexOutput;
 
     let drawable = drawableVector[globalIndex.value];
-    let a_tex = vec2<f32>(f32(in.data.x), f32(in.data.y));
+    var a_tex = vec2<f32>(f32(in.data.x), f32(in.data.y));
     let a_size = vec2<f32>(f32(in.data.z), f32(in.data.w));
     let a_size_min = floor(a_size.x * 0.5);
 ",
@@ -219,9 +219,9 @@ fn main(",
         projectionScaling = mix(projectionScaling, 1.0 / circumferenceRatioAtTileY(anchor_pos_tile_y, projection) * drawable.pitched_scale, projection.projection_transition);
     }
 #endif
-    let posOffset = ",
+",
             $pos_offset,
-            r";
+            r"
     var position = drawable.coord_matrix * vec4<f32>(projected_pos.xy / projected_pos.w + variable_shift + rotation_matrix * posOffset * projectionScaling, z, 1.0);
     if (drawable.pitch_with_map != 0) {
         position = projectTileWithElevation(position.xy, position.z, projection);
@@ -246,14 +246,11 @@ fn main(",
     };
 }
 
-/// Shared SDF vertex tail (`gamma_scaled`, `halo_edge`, `is_halo`, colors).
-macro_rules! symbol_sdf_vertex_tail {
-    ($($extra:expr)?) => {
-        concat!(
-            r"
-    // A glyph's edge's gamma, scaled by clip w, and the inner edge of its
-    // halo: the same over a quad but for the clip w, which interpolates
-    // linearly.
+/// Leave one bilinear footprint beyond the visible edge. For pitched
+/// labels the far plane bounds clip w across the entire quad.
+macro_rules! symbol_sdf_offset {
+    () => {
+        r"
 #ifndef HAS_UNIFORM_u_halo_width
     let halo_width = row_number(in.feature, drawable.row_layout, 16u, drawable.halo_width_t);
 #else
@@ -264,7 +261,28 @@ macro_rules! symbol_sdf_vertex_tail {
 #else
     let halo_blur = select(props.icon_halo_blur, props.text_halo_blur, drawable.is_text_prop != 0);
 #endif
-    let EDGE_GAMMA = 0.105 / paintParams.pixel_ratio;
+    let offset = vec4<f32>(in.pixeloffset);
+    let outline = drawable.is_text_prop != 0 && offset.w != 0.0;
+    let EDGE_GAMMA = select(0.105, 0.0798, outline) / paintParams.pixel_ratio;
+    var posOffset = a_offset / 32.0 * fontScale;
+    if (outline) {
+        let max_gamma = select(1.0, paintParams.far_z / drawable.gamma_scale, pitch_with_map);
+        let extent = select(0.0, halo_width, is_halo) + max_gamma * (EDGE_GAMMA * SDF_PX + select(0.0, 1.19 * halo_blur, is_halo));
+        let inset = max(0.0, 5.25 - extent / max(fontScale, 0.001)) * (4.0 / 3.0);
+        posOffset += offset.xy * (fontScale * inset / 2048.0);
+        a_tex += offset.zw * inset;
+    } else if (drawable.is_text_prop == 0) {
+        posOffset += offset.xy;
+    }
+"
+    };
+}
+
+/// Shared SDF vertex tail (`gamma_scaled`, `halo_edge`, `is_halo`, colors).
+macro_rules! symbol_sdf_vertex_tail {
+    ($($extra:expr)?) => {
+        concat!(
+            r"
     out.is_halo = select(0u, 1u, is_halo);
     let halo_blur_gamma = select(0.0, halo_blur * 1.19 / SDF_PX, is_halo);
     out.gamma_scaled = (halo_blur_gamma + EDGE_GAMMA) / (fontScale * drawable.gamma_scale) * gamma_scale;
@@ -357,7 +375,7 @@ pub(crate) const SYMBOL_ICON: WgslSource = WgslSource {
         varyings: symbol_varyings!(icon),
         params: "in: VertexInput",
         early_cull: "",
-        pos_offset: "a_offset * max(vec2<f32>(f32(in.pixeloffset.z), f32(in.pixeloffset.w)) / 256.0, vec2<f32>(fontScale)) / 32.0 + vec2<f32>(f32(in.pixeloffset.x), f32(in.pixeloffset.y)) / 16.0",
+        pos_offset: "    var posOffset = a_offset * max(vec2<f32>(f32(in.pixeloffset.z), f32(in.pixeloffset.w)) / 256.0, vec2<f32>(fontScale)) / 32.0 + vec2<f32>(f32(in.pixeloffset.x), f32(in.pixeloffset.y)) / 16.0;\n",
         texsize: "drawable.texsize",
         tail: "",
     }),
@@ -398,7 +416,7 @@ pub(crate) const SYMBOL_SDF: WgslSource = WgslSource {
         varyings: symbol_varyings!(sdf),
         params: "in: VertexInput, @builtin(instance_index) instance_index: u32",
         early_cull: "    let is_halo = drawable.draws_halo != 0 && instance_index == 0u;\n",
-        pos_offset: "a_offset / 32.0 * fontScale + vec2<f32>(f32(in.pixeloffset.x), f32(in.pixeloffset.y))",
+        pos_offset: symbol_sdf_offset!(),
         texsize: "drawable.texsize",
         tail: symbol_sdf_vertex_tail!(),
     }),
@@ -486,7 +504,7 @@ pub(crate) const SYMBOL_TEXT_AND_ICON: WgslSource = WgslSource {
         varyings: symbol_varyings!(sdf, "    @location(8) @interpolate(flat) planes: u32,\n    @location(6) @interpolate(flat) plane_step: f32,\n"),
         params: "in: VertexInput, @builtin(instance_index) instance_index: u32",
         early_cull: text_and_icon_cull!(),
-        pos_offset: "a_offset / 32.0 * fontScale",
+        pos_offset: symbol_sdf_offset!(),
         texsize: "select(drawable.texsize, drawable.texsize_icon, is_icon)",
         tail: symbol_sdf_vertex_tail!("    out.planes = select(0u, max(1u, u32(in.pixeloffset.x) | (u32(in.pixeloffset.y) << 15u)), is_icon);\n    out.plane_step = f32(in.pixeloffset.z) / texsize.y;\n"),
     }),

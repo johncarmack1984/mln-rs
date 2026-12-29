@@ -13,10 +13,10 @@ use std::num::NonZeroU16;
 
 use mln_engine::text::atlas::ImagePositions;
 use mln_engine::text::constants::ONE_EM;
+use mln_engine::text::font_face_engine::FontFaceShaper;
 use mln_engine::text::glyph::{GlyphFont, GlyphID, GlyphPosition, GlyphPositions, GlyphRange, glyph_range};
 use mln_engine::text::glyph_pbf::parse_glyph_pbf;
 use mln_engine::text::tagged_string::font_stack_hash;
-use mln_engine::text::tiny_sdf::transform_raster_to_sdf;
 use mln_engine::text::{SectionOptions, ShapeDirection, ShapedText, Shaper, ShapingOptions, TaggedString, shape_text};
 use mln_style::feature::{GeometryTileFeature, Value};
 use mln_style::types::{SymbolAnchorType, TextJustifyType, TextWritingModeType};
@@ -185,9 +185,8 @@ fn parse_glyph_ranges(bench: &mut Bench, tile: LabelTile, repeats: u64) {
 /// The Japanese glyphs of the labels of a sparse tile of the Tokyo tiles
 /// ([`SPARSE`]), as a style whose font faces cover Japanese script draws
 /// them: each name in Japanese script shaped with Noto Sans JP to find its
-/// glyphs, then each glyph drawn once from the font's outline, as a bitmap
-/// of its coverage, and turned into a signed distance field. Only the
-/// drawing is measured.
+/// glyphs, then each glyph drawn once as an atlas-ready distance field.
+/// Only drawing is measured.
 fn glyph_sdf_sparse(bench: &mut Bench) {
     glyph_sdf(bench, SPARSE, 4);
 }
@@ -208,15 +207,9 @@ fn glyph_sdf(bench: &mut Bench, tile: LabelTile, repeats: u64) {
         shaper.shape(japanese, ShapeDirection::LeftToRight, None, &mut shaped);
         glyphs.extend(shaped.glyphs.into_iter().map(|g| g.id));
     }
+    let glyphs: Vec<_> = glyphs.into_iter().collect();
     for _ in 0..repeats {
-        bench.measure(|| {
-            for &glyph in &glyphs {
-                let drawn = shaper.rasterize_glyph(glyph);
-                if let Some(alpha) = drawn.bitmap.as_alpha() {
-                    black_box(transform_raster_to_sdf(alpha, 8.0, 0.25));
-                }
-            }
-        });
+        bench.measure(|| black_box(shaper.rasterize_sdf_batch(&glyphs)));
     }
     bench.per("glyph", repeats * glyphs.len() as u64);
 }

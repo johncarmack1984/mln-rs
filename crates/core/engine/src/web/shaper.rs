@@ -48,9 +48,6 @@ extern "C" {
     #[wasm_bindgen(method, catch, js_name = isColorGlyph)]
     fn is_color_glyph(this: &Face, code: u16) -> Result<bool, JsValue>;
 
-    #[wasm_bindgen(method, catch)]
-    fn rasterize(this: &Face, code: u16) -> Result<js_sys::Array, JsValue>;
-
     #[wasm_bindgen(method, catch, js_name = shapeBatch)]
     fn shape_batch(
         this: &Face,
@@ -262,33 +259,6 @@ impl FontFaceShaper for ShaperFace {
                 Vec::new()
             }
         }
-    }
-
-    fn rasterize(&self, glyph: GlyphID) -> Glyph {
-        let empty = Glyph { id: glyph, ..Glyph::default() };
-        let parts = match self.face.rasterize(glyph.code) {
-            Ok(parts) => parts,
-            Err(error) => {
-                tracing::error!(target: log_target::GLYPH, error = %message(&error), "Rasterizing a font face's glyph failed");
-                return empty;
-            }
-        };
-        let metrics = parts.get(0).unchecked_into::<js_sys::Float64Array>().to_vec();
-        let bitmap = parts.get(1).unchecked_into::<js_sys::Uint8Array>().to_vec();
-        let Some(WireMetrics { metrics, bitmap: size }) = WireMetrics::decode_one(&metrics) else {
-            return empty;
-        };
-        let channels = if metrics.paint.is_color() { 4usize } else { 1usize };
-        let expected_len = (size.width as usize).saturating_mul(size.height as usize).saturating_mul(channels);
-        if bitmap.len() != expected_len {
-            return empty;
-        }
-        let bitmap = if metrics.paint.is_color() {
-            GlyphBitmap::Color(PremultipliedImage::from_vec(size, bitmap))
-        } else {
-            GlyphBitmap::Alpha(AlphaImage::from_vec(size, bitmap))
-        };
-        Glyph { id: glyph, bitmap, metrics }
     }
 
     fn shape_batch(&self, runs: &[(&[char], ShapeDirection)], language: Option<&str>) -> Vec<ShapedText> {

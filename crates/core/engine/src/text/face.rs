@@ -3,9 +3,9 @@
 use std::sync::{Arc, OnceLock};
 
 use skrifa::font::glyph::color::PaletteType;
-use skrifa::{Font, GlyphId, HintOptions, ScalerFont};
+use skrifa::{Font, GlyphId, ScalerFont};
 
-use crate::text::glyph::{DEFAULT_COLOR_SCALE, FontData, FontPalette, Glyph, GlyphID};
+use crate::text::glyph::{FontData, FontPalette};
 
 /// The size glyphs are drawn and shaped at, in pixels per em.
 pub(crate) const SDF_FONT_SIZE: i32 = 24;
@@ -16,7 +16,7 @@ pub(crate) struct Face {
     /// made at another weight), or `None` when the data
     /// holds no font this can read or the font maps no characters.
     font: Option<Font>,
-    /// The hinted glyph loader at `SDF_FONT_SIZE`, made on first use.
+    /// The outline loader at `SDF_FONT_SIZE`, made on first use.
     scaler: Arc<OnceLock<ScalerFont>>,
     has_bitmap_strikes: bool,
     /// Resolved OpenType `CPAL` palette (unpremultiplied sRGBA) after applying
@@ -111,14 +111,11 @@ impl Face {
         &self.resolved_palette
     }
 
-    /// The hinted glyph loader of a valid face: the font's own hinting, or
-    /// the autohinter for a font that has none.
+    /// A field shared across sizes and rotations needs the design outline
+    /// independent of any one screen's pixel grid.
     pub(crate) fn scaler(&self) -> Option<&ScalerFont> {
         let font = self.font.as_ref()?;
-        Some(
-            self.scaler
-                .get_or_init(|| ScalerFont::hinted(font.clone(), SDF_FONT_SIZE as f32, HintOptions::auto_fallback())),
-        )
+        Some(self.scaler.get_or_init(|| ScalerFont::unhinted(font.clone(), Some(SDF_FONT_SIZE as f32))))
     }
 
     /// Whether `index` is a color glyph (`COLRv0`, `COLRv1`, `sbix`, or
@@ -157,16 +154,6 @@ impl Face {
     #[cfg(all(target_vendor = "apple", feature = "system-fonts"))]
     pub(crate) fn core_text_outlines(&self) -> Option<&crate::text::system_fonts::apple::Outlines> {
         self.core_text_outlines.as_ref()
-    }
-
-    #[must_use]
-    pub(crate) fn rasterize_glyph(&self, glyph: GlyphID) -> Glyph {
-        crate::text::rasterize::rasterize_glyph_at_scale(self, glyph, DEFAULT_COLOR_SCALE)
-    }
-
-    #[must_use]
-    pub(crate) fn rasterize_color_glyph(&self, glyph: GlyphID, scale: u8) -> Glyph {
-        crate::text::rasterize::rasterize_glyph_at_scale(self, glyph, scale)
     }
 }
 

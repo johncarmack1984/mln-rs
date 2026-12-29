@@ -55,7 +55,7 @@
 // it is full.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use hashlink::LinkedHashMap;
 use mln_style::collections::{VecMap, VecSet};
@@ -126,15 +126,31 @@ struct ColorRequest {
     mask: u8,
 }
 
-/// What draws a code point when a glyph PBF does not.
-enum LocalSource {
-    Monochrome(Arc<Glyph>),
+/// How to find the bitmap for a shaped glyph or a local substitute for a PBF.
+enum GlyphSource {
+    Monochrome(Weak<Glyph>),
     /// The face's glyph ID, drawn at each requested scale.
     Color(GlyphID),
 }
 
+impl GlyphSource {
+    fn bitmap(&self, cache: &mut BitmapCache<usize>) -> Option<Arc<Glyph>> {
+        match self {
+            Self::Monochrome(glyph) => cache.lookup(glyph),
+            Self::Color(_) => None,
+        }
+    }
+
+    fn live(&self) -> bool {
+        match self {
+            Self::Monochrome(glyph) => glyph.strong_count() != 0,
+            Self::Color(_) => true,
+        }
+    }
+}
+
 struct LocalGlyph {
-    source: LocalSource,
+    source: GlyphSource,
     /// A preferred source failed. Retry it before reusing this glyph.
     stand_in: bool,
 }
@@ -296,67 +312,77 @@ pub(crate) struct GlyphWait {
     no_local: BTreeSet<(FontStackHash, GlyphID)>,
 }
 
+/// Both the lookup by face and local lookups by stack and language hold weak
+/// references. The LRU alone retains idle bitmaps. A tile's atlas keeps its
+/// own reference, so eviction never duplicates a still-visible glyph.
+const MAX_MONOCHROME_BYTES: usize = 8 * 1024 * 1024;
+
 /// Byte budget for cached rasterized color glyph scales across styles and
 /// panning, preventing unbounded CPU memory growth.
 const MAX_COLOR_GLYPH_CACHE_BYTES: usize = 32 * 1024 * 1024;
 
-/// Minimum storage charge per cached color glyph entry (covering map node +
+/// Minimum storage charge per cached glyph entry (covering map node +
 /// `Arc<Glyph>` overhead so empty or fallback entries stay bounded too).
-const MIN_COLOR_CACHE_ENTRY_BYTES: usize = 64;
+const MIN_CACHE_ENTRY_BYTES: usize = 64;
 
-fn color_cache_entry_bytes(glyph: &Glyph) -> usize {
-    glyph.bitmap.data().len().max(MIN_COLOR_CACHE_ENTRY_BYTES)
+fn cache_entry_bytes(glyph: &Glyph) -> usize {
+    glyph.bitmap.data().len().max(MIN_CACHE_ENTRY_BYTES)
 }
 
-/// Byte-bounded LRU cache for rasterized color glyphs (both RGBA color
-/// bitmaps and monochrome SDF fallbacks scoped to a specific scale).
-struct ColorGlyphCache {
-    map: LinkedHashMap<(GlyphID, u8), Arc<Glyph>, RandomState>,
+/// Strong references held for reuse between tiles.
+struct BitmapCache<K> {
+    map: LinkedHashMap<K, Arc<Glyph>, RandomState>,
     bytes: usize,
     budget: usize,
 }
 
-impl ColorGlyphCache {
+impl<K: Copy + Eq + std::hash::Hash> BitmapCache<K> {
     fn new(budget: usize) -> Self {
-        ColorGlyphCache { map: LinkedHashMap::with_hasher(RandomState::default()), bytes: 0, budget }
+        BitmapCache { map: LinkedHashMap::with_hasher(RandomState::default()), bytes: 0, budget }
     }
 
-    fn get(&mut self, key: (GlyphID, u8)) -> Option<Arc<Glyph>> {
+    fn get(&mut self, key: K) -> Option<Arc<Glyph>> {
         Some(Arc::clone(self.map.to_back(&key)?))
     }
 
-    fn insert(&mut self, key: (GlyphID, u8), glyph: Arc<Glyph>) {
-        let added = color_cache_entry_bytes(&glyph);
-        if let Some(old) = self.map.insert(key, glyph) {
-            self.bytes = self.bytes.saturating_sub(color_cache_entry_bytes(&old));
-        }
-        self.bytes = self.bytes.saturating_add(added);
+    fn insert(&mut self, key: K, glyph: Arc<Glyph>) {
+        self.pin(key, glyph);
         self.evict_excess();
     }
 
-    fn retain(&mut self, mut f: impl FnMut(&(GlyphID, u8)) -> bool) {
+    fn pin(&mut self, key: K, glyph: Arc<Glyph>) {
+        let added = cache_entry_bytes(&glyph);
+        if let Some(old) = self.map.insert(key, glyph) {
+            self.bytes = self.bytes.saturating_sub(cache_entry_bytes(&old));
+        }
+        self.bytes = self.bytes.saturating_add(added);
+    }
+
+    fn retain(&mut self, mut f: impl FnMut(&K, &Arc<Glyph>) -> bool) {
         let mut bytes = 0usize;
         self.map.retain(|key, glyph| {
-            let keep = f(key);
+            let keep = f(key, glyph);
             if keep {
-                bytes = bytes.saturating_add(color_cache_entry_bytes(glyph));
+                bytes = bytes.saturating_add(cache_entry_bytes(glyph));
             }
             keep
         });
         self.bytes = bytes;
     }
 
-    fn evict_excess(&mut self) {
-        while self.bytes > self.budget && self.map.len() > 1 {
+    fn evict_excess(&mut self) -> usize {
+        let before = self.map.len();
+        while self.bytes > self.budget {
             let Some((_, oldest)) = self.map.pop_front() else {
                 break;
             };
-            self.bytes = self.bytes.saturating_sub(color_cache_entry_bytes(&oldest));
+            self.bytes = self.bytes.saturating_sub(cache_entry_bytes(&oldest));
         }
+        before - self.map.len()
     }
 
     #[cfg(test)]
-    fn contains_key(&self, key: (GlyphID, u8)) -> bool {
+    fn contains_key(&self, key: K) -> bool {
         self.map.contains_key(&key)
     }
 
@@ -371,9 +397,26 @@ impl ColorGlyphCache {
         self.bytes
     }
 
-    #[cfg(test)]
     fn len(&self) -> usize {
         self.map.len()
+    }
+}
+
+type ColorGlyphCache = BitmapCache<(GlyphID, u8)>;
+
+impl BitmapCache<usize> {
+    // The entry holds the Arc, so the address cannot be reused for a different
+    // bitmap. Trim after the complete batch has been handed to the caller.
+    fn remember(&mut self, glyph: Glyph) -> Weak<Glyph> {
+        let glyph = Arc::new(glyph);
+        let weak = Arc::downgrade(&glyph);
+        self.pin(weak.as_ptr() as usize, glyph);
+        weak
+    }
+
+    fn lookup(&mut self, weak: &Weak<Glyph>) -> Option<Arc<Glyph>> {
+        let key = weak.as_ptr() as usize;
+        self.get(key).or_else(|| weak.upgrade())
     }
 }
 
@@ -439,9 +482,10 @@ pub(crate) struct GlyphStore {
     /// request each answers.
     deferred_responses: Vec<(FontData, FontStack, GlyphRange, u64)>,
     shapers: Shapers,
-    /// A face glyph is either an SDF shared by all sizes or a color glyph
-    /// (`None`) whose bitmaps live in the bounded cache below.
-    face_glyphs: HashMap<GlyphID, Option<Arc<Glyph>>>,
+    /// Shaped glyphs are shared across font stacks and languages.
+    face_glyphs: HashMap<GlyphID, GlyphSource>,
+    monochrome: BitmapCache<usize>,
+    evicted_since_sweep: usize,
     /// Color glyphs (`COLR`/`sbix`/`CBDT`) rasterized from font faces and
     /// device fonts, keyed by `(GlyphID, scale)` in a byte-bounded LRU cache
     /// shared across font stacks.
@@ -486,6 +530,8 @@ impl GlyphStore {
             deferred_responses: Vec::new(),
             shapers: VecMap::new(),
             face_glyphs: HashMap::default(),
+            monochrome: BitmapCache::new(MAX_MONOCHROME_BYTES),
+            evicted_since_sweep: 0,
             color_glyphs: ColorGlyphCache::new(MAX_COLOR_GLYPH_CACHE_BYTES),
             shape_cache: ShapeCache::default(),
         }
@@ -508,6 +554,7 @@ impl GlyphStore {
     /// that the font stack now draws.
     fn forget_resolved(&mut self) {
         self.entries.clear();
+        self.monochrome.retain(|_, glyph| Arc::weak_count(glyph) > 0);
         // The font files that wait for the engine answer requests of the
         // entries.
         self.deferred_responses.clear();
@@ -602,8 +649,34 @@ impl GlyphStore {
         inbox: &InboxSender,
     ) -> Option<ResolvedGlyphs> {
         let resolved = self.resolve_inner(dependencies, wait, file_source, inbox);
+        // The result now owns the full batch, even if it exceeds the budget.
+        // Amortize pruning the weak indexes over a cache's worth of evictions.
+        self.evicted_since_sweep += self.monochrome.evict_excess();
+        if self.evicted_since_sweep >= self.monochrome.len().max(1024) {
+            self.sweep_glyphs();
+        }
         self.ask_device_fonts(inbox);
         resolved
+    }
+
+    fn sweep_glyphs(&mut self) {
+        self.evicted_since_sweep = 0;
+        self.face_glyphs.retain(|_, glyph| glyph.live());
+        for entry in self.entries.values_mut() {
+            for cache in entry.local.values_mut() {
+                cache.glyphs.retain(|_, glyph| glyph.source.live());
+            }
+        }
+    }
+
+    /// Release idle bitmaps and shaped runs. Keep loaded files and the
+    /// lookup for glyphs still held by visible tiles.
+    pub(crate) fn reduce_memory_use(&mut self) {
+        self.monochrome = BitmapCache::new(self.monochrome.budget);
+        self.sweep_glyphs();
+        self.face_glyphs.shrink_to_fit();
+        self.color_glyphs.retain(|_, glyph| Arc::strong_count(glyph) > 1);
+        self.shape_cache.clear(self.shaping_revision);
     }
 
     /// `resolve`, before it asks about the characters this one queued.
@@ -708,6 +781,17 @@ impl GlyphStore {
                 if range.font != GlyphFont::FontPBF && self.shapers.contains_key(&range.font) {
                     continue;
                 }
+                // The whole file serves every stack that names this face.
+                // A failure or eviction wakes the other stacks to retry.
+                if range.font != GlyphFont::FontPBF
+                    && self
+                        .entries
+                        .values()
+                        .any(|entry| matches!(entry.ranges.get(&range), Some(RangeState::Loading { .. })))
+                {
+                    waits = true;
+                    continue;
+                }
                 if let Some(data) = self.face(range.font).and_then(|face| face.data.clone()) {
                     self.load_held(&font_stack, range, data);
                 } else if let Some(file_source) = file_source {
@@ -736,14 +820,14 @@ impl GlyphStore {
                 let glyph = if !drawn(id) {
                     None
                 } else if id.font != GlyphFont::FontPBF {
-                    self.face_glyphs.get(&id).cloned().flatten()
+                    self.face_glyphs.get(&id).and_then(|source| source.bitmap(&mut self.monochrome))
                 } else {
                     match local.and_then(|cache| cache.glyphs.get(&id)).map(|glyph| &glyph.source) {
-                        Some(LocalSource::Color(face_id)) => {
+                        Some(GlyphSource::Color(face_id)) => {
                             colors.push(ColorRequest { stack, id, face_id: *face_id, mask });
                             continue;
                         }
-                        Some(LocalSource::Monochrome(glyph)) => Some(Arc::clone(glyph)),
+                        Some(GlyphSource::Monochrome(glyph)) => self.monochrome.lookup(glyph).or_else(|| entry.pbf(id)),
                         None => entry.pbf(id),
                     }
                 };
@@ -782,10 +866,10 @@ impl GlyphStore {
             for (item, maybe_glyph) in items.into_iter().zip(rasterized) {
                 if let Some(glyph) = maybe_glyph {
                     let sdf = to_sdf_with(glyph, &mut sdf_scratch);
-                    let glyph = Arc::new(Glyph { id: item.id, ..sdf });
+                    let glyph = self.monochrome.remember(Glyph { id: item.id, ..sdf });
                     cache.glyphs.insert(
                         item.id,
-                        LocalGlyph { source: LocalSource::Monochrome(glyph), stand_in: item.had_failed },
+                        LocalGlyph { source: GlyphSource::Monochrome(glyph), stand_in: item.had_failed },
                     );
                 } else {
                     if item.had_failed {
@@ -870,7 +954,7 @@ impl GlyphStore {
     fn local_source(&mut self, stack: &GlyphRequest, glyph_id: GlyphID, since: u64, rasterizer_missed: bool) -> Source {
         let font_stack = &stack.fonts;
         let cache = self.entries.get(font_stack).and_then(|entry| entry.local.get(&stack.language));
-        let cached = cache.and_then(|cache| cache.glyphs.get(&glyph_id));
+        let cached = cache.and_then(|cache| cache.glyphs.get(&glyph_id)).filter(|g| g.source.live());
         if cached.is_some_and(|glyph| !glyph.stand_in) {
             return Source::Has { failed: Vec::new() };
         }
@@ -941,10 +1025,12 @@ impl GlyphStore {
                 }
             }
             let source = if shaper.is_color_glyph(face_gid) {
-                LocalSource::Color(face_gid)
+                GlyphSource::Color(face_gid)
             } else {
-                let glyph = to_sdf_with(shaper.rasterize(face_gid), &mut SdfScratch::default());
-                LocalSource::Monochrome(Arc::new(Glyph { id: glyph_id, ..glyph }))
+                let Some(glyph) = shaper.rasterize_sdf_batch(&[face_gid]).pop() else {
+                    return Source::Lacks { failed };
+                };
+                GlyphSource::Monochrome(self.monochrome.remember(Glyph { id: glyph_id, ..glyph }))
             };
             let cache = entry.local.get_or_insert_with(&stack.language, Default::default);
             cache.glyphs.insert(glyph_id, LocalGlyph { source, stand_in: false });
@@ -1210,7 +1296,10 @@ impl GlyphStore {
         let mut missing: VecMap<GlyphFont, BTreeSet<GlyphID>> = VecMap::new();
         for ids in requested.values() {
             for &id in ids.keys() {
-                if id.font != GlyphFont::FontPBF && drawn(id) && !self.face_glyphs.contains_key(&id) {
+                if id.font != GlyphFont::FontPBF
+                    && drawn(id)
+                    && !self.face_glyphs.get(&id).is_some_and(GlyphSource::live)
+                {
                     missing.entry(id.font).or_default().insert(id);
                 }
             }
@@ -1219,11 +1308,11 @@ impl GlyphStore {
             if let Some(shaper) = self.shapers.get(&font) {
                 let mut ids: Vec<_> = ids.into_iter().collect();
                 for id in shaper.color_glyphs(&ids) {
-                    self.face_glyphs.insert(id, None);
+                    self.face_glyphs.insert(id, GlyphSource::Color(id));
                 }
-                ids.retain(|id| !self.face_glyphs.contains_key(id));
+                ids.retain(|id| !matches!(self.face_glyphs.get(id), Some(GlyphSource::Color(_))));
                 for glyph in shaper.rasterize_sdf_batch(&ids) {
-                    self.face_glyphs.insert(glyph.id, Some(Arc::new(glyph)));
+                    self.face_glyphs.insert(glyph.id, GlyphSource::Monochrome(self.monochrome.remember(glyph)));
                 }
             }
         }
@@ -1231,9 +1320,11 @@ impl GlyphStore {
             let mono = glyphs.entry(stack).or_default();
             for (id, mask) in ids {
                 match self.face_glyphs.get(&id) {
-                    Some(None) => colors.push(ColorRequest { stack, id, face_id: id, mask }),
+                    Some(GlyphSource::Color(face_id)) => {
+                        colors.push(ColorRequest { stack, id, face_id: *face_id, mask });
+                    }
                     glyph => {
-                        mono.entry(id).or_insert_with(|| glyph.cloned().flatten());
+                        mono.entry(id).or_insert_with(|| glyph?.bitmap(&mut self.monochrome));
                     }
                 }
             }
@@ -1627,6 +1718,7 @@ impl GlyphStore {
         let before = self.entries.len();
         self.entries.retain(|font_stack, _| keep.contains(font_stack));
         if self.entries.len() != before {
+            self.monochrome.retain(|_, glyph| Arc::weak_count(glyph) > 0);
             self.revision += 1;
             self.shaping_revision += 1;
         }
@@ -1659,7 +1751,7 @@ impl GlyphStore {
             let is_device = |font: GlyphFont| device_faces.iter().any(|face| face.font == font);
             self.shapers.retain(|font, _| is_device(*font));
             self.face_glyphs.retain(|id, _| is_device(id.font));
-            self.color_glyphs.retain(|(id, _)| is_device(id.font));
+            self.color_glyphs.retain(|(id, _), _| is_device(id.font));
             self.forget_resolved();
         }
         self.font_faces = faces;

@@ -19,7 +19,8 @@ fn shaper(font: &[u8]) -> Shaper {
 fn a_cycle_in_the_paint_graph_falls_back_to_the_outline() {
     // X references itself through PaintColrGlyph.
     let font = shaper(include_bytes!("../../../tests/fixtures/colr-cycle.ttf"));
-    let glyph = font.rasterize_glyph(font.glyph_of('X').unwrap());
+    let glyph = font.atlas_glyph(font.glyph_of('X').unwrap(), crate::text::glyph::DEFAULT_COLOR_SCALE);
+    assert_eq!(glyph.metrics.paint, crate::text::glyph::GlyphPaint::OUTLINE);
     assert!(glyph.bitmap.as_alpha().unwrap().data.iter().any(|&v| v > 0));
 }
 
@@ -51,7 +52,7 @@ fn a_composite_applies_its_outer_clip_once() {
     // K clips two paints at 510 units. The edge covers 0.48 of pixel 24,
     // so its alpha is about 122. Applying the clip twice would give 59.
     let font = shaper(include_bytes!("../../../tests/fixtures/colr-clip.ttf"));
-    let glyph = font.rasterize_color_glyph(font.glyph_of('K').unwrap(), 2);
+    let glyph = font.atlas_glyph(font.glyph_of('K').unwrap(), 2);
     let image = glyph.bitmap.as_color().unwrap();
     let alpha = image.data[(24 * image.size.width as usize + 24) * 4 + 3];
     assert!((110..=140).contains(&alpha));
@@ -64,7 +65,7 @@ fn rounding_the_two_parts_of_a_gradient_preserves_total_opacity() {
     let font = shaper(include_bytes!("../../../tests/fixtures/colr-weights.ttf"));
     let id = font.glyph_of('B').unwrap();
     for scale in [1, 2] {
-        let glyph = font.rasterize_color_glyph(id, scale);
+        let glyph = font.atlas_glyph(id, scale);
         let image = glyph.bitmap.as_color().unwrap();
         let pixels = image.data.as_chunks::<4>().0;
         let width = image.size.width as usize;
@@ -88,14 +89,14 @@ fn raster_scale_changes_resolution_and_preserves_layout_size() {
     let font = shaper(include_bytes!("../../../tests/fixtures/colr-scale.ttf"));
     let square = font.glyph_of('S').unwrap();
     for scale in [1, 2, 4, 8] {
-        let glyph = font.rasterize_color_glyph(square, scale);
+        let glyph = font.atlas_glyph(square, scale);
         let side = 24 * u32::from(scale);
         assert_eq!(glyph.bitmap.size(), Size::new(side, side));
         assert_eq!(glyph.metrics.texture_scale, [f32::from(scale); 2]);
         assert_eq!((glyph.metrics.width, glyph.metrics.height), (24, 24));
     }
     // W is four em wide and would require a 768 px bitmap at 8x.
-    let wide = font.rasterize_color_glyph(font.glyph_of('W').unwrap(), 8);
+    let wide = font.atlas_glyph(font.glyph_of('W').unwrap(), 8);
     assert!((500..=Glyph::MAX_COLOR_DIMENSION).contains(&wide.bitmap.size().width));
     assert_eq!(wide.metrics.texture_scale[0], wide.metrics.texture_scale[1]);
     assert_eq!(wide.metrics.width, 96);
@@ -116,7 +117,7 @@ fn embedded_images_keep_their_logical_size(
     let font = shaper(data);
     let id = font.glyph_of('E').unwrap();
     assert!(font.is_color_glyph(id));
-    let glyph = font.rasterize_color_glyph(id, scale);
+    let glyph = font.atlas_glyph(id, scale);
     let image = glyph.bitmap.as_color().unwrap();
     assert_eq!(image.size, Size::new(pixels[0], pixels[1]));
     assert_eq!(&image.data[..4], color);

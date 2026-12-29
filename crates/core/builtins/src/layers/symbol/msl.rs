@@ -79,7 +79,7 @@ FragmentStage vertex vertexMain(",
             r") {
     device const SymbolDrawableUBO& drawable = drawableVector[uboIndex];
 
-    const float2 a_tex = float2(vertx.data.xy);
+    float2 a_tex = float2(vertx.data.xy);
     const float2 a_size = float2(vertx.data.zw);
     const float a_size_min = floor(a_size[0] * 0.5);
 ",
@@ -224,9 +224,9 @@ FragmentStage vertex vertexMain(",
     }
 #endif
 
-    const float2 posOffset = ",
+",
             $pos_offset,
-            r";
+            r"
     float4 position = drawable.coord_matrix * float4(projected_pos.xy / projected_pos.w + variable_shift + rotation_matrix * posOffset * projectionScaling, z, 1.0);
     if (drawable.pitch_with_map) {
         position = projectTileWithElevation(position.xy, position.z, projection);
@@ -257,13 +257,11 @@ FragmentStage vertex vertexMain(",
     };
 }
 
-/// Shared SDF vertex tail and return fields.
-macro_rules! symbol_sdf_vertex_tail {
+/// Leave one bilinear footprint beyond the visible edge. For pitched
+/// labels the far plane bounds clip w across the entire quad.
+macro_rules! symbol_sdf_offset {
     () => {
         r"
-    // A glyph's edge's gamma, scaled by clip w, and the inner edge of its
-    // halo: the same over a quad but for the clip w, which interpolates
-    // linearly.
 #if defined(HAS_UNIFORM_u_halo_width)
     const float halo_width = drawable.is_text_prop ? props.text_halo_width : props.icon_halo_width;
 #else
@@ -274,7 +272,27 @@ macro_rules! symbol_sdf_vertex_tail {
 #else
     const float halo_blur = row_number(ROW_DATA, vertx.feature, drawable.row_layout, 20u, drawable.halo_blur_t);
 #endif
-    const float EDGE_GAMMA = 0.105 / paintParams.pixel_ratio;
+    float4 offset = float4(vertx.pixeloffset);
+    bool outline = drawable.is_text_prop && offset.w != 0.0;
+    float EDGE_GAMMA = (outline ? 0.0798 : 0.105) / paintParams.pixel_ratio;
+    float2 posOffset = a_offset / 32.0 * fontScale;
+    if (outline) {
+        float max_gamma = drawable.pitch_with_map ? paintParams.far_z / drawable.gamma_scale : 1.0;
+        float extent = (is_halo ? halo_width : 0.0) + max_gamma * (EDGE_GAMMA * SDF_PX + (is_halo ? 1.19 * halo_blur : 0.0));
+        float inset = max(0.0, 5.25 - extent / max(fontScale, 0.001)) * (4.0 / 3.0);
+        posOffset += offset.xy * (fontScale * inset / 2048.0);
+        a_tex += offset.zw * inset;
+    } else if (!drawable.is_text_prop) {
+        posOffset += offset.xy;
+    }
+"
+    };
+}
+
+/// Shared SDF vertex tail and return fields.
+macro_rules! symbol_sdf_vertex_tail {
+    () => {
+        r"
     const float haloBlurGamma = is_halo ? halo_blur * 1.19 / SDF_PX : 0.0;
     const float gamma_scaled = (haloBlurGamma + EDGE_GAMMA) / (fontScale * drawable.gamma_scale) * position.w;
     const float halo_edge = (6.0 - halo_width / fontScale) / SDF_PX;
@@ -450,7 +468,7 @@ pub(crate) const SYMBOL_ICON: MslSource = MslSource {
             stage: symbol_icon_stage!(),
             params: "thread const VertexStage vertx [[stage_in]] MLN_VERTEX_BINDINGS",
             early_cull: "",
-            pos_offset: "a_offset * max(float2(vertx.pixeloffset.zw) / 256.0, fontScale) / 32.0 + float2(vertx.pixeloffset.xy) / 16.0",
+            pos_offset: "    float2 posOffset = a_offset * max(float2(vertx.pixeloffset.zw) / 256.0, fontScale) / 32.0 + float2(vertx.pixeloffset.xy) / 16.0;\n",
             texsize: "drawable.texsize",
             tail: "",
             result: "",
@@ -485,7 +503,7 @@ pub(crate) const SYMBOL_SDF: MslSource = MslSource {
             stage: symbol_sdf_stage!(),
             params: "thread const VertexStage vertx [[stage_in]], uint instance_id [[instance_id]] MLN_VERTEX_BINDINGS",
             early_cull: "    const bool is_halo = drawable.draws_halo && instance_id == 0;\n",
-            pos_offset: "a_offset / 32.0 * fontScale + float2(vertx.pixeloffset.xy)",
+            pos_offset: symbol_sdf_offset!(),
             texsize: "drawable.texsize",
             tail: symbol_sdf_vertex_tail!(),
             result: symbol_sdf_result!(),
@@ -503,7 +521,7 @@ pub(crate) const SYMBOL_TEXT_AND_ICON: MslSource = MslSource {
             stage: symbol_sdf_stage!("    uint planes [[flat]];\n    float plane_step [[flat]];\n"),
             params: "thread const VertexStage vertx [[stage_in]], uint instance_id [[instance_id]] MLN_VERTEX_BINDINGS",
             early_cull: text_and_icon_cull!(),
-            pos_offset: "a_offset / 32.0 * fontScale",
+            pos_offset: symbol_sdf_offset!(),
             texsize: "is_icon ? drawable.texsize_icon : drawable.texsize",
             tail: symbol_sdf_vertex_tail!(),
             result: symbol_sdf_result!("        .planes = is_icon ? max(1u, uint(vertx.pixeloffset.x) | (uint(vertx.pixeloffset.y) << 15u)) : 0u,\n        .plane_step = float(vertx.pixeloffset.z) / texsize.y,\n"),

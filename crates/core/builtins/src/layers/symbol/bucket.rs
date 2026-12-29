@@ -11,7 +11,7 @@ use mln_engine::draw::DrawRange;
 use mln_engine::draw::rows::FeatureRowVertex;
 use mln_engine::layer::binders::{PaintBinders as _, PaintPropertyBinder};
 use mln_engine::layer::{Bucket, EvaluatedLayer, GeometryVec, Upload};
-use mln_engine::text::glyph::TextImages;
+use mln_engine::text::glyph::{GlyphPaint, TextImages};
 use mln_style::collections::VecMap;
 use mln_style::color::Color;
 use mln_style::expression::{EvaluationContext, GlobalStateMap};
@@ -761,6 +761,7 @@ impl SymbolBucket {
     ) -> SymbolLayoutVertex {
         let pack = |size: f32| MAX_PACKED_SIZE.min((size * f32::from(SIZE_PACK_FACTOR)) as u16);
         let QuadCorner { offset, tex, pixel_offset } = corner;
+        let planes = quad.paint.planes();
         SymbolLayoutVertex {
             // The position and the offset share an attribute, as some
             // devices take only eight.
@@ -772,10 +773,19 @@ impl SymbolBucket {
                 ((offset.y + quad.glyph_offset.y) * 32.0).round() as i16,
             ],
             a2: [tex[0], tex[1], (pack(size.min) << 1).wrapping_add(u16::from(quad.is_sdf)), pack(size.max)],
-            // Text has no stretched-icon offsets. Reuse their attribute
-            // for the plane types and the padded height of one plane.
-            a3: if quad.color_planes > 1 {
-                [(quad.color_planes & 0x7fff) as i16, (quad.color_planes >> 15) as i16, quad.tex.h as i16, 0]
+            // Text has no stretched-icon offsets. For outline fields, store
+            // the inward diagonal in both rotated label and atlas space.
+            // The shader can trim 5.25 of the six layout units for each
+            // fill and halo, leaving one texel for filtering at 32 px/em.
+            a3: if quad.paint == GlyphPaint::OUTLINE {
+                let x = if tex[0] == quad.tex.x { 1 } else { -1 };
+                let y = if tex[1] == quad.tex.y { 1 } else { -1 };
+                let dx = (quad.tr - quad.tl) * (f32::from(x) / f32::from(quad.tex.w));
+                let dy = (quad.bl - quad.tl) * (f32::from(y) / f32::from(quad.tex.h));
+                let inset = (dx + dy) * 2048.0;
+                [inset.x.round() as i16, inset.y.round() as i16, x, y]
+            } else if planes > 1 {
+                [(planes & 0x7fff) as i16, (planes >> 15) as i16, quad.tex.h as i16, 0]
             } else {
                 [
                     (pixel_offset.x * 16.0) as i16,

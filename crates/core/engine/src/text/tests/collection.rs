@@ -22,10 +22,13 @@ fn inked_glyphs(index: u32, text: &str) -> Option<usize> {
     let text: Vec<char> = text.chars().collect();
     let mut shaped = ShapedText::default();
     shaper.shape(&text, crate::text::ShapeDirection::LeftToRight, None, &mut shaped);
-    let ids = shaped.glyphs;
     Some(
-        ids.iter()
-            .filter(|g| g.id.code != 0 && shaper.rasterize_glyph(g.id).bitmap.data().iter().any(|&a| a > 0))
+        shaped
+            .glyphs
+            .iter()
+            .filter(|g| {
+                g.id.code != 0 && super::ink(&shaper.atlas_glyph(g.id, crate::text::glyph::DEFAULT_COLOR_SCALE)) > 0
+            })
             .count(),
     )
 }

@@ -349,8 +349,9 @@ mod tests {
                 let data = files.data(&font.source).unwrap();
                 let shaper =
                     crate::text::Shaper::at_weight(crate::text::glyph::GlyphFont::SYSTEM, data, f32::from(font.weight));
-                let glyph = shaper.rasterize_glyph(shaper.glyph_of('\u{1780}').unwrap());
-                glyph.bitmap.data().iter().map(|&alpha| u64::from(alpha)).sum()
+                let glyph =
+                    shaper.atlas_glyph(shaper.glyph_of('\u{1780}').unwrap(), crate::text::glyph::DEFAULT_COLOR_SCALE);
+                crate::text::tests::ink(&glyph)
             };
             let (regular_ink, bold_ink) = (ink(regular), ink(bold));
             println!(

@@ -364,6 +364,19 @@ fn a_pan_keeps_the_drapes() {
     assert!(drawn.is_empty(), "drapes drawn again: {drawn:?}");
 }
 
+#[test]
+fn tilting_the_camera_reuses_drapes_whose_resolution_is_unchanged() {
+    let mut map = DrapedMap::new(Tiles::default());
+    map.transform.set_limits(crate::camera::CameraLimits::fixed()).unwrap();
+    map.transform.jump_to(&CameraOptions { zoom: Some(2.1), ..Default::default() });
+    map.settle();
+    let sides = map.sides();
+    map.transform.jump_to(&CameraOptions { pitch: Some(2.0), ..Default::default() });
+    let drawn = map.settle();
+    assert_eq!(sides, map.sides());
+    assert!(drawn.is_empty(), "drapes drawn again: {drawn:?}");
+}
+
 /// On the globe, a drape's lines take their width from the globe's pixel
 /// scale, so a change of it at the same zoom, as through the projection's
 /// transition, draws the drapes again, once.
