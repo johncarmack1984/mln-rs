@@ -8,12 +8,12 @@ use mln_style::tile_id::CanonicalTileID;
 
 use super::{FillBuffers, outline_ends, point, subdivide_rounded, tile_point};
 use crate::layers::fill::bucket::FillLayoutVertex;
-use crate::layers::fill::corners::{Moving, round_polygon};
+use crate::layers::fill::corners::{Moving, RoundedScratch, round_polygon};
 use crate::layers::segments::{Indexed, MAX_SEGMENT_VERTICES, SegmentBase};
 use crate::layers::subdivision::{
     SubdividedPolygon, TILE_BORDER_STRIP_WIDTH, add_tile_border_strips, subdivide_polygon,
 };
-use crate::layers::tessellator::Tessellator;
+use crate::layers::tessellator::{Earcut, Tessellator};
 use crate::layers::test_support::square;
 
 /// `EXTENT` as a tile coordinate.
@@ -431,19 +431,20 @@ fn a_subdivided_rounded_polygon_covers_what_it_does_whole_at_every_distance() {
 /// one does at each of `area_cuts`, and that the polygon's vertices
 /// move in it as they do whole.
 fn check_subdivided(name: &str, polygon: &[Vec<Point<i16>>], area_cuts: Option<&[f64]>) {
-    let rounded = round_polygon(polygon).expect("rounds");
-    let core_rings: Vec<Vec<Point<f64>>> = rounded
-        .core
+    let mut scratch = RoundedScratch::default();
+    assert!(round_polygon(polygon, &mut scratch), "{name}: rounds");
+    let rounded = &scratch.rounded;
+    let core_points: Vec<Point<f64>> =
+        rounded.core_indices.iter().map(|&i| point(rounded.vertices[i as usize].at_max())).collect();
+    let mut triangles: Vec<[u32; 3]> = Earcut::default()
+        .triangulate_flat(&core_points, &rounded.core_ranges)
         .iter()
-        .map(|ring| ring.iter().map(|&i| point(rounded.vertices[i as usize].at_max())).collect())
+        .map(|t| t.map(|i| rounded.core_indices[i as usize]))
         .collect();
-    let core_vertices: Vec<u32> = rounded.core.iter().flatten().copied().collect();
-    let mut triangles: Vec<[u32; 3]> =
-        Tessellator::default().triangulate(&core_rings).iter().map(|t| t.map(|i| core_vertices[i as usize])).collect();
     triangles.extend_from_slice(&rounded.corners);
 
     let canonical = CanonicalTileID::new(3, 4, 3);
-    let (vertices, subdivided) = subdivide_rounded(&rounded, &triangles, &canonical, 64);
+    let (vertices, subdivided) = subdivide_rounded(rounded, &triangles, &canonical, 64);
     for &cut in area_cuts.unwrap_or_default() {
         let whole = area_at(&rounded.vertices, &triangles, cut);
         let pieces = area_at(&vertices, &subdivided, cut);

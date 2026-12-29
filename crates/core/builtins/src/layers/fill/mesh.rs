@@ -1,22 +1,45 @@
 //! Fill meshes: the triangles that fill polygons, and the lines that
 //! outline them, over the same vertices.
 
-use std::borrow::Cow;
-
 use glam::DVec2;
-use mln_engine::tile::geometry_tile_data::limit_holes;
 use mln_style::constants::EXTENT;
-use mln_style::feature::{GeometryCollection, classify_rings, signed_area};
+use mln_style::feature::{GeometryCollection, signed_area};
 use mln_style::geometry::Point;
 use mln_style::tile_id::CanonicalTileID;
+use smallvec::SmallVec;
 
 use crate::layers::fill::bucket::FillLayoutVertex;
-use crate::layers::fill::corners::{FillArcVertex, Moving, RoundedPolygon, round_polygon};
+use crate::layers::fill::corners::{FillArcVertex, Moving, RoundedPolygon, RoundedScratch, round_polygon};
 use crate::layers::segments::{Indexed, SegmentBase, VertexBuffer};
 use crate::layers::subdivision::{
     TILE_BORDER_STRIP_WIDTH, add_tile_border_strips, subdivide_polygon, subdivide_triangles, subdivide_vertex_line,
 };
-use crate::layers::tessellator::Tessellator;
+use crate::layers::tessellator::{Tessellator, trim_vec};
+
+/// High-water capacities kept in thread-local fill scratch across tiles.
+const MAX_SCRATCH_ELEMENTS: usize = 4096;
+const MAX_SCRATCH_STARTED_WORDS: usize = 256;
+
+/// Reusable scratch buffers for meshing fill polygons across features in a
+/// bucket.
+#[derive(Default)]
+pub(crate) struct FillScratch {
+    pub(crate) rounded: RoundedScratch,
+    core_points: Vec<Point<f64>>,
+    triangles: Vec<[u32; 3]>,
+    lines: Vec<[u32; 2]>,
+    started: Vec<u64>,
+}
+
+impl FillScratch {
+    pub(crate) fn trim(&mut self) {
+        self.rounded.trim();
+        trim_vec(&mut self.core_points, MAX_SCRATCH_ELEMENTS);
+        trim_vec(&mut self.triangles, MAX_SCRATCH_ELEMENTS);
+        trim_vec(&mut self.lines, MAX_SCRATCH_ELEMENTS);
+        trim_vec(&mut self.started, MAX_SCRATCH_STARTED_WORDS);
+    }
+}
 
 /// The buffers of a fill bucket that its polygons' meshes go in.
 pub(crate) struct FillBuffers<'a> {
@@ -90,36 +113,87 @@ impl FillBuffers<'_> {
         granularity: u32,
         tessellator: &mut Tessellator,
     ) {
+        const MAX_HOLES: usize = 500;
+
         if granularity < 2 && self.arcs.is_none() && self.add_carried_triangles(geometry) {
             return;
         }
-        for mut polygon in classify_rings(geometry) {
-            // Bounds earcut's work on polygons with very many holes.
-            limit_holes(&mut polygon, 500);
-            if self.arcs.is_some()
-                && let Some(rounded) = round_polygon(&polygon)
-            {
-                self.add_rounded(&rounded, canonical, granularity, tessellator);
+        if geometry.is_empty() {
+            return;
+        }
+        if geometry.len() == 1 {
+            self.add_polygon(&[geometry[0].as_slice()], Some(geometry), canonical, granularity, tessellator);
+            return;
+        }
+
+        // Stream-classify multi-ring geometries into polygons (outer ring and
+        // its holes) without cloning their rings.
+        let mut exterior = None;
+        let mut polygon: SmallVec<[&[Point<i16>]; 8]> = SmallVec::new();
+        let mut flush = |polygon: &mut SmallVec<[&[Point<i16>]; 8]>| {
+            if polygon.len() > 1 + MAX_HOLES {
+                // Bounds earcut's work on polygons with very many holes.
+                polygon[1..]
+                    .select_nth_unstable_by(MAX_HOLES, |a, b| signed_area(b).abs().total_cmp(&signed_area(a).abs()));
+                polygon.truncate(1 + MAX_HOLES);
+            }
+            self.add_polygon(polygon, None, canonical, granularity, tessellator);
+            polygon.clear();
+        };
+        for ring in geometry.iter() {
+            let area = signed_area(ring);
+            if area == 0.0 {
                 continue;
             }
-            let first = self.vertices.len();
-            if granularity >= 2 {
-                let mut mesh = subdivide_polygon(&polygon, canonical, granularity, self.lines.is_some(), tessellator);
-                add_tile_border_strips(&mut mesh, canonical, TILE_BORDER_STRIP_WIDTH);
-                if mesh.triangles.is_empty() && mesh.lines.is_empty() {
-                    continue;
-                }
-                split_shared_line_starts(&mut mesh.vertices, &mut mesh.lines);
-                self.vertices.extend(mesh.vertices.iter().map(|&p| FillLayoutVertex::new(p)));
-                self.triangles.add(self.vertices, first, mesh.triangles.iter().copied());
-                if let Some(lines) = &mut self.lines {
-                    lines.add(self.vertices, first, mesh.lines.iter().copied());
-                }
-            } else {
-                self.add_rings(&polygon, tessellator.triangulate(&polygon), |_| true);
+            let clockwise = area > 0.0;
+            if *exterior.get_or_insert(clockwise) == clockwise && !polygon.is_empty() {
+                flush(&mut polygon);
             }
-            self.extend_arcs();
+            polygon.push(ring.as_slice());
         }
+        if !polygon.is_empty() {
+            flush(&mut polygon);
+        }
+    }
+
+    /// Adds one classified polygon (outer ring and its holes), borrowing its
+    /// rings directly without cloning whenever possible.
+    fn add_polygon(
+        &mut self,
+        polygon: &[&[Point<i16>]],
+        owned: Option<&GeometryCollection>,
+        canonical: &CanonicalTileID,
+        granularity: u32,
+        tessellator: &mut Tessellator,
+    ) {
+        if self.arcs.is_some() && round_polygon(polygon, &mut tessellator.fill.rounded) {
+            self.add_rounded(canonical, granularity, tessellator);
+            return;
+        }
+        let first = self.vertices.len();
+        if granularity >= 2 {
+            let owned_poly;
+            let collection = if let Some(collection) = owned {
+                collection
+            } else {
+                owned_poly = GeometryCollection::from(polygon.iter().map(|r| r.to_vec()).collect::<Vec<_>>());
+                &owned_poly
+            };
+            let mut mesh = subdivide_polygon(collection, canonical, granularity, self.lines.is_some(), tessellator);
+            add_tile_border_strips(&mut mesh, canonical, TILE_BORDER_STRIP_WIDTH);
+            if mesh.triangles.is_empty() && mesh.lines.is_empty() {
+                return;
+            }
+            split_shared_line_starts(&mut mesh.vertices, &mut mesh.lines, &mut tessellator.fill.started);
+            self.vertices.extend(mesh.vertices.iter().map(|&p| FillLayoutVertex::new(p)));
+            self.triangles.add(self.vertices, first, mesh.triangles.iter().copied());
+            if let Some(lines) = &mut self.lines {
+                lines.add(self.vertices, first, mesh.lines.iter().copied());
+            }
+        } else {
+            self.add_rings(polygon, tessellator.triangulate(polygon), |_| true);
+        }
+        self.extend_arcs();
     }
 
     /// Gives the vertices added since the arcs last were arcs that don't move,
@@ -130,69 +204,67 @@ impl FillBuffers<'_> {
         }
     }
 
-    /// Adds the mesh of `rounded`, the polygon of the tile `canonical` with
-    /// its corners rounded, subdivided as [`FillBuffers::add_polygons`]
-    /// subdivides with `granularity`.
-    fn add_rounded(
-        &mut self,
-        rounded: &RoundedPolygon,
-        canonical: &CanonicalTileID,
-        granularity: u32,
-        tessellator: &mut Tessellator,
-    ) {
-        let core_rings: Vec<Vec<Point<f64>>> = rounded
-            .core
-            .iter()
-            .map(|ring| ring.iter().map(|&i| point(rounded.vertices[i as usize].at_max())).collect())
-            .collect();
-        let mut core_vertices = Vec::with_capacity(rounded.core.iter().map(Vec::len).sum());
-        core_vertices.extend(rounded.core.iter().flatten().copied());
-        let core_triangles = tessellator.triangulate(&core_rings);
-        let mut triangles = Vec::with_capacity(core_triangles.len() + rounded.corners.len());
-        triangles.extend(core_triangles.iter().map(|t| t.map(|i| core_vertices[i as usize])));
+    /// Adds the mesh of `tessellator.fill.rounded.rounded`, the polygon of the
+    /// tile `canonical` with its corners rounded, subdivided as
+    /// [`FillBuffers::add_polygons`] subdivides with `granularity`.
+    fn add_rounded(&mut self, canonical: &CanonicalTileID, granularity: u32, tessellator: &mut Tessellator) {
+        let Tessellator { earcut, fill, .. } = tessellator;
+        let FillScratch { rounded: rounded_scratch, core_points, triangles, lines, started } = fill;
+        let rounded = &mut rounded_scratch.rounded;
+
+        core_points.clear();
+        core_points.extend(rounded.core_indices.iter().map(|&i| point(rounded.vertices[i as usize].at_max())));
+        let core_triangles = earcut.triangulate_flat(core_points, &rounded.core_ranges);
+        triangles.clear();
+        triangles.reserve(core_triangles.len() + rounded.corners.len());
+        triangles.extend(core_triangles.iter().map(|t| t.map(|i| rounded.core_indices[i as usize])));
         triangles.extend_from_slice(&rounded.corners);
 
         let needs_outlines = self.lines.is_some();
-        let mut lines = Vec::new();
-        let mut vertices: Cow<'_, [Moving]> = if granularity < 2 {
+        lines.clear();
+        let mut subdivided_vertices;
+        let vertices: &mut Vec<Moving> = if granularity < 2 {
             if needs_outlines {
-                lines.reserve(rounded.outlines.iter().map(Vec::len).sum());
-                for outline in &rounded.outlines {
+                lines.reserve(rounded.outline_indices.len());
+                for outline in rounded.outlines() {
                     lines.extend(closed_lines(outline));
                 }
             }
-            Cow::Borrowed(&rounded.vertices)
+            &mut rounded.vertices
         } else {
-            let (mut vertices, subdivided) = subdivide_rounded(rounded, &triangles, canonical, granularity);
-            triangles = subdivided;
+            let (mut verts, subdivided) = subdivide_rounded(rounded, triangles, canonical, granularity);
+            *triangles = subdivided;
             if needs_outlines {
-                add_subdivided_outlines(rounded, granularity, &mut vertices, &mut lines);
+                add_subdivided_outlines(rounded, granularity, &mut verts, lines);
                 if canonical.z == 0 {
-                    let inside = |i: &u32| (0.0..=f64::from(EXTENT)).contains(&vertices[*i as usize].at_max().x);
+                    let inside = |i: &u32| (0.0..=f64::from(EXTENT)).contains(&verts[*i as usize].at_max().x);
                     lines.retain(|line| line.iter().all(inside));
                 }
             }
-            Cow::Owned(vertices)
+            subdivided_vertices = verts;
+            &mut subdivided_vertices
         };
         if triangles.is_empty() && lines.is_empty() {
             return;
         }
-        split_shared_line_starts_cow(&mut vertices, &mut lines);
+        split_shared_line_starts(vertices, lines, started);
 
         self.extend_arcs();
         let Some(arcs) = &mut self.arcs else {
             return;
         };
         let first = self.vertices.len();
+        self.vertices.reserve(vertices.len());
+        arcs.reserve(vertices.len());
         for vertex in vertices.iter() {
             let (pos, arc) = vertex.vertex();
             self.vertices.push(pos);
             arcs.push(arc);
         }
         let mut buffer = WithArcs { vertices: self.vertices, arcs };
-        self.triangles.add(&mut buffer, first, triangles);
+        self.triangles.add(&mut buffer, first, triangles.iter().copied());
         if let Some(line_indexes) = &mut self.lines {
-            line_indexes.add(&mut buffer, first, lines);
+            line_indexes.add(&mut buffer, first, lines.iter().copied());
         }
     }
 
@@ -216,15 +288,15 @@ impl FillBuffers<'_> {
 
     /// Adds the mesh of `rings`, filled with `triangles` and outlined
     /// around each ring that `outlined` picks.
-    fn add_rings(
+    fn add_rings<R: AsRef<[Point<i16>]>>(
         &mut self,
-        rings: &[Vec<Point<i16>>],
+        rings: &[R],
         triangles: &[[u32; 3]],
         outlined: impl Fn(&[Point<i16>]) -> bool,
     ) {
         let first = self.vertices.len();
         for ring in rings {
-            self.vertices.extend(ring.iter().map(|&p| FillLayoutVertex::new(p)));
+            self.vertices.extend(ring.as_ref().iter().map(|&p| FillLayoutVertex::new(p)));
         }
         self.triangles.add(self.vertices, first, triangles.iter().copied());
         if let Some(lines) = &mut self.lines {
@@ -237,11 +309,12 @@ impl FillBuffers<'_> {
 /// vertex that begins a second line (for example, where a subdivided hole
 /// touches an outer ring), so [`outline_ends`] can map each vertex to at most
 /// one segment end.
-fn split_shared_line_starts<V: Copy>(vertices: &mut Vec<V>, lines: &mut [[u32; 2]]) {
+fn split_shared_line_starts<V: Copy>(vertices: &mut Vec<V>, lines: &mut [[u32; 2]], started: &mut Vec<u64>) {
     if lines.is_empty() {
         return;
     }
-    let mut started = vec![0u64; vertices.len().div_ceil(64)];
+    started.clear();
+    started.resize(vertices.len().div_ceil(64), 0);
     for [from, _] in lines.iter_mut() {
         let i = *from as usize;
         let Some(&vertex) = vertices.get(i) else {
@@ -252,30 +325,6 @@ fn split_shared_line_starts<V: Copy>(vertices: &mut Vec<V>, lines: &mut [[u32; 2
         if started[word] & mask != 0 {
             *from = vertices.len() as u32;
             vertices.push(vertex);
-        } else {
-            started[word] |= mask;
-        }
-    }
-}
-
-/// [`split_shared_line_starts`] over a [`Cow`] slice, cloning only if a vertex
-/// actually starts more than one line.
-fn split_shared_line_starts_cow<V: Copy>(vertices: &mut Cow<'_, [V]>, lines: &mut [[u32; 2]]) {
-    if lines.is_empty() {
-        return;
-    }
-    let mut started = vec![0u64; vertices.len().div_ceil(64)];
-    for [from, _] in lines.iter_mut() {
-        let i = *from as usize;
-        let Some(&vertex) = vertices.get(i) else {
-            continue;
-        };
-        let word = i >> 6;
-        let mask = 1u64 << (i & 63);
-        if started[word] & mask != 0 {
-            let owned = vertices.to_mut();
-            *from = owned.len() as u32;
-            owned.push(vertex);
         } else {
             started[word] |= mask;
         }
@@ -384,7 +433,7 @@ fn add_subdivided_outlines(
     vertices: &mut Vec<Moving>,
     lines: &mut Vec<[u32; 2]>,
 ) {
-    for outline in &rounded.outlines {
+    for outline in rounded.outlines() {
         let ring_first = vertices.len() as u32;
         for [from, to] in closed_lines(outline) {
             let (a, b) = (&rounded.vertices[from as usize], &rounded.vertices[to as usize]);

@@ -25,6 +25,12 @@ use mln_style::geometry::Point;
 
 use crate::layers::fill::bucket::FillLayoutVertex;
 use crate::layers::is_boundary_edge;
+use crate::layers::tessellator::trim_vec;
+
+/// High-water capacities kept in thread-local rounding scratch across tiles.
+const MAX_SCRATCH_VERTICES: usize = 4096;
+const MAX_SCRATCH_RINGS: usize = 256;
+const MAX_SCRATCH_GRID_EDGES: usize = 8192;
 
 /// How a rounded fill's vertex moves with the corner distance, in the
 /// attribute `arc`: x and y are how far it moves per tile unit of distance,
@@ -137,15 +143,64 @@ impl Moving {
 #[derive(Debug, Default)]
 pub(crate) struct RoundedPolygon {
     pub(crate) vertices: Vec<Moving>,
-    /// The core's rings, an outer ring and its holes, as indices of
-    /// `vertices` that don't move.
-    pub(crate) core: Vec<Vec<u32>>,
+    /// The core's rings concatenated as indices of `vertices` that don't move,
+    /// sliced by `core_ranges`.
+    pub(crate) core_indices: Vec<u32>,
+    pub(crate) core_ranges: Vec<Range<usize>>,
     /// The corners' triangles, each of vertices that move with one corner or
     /// not at all.
     pub(crate) corners: Vec<[u32; 3]>,
-    /// The outline of each ring along its arcs, which closes back to its
-    /// first vertex.
-    pub(crate) outlines: Vec<Vec<u32>>,
+    /// The outline of each ring along its arcs concatenated, sliced by
+    /// `outline_ranges`.
+    pub(crate) outline_indices: Vec<u32>,
+    pub(crate) outline_ranges: Vec<Range<usize>>,
+}
+
+impl RoundedPolygon {
+    pub(crate) fn clear(&mut self) {
+        self.vertices.clear();
+        self.core_indices.clear();
+        self.core_ranges.clear();
+        self.corners.clear();
+        self.outline_indices.clear();
+        self.outline_ranges.clear();
+    }
+
+    pub(crate) fn trim(&mut self) {
+        trim_vec(&mut self.vertices, MAX_SCRATCH_VERTICES);
+        trim_vec(&mut self.core_indices, MAX_SCRATCH_VERTICES);
+        trim_vec(&mut self.core_ranges, MAX_SCRATCH_RINGS);
+        trim_vec(&mut self.corners, MAX_SCRATCH_VERTICES);
+        trim_vec(&mut self.outline_indices, MAX_SCRATCH_VERTICES);
+        trim_vec(&mut self.outline_ranges, MAX_SCRATCH_RINGS);
+    }
+
+    pub(crate) fn outlines(&self) -> impl Iterator<Item = &[u32]> + '_ {
+        self.outline_ranges.iter().map(|range| &self.outline_indices[range.clone()])
+    }
+}
+
+/// Reusable scratch buffers for rounding polygons across features in a fill
+/// bucket.
+#[derive(Default)]
+pub(crate) struct RoundedScratch {
+    ring_points: Vec<DVec2>,
+    ring_ranges: Vec<Range<usize>>,
+    grid: EdgeGrid,
+    arcs: Vec<Option<Arc>>,
+    offsets: Vec<DVec2>,
+    pub(crate) rounded: RoundedPolygon,
+}
+
+impl RoundedScratch {
+    pub(crate) fn trim(&mut self) {
+        trim_vec(&mut self.ring_points, MAX_SCRATCH_VERTICES);
+        trim_vec(&mut self.ring_ranges, MAX_SCRATCH_RINGS);
+        self.grid.trim();
+        trim_vec(&mut self.arcs, MAX_SCRATCH_VERTICES);
+        trim_vec(&mut self.offsets, MAX_SCRATCH_VERTICES);
+        self.rounded.trim();
+    }
 }
 
 /// The arc that rounds a corner, at a distance of one tile unit.
@@ -160,8 +215,8 @@ struct Arc {
     convex: bool,
 }
 
-/// `polygon`, an outer ring and its holes, with its corners rounded, or
-/// `None` if it has none to round.
+/// Rounds the corners of `polygon`, an outer ring and its holes, into
+/// `scratch.rounded`, returning `true` if any corner rounded.
 ///
 /// A corner stays sharp where either of its edges lies on a line the tile
 /// was clipped at, since the neighbouring tile draws the rest of the feature
@@ -170,53 +225,69 @@ struct Arc {
 /// round it; and where its arc would stay within [`ARC_TOLERANCE`] of it. A
 /// corner rounds over at most half its shorter edge, and no further than
 /// the triangle it cuts or adds stays clear of the polygon's other edges.
-#[must_use]
-pub(crate) fn round_polygon(polygon: &[Vec<Point<i16>>]) -> Option<RoundedPolygon> {
-    let rings: Vec<Vec<DVec2>> = polygon.iter().map(|ring| distinct_points(ring)).collect();
-    let total_points: usize = rings.iter().map(Vec::len).sum();
-    let edges = EdgeIndex::new(&rings, total_points);
-    let mut arcs = Vec::with_capacity(total_points);
-    let mut offsets = Vec::new();
-    for (ring_index, points) in rings.iter().enumerate() {
-        ring_arcs(points, ring_index, &edges, &mut arcs, &mut offsets);
+pub(crate) fn round_polygon<R: AsRef<[Point<i16>]>>(polygon: &[R], scratch: &mut RoundedScratch) -> bool {
+    scratch.ring_points.clear();
+    scratch.ring_ranges.clear();
+    for ring in polygon {
+        let start = scratch.ring_points.len();
+        push_distinct_points(ring.as_ref(), &mut scratch.ring_points);
+        scratch.ring_ranges.push(start..scratch.ring_points.len());
     }
-    if offsets.is_empty() {
-        return None;
+    let total_points = scratch.ring_points.len();
+    let grid = if total_points >= MIN_GRID_EDGES {
+        scratch.grid.build(&scratch.ring_points, &scratch.ring_ranges);
+        Some(&scratch.grid)
+    } else {
+        None
+    };
+    let edges = EdgeIndex { points: &scratch.ring_points, ranges: &scratch.ring_ranges, grid };
+    scratch.arcs.clear();
+    scratch.arcs.reserve(total_points);
+    scratch.offsets.clear();
+    for (ring_index, range) in scratch.ring_ranges.iter().enumerate() {
+        ring_arcs(&scratch.ring_points[range.clone()], ring_index, &edges, &mut scratch.arcs, &mut scratch.offsets);
+    }
+    if scratch.offsets.is_empty() {
+        return false;
     }
     // A corner that rounds adds its arc and up to two vertices besides its
     // own: the core's points on its edges, and a concave corner keeps its
     // own.
-    let rounding = arcs.iter().flatten().count();
-    let mut rounded = RoundedPolygon {
-        vertices: Vec::with_capacity(total_points + 2 * rounding + offsets.len()),
-        core: Vec::with_capacity(rings.len()),
-        corners: Vec::with_capacity(offsets.len()),
-        outlines: Vec::with_capacity(rings.len()),
-    };
+    let rounding = scratch.arcs.iter().flatten().count();
+    let rounded = &mut scratch.rounded;
+    rounded.clear();
+    rounded.vertices.reserve(total_points + 2 * rounding + scratch.offsets.len());
+    rounded.core_indices.reserve(total_points + 2 * rounding);
+    rounded.core_ranges.reserve(scratch.ring_ranges.len());
+    rounded.corners.reserve(scratch.offsets.len());
+    rounded.outline_indices.reserve(total_points + rounding + scratch.offsets.len());
+    rounded.outline_ranges.reserve(scratch.ring_ranges.len());
+
     let mut corners = 0;
     let mut arc_start = 0;
-    for points in &rings {
+    for range in &scratch.ring_ranges {
+        let points = &scratch.ring_points[range.clone()];
         let arc_end = arc_start + points.len();
-        add_ring(&mut rounded, points, &arcs[arc_start..arc_end], &offsets, &mut corners);
+        add_ring(rounded, points, &scratch.arcs[arc_start..arc_end], &scratch.offsets, &mut corners);
         arc_start = arc_end;
     }
-    Some(rounded)
+    true
 }
 
-/// The points of `ring` without the ones that repeat the one before, or its
-/// first at the end.
-fn distinct_points(ring: &[Point<i16>]) -> Vec<DVec2> {
-    let mut points: Vec<DVec2> = Vec::with_capacity(ring.len());
+/// Appends the points of `ring` to `out` without the ones that repeat the one
+/// before, or its first at the end.
+fn push_distinct_points(ring: &[Point<i16>], out: &mut Vec<DVec2>) {
+    let start = out.len();
+    out.reserve(ring.len());
     for &p in ring {
         let p = DVec2::new(f64::from(p.x), f64::from(p.y));
-        if points.last() != Some(&p) {
-            points.push(p);
+        if out[start..].last() != Some(&p) {
+            out.push(p);
         }
     }
-    while points.len() > 1 && points.first() == points.last() {
-        points.pop();
+    while out.len() > start + 1 && out.get(start) == out.last() {
+        out.pop();
     }
-    points
 }
 
 /// Adds to `arcs` the arc of each corner of the ring `points`, the
@@ -279,11 +350,13 @@ fn on_clip_line(a: DVec2, b: DVec2) -> bool {
 /// The edges of a polygon's rings, on a grid over their bounds when there
 /// are enough edges to pay for one.
 struct EdgeIndex<'a> {
-    rings: &'a [Vec<DVec2>],
-    grid: Option<EdgeGrid>,
+    points: &'a [DVec2],
+    ranges: &'a [Range<usize>],
+    grid: Option<&'a EdgeGrid>,
 }
 
 /// A grid over a polygon's bounds holding its edges cell by cell.
+#[derive(Default)]
 struct EdgeGrid {
     min: DVec2,
     cell_size: f64,
@@ -293,12 +366,13 @@ struct EdgeGrid {
     /// Where each cell's edges start in `edges`, and after the last cell's,
     /// where they end.
     cell_starts: Vec<usize>,
+    /// Next write position per cell while populating `edges`.
+    next: Vec<usize>,
 }
 
-impl<'a> EdgeIndex<'a> {
-    fn new(rings: &'a [Vec<DVec2>], edge_count: usize) -> Self {
-        let grid = (edge_count >= MIN_GRID_EDGES).then(|| EdgeGrid::new(rings, edge_count));
-        EdgeIndex { rings, grid }
+impl EdgeIndex<'_> {
+    fn ring(&self, index: usize) -> &[DVec2] {
+        &self.points[self.ranges[index].clone()]
     }
 
     /// How far, up to `reach`, the triangle of the corner `corner` (the
@@ -314,18 +388,18 @@ impl<'a> EdgeIndex<'a> {
         corner_at: (usize, usize),
     ) -> f64 {
         let (r, i) = corner_at;
-        let n = self.rings[r].len();
+        let n = self.ring(r).len();
         let adjacent = [(r, (i + n - 1) % n), (r, i)];
         let mut clearance = reach;
         let mut check = |er: usize, ei: usize| {
             if adjacent.contains(&(er, ei)) {
                 return;
             }
-            let ring = &self.rings[er];
+            let ring = self.ring(er);
             let (a, b) = (ring[ei], ring[(ei + 1) % ring.len()]);
             clearance = clearance.min(cone_distance(corner, towards_previous, towards_next, a, b));
         };
-        if let Some(grid) = &self.grid {
+        if let Some(grid) = self.grid {
             let (p, q) = (corner + towards_previous * reach, corner + towards_next * reach);
             for cell in grid.cells_over(corner.min(p).min(q), corner.max(p).max(q)) {
                 for &(er, ei) in &grid.edges[grid.cell_starts[cell]..grid.cell_starts[cell + 1]] {
@@ -333,8 +407,8 @@ impl<'a> EdgeIndex<'a> {
                 }
             }
         } else {
-            for (er, ring) in self.rings.iter().enumerate() {
-                for ei in 0..ring.len() {
+            for (er, range) in self.ranges.iter().enumerate() {
+                for ei in 0..range.len() {
                     check(er, ei);
                 }
             }
@@ -344,40 +418,49 @@ impl<'a> EdgeIndex<'a> {
 }
 
 impl EdgeGrid {
-    fn new(rings: &[Vec<DVec2>], edge_count: usize) -> Self {
-        let points = || rings.iter().flatten();
-        let min = points().fold(DVec2::splat(f64::INFINITY), |a, &b| a.min(b));
-        let max = points().fold(DVec2::splat(f64::NEG_INFINITY), |a, &b| a.max(b));
-        let cells_per_side = ((edge_count as f64).sqrt().ceil() as usize).clamp(1, 64);
+    fn build(&mut self, points: &[DVec2], ranges: &[Range<usize>]) {
+        let min = points.iter().fold(DVec2::splat(f64::INFINITY), |a, &b| a.min(b));
+        let max = points.iter().fold(DVec2::splat(f64::NEG_INFINITY), |a, &b| a.max(b));
+        let cells_per_side = ((points.len() as f64).sqrt().ceil() as usize).clamp(1, 64);
         let cell_size = ((max - min).max_element() / cells_per_side as f64).max(1.0);
         let cell_count = cells_per_side * cells_per_side;
-        let mut grid =
-            EdgeGrid { min, cell_size, cells_per_side, edges: Vec::new(), cell_starts: vec![0; cell_count + 1] };
+        self.min = min;
+        self.cell_size = cell_size;
+        self.cells_per_side = cells_per_side;
+        self.cell_starts.clear();
+        self.cell_starts.resize(cell_count + 1, 0);
         let ring_edges = || {
-            rings
-                .iter()
-                .enumerate()
-                .flat_map(|(r, ring)| (0..ring.len()).map(move |i| (r, i, ring[i], ring[(i + 1) % ring.len()])))
+            ranges.iter().enumerate().flat_map(|(r, range)| {
+                let ring = &points[range.clone()];
+                (0..ring.len()).map(move |i| (r, i, ring[i], ring[(i + 1) % ring.len()]))
+            })
         };
         // Counts each cell's edges, then places them after those of the
         // cells before it.
         for (_, _, a, b) in ring_edges() {
-            for cell in grid.cells_over(a.min(b), a.max(b)) {
-                grid.cell_starts[cell + 1] += 1;
+            for cell in self.cells_over(a.min(b), a.max(b)) {
+                self.cell_starts[cell + 1] += 1;
             }
         }
         for cell in 0..cell_count {
-            grid.cell_starts[cell + 1] += grid.cell_starts[cell];
+            self.cell_starts[cell + 1] += self.cell_starts[cell];
         }
-        let mut next = grid.cell_starts.clone();
-        grid.edges = vec![(0, 0); grid.cell_starts[cell_count]];
+        self.next.clear();
+        self.next.extend_from_slice(&self.cell_starts);
+        self.edges.clear();
+        self.edges.resize(self.cell_starts[cell_count], (0, 0));
         for (r, i, a, b) in ring_edges() {
-            for cell in grid.cells_over(a.min(b), a.max(b)) {
-                grid.edges[next[cell]] = (r, i);
-                next[cell] += 1;
+            for cell in self.cells_over(a.min(b), a.max(b)) {
+                self.edges[self.next[cell]] = (r, i);
+                self.next[cell] += 1;
             }
         }
-        grid
+    }
+
+    fn trim(&mut self) {
+        trim_vec(&mut self.edges, MAX_SCRATCH_GRID_EDGES);
+        trim_vec(&mut self.cell_starts, MAX_SCRATCH_VERTICES);
+        trim_vec(&mut self.next, MAX_SCRATCH_VERTICES);
     }
 
     /// The cells that the box from `min` to `max` overlaps.
@@ -477,16 +560,13 @@ fn add_ring(
     offsets: &[DVec2],
     corners: &mut u32,
 ) {
-    let n = points.len();
-    let (mut rounding, mut arc_vertices) = (0usize, 0usize);
-    for arc in arcs.iter().flatten() {
-        rounding += 1;
-        arc_vertices += arc.offsets.len();
-    }
+    let core_start = rounded.core_indices.len();
+    let outline_start = rounded.outline_indices.len();
     let mut ring = Ring {
         vertices: &mut rounded.vertices,
-        core: Vec::with_capacity(n + 2 * rounding),
-        outline: Vec::with_capacity(n + rounding + arc_vertices),
+        core: &mut rounded.core_indices,
+        core_start,
+        outline: &mut rounded.outline_indices,
     };
     for (&corner, arc) in points.iter().zip(arcs) {
         let Some(arc) = arc else {
@@ -521,16 +601,16 @@ fn add_ring(
             rounded.corners.extend(fan(after, middle..arc_vertices.end));
         }
     }
-    let Ring { core, outline, .. } = ring;
-    rounded.core.push(core);
-    rounded.outlines.push(outline);
+    rounded.core_ranges.push(core_start..rounded.core_indices.len());
+    rounded.outline_ranges.push(outline_start..rounded.outline_indices.len());
 }
 
 /// A ring that [`add_ring`] is adding.
 struct Ring<'a> {
     vertices: &'a mut Vec<Moving>,
-    core: Vec<u32>,
-    outline: Vec<u32>,
+    core: &'a mut Vec<u32>,
+    core_start: usize,
+    outline: &'a mut Vec<u32>,
 }
 
 impl Ring<'_> {
@@ -543,7 +623,7 @@ impl Ring<'_> {
     /// runs through too, unless the core's last point is there, and returns
     /// its vertex.
     fn push_core(&mut self, point: Moving) -> u32 {
-        if let Some(&last) = self.core.last()
+        if let Some(&last) = self.core[self.core_start..].last()
             && (self.vertices[last as usize].at(0.0) - point.at(0.0)).length() < 1e-6
         {
             return last;
@@ -569,6 +649,11 @@ mod tests {
         points.iter().map(|&(x, y)| Point::new(x, y)).collect()
     }
 
+    fn round(polygon: &[Vec<Point<i16>>]) -> Option<RoundedPolygon> {
+        let mut scratch = RoundedScratch::default();
+        round_polygon(polygon, &mut scratch).then_some(scratch.rounded)
+    }
+
     /// Twice the signed area of `triangles` over `vertices` at `cut` tile
     /// units of distance.
     fn area_at(polygon: &RoundedPolygon, triangles: &[[u32; 3]], cut: f64) -> f64 {
@@ -584,28 +669,24 @@ mod tests {
             let n = outline.len();
             (0..n).map(|k| at(outline[k]).perp_dot(at(outline[(k + 1) % n]))).sum::<f64>().abs()
         };
-        let (outer, holes) = polygon.outlines.split_first().expect("an outer ring");
-        ring_area(outer) - holes.iter().map(|hole| ring_area(hole)).sum::<f64>()
+        let mut outlines = polygon.outlines();
+        let outer = outlines.next().expect("an outer ring");
+        ring_area(outer) - outlines.map(ring_area).sum::<f64>()
     }
 
     fn core_triangles(polygon: &RoundedPolygon) -> Vec<[u32; 3]> {
-        let rings: Vec<Vec<Point<f64>>> = polygon
-            .core
+        let points: Vec<Point<f64>> = polygon
+            .core_indices
             .iter()
-            .map(|ring| {
-                ring.iter()
-                    .map(|&i| {
-                        let p = polygon.vertices[i as usize].at_max();
-                        Point::new(p.x, p.y)
-                    })
-                    .collect()
+            .map(|&i| {
+                let p = polygon.vertices[i as usize].at_max();
+                Point::new(p.x, p.y)
             })
             .collect();
-        let flat: Vec<u32> = polygon.core.iter().flatten().copied().collect();
-        crate::layers::tessellator::Tessellator::default()
-            .triangulate(&rings)
+        crate::layers::tessellator::Earcut::default()
+            .triangulate_flat(&points, &polygon.core_ranges)
             .iter()
-            .map(|t| t.map(|i| flat[i as usize]))
+            .map(|t| t.map(|i| polygon.core_indices[i as usize]))
             .collect()
     }
 
@@ -619,7 +700,7 @@ mod tests {
     #[test]
     fn a_square_rounds_to_the_area_its_arcs_leave_at_every_distance() {
         let square = ring(&[(100, 100), (1100, 100), (1100, 1100), (100, 1100), (100, 100)]);
-        let polygon = round_polygon(&[square]).expect("rounds");
+        let polygon = round(&[square]).expect("rounds");
         let triangles = triangles(&polygon);
         // Each corner's cut stops 3 units short of the edge's middle.
         let max_cut = 497.0;
@@ -638,7 +719,7 @@ mod tests {
     fn an_arc_strays_from_its_circle_by_at_most_a_tile_unit() {
         for (side, single_step) in [(12, true), (20, false), (200, false), (2000, false), (8000, false)] {
             let square = ring(&[(0, 0), (side, 0), (side, side), (0, side)]);
-            let polygon = round_polygon(&[square]).expect("rounds");
+            let polygon = round(&[square]).expect("rounds");
             // The first corner's arc, from the edge before it to the one
             // after, at its largest: a quarter circle about (cut, cut).
             let arc: Vec<&Moving> = polygon.vertices.iter().filter(|v| v.corner == Some(0)).collect();
@@ -662,7 +743,7 @@ mod tests {
         // still rounds (its corner lies more than a unit from the arc) in a
         // single step.
         let spike = ring(&[(100, 100), (120, 104), (120, 100)]);
-        let polygon = round_polygon(&[spike]).expect("rounds");
+        let polygon = round(&[spike]).expect("rounds");
         let arc: Vec<&Moving> = polygon.vertices.iter().filter(|v| v.corner == Some(0)).collect();
         assert_eq!(arc.len(), 2);
         let cut = arc[0].max_cut;
@@ -701,7 +782,7 @@ mod tests {
             ("many holes", many_holes, 1e6 - 6.0 * 900.0),
         ];
         for (name, polygon, area) in cases {
-            let rounded = round_polygon(&polygon).expect("rounds");
+            let rounded = round(&polygon).expect("rounds");
             let triangles = triangles(&rounded);
             // With no distance the mesh covers the polygon once, and at any
             // distance it covers what its outlines enclose once: its
@@ -719,7 +800,7 @@ mod tests {
     fn with_no_distance_the_vertices_draw_the_polygon_as_it_is() {
         // Edges that no whole tile unit between their ends lies on.
         let triangle = ring(&[(100, 100), (1100, 403), (100, 1207)]);
-        let rounded = round_polygon(std::slice::from_ref(&triangle)).expect("rounds");
+        let rounded = round(std::slice::from_ref(&triangle)).expect("rounds");
         // Where the shaders put each vertex with no distance.
         let drawn: Vec<Moving> = rounded
             .vertices
@@ -732,12 +813,13 @@ mod tests {
             })
             .collect();
         let drawn = RoundedPolygon { vertices: drawn, ..RoundedPolygon::default() };
-        let points = distinct_points(&triangle);
+        let mut points = Vec::new();
+        push_distinct_points(&triangle, &mut points);
         let area = (0..3).map(|i| points[(i + 2) % 3].perp_dot(points[i])).sum::<f64>().abs();
         let mesh = area_at(&drawn, &triangles(&rounded), 0.0);
         assert!((mesh - area).abs() < 1.0, "{mesh} vs {area}");
         // Each point of the outline lies on the polygon's edges.
-        for &i in &rounded.outlines[0] {
+        for &i in rounded.outlines().next().expect("an outline") {
             let p = drawn.vertices[i as usize].base;
             let off_edges = (0..3)
                 .map(|k| {
@@ -753,7 +835,7 @@ mod tests {
     fn a_concave_corner_adds_the_area_its_arc_leaves() {
         // An L, whose corner at (500, 500) turns into the polygon.
         let l = ring(&[(100, 100), (1000, 100), (1000, 500), (500, 500), (500, 1000), (100, 1000)]);
-        let polygon = round_polygon(&[l]).expect("rounds");
+        let polygon = round(&[l]).expect("rounds");
         let fans_of_concave: Vec<[u32; 3]> = polygon
             .corners
             .iter()
@@ -783,7 +865,7 @@ mod tests {
             ("nearly straight", ring(&[(100, 100), (500, 101), (1000, 100), (1000, 1000), (100, 1000)]), 4),
         ];
         for (name, points, rounded_corners) in cases {
-            let rounded = round_polygon(&[points]);
+            let rounded = round(&[points]);
             let corners: mln_style::hash::HashSet<u32> =
                 rounded.iter().flat_map(|p| p.vertices.iter().filter_map(|v| v.corner)).collect();
             assert_eq!(corners.len(), rounded_corners, "{name}");
