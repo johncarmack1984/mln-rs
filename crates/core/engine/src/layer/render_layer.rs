@@ -1164,9 +1164,14 @@ pub(crate) struct Hosted<L: Layer> {
     prepared_epochs: Option<DrawFrameEpochs>,
     /// The uncovered-region occluders last merged into `draws`'s stencil masks.
     clip_occluders: Vec<UnwrappedTileID>,
-    /// The shader environment whose shaders the layer added with its values
+    /// The shader environment whose shaders the layer added while active
     /// ([`Layer::shaders`]), until a restyle.
     shaders_added: Option<(ProjectionVariant, ShaderEnv)>,
+    /// The shader environment whose shaders the layer added during deferred
+    /// prewarming ([`Layer::shaders`]), kept separate from `shaders_added` so
+    /// active and deferred passes with different environments (e.g. shadows)
+    /// do not invalidate each other.
+    deferred_shaders_added: Option<(ProjectionVariant, ShaderEnv)>,
     layer: L,
 }
 
@@ -1185,6 +1190,7 @@ impl<L: Layer> Hosted<L> {
             prepared_epochs: None,
             clip_occluders: Vec::new(),
             shaders_added: None,
+            deferred_shaders_added: None,
             layer,
         }
     }
@@ -1517,11 +1523,13 @@ pub trait RenderLayer {
     fn update(&mut self, parameters: &mut LayerUpdateParameters<'_>);
 
     /// Adds to `keys` the keys of the shaders the layer's draws are likely
-    /// to draw with in a frame on the globe if `globe`, over terrain if
-    /// `terrain` ([`Layer::shaders`]): once the layer has values and draws
-    /// in a pass, and again after a restyle or for another projection. None
-    /// by default: the layer's draws compile their shaders as they draw.
-    fn add_shaders(&mut self, _res: Resources<'_>, _env: ShaderEnv, _keys: &mut Vec<ShaderKey>) {}
+    /// to draw with in `env` ([`Layer::shaders`]): once the layer has values
+    /// and draws in a pass, and again after a restyle or for another
+    /// projection or environment. When `deferred` is true, also prewarms a
+    /// visible layer outside its zoom range or whose zoom-dependent opacity
+    /// currently evaluates to empty passes. None by default: the layer's
+    /// draws compile their shaders as they draw.
+    fn add_shaders(&mut self, _res: Resources<'_>, _env: ShaderEnv, _deferred: bool, _keys: &mut Vec<ShaderKey>) {}
 
     /// The encode's update of the layer's draws: picks the shader variant
     /// for the frame's projection, standing on the frame's ground where the
@@ -1767,6 +1775,7 @@ impl<L: Layer> RenderLayer for Hosted<L> {
 
     fn restyle(&mut self, parameters: &TransitionParameters, style: &Arc<dyn ErasedLayerStyle>) {
         self.shaders_added = None;
+        self.deferred_shaders_added = None;
         if L::RESTYLE_KEEPS_TILES {
             self.draws.clear();
             self.draws_dirty = true;
@@ -1892,16 +1901,27 @@ impl<L: Layer> RenderLayer for Hosted<L> {
         }
     }
 
-    fn add_shaders(&mut self, res: Resources<'_>, env: ShaderEnv, keys: &mut Vec<ShaderKey>) {
+    fn add_shaders(&mut self, res: Resources<'_>, env: ShaderEnv, deferred: bool, keys: &mut Vec<ShaderKey>) {
         let projection = if env.terrain && self.terrain().drapes() {
             ProjectionVariant::Mercator
         } else {
             ProjectionVariant::new(env.globe, env.terrain && self.terrain().stands())
         };
-        if self.shaders_added == Some((projection, env)) || self.values.evaluated.render_passes.is_empty() {
-            return;
+        if deferred {
+            if self.shaders_added == Some((projection, env))
+                || self.deferred_shaders_added == Some((projection, env))
+                || (self.values.evaluated.render_passes.is_empty()
+                    && !self.base.style_dependencies.intersects(Dependency::ZOOM))
+            {
+                return;
+            }
+            self.deferred_shaders_added = Some((projection, env));
+        } else {
+            if self.shaders_added == Some((projection, env)) || self.values.evaluated.render_passes.is_empty() {
+                return;
+            }
+            self.shaders_added = Some((projection, env));
         }
-        self.shaders_added = Some((projection, env));
         let Hosted { base, values, layer, .. } = self;
         layer.shaders(&mut ShadersCx { base, values, res, projection, env, keys });
     }
@@ -1949,6 +1969,7 @@ impl<L: Layer> RenderLayer for Hosted<L> {
         if self.base.raised != range.is_some() {
             self.retire_draws();
             self.shaders_added = None;
+            self.deferred_shaders_added = None;
             self.base.raised = range.is_some();
         }
         self.base.elevation_bounds = range.map_or_default(|r| (r.min, r.max));

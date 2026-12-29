@@ -420,6 +420,9 @@ impl Renderer {
         // update of a still image that isn't drawn yet makes too.
         let terrain = orchestrator.terrain().cover().is_some();
         if gpu.prepares_shaders() {
+            let prewarm_deferred = update_parameters.mode == crate::MapMode::Continuous
+                && update_parameters.still_image.is_none()
+                && (orchestrator.initial_load_complete() || update_parameters.camera_moving);
             encoder.prepare_shaders(
                 gpu,
                 orchestrator,
@@ -427,6 +430,7 @@ impl Renderer {
                 update_parameters.view.is_globe(),
                 terrain,
                 update_parameters.mode != crate::MapMode::Tile,
+                prewarm_deferred,
             );
         }
         let frame = frame?;
@@ -707,6 +711,7 @@ impl Encoder {
     /// values ([`RenderLayer::add_shaders`]), before their tiles arrive.
     ///
     /// [`RenderLayer::add_shaders`]: crate::layer::render_layer::RenderLayer::add_shaders
+    #[expect(clippy::too_many_arguments, reason = "forwards frame shader environment to orchestrator")]
     fn prepare_shaders(
         &mut self,
         gpu: &mut dyn Gpu,
@@ -715,9 +720,10 @@ impl Encoder {
         globe: bool,
         terrain: bool,
         allow_shadows: bool,
+        prewarm_deferred: bool,
     ) {
         let Encoder { context, likely_shaders: keys, .. } = self;
-        orchestrator.add_shaders(gpu, context, globe, terrain, allow_shadows, keys);
+        orchestrator.add_shaders(gpu, context, globe, terrain, allow_shadows, prewarm_deferred, keys);
         context.prepare_shaders(gpu, keys.drain(..), &mut |job| compiles.spawn(job));
     }
 

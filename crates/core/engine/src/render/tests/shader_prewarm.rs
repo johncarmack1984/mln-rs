@@ -4,7 +4,7 @@
 
 use std::sync::{Arc, mpsc};
 
-use mln_gfx::gpu::{PipelineKey, ShaderKey};
+use mln_gfx::gpu::PipelineKey;
 use mln_style::size::Size;
 
 use super::{TestRenderer, style_of, update_parameters};
@@ -42,9 +42,11 @@ fn made_unprepared(calls: &[ShaderCall]) -> Vec<String> {
     unprepared
 }
 
-/// The shaders the renderer prepares are those its frames draw with, each
-/// prepared before a frame draws with it: not those of a layer outside its
-/// zoom range, until a frame draws it, nor of a hidden layer.
+/// While initial load is still in progress (or in still mode), only currently
+/// renderable layers are prepared; once a continuous map's initial load
+/// completes, visible out-of-zoom layers follow (after active ones) so zooming
+/// into their range does not compile mid-zoom, while hidden layers are never
+/// prepared.
 #[test]
 fn the_prepared_shaders_are_those_the_frames_draw() {
     const LAYERS: &str = r#"{"version": 8, "sources": {}, "layers": [
@@ -52,39 +54,81 @@ fn the_prepared_shaders_are_those_the_frames_draw() {
         {"id": "closer", "type": "background", "minzoom": 10},
         {"id": "hidden", "type": "background", "layout": {"visibility": "none"}}
     ]}"#;
+    let prepared_layers = |calls: &[ShaderCall]| -> Vec<String> {
+        calls
+            .iter()
+            .filter_map(|call| match call {
+                ShaderCall::Prepare(key) => {
+                    key.define_values().into_iter().find_map(|(name, _)| name.strip_prefix("LAYER_").map(str::to_owned))
+                }
+                _ => None,
+            })
+            .collect()
+    };
+
     let style = Arc::new(style_of(LAYERS));
     let mut renderer = TestRenderer::new(SIZE, &crate::tests::pool());
     let mut transform = transform(false);
-    let mut expected = vec!["shown"];
-    for zoom in [2.0, 11.0] {
-        transform.jump_to(&CameraOptions { zoom: Some(zoom), ..Default::default() });
-        let view = transform.view().clone();
-        renderer.frame(&Arc::new(update_parameters(Arc::clone(&style), view, MapMode::Continuous)));
-        let calls = renderer.gpu.shader_calls();
-        assert_eq!(made_unprepared(calls), Vec::<String>::new(), "zoom {zoom}");
-        let keys = |prepared: bool| {
-            let mut keys: Vec<&ShaderKey> = calls
-                .iter()
-                .filter_map(|call| match call {
-                    ShaderCall::Prepare(key) if prepared => Some(key),
-                    ShaderCall::Create(key) if !prepared => Some(key),
-                    _ => None,
-                })
-                .collect();
-            keys.sort_by(|a, b| a.define_values().cmp(&b.define_values()));
-            keys.dedup();
-            keys
-        };
-        let layers: Vec<String> = keys(true)
-            .iter()
-            .filter_map(|key| {
+
+    // Before initial load completes, only currently renderable layers are prepared.
+    transform.jump_to(&CameraOptions { zoom: Some(2.0), ..Default::default() });
+    let mut loading = update_parameters(Arc::clone(&style), transform.view().clone(), MapMode::Continuous);
+    loading.style_loaded = false;
+    renderer.frame(&Arc::new(loading));
+    assert_eq!(made_unprepared(renderer.gpu.shader_calls()), Vec::<String>::new());
+    assert_eq!(prepared_layers(renderer.gpu.shader_calls()), vec!["shown"]);
+
+    // Once initial load completes, out-of-zoom visible layers prewarm after active
+    // ones, while hidden layers stay unprepared.
+    let loaded = update_parameters(Arc::clone(&style), transform.view().clone(), MapMode::Continuous);
+    renderer.frame(&Arc::new(loaded));
+    assert_eq!(made_unprepared(renderer.gpu.shader_calls()), Vec::<String>::new());
+    assert_eq!(prepared_layers(renderer.gpu.shader_calls()), vec!["shown", "closer"]);
+
+    // Zooming into `closer`'s range draws it without any new shader prepare.
+    let prepared_before_zoom =
+        renderer.gpu.shader_calls().iter().filter(|call| matches!(call, ShaderCall::Prepare(_))).count();
+    transform.jump_to(&CameraOptions { zoom: Some(11.0), ..Default::default() });
+    renderer.frame(&Arc::new(update_parameters(Arc::clone(&style), transform.view().clone(), MapMode::Continuous)));
+    assert_eq!(made_unprepared(renderer.gpu.shader_calls()), Vec::<String>::new());
+    let prepared_after_zoom =
+        renderer.gpu.shader_calls().iter().filter(|call| matches!(call, ShaderCall::Prepare(_))).count();
+    assert_eq!(prepared_after_zoom, prepared_before_zoom, "zooming into closer's range prepared no new shaders");
+
+    // In still mode, out-of-zoom layers are never prepared.
+    let mut still_renderer = TestRenderer::new(SIZE, &crate::tests::pool());
+    transform.jump_to(&CameraOptions { zoom: Some(2.0), ..Default::default() });
+    still_renderer.frame(&Arc::new(update_parameters(Arc::clone(&style), transform.view().clone(), MapMode::Static)));
+    assert_eq!(prepared_layers(still_renderer.gpu.shader_calls()), vec!["shown"]);
+}
+
+/// A visible layer whose zoom-dependent opacity currently evaluates to 0 is
+/// still prewarmed once initial load completes, while a layer with constant 0
+/// opacity is not.
+#[test]
+fn zoom_faded_layers_prewarm_after_initial_load() {
+    const LAYERS: &str = r#"{"version": 8, "sources": {}, "layers": [
+        {"id": "fades_in", "type": "background", "paint": {"background-opacity": ["interpolate", ["linear"], ["zoom"], 10, 0, 12, 1]}},
+        {"id": "always_zero", "type": "background", "paint": {"background-opacity": 0}}
+    ]}"#;
+    let style = Arc::new(style_of(LAYERS));
+    let mut renderer = TestRenderer::new(SIZE, &crate::tests::pool());
+    let mut transform = transform(false);
+    transform.jump_to(&CameraOptions { zoom: Some(2.0), ..Default::default() });
+
+    renderer.frame(&Arc::new(update_parameters(Arc::clone(&style), transform.view().clone(), MapMode::Continuous)));
+    let layers: Vec<String> = renderer
+        .gpu
+        .shader_calls()
+        .iter()
+        .filter_map(|call| match call {
+            ShaderCall::Prepare(key) => {
                 key.define_values().into_iter().find_map(|(name, _)| name.strip_prefix("LAYER_").map(str::to_owned))
-            })
-            .collect();
-        assert_eq!(layers, expected, "zoom {zoom}: the layers whose shaders were prepared");
-        assert_eq!(keys(true), keys(false), "zoom {zoom}: the shaders prepared and those drawn");
-        expected = vec!["closer", "shown"];
-    }
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(layers, vec!["fades_in"]);
 }
 
 /// The first frame's draws, and those of a frame in another projection,

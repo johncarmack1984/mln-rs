@@ -647,6 +647,9 @@ impl Layer for TestBackground {
     }
 
     fn evaluate(&mut self, cx: EvaluateCx<'_, Self>) -> Evaluation {
+        if *cx.evaluated.paint.background_opacity.uniform() == 0.0 {
+            return Evaluation::NONE;
+        }
         let pattern = !cx.values.transitioning.background_pattern.is_undefined();
         Evaluation { drapes_by_zoom: pattern, ..Evaluation::TRANSLUCENT }
     }

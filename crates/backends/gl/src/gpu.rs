@@ -731,8 +731,10 @@ pub struct GlGpu {
     /// The build of each key that `prepare_shader` started, until the
     /// `create_shader` of the key takes it.
     prepared: HashMap<ShaderKey, Build>,
-    /// Whether GL builds programs on threads of its own, after the calls
-    /// that start a build return: a context with
+    /// Whether GL builds programs off the renderer thread after the calls
+    /// that start a build return: a browser WebGL 2 context (whose GPU
+    /// process compiles and links asynchronously even without
+    /// `KHR_parallel_shader_compile`), or a native context with
     /// `KHR_parallel_shader_compile`, unless its driver builds inside the
     /// calls all the same (`GlQuirks::builds_inside_calls`). Any other
     /// context builds them one after another, inside those calls or before
@@ -1104,7 +1106,9 @@ impl GlGpu {
                 shader_tile_clip: false,
                 sample_counts,
             };
-            let builds_ahead = (has("KHR_parallel_shader_compile") || has("ARB_parallel_shader_compile"))
+            let builds_ahead = (cfg!(target_family = "wasm")
+                || has("KHR_parallel_shader_compile")
+                || has("ARB_parallel_shader_compile"))
                 && !quirks.builds_inside_calls;
             #[cfg(not(target_family = "wasm"))]
             if builds_ahead {

@@ -570,12 +570,20 @@ impl RenderOrchestrator {
         self.terrain.clear_data(&mut self.events);
     }
 
-    /// Adds to `keys` the keys of the shaders the render layers that the
-    /// last update draws are likely to draw with in frames on the globe if
-    /// `globe`, over terrain if `terrain`, of those that haven't added them
-    /// ([`RenderLayer::add_shaders`]). A layer outside its zoom range,
-    /// hidden, or that the frame clears to rather than draws, adds them
-    /// once an update draws it.
+    /// Whether the initial style and viewport tiles have finished loading.
+    pub(crate) fn initial_load_complete(&self) -> bool {
+        self.initial_load_complete
+    }
+
+    /// Adds to `keys` the keys of the shaders the render layers are likely to
+    /// draw with in frames on the globe if `globe`, over terrain if `terrain`,
+    /// of those that haven't added them ([`RenderLayer::add_shaders`]).
+    /// Currently renderable layers are queued first so the active view gets
+    /// compiler priority; when `prewarm_deferred` is true (interactive
+    /// continuous maps once initial load completes or the camera moves),
+    /// remaining visible out-of-zoom and zoom-faded layers follow so zooming
+    /// into their range does not stall on shader compilation.
+    #[expect(clippy::too_many_arguments, reason = "per-frame shader environment flags")]
     pub(crate) fn add_shaders(
         &mut self,
         gpu: &mut dyn Gpu,
@@ -583,17 +591,18 @@ impl RenderOrchestrator {
         globe: bool,
         terrain: bool,
         allow_shadows: bool,
+        prewarm_deferred: bool,
         keys: &mut Vec<ShaderKey>,
     ) {
         let light = self.render_light.evaluated();
-        let shadows = allow_shadows
-            && *light.shadow_intensity.uniform() > 0.0
-            && *light.intensity.uniform() > 0.0
-            && self.layers.iter().any(|layer| layer.is_renderable() && layer.casts_shadow());
+        let light_casts_shadows =
+            allow_shadows && *light.shadow_intensity.uniform() > 0.0 && *light.intensity.uniform() > 0.0;
+        let shadows =
+            light_casts_shadows && self.layers.iter().any(|layer| layer.is_renderable() && layer.casts_shadow());
         let ground_lighting = *light.ground_lighting_mix.uniform() > 0.0;
         let env = crate::layer::render_layer::ShaderEnv { globe, terrain, shadows, ground_lighting };
         for layer in self.layers.iter_mut().filter(|layer| layer.is_renderable()) {
-            layer.add_shaders(Resources::new(&mut *gpu, &mut *context), env, keys);
+            layer.add_shaders(Resources::new(&mut *gpu, &mut *context), env, false, keys);
         }
         let frame_variant = if globe {
             mln_gfx::projection_variant::ProjectionVariant::Globe
@@ -601,6 +610,23 @@ impl RenderOrchestrator {
             mln_gfx::projection_variant::ProjectionVariant::Mercator
         };
         let uniforms = crate::draw::Uniforms::default();
+        let push_terrain = |context: &Context, keys: &mut Vec<ShaderKey>, with_shadows: bool| {
+            if terrain && (with_shadows || ground_lighting) {
+                let mut key = context.shader_key(&crate::render::terrain::programs::TERRAIN, uniforms, frame_variant);
+                if with_shadows {
+                    key = key.with_define(
+                        crate::render::terrain::programs::TERRAIN.define(crate::render::shadow::SHADOWS_DEFINE),
+                    );
+                }
+                if ground_lighting {
+                    key = key.with_define(
+                        crate::render::terrain::programs::TERRAIN
+                            .define(crate::render::terrain::programs::LIGHTING_DEFINE),
+                    );
+                }
+                keys.push(key);
+            }
+        };
         if globe {
             keys.push(context.shader_key(
                 &crate::shaders::programs::GLOBE_DEPTH,
@@ -625,22 +651,42 @@ impl RenderOrchestrator {
                 ));
             }
         }
-        if terrain {
-            let lighting = *light.ground_lighting_mix.uniform() > 0.0;
-            if shadows || lighting {
-                let mut key = context.shader_key(&crate::render::terrain::programs::TERRAIN, uniforms, frame_variant);
-                if shadows {
-                    key = key.with_define(
-                        crate::render::terrain::programs::TERRAIN.define(crate::render::shadow::SHADOWS_DEFINE),
-                    );
+        push_terrain(context, keys, shadows);
+        if prewarm_deferred {
+            let deferred_shadows = shadows
+                || (light_casts_shadows
+                    && self.layers.iter().any(|layer| {
+                        layer.base().style.base().visibility != mln_style::types::VisibilityType::None
+                            && layer.casts_shadow()
+                    }));
+            let deferred_env = crate::layer::render_layer::ShaderEnv { shadows: deferred_shadows, ..env };
+            let backdrop_layer = (self.background_layer_as_color && !globe && !terrain && self.render_sky.is_none())
+                .then(|| self.render_index_of(0))
+                .flatten()
+                .filter(|&index| {
+                    let layer = &self.layers[index];
+                    layer.base().style.info().source == mln_style::layer::SourceKind::None
+                        && !layer.is_renderable()
+                        && layer.base().evaluation.solid.is_some()
+                });
+            for (index, layer) in self.layers.iter_mut().enumerate() {
+                if layer.base().style.base().visibility == mln_style::types::VisibilityType::None
+                    || backdrop_layer == Some(index)
+                {
+                    continue;
                 }
-                if lighting {
-                    key = key.with_define(
-                        crate::render::terrain::programs::TERRAIN
-                            .define(crate::render::terrain::programs::LIGHTING_DEFINE),
-                    );
+                layer.add_shaders(Resources::new(&mut *gpu, &mut *context), deferred_env, true, keys);
+            }
+            if deferred_shadows && !shadows {
+                if terrain {
+                    push_terrain(context, keys, true);
+                } else {
+                    keys.push(context.shader_key(
+                        &crate::render::shadow::programs::GROUND_SHADOW,
+                        uniforms,
+                        frame_variant,
+                    ));
                 }
-                keys.push(key);
             }
         }
     }
