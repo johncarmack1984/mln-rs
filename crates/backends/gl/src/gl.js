@@ -226,6 +226,44 @@ export function exec_cmds(ctx, w, data) {
       case 39:
         gl.vertexAttribDivisor(w[i++], w[i++]);
         break;
+      case 40:
+        gl.uniform1ui(objects[w[i++]], w[i++]);
+        break;
+      case 41:
+        gl.uniform1f(objects[w[i++]], f32()[i++]);
+        break;
+      case 42: {
+        const loc = objects[w[i++]];
+        const f = f32();
+        gl.uniform2f(loc, f[i++], f[i++]);
+        break;
+      }
+      case 43: {
+        const loc = objects[w[i++]];
+        const f = f32();
+        gl.uniform3f(loc, f[i++], f[i++], f[i++]);
+        break;
+      }
+      case 44: {
+        const loc = objects[w[i++]];
+        const n = w[i++];
+        gl.uniform4fv(loc, f32(), i, n);
+        i += n;
+        break;
+      }
+      case 45: {
+        const loc = objects[w[i++]];
+        const n = w[i++];
+        gl.uniform4uiv(loc, w, i, n);
+        i += n;
+        break;
+      }
+      case 46: {
+        const loc = objects[w[i++]];
+        gl.uniformMatrix4fv(loc, false, f32(), i, 16);
+        i += 16;
+        break;
+      }
     }
   }
 }

@@ -18,12 +18,15 @@ use mln_gfx::gpu::validation::{
 };
 use mln_gfx::gpu::{
     BindingsDesc, BindingsId, BufferDesc, BufferId, BufferRange, BufferUsage, Caps, ClipDepthRange, CompileJob, Draw,
-    DrawOffsets, FixedState, FramebufferOrigin, GeometryDesc, GeometryId, Gpu, GpuError, LoadOp, PassDesc, PassState,
-    PipelineDesc, PipelineId, ReadbackId, ResourceId, SampleCounts, SamplerId, ShaderId, ShaderKey, SlotMap,
-    StencilClearMethod, StoreOp, TextureDesc, TextureFormat, TextureId, TextureRegion, TextureUsage,
-    VertexBufferLayout, VertexStep, Wait,
+    DrawOffsets, FixedState, FramebufferOrigin, GeometryDesc, GeometryId, Gpu, GpuError, Id as _, IdData, LoadOp,
+    PassDesc, PassState, PipelineDesc, PipelineId, ReadbackId, ResourceId, SampleCounts, SamplerId, ShaderId,
+    ShaderKey, SlotMap, StencilClearMethod, StoreOp, TextureDesc, TextureFormat, TextureId, TextureRegion,
+    TextureUsage, VertexBufferLayout, VertexStep, Wait,
 };
-use mln_gfx::shaders::bindings::{BlockBinding, TextureSlot};
+use mln_gfx::shaders::bindings::{BlockBinding, BufferBinding, TextureSlot};
+use mln_gfx::shaders::block::{MemberType, UniformBlock};
+use mln_gfx::shaders::layer_ubo::ProjectionUBO;
+use mln_gfx::shaders::program::{BufferKind, PROJECTION, Projection};
 use mln_gfx::texture2d::{MAX_ACTIVE_TEXTURE_UNITS, SamplerState};
 use mln_gfx::types::TextureFilterType;
 use mln_gfx::util_hash::HashMap;
@@ -47,8 +50,9 @@ use crate::enums::{self, AttributeFormat};
 use crate::glow;
 use crate::log_target;
 use crate::renderer_backend::GlContext;
-use crate::shaders::declarations::{GLOBAL_INDEX, Stage, element_offset};
-use crate::shaders::shader_source::{ElementArray, StorageWindows, compose, uniform_block};
+use crate::shaders::declarations::{self, Stage, default_storage_uniform};
+use crate::shaders::precision;
+use crate::shaders::shader_source::{StorageWindows, compose, uniform_block};
 use crate::state::State;
 #[cfg(not(target_family = "wasm"))]
 use crate::types::FenceID;
@@ -148,26 +152,76 @@ struct Sampler {
     compare: bool,
 }
 
-/// A uniform block of a program.
+/// A uniform or storage block of a program.
 pub(crate) struct Block {
     /// The uniform or storage buffer id it reads, which is its binding
     /// point.
     pub(crate) id: BlockBinding,
-    /// `GL_UNIFORM_BLOCK_DATA_SIZE`
+    /// `GL_UNIFORM_BLOCK_DATA_SIZE` (or the declared block byte size when
+    /// lowered to default-block uniforms).
     pub(crate) size: usize,
-    /// Where the block holds a window of a storage buffer's elements, its
-    /// elements; `None` where it reads a uniform buffer.
-    elements: Option<BlockElements>,
+    /// How this block receives data at draw time.
+    backing: BlockBacking,
 }
 
-/// The elements of a storage buffer that a uniform block holds a window of.
+impl Block {
+    /// The storage element stride in bytes when this block reads a storage
+    /// buffer, or `None` when it reads a uniform buffer.
+    fn element_size(&self) -> Option<usize> {
+        match &self.backing {
+            BlockBacking::Ubo { elements } => elements.as_ref().map(|e| e.size),
+            BlockBacking::Uniforms { target: UniformTarget::StorageArray { element_size, .. }, .. } => {
+                Some(*element_size)
+            }
+            BlockBacking::Uniforms { target: UniformTarget::Struct { .. }, .. } => None,
+        }
+    }
+}
+
+/// How a [`Block`] is bound or uploaded to GL.
+enum BlockBacking {
+    /// Backed by a `GL_UNIFORM_BUFFER` binding point.
+    Ubo {
+        /// Where the block holds a window of a storage buffer's elements, its
+        /// elements; `None` where it reads a uniform buffer.
+        elements: Option<BlockElements>,
+    },
+    /// Lowered to default-block GLSL uniforms (zero UBOs).
+    Uniforms { target: UniformTarget, last_upload: Option<UniformStamp> },
+}
+
+/// Identifies the exact buffer slice and content revision last uploaded to a
+/// default-block uniform target of a program.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct UniformStamp {
+    source: IdData,
+    offset: usize,
+    version: u64,
+}
+
+/// A default-block GLSL uniform target replacing a uniform or storage block.
+enum UniformTarget {
+    /// A storage buffer element uploaded as a `vec4[]` or `uvec4[]` uniform
+    /// array (`mln_ub_<name>`).
+    StorageArray { location: UniformLocationID, element_size: usize, vecs: usize, uint: bool },
+    /// A uniform block lowered to a `uniform struct` whose active members are
+    /// uploaded individually.
+    Struct { fields: Vec<UniformField> },
+}
+
+/// One active member of a `uniform struct` block.
+struct UniformField {
+    location: UniformLocationID,
+    offset: usize,
+    ty: MemberType,
+}
+
+/// The elements of a storage buffer bound one aligned element at a time.
 struct BlockElements {
     /// The size of an element.
     size: usize,
-    windows: ElementArray,
-    /// The uniform of the element of the window at global index 0, where
-    /// the program reads it.
-    offset: Option<IntUniform<i64>>,
+    /// The aligned stride between elements in the GL buffer.
+    stride: usize,
 }
 
 /// A linked program and where it reads what the bindings and vertex
@@ -176,9 +230,6 @@ pub(crate) struct Program {
     name: &'static str,
     object: ProgramID,
     pub(crate) blocks: Vec<Block>,
-    /// The uniform of the draw's global index, where the program reads
-    /// elements of storage buffers.
-    global_index: Option<IntUniform<u32>>,
     /// The slots of the textures it samples. A texture's sampler reads the
     /// texture unit of its slot.
     pub(crate) textures: Vec<TextureSlot>,
@@ -226,8 +277,9 @@ struct Pipeline {
 
 /// Where a draw reads a uniform block from.
 enum BlockRange {
-    /// `size` bytes from `offset` of a uniform buffer.
-    Uniform { buffer: BufferID, offset: u64, size: u64 },
+    /// `size` bytes from `offset` of a uniform buffer (`gl_buffer` is `None`
+    /// when the backend uploads uniform blocks as default-block uniforms).
+    Uniform { buffer: BufferId, gl_buffer: Option<BufferID>, offset: u64, size: u64 },
     /// The element at the draw's global index of a storage buffer's
     /// elements, from element `first`, in the window that holds it.
     Element { elements: ElementsId, first: u64 },
@@ -270,32 +322,58 @@ impl Bindings {
     fn bind(
         &self,
         (gl, state, uploads): (&Gl, &mut State, Bytes<'_>),
-        elements: &mut SlotMap<ElementsId, Elements>,
-        spaced: &mut Vec<u8>,
+        (buffers, elements, spaced): (&SlotMap<BufferId, Buffer>, &mut SlotMap<ElementsId, Elements>, &mut Vec<u8>),
         program: &mut Program,
         global_index: u32,
         textures: bool,
     ) -> Result<(), GpuError> {
         state.use_program(gl, Some(program.object));
         for (block, of) in self.blocks.iter().zip(&mut program.blocks) {
-            let (object, offset, size) = match block.range {
-                BlockRange::Uniform { buffer, offset, size } => (buffer, offset, size),
-                BlockRange::Element { elements: key, first } => {
-                    let of = of.elements.as_mut().ok_or(GpuError::UnknownId("shader"))?;
-                    let elements = elements.get_mut(key).ok_or(GpuError::UnknownId("buffer"))?;
-                    let object = elements.upload((gl, state, uploads), spaced, of.size, of.windows)?;
-                    let window = of.windows.window(first + u64::from(global_index));
-                    if let Some(offset) = &mut of.offset {
-                        offset.set(gl, first as i64 - window as i64);
-                    }
-                    let stride = of.windows.stride as u64;
-                    (object, window * stride, block.size as u64)
+            match (&block.range, &mut of.backing) {
+                (BlockRange::Uniform { gl_buffer: Some(object), offset, size, .. }, BlockBacking::Ubo { .. }) => {
+                    state.bind_uniform_buffer_range(gl, block.id, *object, *offset as i32, *size as i32);
                 }
-            };
-            state.bind_uniform_buffer_range(gl, block.id, object, offset as i32, size as i32);
-        }
-        if let Some(uniform) = &mut program.global_index {
-            uniform.set(gl, global_index);
+                (BlockRange::Element { elements: key, first }, BlockBacking::Ubo { elements: Some(of) }) => {
+                    let elements = elements.get_mut(*key).ok_or(GpuError::UnknownId("buffer"))?;
+                    let object = elements.upload((gl, state, uploads), spaced, of.size, of.stride)?;
+                    let index = *first + u64::from(global_index);
+                    let offset = index * of.stride as u64;
+                    state.bind_uniform_buffer_range(gl, block.id, object, offset as i32, block.size as i32);
+                }
+                (
+                    BlockRange::Uniform { buffer, offset, .. },
+                    BlockBacking::Uniforms { target: UniformTarget::Struct { fields }, last_upload },
+                ) => {
+                    let entry = buffers.get(*buffer).ok_or(GpuError::UnknownId("buffer"))?;
+                    let offset = *offset as usize;
+                    let stamp = UniformStamp { source: buffer.data(), offset, version: entry.version };
+                    if *last_upload != Some(stamp) {
+                        let bytes = entry.contents.get(offset..).unwrap_or(&[]);
+                        // SAFETY: `program.object` is in use and `fields` belong to it.
+                        unsafe { upload_struct_fields(gl, fields, bytes) };
+                        *last_upload = Some(stamp);
+                    }
+                }
+                (
+                    BlockRange::Element { elements: key, first },
+                    BlockBacking::Uniforms {
+                        target: UniformTarget::StorageArray { location, element_size, vecs, uint },
+                        last_upload,
+                    },
+                ) => {
+                    let entry = elements.get(*key).ok_or(GpuError::UnknownId("buffer"))?;
+                    let index = (*first + u64::from(global_index)) as usize;
+                    let offset = index.saturating_mul(*element_size);
+                    let stamp = UniformStamp { source: key.data(), offset, version: entry.version };
+                    if *last_upload != Some(stamp) {
+                        let bytes = entry.data.get(offset..).unwrap_or(&[]);
+                        // SAFETY: `program.object` is in use and `location` belongs to it.
+                        unsafe { upload_vec4_array(gl, *location, bytes, *vecs, *uint) };
+                        *last_upload = Some(stamp);
+                    }
+                }
+                _ => return Err(GpuError::UnknownId("shader")),
+            }
         }
         if textures {
             for binding in &self.textures {
@@ -310,27 +388,105 @@ impl Bindings {
     }
 }
 
-/// An `int` uniform of a program, with the value the program has for it.
-struct IntUniform<T> {
-    location: UniformLocationID,
-    value: Option<T>,
+/// Uploads `vecs` `vec4` or `uvec4` elements from `bytes` (zero-padded if
+/// shorter) to `location` of the program in use.
+///
+/// # Safety
+///
+/// The context is current and `location` belongs to the program in use.
+unsafe fn upload_vec4_array(gl: &Gl, location: UniformLocationID, bytes: &[u8], vecs: usize, uint: bool) {
+    let count = vecs * 4;
+    if uint {
+        with_words(bytes, count, u32::from_ne_bytes, |slice| {
+            // SAFETY: caller's preconditions.
+            unsafe { gl.uniform_4_u32_slice(Some(&location), slice) };
+        });
+    } else {
+        with_words(bytes, count, f32::from_ne_bytes, |slice| {
+            // SAFETY: caller's preconditions.
+            unsafe { gl.uniform_4_f32_slice(Some(&location), slice) };
+        });
+    }
 }
 
-impl<T: Copy + PartialEq + TryInto<i32>> IntUniform<T> {
-    fn new(location: UniformLocationID) -> IntUniform<T> {
-        IntUniform { location, value: None }
-    }
-
-    /// Sets the uniform, of the program in use, to `value`, unless it is
-    /// `value` already.
-    fn set(&mut self, gl: &Gl, value: T) {
-        if self.value == Some(value) {
-            return;
+/// Uploads each active `field` of a default-block `uniform struct` from
+/// `bytes` (zero-padded if shorter) to the program in use.
+///
+/// # Safety
+///
+/// The context is current and every `field.location` belongs to the program
+/// in use with the matching GLSL type.
+unsafe fn upload_struct_fields(gl: &Gl, fields: &[UniformField], bytes: &[u8]) {
+    let word =
+        |off: usize| -> [u8; 4] { bytes.get(off..off + 4).and_then(|s| <[u8; 4]>::try_from(s).ok()).unwrap_or([0; 4]) };
+    for field in fields {
+        let loc = Some(&field.location);
+        let off = field.offset;
+        // SAFETY: caller's preconditions.
+        unsafe {
+            match field.ty {
+                MemberType::Float => gl.uniform_1_f32(loc, f32::from_ne_bytes(word(off))),
+                MemberType::Int => gl.uniform_1_i32(loc, i32::from_ne_bytes(word(off))),
+                MemberType::Uint => gl.uniform_1_u32(loc, u32::from_ne_bytes(word(off))),
+                MemberType::Vec2 => {
+                    gl.uniform_2_f32(loc, f32::from_ne_bytes(word(off)), f32::from_ne_bytes(word(off + 4)));
+                }
+                MemberType::Vec3 => gl.uniform_3_f32(
+                    loc,
+                    f32::from_ne_bytes(word(off)),
+                    f32::from_ne_bytes(word(off + 4)),
+                    f32::from_ne_bytes(word(off + 8)),
+                ),
+                MemberType::Vec4 => {
+                    let v = [
+                        f32::from_ne_bytes(word(off)),
+                        f32::from_ne_bytes(word(off + 4)),
+                        f32::from_ne_bytes(word(off + 8)),
+                        f32::from_ne_bytes(word(off + 12)),
+                    ];
+                    gl.uniform_4_f32_slice(loc, &v);
+                }
+                MemberType::Mat4 => {
+                    let slice = bytes.get(off..).unwrap_or(&[]);
+                    with_words(slice, 16, f32::from_ne_bytes, |m| gl.uniform_matrix_4_f32_slice(loc, false, m));
+                }
+                MemberType::Vec4Array(n) => {
+                    let slice = bytes.get(off..).unwrap_or(&[]);
+                    with_words(slice, n * 4, f32::from_ne_bytes, |v| gl.uniform_4_f32_slice(loc, v));
+                }
+            }
         }
-        self.value = Some(value);
-        let value = value.try_into().unwrap_or(i32::MAX);
-        // SAFETY: the location is of the program in use, of an `int`.
-        unsafe { gl.uniform_1_i32(Some(&self.location), value) };
+    }
+}
+
+/// Calls `f` with `count` 4-byte native-endian values from `bytes`, zero-copy
+/// when aligned and long enough, otherwise copying into a stack or heap buffer.
+fn with_words<T: bytemuck::Pod + Default>(
+    bytes: &[u8],
+    count: usize,
+    from_bytes: fn([u8; 4]) -> T,
+    f: impl FnOnce(&[T]),
+) {
+    const STACK: usize = 256;
+    if let Some(prefix) = bytes.get(..count * 4)
+        && let Ok(slice) = bytemuck::try_cast_slice::<u8, T>(prefix)
+    {
+        f(slice);
+        return;
+    }
+    let fill = |buf: &mut [T]| {
+        for (slot, &chunk) in buf.iter_mut().zip(bytes.as_chunks::<4>().0) {
+            *slot = from_bytes(chunk);
+        }
+    };
+    if count <= STACK {
+        let mut buf = [T::default(); STACK];
+        fill(&mut buf[..count]);
+        f(&buf[..count]);
+    } else {
+        let mut buf = vec![T::default(); count];
+        fill(&mut buf);
+        f(&buf);
     }
 }
 
@@ -430,21 +586,6 @@ fn is_adreno_3xx(renderer: &str) -> bool {
         rest = after;
     }
     false
-}
-
-/// Selects the packed `std140` UBO window size for a WebGL2 `renderer`.
-///
-/// Adreno 3xx drivers silently drop draws whose vertex stage indexes more than
-/// 7,680 bytes (480 `vec4`) of uniform block arrays, so cap them to 2 KiB.
-/// Fall back to 2 KiB when the renderer stays masked (`"WebKit WebGL"`,
-/// `"Mozilla"`) or empty so unidentified Adreno 3xx contexts never drop draws
-/// silently.
-fn webgl_storage_windows(renderer: &str) -> StorageWindows {
-    if is_adreno_3xx(renderer) || renderer.is_empty() || renderer == "WebKit WebGL" || renderer == "Mozilla" {
-        StorageWindows::ADRENO_3XX
-    } else {
-        StorageWindows::STANDARD
-    }
 }
 
 /// Returns the best available GPU renderer identifier for `context`.
@@ -983,7 +1124,7 @@ impl GlGpu {
         let timer = crate::bench::Timer::new(gl, caps.cpu_rasterizer);
         context.done_current();
         let storage_windows =
-            if cfg!(target_family = "wasm") { webgl_storage_windows(&renderer) } else { StorageWindows::Single };
+            if cfg!(target_family = "wasm") { StorageWindows::DefaultUniforms } else { StorageWindows::Single };
         GlGpu {
             context,
             renderer,
@@ -1371,11 +1512,10 @@ impl GlGpu {
         let defines: String =
             key.define_values().iter().flat_map(|(name, value)| ["#define ", name, " ", value, "\n"]).collect();
         let fragment_defines = if highp_fragment { "#define HIGHP_FRAGMENT\n" } else { "" };
-        let alignment = self.caps.buffer_offset_alignment as usize;
         let windows = self.storage_windows;
         let gl = self.context.gl();
         let shader = |stage, stage_defines| {
-            let text = compose(source, key, stage, &[version, &defines, stage_defines].concat(), alignment, windows)
+            let text = compose(source, key, stage, &[version, &defines, stage_defines].concat(), windows)
                 .map_err(|error| GpuError::Invalid(format!("{name}: {error}")))?;
             let stage = match stage {
                 Stage::Vertex => glow::VERTEX_SHADER,
@@ -1459,7 +1599,6 @@ impl GlGpu {
             name,
             object,
             blocks: Vec::new(),
-            global_index: None,
             textures: Vec::with_capacity(declared.textures.len()),
             reads: Vec::with_capacity(declared.buffers.len() + declared.textures.len()),
             vertex_locations: Vec::with_capacity(declared.attributes.len()),
@@ -1471,33 +1610,86 @@ impl GlGpu {
             // SAFETY: the program is alive and linked, and the indexes and
             // names asked about are the ones it reports or its sources declare.
             unsafe {
-                let block_count = gl.get_program_parameter_i32(object, glow::ACTIVE_UNIFORM_BLOCKS).max(0) as u32;
-                (0..block_count).try_for_each(|index| {
-                    let block_name = gl.get_active_uniform_block_name(object, index);
-                    let info = uniform_block(declared, &block_name, alignment, windows).ok_or_else(|| {
-                        GpuError::Invalid(format!("{name}'s uniform block {block_name} has no buffer"))
-                    })?;
-                    let size = gl.get_active_uniform_block_parameter_i32(object, index, glow::UNIFORM_BLOCK_DATA_SIZE);
-                    gl.uniform_block_binding(object, index, info.id.index() as u32);
-                    let elements = info.elements.map(|(size, windows)| {
-                        let offset = windows
-                            .is_window()
-                            .then(|| gl.get_uniform_location(object, &element_offset(info.buffer)))
-                            .flatten();
-                        BlockElements { size, windows, offset: offset.map(IntUniform::new) }
+                if windows.uses_default_uniforms() {
+                    let projection = (declared.projection != Projection::None).then(|| {
+                        let element_size =
+                            (declared.projection == Projection::PerDraw).then_some(ProjectionUBO::BLOCK.size);
+                        (PROJECTION.id, PROJECTION.name, ProjectionUBO::BLOCK, element_size)
                     });
-                    let block_size = size.max(0) as usize;
-                    let min_size = elements.as_ref().map_or(block_size, |e| e.size) as u64;
-                    program.reads.push(ShaderBinding::Buffer { id: info.id.into(), min_size });
-                    program.blocks.push(Block { id: info.id, size: block_size, elements });
-                    Ok(())
-                })?;
-                let has_windowed_blocks =
-                    program.blocks.iter().any(|block| block.elements.as_ref().is_some_and(|e| e.windows.is_window()));
-                program.global_index = has_windowed_blocks
-                    .then(|| gl.get_uniform_location(object, GLOBAL_INDEX))
-                    .flatten()
-                    .map(IntUniform::new);
+                    let others = declarations::blocks(declared).filter_map(|(buffer, _)| {
+                        let block = buffer.block()?;
+                        let element_size = match buffer.kind {
+                            BufferKind::Storage { stride, .. } => Some(stride),
+                            _ => None,
+                        };
+                        Some((buffer.id, buffer.name, block, element_size))
+                    });
+                    for (binding, buffer_name, block, element_size) in projection.into_iter().chain(others) {
+                        let BufferBinding::Block(id) = binding else { continue };
+                        if let Some(element_size) = element_size {
+                            if let Some(location) =
+                                gl.get_uniform_location(object, &default_storage_uniform(buffer_name))
+                            {
+                                let vecs = block.size.div_ceil(16).max(1);
+                                let uint = declarations::block_has_integers(block);
+                                program
+                                    .reads
+                                    .push(ShaderBinding::Buffer { id: id.into(), min_size: element_size as u64 });
+                                program.blocks.push(Block {
+                                    id,
+                                    size: block.size,
+                                    backing: BlockBacking::Uniforms {
+                                        target: UniformTarget::StorageArray { location, element_size, vecs, uint },
+                                        last_upload: None,
+                                    },
+                                });
+                            }
+                        } else {
+                            let mut fields = Vec::new();
+                            for member in block.members.iter().filter(|m| !precision::is_pad(m)) {
+                                if let Some(location) =
+                                    gl.get_uniform_location(object, &format!("{buffer_name}.{}", member.name))
+                                {
+                                    fields.push(UniformField { location, offset: member.offset, ty: member.ty });
+                                }
+                            }
+                            if !fields.is_empty() {
+                                program
+                                    .reads
+                                    .push(ShaderBinding::Buffer { id: id.into(), min_size: block.size as u64 });
+                                program.blocks.push(Block {
+                                    id,
+                                    size: block.size,
+                                    backing: BlockBacking::Uniforms {
+                                        target: UniformTarget::Struct { fields },
+                                        last_upload: None,
+                                    },
+                                });
+                            }
+                        }
+                    }
+                } else {
+                    let block_count = gl.get_program_parameter_i32(object, glow::ACTIVE_UNIFORM_BLOCKS).max(0) as u32;
+                    (0..block_count).try_for_each(|index| {
+                        let block_name = gl.get_active_uniform_block_name(object, index);
+                        let info = uniform_block(declared, &block_name, alignment).ok_or_else(|| {
+                            GpuError::Invalid(format!("{name}'s uniform block {block_name} has no buffer"))
+                        })?;
+                        let size =
+                            gl.get_active_uniform_block_parameter_i32(object, index, glow::UNIFORM_BLOCK_DATA_SIZE);
+                        gl.uniform_block_binding(object, index, info.id.index() as u32);
+                        let elements = info.elements.map(|(size, stride)| BlockElements { size, stride });
+                        let block_size = size.max(0) as usize;
+                        let min_size = elements.as_ref().map_or(block_size, |e| e.size) as u64;
+                        program.reads.push(ShaderBinding::Buffer { id: info.id.into(), min_size });
+                        program.blocks.push(Block {
+                            id: info.id,
+                            size: block_size,
+                            backing: BlockBacking::Ubo { elements },
+                        });
+                        Ok(())
+                    })?;
+                }
 
                 state.use_program(gl, Some(object));
                 for (slot, texture) in
@@ -1845,9 +2037,21 @@ impl Gpu for GlGpu {
         let unsupported = || GpuError::Unsupported(format!("{size} bytes"));
         if desc.usage == BufferUsage::Storage {
             let data = vec![0u8; usize::try_from(size).map_err(|_| unsupported())?];
-            let elements = Elements { object: None, data, dirty: 0..0, layout: None, capacity: 0 };
+            let elements = Elements { object: None, data, dirty: 0..0, layout: None, capacity: 0, version: 0 };
             let object = BufferObject::Elements(self.elements.insert(elements));
-            let buffer = Buffer { object, usage: desc.usage, size, contents: Vec::new(), uploaded: 0..0 };
+            let buffer = Buffer { object, usage: desc.usage, size, contents: Vec::new(), uploaded: 0..0, version: 0 };
+            return Ok(self.buffers.insert(buffer));
+        }
+        if desc.usage == BufferUsage::Uniform && self.storage_windows.uses_default_uniforms() {
+            let contents = vec![0u8; usize::try_from(size).map_err(|_| unsupported())?];
+            let buffer = Buffer {
+                object: BufferObject::CpuUniform,
+                usage: desc.usage,
+                size,
+                contents,
+                uploaded: 0..0,
+                version: 0,
+            };
             return Ok(self.buffers.insert(buffer));
         }
         let gl_size = i32::try_from(size).map_err(|_| unsupported())?;
@@ -1865,7 +2069,7 @@ impl Gpu for GlGpu {
         })?;
         let contents = if desc.usage == BufferUsage::Uniform { vec![0; gl_size as usize] } else { Vec::new() };
         let object = BufferObject::Buffer(object);
-        Ok(self.buffers.insert(Buffer { object, usage: desc.usage, size, contents, uploaded: 0..0 }))
+        Ok(self.buffers.insert(Buffer { object, usage: desc.usage, size, contents, uploaded: 0..0, version: 0 }))
     }
 
     fn write_buffer(&mut self, buffer: BufferId, offset: u64, data: &[u8]) -> Result<(), GpuError> {
@@ -1873,6 +2077,14 @@ impl Gpu for GlGpu {
         validation::check_write(offset, data.len(), entry.size)?;
         let (usage, object) = match entry.object {
             BufferObject::Buffer(object) => (entry.usage, object),
+            BufferObject::CpuUniform => {
+                if entry.write_uniform(offset as usize, data)
+                    && let Some(pass) = &mut self.pass
+                {
+                    pass.state.bindings = None;
+                }
+                return Ok(());
+            }
             BufferObject::Elements(key) => {
                 let elements = self.elements.get_mut(key).ok_or(GpuError::UnknownId("buffer"))?;
                 // The open pass's next draw uploads them.
@@ -2367,21 +2579,26 @@ impl Gpu for GlGpu {
         };
         let mut blocks = Vec::with_capacity(program.blocks.len());
         for block in &program.blocks {
-            let BufferRange { buffer, offset, size } =
+            let BufferRange { buffer: buffer_id, offset, size } =
                 desc.buffer(block.id.into()).ok_or_else(|| invalid(block, "no entry binds it"))?;
-            let buffer = self.buffers.require(buffer)?;
-            let range = match (buffer.object, &block.elements) {
-                (BufferObject::Elements(elements), Some(of)) => {
-                    if !offset.is_multiple_of(of.size as u64) {
+            let buffer = self.buffers.require(buffer_id)?;
+            let range = match (buffer.object, block.element_size()) {
+                (BufferObject::Elements(elements), Some(element_size)) => {
+                    if !offset.is_multiple_of(element_size as u64) {
                         return Err(invalid(block, "a storage buffer bound between elements"));
                     }
-                    BlockRange::Element { elements, first: offset / of.size as u64 }
+                    BlockRange::Element { elements, first: offset / element_size as u64 }
                 }
                 (BufferObject::Elements(_), None) => {
                     return Err(invalid(block, "a storage buffer bound to a block that reads no elements"));
                 }
-                (BufferObject::Buffer(buffer), None) => BlockRange::Uniform { buffer, offset, size },
-                (BufferObject::Buffer(_), Some(_)) => {
+                (BufferObject::Buffer(gl_buffer), None) => {
+                    BlockRange::Uniform { buffer: buffer_id, gl_buffer: Some(gl_buffer), offset, size }
+                }
+                (BufferObject::CpuUniform, None) => {
+                    BlockRange::Uniform { buffer: buffer_id, gl_buffer: None, offset, size }
+                }
+                (BufferObject::Buffer(_) | BufferObject::CpuUniform, Some(_)) => {
                     return Err(invalid(block, "a uniform buffer bound to a block of a storage buffer's elements"));
                 }
             };
@@ -2422,7 +2639,9 @@ impl Gpu for GlGpu {
         };
         let native = |id| match self.buffers.require(id)?.object {
             BufferObject::Buffer(object) => Ok(object),
-            BufferObject::Elements(_) => Err(GpuError::Invalid("geometry of a storage buffer".to_owned())),
+            BufferObject::CpuUniform | BufferObject::Elements(_) => {
+                Err(GpuError::Invalid("geometry of a uniform or storage buffer".to_owned()))
+            }
         };
         let vertex_buffers = desc
             .vertex_buffers
@@ -2456,6 +2675,7 @@ impl Gpu for GlGpu {
                 let Some(buffer) = self.buffers.remove(id) else { return Ok(()) };
                 let object = match buffer.object {
                     BufferObject::Buffer(object) => Some(object),
+                    BufferObject::CpuUniform => None,
                     BufferObject::Elements(key) => self.elements.remove(key).and_then(|elements| elements.object),
                 };
                 if let Some(object) = object {
@@ -2597,8 +2817,14 @@ impl Gpu for GlGpu {
         let rebind = open.state.bindings != Some(draw.bindings);
         if rebind || bindings.elements && open.state.global_index != Some(draw.global_index) {
             let program = self.shaders.get_mut(pipeline.tags.shader).ok_or(GpuError::UnknownId("shader"))?;
-            let (elements, spaced) = (&mut self.elements, &mut self.spaced);
-            bindings.bind(self.context.parts_with_bytes(), elements, spaced, program, draw.global_index, rebind)?;
+            let (buffers, elements, spaced) = (&self.buffers, &mut self.elements, &mut self.spaced);
+            bindings.bind(
+                self.context.parts_with_bytes(),
+                (buffers, elements, spaced),
+                program,
+                draw.global_index,
+                rebind,
+            )?;
         }
         let bases = draw.offsets();
         // The Android 8.0 emulator's GLES driver draws nothing when a draw that
@@ -2878,7 +3104,7 @@ impl Drop for GlGpu {
         let (gl, state) = self.context.parts();
         let buffers = self.buffers.drain().filter_map(|(_, buffer)| match buffer.object {
             BufferObject::Buffer(object) => Some(object),
-            BufferObject::Elements(_) => None,
+            BufferObject::CpuUniform | BufferObject::Elements(_) => None,
         });
         for buffer in buffers.chain(self.elements.drain().filter_map(|(_, elements)| elements.object)) {
             delete_buffer(gl, state, buffer);
@@ -3101,21 +3327,6 @@ mod storage_window_tests {
         assert!(!is_adreno_3xx("ANGLE (Apple, ANGLE Metal Renderer: Apple M5 Pro, Unspecified Version)"));
         assert!(!is_adreno_3xx("Apple M1, or similar"));
         assert!(!is_adreno_3xx("WebKit WebGL"));
-    }
-
-    #[test]
-    fn selects_adreno_3xx_windows_for_adreno_3xx_and_masked_webgl_renderers() {
-        assert_eq!(webgl_storage_windows("Adreno (TM) 308"), StorageWindows::ADRENO_3XX);
-        assert_eq!(
-            webgl_storage_windows("ANGLE (Qualcomm, Adreno (TM) 308, OpenGL ES 3.0 V@0502.0)"),
-            StorageWindows::ADRENO_3XX
-        );
-        assert_eq!(webgl_storage_windows("WebKit WebGL"), StorageWindows::ADRENO_3XX);
-        assert_eq!(webgl_storage_windows("Mozilla"), StorageWindows::ADRENO_3XX);
-        assert_eq!(webgl_storage_windows(""), StorageWindows::ADRENO_3XX);
-        assert_eq!(webgl_storage_windows("Apple GPU"), StorageWindows::STANDARD);
-        assert_eq!(webgl_storage_windows("Adreno (TM) 619"), StorageWindows::STANDARD);
-        assert_eq!(webgl_storage_windows("Apple M1, or similar"), StorageWindows::STANDARD);
     }
 
     #[test]

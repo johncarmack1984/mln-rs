@@ -52,6 +52,13 @@ pub(crate) mod op {
     pub(crate) const ENABLE_VERTEX_ATTRIB_ARRAY: u32 = 37;
     pub(crate) const VERTEX_ATTRIB_POINTER: u32 = 38;
     pub(crate) const VERTEX_ATTRIB_DIVISOR: u32 = 39;
+    pub(crate) const UNIFORM_1UI: u32 = 40;
+    pub(crate) const UNIFORM_1F: u32 = 41;
+    pub(crate) const UNIFORM_2F: u32 = 42;
+    pub(crate) const UNIFORM_3F: u32 = 43;
+    pub(crate) const UNIFORM_4FV: u32 = 44;
+    pub(crate) const UNIFORM_4UIV: u32 = 45;
+    pub(crate) const UNIFORM_MAT4: u32 = 46;
 }
 
 /// Largest single `bufferSubData` payload copied into the inline byte buffer;
@@ -122,6 +129,10 @@ impl CmdBuf {
         bind_buffer_range(target: u32, index: u32, slot: u32, offset: i32, size: i32) =>
             [op::BIND_BUFFER_RANGE, target, index, slot, offset as u32, size as u32];
         uniform_1_i32(slot: u32, value: i32) => [op::UNIFORM_1I, slot, value as u32];
+        uniform_1_u32(slot: u32, value: u32) => [op::UNIFORM_1UI, slot, value];
+        uniform_1_f32(slot: u32, x: f32) => [op::UNIFORM_1F, slot, x.to_bits()];
+        uniform_2_f32(slot: u32, x: f32, y: f32) => [op::UNIFORM_2F, slot, x.to_bits(), y.to_bits()];
+        uniform_3_f32(slot: u32, x: f32, y: f32, z: f32) => [op::UNIFORM_3F, slot, x.to_bits(), y.to_bits(), z.to_bits()];
         bind_sampler(unit: u32, slot: u32) => [op::BIND_SAMPLER, unit, slot];
         draw_elements(mode: u32, count: i32, ty: u32, offset: i32) =>
             [op::DRAW_ELEMENTS, mode, count as u32, ty, offset as u32];
@@ -204,6 +215,36 @@ impl CmdBuf {
         true
     }
 
+    pub(crate) fn uniform_4_f32_slice(&mut self, slot: u32, values: &[f32]) {
+        if values.is_empty() {
+            return;
+        }
+        self.last_active_tex_pos = None;
+        self.cmds.reserve(3 + values.len());
+        self.cmds.extend_from_slice(&[op::UNIFORM_4FV, slot, values.len() as u32]);
+        self.cmds.extend(values.iter().map(|v| v.to_bits()));
+    }
+
+    pub(crate) fn uniform_4_u32_slice(&mut self, slot: u32, values: &[u32]) {
+        if values.is_empty() {
+            return;
+        }
+        self.last_active_tex_pos = None;
+        self.cmds.reserve(3 + values.len());
+        self.cmds.extend_from_slice(&[op::UNIFORM_4UIV, slot, values.len() as u32]);
+        self.cmds.extend_from_slice(values);
+    }
+
+    pub(crate) fn uniform_matrix_4_f32_slice(&mut self, slot: u32, values: &[f32]) {
+        if values.len() < 16 {
+            return;
+        }
+        self.last_active_tex_pos = None;
+        self.cmds.reserve(2 + 16);
+        self.cmds.extend_from_slice(&[op::UNIFORM_MAT4, slot]);
+        self.cmds.extend(values[..16].iter().map(|v| v.to_bits()));
+    }
+
     pub(crate) fn invalidate_framebuffer(&mut self, target: u32, attachments: &[u32]) {
         self.last_active_tex_pos = None;
         self.cmds.reserve(3 + attachments.len());
@@ -245,41 +286,80 @@ mod tests {
     fn encodes_signed_float_bitmask_and_variable_length_commands() {
         let mut buf = CmdBuf::default();
         buf.uniform_1_i32(4, -12);
+        buf.uniform_1_u32(5, 42);
+        buf.uniform_1_f32(6, 1.5);
+        buf.uniform_2_f32(7, 2.0, -3.0);
+        buf.uniform_3_f32(8, 0.5, 0.25, 0.75);
+        buf.uniform_4_f32_slice(9, &[1.0, 2.0, 3.0, 4.0]);
+        buf.uniform_4_u32_slice(10, &[10, 20, 30, 40]);
+        buf.uniform_matrix_4_f32_slice(11, &[1.0; 16]);
         buf.viewport(-10, -20, 640, 480);
         buf.depth_range(0.125, 0.875);
         buf.color_mask(true, false, true, false);
         buf.invalidate_framebuffer(glow::FRAMEBUFFER, &[glow::DEPTH_ATTACHMENT, glow::STENCIL_ATTACHMENT]);
         buf.draw_elements_instanced(glow::TRIANGLE_STRIP, 6, glow::UNSIGNED_SHORT, 0, 4);
 
-        assert_eq!(
-            buf.cmds(),
-            &[
-                op::UNIFORM_1I,
-                4,
-                (-12i32) as u32,
-                op::VIEWPORT,
-                (-10i32) as u32,
-                (-20i32) as u32,
-                640,
-                480,
-                op::DEPTH_RANGE,
-                0.125f32.to_bits(),
-                0.875f32.to_bits(),
-                op::COLOR_MASK,
-                0b0101,
-                op::INVALIDATE_FRAMEBUFFER,
-                glow::FRAMEBUFFER,
-                2,
-                glow::DEPTH_ATTACHMENT,
-                glow::STENCIL_ATTACHMENT,
-                op::DRAW_ELEMENTS_INSTANCED,
-                glow::TRIANGLE_STRIP,
-                6,
-                glow::UNSIGNED_SHORT,
-                0,
-                4,
-            ]
-        );
+        let mut expected = vec![
+            op::UNIFORM_1I,
+            4,
+            (-12i32) as u32,
+            op::UNIFORM_1UI,
+            5,
+            42,
+            op::UNIFORM_1F,
+            6,
+            1.5f32.to_bits(),
+            op::UNIFORM_2F,
+            7,
+            2.0f32.to_bits(),
+            (-3.0f32).to_bits(),
+            op::UNIFORM_3F,
+            8,
+            0.5f32.to_bits(),
+            0.25f32.to_bits(),
+            0.75f32.to_bits(),
+            op::UNIFORM_4FV,
+            9,
+            4,
+            1.0f32.to_bits(),
+            2.0f32.to_bits(),
+            3.0f32.to_bits(),
+            4.0f32.to_bits(),
+            op::UNIFORM_4UIV,
+            10,
+            4,
+            10,
+            20,
+            30,
+            40,
+            op::UNIFORM_MAT4,
+            11,
+        ];
+        expected.extend([1.0f32.to_bits(); 16]);
+        expected.extend([
+            op::VIEWPORT,
+            (-10i32) as u32,
+            (-20i32) as u32,
+            640,
+            480,
+            op::DEPTH_RANGE,
+            0.125f32.to_bits(),
+            0.875f32.to_bits(),
+            op::COLOR_MASK,
+            0b0101,
+            op::INVALIDATE_FRAMEBUFFER,
+            glow::FRAMEBUFFER,
+            2,
+            glow::DEPTH_ATTACHMENT,
+            glow::STENCIL_ATTACHMENT,
+            op::DRAW_ELEMENTS_INSTANCED,
+            glow::TRIANGLE_STRIP,
+            6,
+            glow::UNSIGNED_SHORT,
+            0,
+            4,
+        ]);
+        assert_eq!(buf.cmds(), expected.as_slice());
     }
 
     #[test]

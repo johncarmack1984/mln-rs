@@ -254,7 +254,7 @@ fn draws_read_only_what_is_bound() {
 /// reaches the next draw that reads it.
 #[test]
 fn draws_read_the_element_at_their_global_index() {
-    for windows in [StorageWindows::Single, StorageWindows::ADRENO_3XX, StorageWindows::STANDARD] {
+    for windows in [StorageWindows::Single, StorageWindows::DefaultUniforms] {
         let Some(mut gpu) = gpu() else {
             return;
         };
@@ -385,7 +385,7 @@ fn packed_uvec4_storage_windows_unpack_integers_and_floats_accurately() {
         frames: [[1.0, 2.0, 3.0, 4.0], [5.0, 6.0, 7.0, 8.0]],
     };
 
-    for windows in [StorageWindows::Single, StorageWindows::ADRENO_3XX, StorageWindows::STANDARD] {
+    for windows in [StorageWindows::Single, StorageWindows::DefaultUniforms] {
         let Some(mut gpu) = gpu() else {
             return;
         };

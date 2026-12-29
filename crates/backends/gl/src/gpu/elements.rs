@@ -9,16 +9,12 @@ use mln_gfx::gpu::{BufferUsage, GpuError, Id, IdData};
 use crate::bytes::Bytes;
 #[cfg(target_arch = "wasm32")]
 use crate::glow;
-use crate::shaders::shader_source::ElementArray;
 use crate::state::State;
 use crate::types::{BufferID, Gl};
 
-/// A storage buffer's bytes. OpenGL ES 3.0 has no storage buffers, so a
-/// draw binds a window of the elements around the one at its global index
-/// as a uniform block of an array of them ([`ElementArray`]), which the
-/// shader indexes. The element size and the windows are those of the block
-/// that reads the buffer, so the GL buffer is made by the first draw that
-/// reads it.
+/// A storage buffer's bytes. OpenGL ES 3.0 has no storage buffers, so native
+/// GL/GLES draws bind one aligned element at a time as a uniform block, while
+/// WebGL2 uploads the active element directly as default-block uniforms.
 pub(super) struct Elements {
     /// The GL buffer, made by the first draw that reads the elements.
     pub(super) object: Option<BufferID>,
@@ -26,11 +22,13 @@ pub(super) struct Elements {
     /// The bytes of `data` written since its upload, which the next one
     /// uploads: empty where none were.
     pub(super) dirty: Range<usize>,
-    /// The element size and the windows the GL buffer holds the elements
+    /// The element size and aligned stride the GL buffer holds the elements
     /// for; `None` before the first upload.
-    pub(super) layout: Option<(usize, ElementArray)>,
+    pub(super) layout: Option<(usize, usize)>,
     /// The bytes the GL buffer holds.
     pub(super) capacity: usize,
+    /// Monotonic counter incremented whenever `data` changes.
+    pub(super) version: u64,
 }
 
 impl Elements {
@@ -44,22 +42,22 @@ impl Elements {
         self.data[offset..end].copy_from_slice(data);
         self.dirty =
             if self.dirty.is_empty() { offset..end } else { self.dirty.start.min(offset)..self.dirty.end.max(end) };
+        self.version = self.version.wrapping_add(1);
         true
     }
 
-    /// The GL buffer that holds the elements, of `element_size` bytes, in
-    /// `windows`, uploaded where they changed. `gl`'s context is current,
+    /// The GL buffer that holds the elements, of `element_size` bytes spaced
+    /// to `stride`, uploaded where they changed. `gl`'s context is current,
     /// `state` is its state, and `uploads` hands it the bytes. `spaced` is
-    /// scratch for the elements spaced out, where the windows space them,
-    /// which grows to the largest upload.
+    /// scratch for spacing elements when `stride > element_size`.
     pub(super) fn upload(
         &mut self,
         (gl, state, uploads): (&Gl, &mut State, Bytes<'_>),
         spaced: &mut Vec<u8>,
         element_size: usize,
-        windows: ElementArray,
+        stride: usize,
     ) -> Result<BufferID, GpuError> {
-        let layout = Some((element_size, windows));
+        let layout = Some((element_size, stride));
         if let Some(object) = self.object
             && self.layout == layout
             && self.dirty.is_empty()
@@ -68,7 +66,7 @@ impl Elements {
         }
         let count = self.data.len() / element_size;
         let unsupported = || GpuError::Unsupported(format!("a GL buffer of {count} elements of {element_size} bytes"));
-        let size = windows.buffer_size(count).ok_or_else(unsupported)?;
+        let size = count.max(1).checked_mul(stride).ok_or_else(unsupported)?;
         let gl_size = i32::try_from(size).map_err(|_| unsupported())?;
         let allocate = self.object.is_none() || self.capacity < size;
         // Bytes past the last whole element are no element's. New storage
@@ -87,22 +85,22 @@ impl Elements {
             // SAFETY: the context is current.
             None => unsafe { gl.create_buffer() }.map_err(GpuError::Invalid)?,
         };
-        // The written elements, at the windows' stride.
-        let (offset, bytes): (usize, &[u8]) = if windows.stride == element_size {
+        // The written elements, at the aligned stride.
+        let (offset, bytes): (usize, &[u8]) = if stride == element_size {
             (range.start, &self.data[range])
         } else {
             let first = range.start / element_size;
             let elements = &self.data[first * element_size..range.end.next_multiple_of(element_size).min(whole)];
-            let len = elements.len() / element_size * windows.stride;
+            let len = elements.len() / element_size * stride;
             if spaced.len() < len {
                 spaced.resize(len, 0);
             }
             // The bytes between elements are never read.
             let spaced = &mut spaced[..len];
-            for (target, source) in spaced.chunks_exact_mut(windows.stride).zip(elements.chunks_exact(element_size)) {
+            for (target, source) in spaced.chunks_exact_mut(stride).zip(elements.chunks_exact(element_size)) {
                 target[..element_size].copy_from_slice(source);
             }
-            (first * windows.stride, spaced)
+            (first * stride, spaced)
         };
         // SAFETY: the buffer is alive, or new, and holds the bytes written,
         // whose offset fits the size. Where its storage is replaced, the
@@ -146,6 +144,9 @@ impl Id for ElementsId {
 pub(super) enum BufferObject {
     /// A GL buffer.
     Buffer(BufferID),
+    /// A uniform buffer kept only in CPU memory (used when blocks are uploaded
+    /// as default-block uniforms instead of UBOs).
+    CpuUniform,
     /// A storage buffer's elements in [`GlGpu::elements`], which draws
     /// upload.
     Elements(ElementsId),
@@ -161,6 +162,8 @@ pub(super) struct Buffer {
     /// The bytes of `contents` that were uploaded, empty for another
     /// buffer.
     pub(super) uploaded: Range<usize>,
+    /// Monotonic counter incremented whenever `contents` changes.
+    pub(super) version: u64,
 }
 
 impl Buffer {
@@ -180,6 +183,7 @@ impl Buffer {
         } else {
             uploaded.start.min(offset)..uploaded.end.max(end)
         };
+        self.version = self.version.wrapping_add(1);
         true
     }
 }

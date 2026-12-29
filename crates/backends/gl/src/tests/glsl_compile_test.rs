@@ -121,15 +121,13 @@ fn variants(program: &'static Program) -> Vec<Variant> {
 /// context write the stages for: the largest that contexts have.
 const ALIGNMENT: usize = 256;
 
-/// The vertex and fragment stages of `source` for `key`'s program, as GL ES
-/// for a context that binds uniform blocks at multiples of `alignment`.
-fn stages(source: &GlslEsSource, key: &ShaderKey, alignment: usize, windows: StorageWindows) -> [String; 2] {
+/// The vertex and fragment stages of `source` for `key`'s program, as GL ES.
+fn stages(source: &GlslEsSource, key: &ShaderKey, windows: StorageWindows) -> [String; 2] {
     let defines: String =
         key.define_values().iter().flat_map(|(name, value)| ["#define ", name, " ", value, "\n"]).collect();
     let header = ["#version 300 es\n", &defines].concat();
     [Stage::Vertex, Stage::Fragment].map(|stage| {
-        compose(source, key, stage, &header, alignment, windows)
-            .unwrap_or_else(|error| panic!("{}: {error}", key.program().name))
+        compose(source, key, stage, &header, windows).unwrap_or_else(|error| panic!("{}: {error}", key.program().name))
     })
 }
 
@@ -149,79 +147,36 @@ fn declared_blocks(glsl: &str) -> Vec<String> {
 /// The uniform blocks that the stages of `source` for `key` declare, by
 /// their names, with where each binds, for a context that binds them at
 /// multiples of `alignment`.
-fn uniform_blocks(
-    source: &GlslEsSource,
-    key: &ShaderKey,
-    alignment: usize,
-    windows: StorageWindows,
-) -> Vec<(String, Option<UniformBlockInfo>)> {
+fn uniform_blocks(source: &GlslEsSource, key: &ShaderKey, alignment: usize) -> Vec<(String, Option<UniformBlockInfo>)> {
     let names: BTreeSet<String> =
-        stages(source, key, alignment, windows).iter().flat_map(|glsl| declared_blocks(glsl)).collect();
-    names.into_iter().map(|name| (name.clone(), uniform_block(key.program(), &name, alignment, windows))).collect()
+        stages(source, key, StorageWindows::Single).iter().flat_map(|glsl| declared_blocks(glsl)).collect();
+    names.into_iter().map(|name| (name.clone(), uniform_block(key.program(), &name, alignment))).collect()
 }
 
-/// WebGL2 rejects a draw whose program has a uniform block without a buffer,
-/// and whether a block the shader doesn't read counts differs between
-/// compilers. So every block a shader declares needs an id to bind at.
+/// Every uniform block a shader declares needs a buffer id to bind at.
 #[test]
 fn every_declared_uniform_block_has_a_buffer() {
-    for windows in [StorageWindows::Single, StorageWindows::ADRENO_3XX, StorageWindows::STANDARD] {
-        for (program, source) in programs() {
-            for variant in variants(program) {
-                for (block, info) in uniform_blocks(source, &variant.key, ALIGNMENT, windows) {
-                    assert!(info.is_some(), "{}: uniform block {block} has no buffer ({windows:?})", variant.what);
-                }
+    for (program, source) in programs() {
+        for variant in variants(program) {
+            for (block, info) in uniform_blocks(source, &variant.key, ALIGNMENT) {
+                assert!(info.is_some(), "{}: uniform block {block} has no buffer", variant.what);
             }
         }
     }
 }
 
-/// The total bytes of windows a vertex shader can read before the driver of
-/// an Adreno 3xx phone skips its draws, without a GL error (480 `vec4`).
-const ADRENO_3XX_VERTEX_WINDOW_BYTES: usize = 7680;
-
-/// A map is blank on Adreno 3xx phones if any program's vertex shader reads
-/// more window bytes than their driver draws with. The Adreno 3xx window cap
-/// prevents that; this fails if a larger Adreno 3xx window or another
-/// windowed buffer in a vertex shader brings it back.
-#[test]
-fn vertex_shader_windows_fit_the_adreno_3xx_limit() {
-    for alignment in [1, ALIGNMENT] {
-        for (program, source) in programs() {
-            for variant in variants(program) {
-                let [vertex, _] = stages(source, &variant.key, alignment, StorageWindows::ADRENO_3XX);
-                let windows: usize = declared_blocks(&vertex)
-                    .iter()
-                    .filter_map(|block| {
-                        uniform_block(variant.key.program(), block, alignment, StorageWindows::ADRENO_3XX)
-                    })
-                    .filter(|info| info.elements.is_some_and(|(_, elements)| elements.is_window()))
-                    .map(|info| info.size)
-                    .sum();
-                assert!(
-                    windows <= ADRENO_3XX_VERTEX_WINDOW_BYTES,
-                    "{}: vertex stage's windows hold {windows} bytes (alignment={alignment})",
-                    variant.what
-                );
-            }
-        }
-    }
-}
-
-/// SwiftShader, which Chrome's WebGL falls back to without a GPU, misreads a
-/// fragment shader whose blocks shared with the vertex shader don't come
-/// first, in the vertex shader's order (maplibre/maplibre-native#4625).
+/// SwiftShader misreads a fragment shader whose blocks shared with the vertex
+/// shader don't come first, in the vertex shader's order
+/// (maplibre/maplibre-native#4625).
 #[test]
 fn fragment_shaders_declare_shared_uniform_blocks_first() {
-    for windows in [StorageWindows::Single, StorageWindows::ADRENO_3XX, StorageWindows::STANDARD] {
-        for (program, source) in programs() {
-            for variant in variants(program) {
-                let [vertex, fragment] =
-                    stages(source, &variant.key, ALIGNMENT, windows).map(|glsl| declared_blocks(&glsl));
-                let shared: Vec<&String> = vertex.iter().filter(|block| fragment.contains(block)).collect();
-                let leading: Vec<&String> = fragment.iter().take(shared.len()).collect();
-                assert_eq!(leading, shared, "{}: fragment shader's leading uniform blocks ({windows:?})", variant.what);
-            }
+    for (program, source) in programs() {
+        for variant in variants(program) {
+            let [vertex, fragment] =
+                stages(source, &variant.key, StorageWindows::Single).map(|glsl| declared_blocks(&glsl));
+            let shared: Vec<&String> = vertex.iter().filter(|block| fragment.contains(block)).collect();
+            let leading: Vec<&String> = fragment.iter().take(shared.len()).collect();
+            assert_eq!(leading, shared, "{}: fragment shader's leading uniform blocks", variant.what);
         }
     }
 }
@@ -234,9 +189,9 @@ fn fragment_shaders_declare_shared_uniform_blocks_first() {
 fn an_external_texture_is_declared_external_in_its_variant_only() {
     let (program, source) = programs().find(|(program, _)| program.name == "VideoFrameShader").expect("a program");
     let key = ShaderKey::new(program);
-    let [plain_vertex, plain] = stages(source, &key, ALIGNMENT, StorageWindows::STANDARD);
+    let [plain_vertex, plain] = stages(source, &key, StorageWindows::Single);
     let [vertex, external] =
-        stages(source, &key.with_define(program.define("EXTERNAL_u_plane0")), ALIGNMENT, StorageWindows::STANDARD);
+        stages(source, &key.with_define(program.define("EXTERNAL_u_plane0")), StorageWindows::Single);
     for glsl in [&plain_vertex, &plain, &vertex] {
         assert!(!glsl.contains("samplerExternalOES") && !glsl.contains("#extension"), "{glsl}");
     }
@@ -260,40 +215,52 @@ fn assert_blocks_match(
     source: &GlslEsSource,
     key: &ShaderKey,
     alignment: usize,
-    windows: StorageWindows,
     what: &str,
 ) {
-    let blocks = uniform_blocks(source, key, alignment, windows);
+    let blocks = uniform_blocks(source, key, alignment);
     for block in &compiled.blocks {
         let (name, info) = blocks
             .iter()
             .find_map(|(name, info)| info.filter(|info| info.id == block.id).map(|info| (name, info)))
             .unwrap_or_else(|| panic!("{what}: block at {} without a buffer", block.id));
-        assert_eq!(
-            block.size.next_multiple_of(16),
-            info.size,
-            "{what}: the size of {name} differs from its UBO's ({windows:?})"
-        );
+        assert_eq!(block.size.next_multiple_of(16), info.size, "{what}: the size of {name} differs from its UBO's");
     }
 }
 
-/// Packed `std140` windows (`vec4`/`uvec4` array backing) link and match
-/// their UBO sizes for every program variant on OpenGL ES.
+/// Every program variant compiles and links with zero uniform blocks when
+/// lowered to default-block GLSL uniforms on OpenGL ES.
 #[test]
-fn every_program_links_with_packed_windows_on_open_gl_es() {
+fn every_program_links_with_default_uniforms_on_open_gl_es() {
     if let Some(mut backend) = headless_backend(Api::Gles) {
         assert!(glow::HasContext::version(backend.context().gl()).is_embedded);
-        let alignment = backend.gpu().caps().buffer_offset_alignment as usize;
-        for windows in [StorageWindows::ADRENO_3XX, StorageWindows::STANDARD] {
-            backend.gpu().set_storage_windows(windows);
-            for (program, source) in programs() {
-                for variant in variants(program) {
-                    let compiled = backend.gpu().program(&variant.key, false).unwrap_or_else(|error| {
-                        panic!("{} failed to compile or link ({windows:?}): {error}", variant.what)
-                    });
-                    assert_blocks_match(&compiled, source, &variant.key, alignment, windows, &variant.what);
-                }
+        every_program_links_with_default_uniforms(&mut backend);
+    }
+}
+
+/// Every program variant compiles and links with zero uniform blocks when
+/// lowered to default-block GLSL uniforms on desktop OpenGL.
+#[test]
+fn every_program_links_with_default_uniforms_on_desktop_open_gl() {
+    if let Some(mut backend) = headless_backend(Api::Gl) {
+        assert!(!glow::HasContext::version(backend.context().gl()).is_embedded);
+        every_program_links_with_default_uniforms(&mut backend);
+    }
+}
+
+fn every_program_links_with_default_uniforms(backend: &mut RendererBackend) {
+    backend.gpu().set_storage_windows(StorageWindows::DefaultUniforms);
+    for (program, source) in programs() {
+        for variant in variants(program) {
+            for glsl in stages(source, &variant.key, StorageWindows::DefaultUniforms) {
+                assert!(
+                    declared_blocks(&glsl).is_empty(),
+                    "{}: default-uniform lowering emitted a UBO block",
+                    variant.what
+                );
             }
+            backend.gpu().program(&variant.key, false).unwrap_or_else(|error| {
+                panic!("{} failed to compile or link (DefaultUniforms): {error}", variant.what)
+            });
         }
     }
 }
@@ -327,7 +294,7 @@ fn every_program_links_and_matches_its_tables(backend: &mut RendererBackend, win
             let compiled = compile(false);
             linked += 1;
 
-            assert_blocks_match(&compiled, source, &key, alignment, windows, &what);
+            assert_blocks_match(&compiled, source, &key, alignment, &what);
 
             // With every property an attribute, the program has every
             // attribute it declares but the ones its GLSL leaves unused.

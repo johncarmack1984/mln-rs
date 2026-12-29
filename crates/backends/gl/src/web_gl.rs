@@ -352,6 +352,53 @@ impl WebGl {
         }
     }
 
+    pub(crate) unsafe fn uniform_1_u32(&self, location: Option<&UniformLocationID>, x: u32) {
+        if let Some(loc) = location {
+            self.cmds.lock().uniform_1_u32(loc.0.get(), x);
+        }
+    }
+
+    pub(crate) unsafe fn uniform_1_f32(&self, location: Option<&UniformLocationID>, x: f32) {
+        if let Some(loc) = location {
+            self.cmds.lock().uniform_1_f32(loc.0.get(), x);
+        }
+    }
+
+    pub(crate) unsafe fn uniform_2_f32(&self, location: Option<&UniformLocationID>, x: f32, y: f32) {
+        if let Some(loc) = location {
+            self.cmds.lock().uniform_2_f32(loc.0.get(), x, y);
+        }
+    }
+
+    pub(crate) unsafe fn uniform_3_f32(&self, location: Option<&UniformLocationID>, x: f32, y: f32, z: f32) {
+        if let Some(loc) = location {
+            self.cmds.lock().uniform_3_f32(loc.0.get(), x, y, z);
+        }
+    }
+
+    pub(crate) unsafe fn uniform_4_f32_slice(&self, location: Option<&UniformLocationID>, values: &[f32]) {
+        if let Some(loc) = location {
+            self.cmds.lock().uniform_4_f32_slice(loc.0.get(), values);
+        }
+    }
+
+    pub(crate) unsafe fn uniform_4_u32_slice(&self, location: Option<&UniformLocationID>, values: &[u32]) {
+        if let Some(loc) = location {
+            self.cmds.lock().uniform_4_u32_slice(loc.0.get(), values);
+        }
+    }
+
+    pub(crate) unsafe fn uniform_matrix_4_f32_slice(
+        &self,
+        location: Option<&UniformLocationID>,
+        _transpose: bool,
+        values: &[f32],
+    ) {
+        if let Some(loc) = location {
+            self.cmds.lock().uniform_matrix_4_f32_slice(loc.0.get(), values);
+        }
+    }
+
     pub(crate) unsafe fn draw_elements(&self, mode: u32, count: i32, element_type: u32, offset: i32) {
         let flush = {
             let mut cmds = self.cmds.lock();
