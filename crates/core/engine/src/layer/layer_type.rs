@@ -124,6 +124,18 @@ pub trait ErasedEvaluatedLayer: Any + Send + Sync {
         self.constants_mask() == other.constants_mask()
     }
 
+    /// Whether `self` and `other` produce the same tile layout, so tile
+    /// workers can keep using `self` without re-serializing `other`.
+    fn same_for_layout(&self, other: &dyn ErasedEvaluatedLayer) -> bool {
+        std::ptr::addr_eq(self, other)
+    }
+
+    /// The highest content elevation (in meters) known directly from the
+    /// layer's evaluated constant paint properties for the current frame.
+    fn evaluated_content_elevation(&self) -> f32 {
+        0.0
+    }
+
     /// The combined dependencies of the evaluated paint properties that still
     /// differ by feature.
     fn evaluated_dependencies(&self) -> Dependency;
@@ -163,6 +175,21 @@ impl<T: StyleLayerType> ErasedEvaluatedLayer for EvaluatedLayer<T> {
 
     fn constants_mask(&self) -> u64 {
         T::PaintProperties::constants_mask(&self.paint)
+    }
+
+    fn same_for_layout(&self, other: &dyn ErasedEvaluatedLayer) -> bool {
+        if std::ptr::addr_eq(self, other) {
+            return true;
+        }
+        let other_any: &dyn Any = other;
+        let Some(other) = other_any.downcast_ref::<Self>() else {
+            return false;
+        };
+        Arc::ptr_eq(&self.style, &other.style) && T::PaintProperties::same_for_layout(&self.paint, &other.paint)
+    }
+
+    fn evaluated_content_elevation(&self) -> f32 {
+        T::evaluated_content_elevation(&self.paint)
     }
 
     fn evaluated_dependencies(&self) -> Dependency {

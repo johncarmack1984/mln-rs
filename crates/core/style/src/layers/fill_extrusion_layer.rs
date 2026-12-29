@@ -45,6 +45,17 @@ impl StyleLayerType for FillExtrusion {
         Some(if use_base { base } else { height })
     }
 
+    fn evaluated_content_elevation(
+        paint: &<Self::PaintProperties as crate::layer::PaintSet>::PossiblyEvaluated,
+    ) -> f32 {
+        paint
+            .fill_extrusion_height
+            .constant()
+            .into_iter()
+            .chain(paint.fill_extrusion_base.constant())
+            .fold(0.0, f32::max)
+    }
+
     /// The height's, which a color by `["elevation"]` is laid out up to.
     fn paint_layout_global_state_refs(style: &LayerStyle<Self>) -> Option<&VecSet<String>> {
         let by_elevation = style.paint.fill_extrusion_color.value.dependencies().intersects(Dependency::ELEVATION);

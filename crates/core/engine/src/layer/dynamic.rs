@@ -712,6 +712,16 @@ impl ErasedEvaluatedLayer for DynamicEvaluatedLayer {
         self.paint.has_same_constants(self.style.dynamic_type(), &other.paint)
     }
 
+    fn same_for_layout(&self, other: &dyn ErasedEvaluatedLayer) -> bool {
+        if std::ptr::addr_eq(self, other) {
+            return true;
+        }
+        let Some(other) = Self::recover_ref(other) else {
+            return false;
+        };
+        Arc::ptr_eq(&self.style, &other.style) && self.paint == other.paint
+    }
+
     fn evaluated_dependencies(&self) -> Dependency {
         self.paint.dependencies()
     }

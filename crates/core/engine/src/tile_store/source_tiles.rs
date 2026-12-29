@@ -220,6 +220,13 @@ pub(crate) struct SourceTiles {
     /// unloads, or the tile could not come back while its symbols show.
     max_content_elevation: f32,
     style: Option<Arc<SourceStyle>>,
+    /// The live per-frame evaluated layers last synced into rendered tiles'
+    /// `LayoutBuckets`, and their version for `GeometryContents::synced_style`.
+    /// Kept separate from `style` so zoom-only constant paint updates still
+    /// refresh rendered buckets on the main thread without invalidating the
+    /// worker-side `SourceStyle`.
+    evaluated_layers: Vec<Arc<dyn ErasedEvaluatedLayer>>,
+    evaluated_version: u64,
     /// The source's bounds in the world square of a registered projection,
     /// with the mapping and the bounds it was found for.
     bounds_world_box: Option<(WorldMapping, LatLngBounds, WorldBox)>,
@@ -252,6 +259,8 @@ impl SourceTiles {
             last_subdivision_granularity: SubdivisionGranularitySetting::none(),
             max_content_elevation: 0.0,
             style: None,
+            evaluated_layers: Vec::new(),
+            evaluated_version: 0,
             bounds_world_box: None,
             last_tile_range: None,
             scratch: CoverScratch::default(),
@@ -928,7 +937,14 @@ impl SourceTiles {
         let layers = update.layers;
         let parameters = update.parameters;
         let world = parameters.view.world();
-        let style_version = self.style.as_ref().map(|style| style.version);
+        let layers_changed = self.evaluated_layers.len() != layers.len()
+            || self.evaluated_layers.iter().zip(layers).any(|(a, b)| !Arc::ptr_eq(a, b));
+        if layers_changed {
+            self.evaluated_layers.clear();
+            self.evaluated_layers.extend(layers.iter().cloned());
+            self.evaluated_version = self.evaluated_version.wrapping_add(1);
+        }
+        let style_version = Some(self.evaluated_version);
         let mut relayout: Vec<DataTileID> = Vec::new();
         let SourceTiles { tiles, rendered, info, .. } = self;
         let states = info.feature_state.current_states();
@@ -1066,6 +1082,7 @@ impl SourceTiles {
         // Only the buckets know the heights of an expression.
         let mut expression_layers = Vec::new();
         for layer in layers {
+            max = max.max(layer.evaluated_content_elevation());
             if let Some(range) = self.height_range(&**layer) {
                 heights.min = heights.min.min(range.min);
                 heights.max = heights.max.max(range.max);
@@ -1287,35 +1304,27 @@ impl SourceTiles {
         }
     }
 
-    /// The source's style: the last one, while its values stay the same.
+    /// The source's layout style: the last one while its layout-relevant
+    /// values stay the same.
     fn source_style(
         &mut self,
         layers: &[Arc<dyn ErasedEvaluatedLayer>],
         transforms: &SourceTransforms,
         parameters: &TileParameters<'_>,
     ) -> Arc<SourceStyle> {
-        let global_state = parameters.global_state.as_ref();
-        let font_faces = parameters.font_faces.as_ref();
-        let world = parameters.view.world();
-        match &self.style {
-            Some(style) if style.is(layers, transforms, global_state, font_faces, parameters.glyph_url, world) => {
-                Arc::clone(style)
-            }
-            previous => {
-                let style = Arc::new(SourceStyle {
-                    version: previous.as_ref().map_or(0, |style| style.version + 1),
-                    layers: layers.to_vec(),
-                    transforms: Arc::new(transforms.clone()),
-                    global_state: global_state.cloned(),
-                    font_faces: font_faces.cloned(),
-                    glyph_url: parameters.glyph_url.to_owned(),
-                    world: world.clone(),
-                    layer_groups: std::sync::OnceLock::new(),
-                });
-                self.style = Some(Arc::clone(&style));
-                style
-            }
+        let style = SourceStyle::resolve(
+            self.style.as_ref(),
+            layers,
+            transforms,
+            parameters.global_state.as_ref(),
+            parameters.font_faces.as_ref(),
+            parameters.glyph_url,
+            parameters.view.world(),
+        );
+        if self.style.as_ref().is_none_or(|prev| !Arc::ptr_eq(prev, &style)) {
+            self.style = Some(Arc::clone(&style));
         }
+        style
     }
 
     /// Has the origin take in `source` as the style has it now, and keeps

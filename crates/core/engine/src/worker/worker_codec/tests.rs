@@ -1122,3 +1122,58 @@ fn layout_resources_cross_without_reparsing() {
     let bucket = laid.bucket.downcast_ref::<DynamicBucket>().expect("DynamicBucket");
     assert_eq!(bucket.metadata, b"aabb-24-bytes");
 }
+
+#[test]
+fn source_style_stays_stable_across_zoom_only_constant_paint_changes() {
+    let registry = crate::tests::registry();
+    let make = |json: &str| {
+        let style = convert(json);
+        let layer_type = registry.layer_type(style.style().type_name()).expect("layer type");
+        layer_type.create_render_layer(style.style()).expect("render layer")
+    };
+    let mut fill = make(
+        r##"{
+            "id": "water", "type": "fill", "source": "s", "source-layer": "water",
+            "paint": {
+                "fill-color": ["interpolate", ["linear"], ["zoom"], 10, "#112233", 15, "#445566"],
+                "fill-opacity": ["interpolate", ["linear"], ["zoom"], 10, 0.2, 15, 1.0]
+            }
+        }"##,
+    );
+    let mut pattern = make(
+        r#"{
+            "id": "patterned", "type": "fill", "source": "s", "source-layer": "land",
+            "paint": {
+                "fill-pattern": ["step", ["zoom"], "a", 12, "b"]
+            }
+        }"#,
+    );
+    let eval = |rl: &mut Box<dyn crate::layer::render_layer::RenderLayer>, z: f64| {
+        let mut p = PropertyEvaluationParameters::new(z);
+        p.zoom_changed = true;
+        rl.evaluate(&p);
+        Arc::clone(&rl.base().evaluated_properties)
+    };
+    let transforms = crate::layer::feature_transform::SourceTransforms::default();
+    let world = WorldMapping::default();
+
+    let l0 = vec![eval(&mut fill, 10.5), eval(&mut pattern, 10.5)];
+    let s0 = SourceStyle::resolve(None, &l0, &transforms, None, None, "", &world);
+
+    // Zooming within [10.5, 11.5] changes fill-color/fill-opacity constants
+    // but leaves pattern unchanged: SourceStyle is reused without allocation.
+    let l1 = vec![eval(&mut fill, 11.5), eval(&mut pattern, 11.5)];
+    assert!(!Arc::ptr_eq(&l0[0], &l1[0]));
+    let s1 = SourceStyle::resolve(Some(&s0), &l1, &transforms, None, None, "", &world);
+    assert!(Arc::ptr_eq(&s0, &s1));
+
+    // Crossing zoom 12 changes fill-pattern ("a" -> "b"): SourceStyle bumps,
+    // while the unchanged sibling layer keeps its previous Arc so the codec
+    // still sends it by key.
+    let l2 = vec![eval(&mut fill, 12.5), eval(&mut pattern, 12.5)];
+    let s2 = SourceStyle::resolve(Some(&s1), &l2, &transforms, None, None, "", &world);
+    assert!(!Arc::ptr_eq(&s1, &s2));
+    assert_eq!(s2.version, s1.version + 1);
+    assert!(Arc::ptr_eq(&s2.layers[0], &s0.layers[0]));
+    assert!(!Arc::ptr_eq(&s2.layers[1], &s0.layers[1]));
+}

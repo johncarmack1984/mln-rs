@@ -225,8 +225,8 @@ impl SourceStyle {
         same_font_faces(self.font_faces.as_ref(), other.font_faces.as_ref()) && self.glyph_url == other.glyph_url
     }
 
-    /// Whether this style has these exact values.
-    pub(crate) fn is(
+    /// Whether this style produces the same tile layouts as these inputs.
+    pub(crate) fn same_for_layout(
         &self,
         layers: &[Arc<dyn ErasedEvaluatedLayer>],
         transforms: &SourceTransforms,
@@ -243,12 +243,60 @@ impl SourceStyle {
             }
         }
         self.layers.len() == layers.len()
-            && self.layers.iter().zip(layers).all(|(a, b)| Arc::ptr_eq(a, b))
+            && self.layers.iter().zip(layers).all(|(a, b)| a.same_for_layout(b.as_ref()))
             && *self.transforms == *transforms
             && same(self.global_state.as_ref(), global_state)
             && same(self.font_faces.as_ref(), font_faces)
             && self.glyph_url == glyph_url
             && self.world == *world
+    }
+
+    /// Reuses `previous` while its layout-relevant inputs stay the same, or
+    /// builds the next version while keeping the `Arc` of every unchanged
+    /// layer so the worker codec keeps referring to it by key.
+    pub(crate) fn resolve(
+        previous: Option<&Arc<SourceStyle>>,
+        layers: &[Arc<dyn ErasedEvaluatedLayer>],
+        transforms: &SourceTransforms,
+        global_state: Option<&Arc<GlobalStateMap>>,
+        font_faces: Option<&Arc<FontFaces>>,
+        glyph_url: &str,
+        world: &WorldMapping,
+    ) -> Arc<SourceStyle> {
+        if let Some(style) = previous
+            && style.same_for_layout(layers, transforms, global_state, font_faces, glyph_url, world)
+        {
+            return Arc::clone(style);
+        }
+        let retained_layers = match previous {
+            Some(prev) => layers
+                .iter()
+                .enumerate()
+                .map(|(i, layer)| {
+                    if let Some(old) = prev.layers.get(i)
+                        && old.same_for_layout(layer.as_ref())
+                    {
+                        return Arc::clone(old);
+                    }
+                    let id = layer.style().base().id.as_str();
+                    prev.layers
+                        .iter()
+                        .find(|old| old.style().base().id == id && old.same_for_layout(layer.as_ref()))
+                        .map_or_else(|| Arc::clone(layer), Arc::clone)
+                })
+                .collect(),
+            None => layers.to_vec(),
+        };
+        Arc::new(SourceStyle {
+            version: previous.map_or(0, |style| style.version + 1),
+            layers: retained_layers,
+            transforms: Arc::new(transforms.clone()),
+            global_state: global_state.cloned(),
+            font_faces: font_faces.cloned(),
+            glyph_url: glyph_url.to_owned(),
+            world: world.clone(),
+            layer_groups: OnceLock::new(),
+        })
     }
 }
 

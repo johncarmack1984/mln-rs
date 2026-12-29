@@ -289,6 +289,21 @@ impl PropertyExpressionInner {
     }
 
     #[inline(never)]
+    fn same_for_layout(&self, other: &Self) -> bool {
+        let same_global = match (&self.base.captured_global_state, &other.base.captured_global_state) {
+            (None, None) => true,
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        };
+        Arc::ptr_eq(&self.base.expression, &other.base.expression)
+            && same_global
+            && self.base.use_integer_zoom == other.base.use_integer_zoom
+            && self.base.global_state_pinned == other.base.global_state_pinned
+            && self.base.experimental_style == other.base.experimental_style
+            && self.default_value == other.default_value
+    }
+
+    #[inline(never)]
     fn prepare_per_feature(
         &self,
         parameters: &crate::property::evaluation::PropertyEvaluationParameters,
@@ -357,6 +372,13 @@ impl<T> std::ops::DerefMut for PropertyExpression<T> {
 }
 
 impl<T> PropertyExpression<T> {
+    /// Whether `self` and `other` share the same expression and evaluation
+    /// state, so a tile laid out with one matches the other.
+    #[must_use]
+    pub fn same_for_layout(&self, other: &Self) -> bool {
+        self.inner.same_for_layout(&other.inner)
+    }
+
     #[must_use]
     pub fn new(expression: Arc<Expr>) -> Self {
         PropertyExpression::from_parts(PropertyExpressionBase::new(expression), None)

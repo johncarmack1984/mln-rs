@@ -761,6 +761,18 @@ fn expand_paint(set: &PropertySet) -> TokenStream2 {
     let possibly_evaluated_methods = evaluated_methods(krate, &all, &quote! {});
     let constants_mask = constants_mask(&all);
     let row_fields = properties.iter().filter(|p| p.kind.data_driven()).map(|p| &p.field);
+    let layout_checks: Vec<_> = properties
+        .iter()
+        .filter(|p| p.kind.data_driven())
+        .map(|p| {
+            let field = &p.field;
+            if p.kind == Kind::CrossFadedDataDriven {
+                quote! { _a.#field.same_for_pattern_layout(&_b.#field) }
+            } else {
+                quote! { _a.#field.same_for_layout(&_b.#field) }
+            }
+        })
+        .collect();
     let wire_transitionable = wire(set, &quote! { #stage::Transitionable }, &styled);
     let table = table(set);
     let wire_possibly_evaluated = wire(set, &quote! { #stage::PossiblyEvaluated }, &all);
@@ -825,6 +837,10 @@ fn expand_paint(set: &PropertySet) -> TokenStream2 {
 
             fn has_feature_transition(_evaluated: &Self::PossiblyEvaluated) -> bool {
                 false #(|| _evaluated.#row_fields.transition_progress().is_some())*
+            }
+
+            fn same_for_layout(_a: &Self::PossiblyEvaluated, _b: &Self::PossiblyEvaluated) -> bool {
+                true #(&& #layout_checks)*
             }
 
             fn collect_evaluated_global_state_refs(evaluated: &Self::PossiblyEvaluated, refs: &mut #refs) {

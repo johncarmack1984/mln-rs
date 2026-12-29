@@ -142,6 +142,14 @@ pub trait PaintSet: Clone + Default + PartialEq + std::fmt::Debug + Wire + Send 
         false
     }
 
+    /// Whether `a` and `b`, evaluated from the same layer style, produce the
+    /// same tile layout.
+    fn same_for_layout(a: &Self::PossiblyEvaluated, b: &Self::PossiblyEvaluated) -> bool {
+        Self::constants_mask(a) == Self::constants_mask(b)
+            && !Self::has_feature_transition(a)
+            && !Self::has_feature_transition(b)
+    }
+
     /// Adds the global-state keys that the values in `evaluated` still read
     /// to `refs`.
     fn collect_evaluated_global_state_refs(evaluated: &Self::PossiblyEvaluated, refs: &mut VecSet<String>);
@@ -287,6 +295,12 @@ pub trait StyleLayerType: Sized + Send + Sync + 'static {
     /// covers keep the tiles whose raised content stands in view.
     fn content_elevation(_style: &LayerStyle<Self>) -> Option<&PropertyValue<f32>> {
         None
+    }
+
+    /// The highest content elevation (in meters) known directly from the
+    /// layer's evaluated constant paint properties for the current frame.
+    fn evaluated_content_elevation(_paint: &<Self::PaintProperties as PaintSet>::PossiblyEvaluated) -> f32 {
+        0.0
     }
 
     /// The property that names the collision groups the layer is in, if the

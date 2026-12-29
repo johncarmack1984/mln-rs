@@ -268,6 +268,45 @@ impl<T> Evaluated<T> {
         !matches!(self, Evaluated::PerFeature { .. } | Evaluated::Transition(_))
     }
 
+    /// Whether `self` and `other` lay out a tile identically when their style
+    /// layer is unchanged, ignoring the value of a constant or cross-faded
+    /// property.
+    #[must_use]
+    pub fn same_for_layout(&self, other: &Self) -> bool
+    where
+        T: PartialEq,
+    {
+        match (self, other) {
+            (Evaluated::Constant(_), Evaluated::Constant(_)) | (Evaluated::CrossFaded(_), Evaluated::CrossFaded(_)) => {
+                true
+            }
+            (
+                Evaluated::PerFeature { expression: a, default: da },
+                Evaluated::PerFeature { expression: b, default: db },
+            ) => a.same_for_layout(b) && da == db,
+            _ => false,
+        }
+    }
+
+    /// Like [`same_for_layout`](Self::same_for_layout), but also requires
+    /// constant and cross-faded values to match (for pattern properties whose
+    /// constant names tile layout resolves into the atlas).
+    #[must_use]
+    pub fn same_for_pattern_layout(&self, other: &Self) -> bool
+    where
+        T: PartialEq,
+    {
+        match (self, other) {
+            (Evaluated::Constant(a), Evaluated::Constant(b)) => a == b,
+            (Evaluated::CrossFaded(a), Evaluated::CrossFaded(b)) => a == b,
+            (
+                Evaluated::PerFeature { expression: a, default: da },
+                Evaluated::PerFeature { expression: b, default: db },
+            ) => a.same_for_layout(b) && da == db,
+            _ => false,
+        }
+    }
+
     /// The value, or of a transition, the value it goes to: for what can't
     /// mix each feature's values, such as plugin layers' draws.
     #[must_use]
