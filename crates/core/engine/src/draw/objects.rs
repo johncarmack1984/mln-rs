@@ -47,7 +47,7 @@ use crate::draw::vertex::{VertexBinding, attributes_of, replace_attributes};
 use crate::draw::vertex_attribute::VertexAttributeArray;
 use crate::draw::vertices::{VertexBuffer, Vertices};
 use crate::log_target;
-use crate::render::paint_parameters::{DrawTarget, PaintParameters};
+use crate::render::paint_parameters::DrawTarget;
 
 /// The textures a draw binds, by the slots of its program's textures.
 pub type Textures = PerTexture<Option<Texture>>;
@@ -358,9 +358,10 @@ struct PipelineVariant {
 /// One draw of a mesh among its group's: its index there, at which shaders
 /// read its entries in the group's storage buffers, and the mesh's ranges
 /// it draws, `None` for all of them.
-pub(crate) struct DrawAt {
+#[derive(Clone, Copy)]
+pub(crate) struct DrawAt<'a> {
     pub(crate) global_index: u32,
-    pub(crate) ranges: Option<Range<usize>>,
+    pub(crate) ranges: Option<&'a Range<usize>>,
 }
 
 /// Geometry drawn with one program, and the GPU objects that draw it: its
@@ -632,23 +633,25 @@ impl DrawObjects {
         self.shader.program()
     }
 
-    /// Draws the ranges `at` selects into `parameters`' open pass on `gpu`,
+    /// Draws the ranges `at` selects into `target`'s open pass on `gpu`,
     /// the context's, with `depth_mode` and `stencil_mode`, binding the
     /// buffers of the draws in `frame`. Returns whether it didn't fail; a
     /// draw that fails fails the frame
     /// ([`Context::fail`](crate::draw::context::Context::fail)).
+    #[expect(clippy::too_many_arguments, reason = "hot draw dispatch passes per-group state by value/ref")]
     pub(crate) fn draw(
         &mut self,
         gpu: &mut dyn Gpu,
-        parameters: &mut PaintParameters<'_>,
+        context: &mut Context,
+        target: DrawTarget,
         frame: &mut DrawBuffers,
         depth_mode: DepthMode,
         stencil_mode: StencilMode,
-        at: DrawAt,
+        at: DrawAt<'_>,
     ) -> bool {
-        let drawn = self.draw_in(gpu, parameters, frame, depth_mode, stencil_mode, at);
+        let drawn = self.draw_in(gpu, context, target, frame, depth_mode, stencil_mode, at);
         if let Err(error) = &drawn {
-            parameters.context.fail(format!("Drawing {} failed: {error}", self.shader.program().name));
+            context.fail(format!("Drawing {} failed: {error}", self.shader.program().name));
         }
         drawn.is_ok()
     }
@@ -725,20 +728,19 @@ impl DrawObjects {
         Ok(())
     }
 
+    #[expect(clippy::too_many_arguments, reason = "hot draw dispatch passes per-group state by value/ref")]
     fn draw_in(
         &mut self,
         gpu: &mut dyn Gpu,
-        parameters: &mut PaintParameters<'_>,
+        context: &mut Context,
+        target: DrawTarget,
         frame: &mut DrawBuffers,
         depth_mode: DepthMode,
         stencil_mode: StencilMode,
-        at: DrawAt,
+        at: DrawAt<'_>,
     ) -> Result<(), GpuError> {
         let DrawAt { global_index, ranges: at_ranges } = at;
-        let Some(DrawTarget { targets, scissor }) = parameters.draw_target() else {
-            return Ok(());
-        };
-        let context = &mut *parameters.context;
+        let DrawTarget { targets, scissor } = target;
         let Some(index_buffer) = self.indexes.buffer(context) else {
             // Only a failed upload, which failed the frame, leaves a draw
             // without its indexes.
@@ -750,7 +752,7 @@ impl DrawObjects {
             return Err(GpuError::Invalid("its indexes aren't uploaded".to_owned()));
         };
 
-        if self.draws_nothing(at_ranges.as_ref()) {
+        if self.draws_nothing(at_ranges) {
             return Ok(());
         }
         let shader_id = self.shader_id(gpu, context)?;
@@ -769,7 +771,7 @@ impl DrawObjects {
                 id
             }
         };
-        let ranges = selected(&self.ranges, at_ranges.as_ref());
+        let ranges = selected(&self.ranges, at_ranges);
         // After the pipeline, as bindings can cost less after one
         // (`Gpu::create_bindings`).
         let bindings = frame.bindings(gpu, context, self, shader_id)?;

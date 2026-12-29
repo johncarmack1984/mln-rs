@@ -550,6 +550,11 @@ pub struct Group {
     /// Whether `draws` changed since the last [`upload`](Self::upload) and
     /// needs its meshes uploaded.
     meshes_dirty: bool,
+    /// Summary flags computed in [`finish`](Self::finish) so [`render`](Self::render)
+    /// can skip passes with no matching draws and avoid volume scans on 2D groups.
+    has_opaque: bool,
+    has_translucent_only: bool,
+    has_volume: bool,
     /// How the draws composite onto the frame in the translucent pass, as one
     /// surface, after they draw into a texture of their own; `None` where
     /// they draw straight onto the frame.
@@ -585,6 +590,9 @@ impl Default for Group {
             projections_dirty: false,
             uploaded_clip_depth: None,
             meshes_dirty: false,
+            has_opaque: false,
+            has_translucent_only: false,
+            has_volume: false,
             composite: None,
             ground_shadow: None,
             late_depth: None,
@@ -786,6 +794,9 @@ impl Group {
         self.projections_dirty = false;
         self.uploaded_clip_depth = None;
         self.meshes_dirty = false;
+        self.has_opaque = false;
+        self.has_translucent_only = false;
+        self.has_volume = false;
         self.clear_pushed();
         self.buffers.sweep();
     }
@@ -814,7 +825,9 @@ impl Group {
                 self.late_depth = None;
             }
         }
-        self.order.sort_unstable();
+        if !self.order.is_sorted() {
+            self.order.sort_unstable();
+        }
         if self.order.is_empty() {
             self.projections.clear();
         } else {
@@ -822,15 +835,30 @@ impl Group {
         }
         let Group { draws, pending, order, stencil_tiles, stencil_runs, .. } = self;
         draws.clear();
-        draws.extend(order.iter().filter_map(|&(_, index)| pending[index].take()));
+        let (mut any_clip, mut has_opaque, mut has_translucent_only, mut has_volume) = (false, false, false, false);
+        for &(_, index) in order.iter() {
+            if let Some(draw) = pending[index].take() {
+                any_clip |= draw.clip;
+                if draw.passes == Passes::ALL {
+                    has_opaque = true;
+                } else {
+                    has_translucent_only = true;
+                }
+                has_volume |= matches!(draw.depth, Depth::Volume { .. });
+                draws.push(draw);
+            }
+        }
         stencil_tiles.clear();
         stencil_runs.clear();
-        if draws.iter().any(|draw| draw.clip) {
+        if any_clip {
             stencil_tiles.extend(tiles);
             if stencil_tiles.len() > PaintParameters::MAX_STENCIL_VALUE {
                 *stencil_runs = StencilRun::of(draws);
             }
         }
+        self.has_opaque = has_opaque;
+        self.has_translucent_only = has_translucent_only;
+        self.has_volume = has_volume;
         self.projections_dirty = !self.projections.is_empty();
         self.uploaded_clip_depth = None;
         self.meshes_dirty = !self.draws.is_empty();
@@ -1055,21 +1083,31 @@ impl Group {
         } else {
             Pass::Translucent
         };
-        let composited = (self.composited().is_some() && parameters.pass_state.pass == Pass::Translucent)
+        let pass = parameters.pass_state.pass;
+        let has_pass_draws = match pass {
+            Pass::Opaque => drawn_in == Pass::Opaque && self.has_opaque,
+            Pass::Translucent => self.has_translucent_only || drawn_in == Pass::Translucent,
+        };
+        if !has_pass_draws && (pass != Pass::Translucent || self.composited().is_none()) {
+            return true;
+        }
+        let composited = (self.composited().is_some() && pass == Pass::Translucent)
             .then(|| {
                 parameters.begin_composited(gpu, self.id, self.stencil_budget() > PaintParameters::MAX_STENCIL_VALUE)
             })
             .flatten();
-        let drawing = composited.as_ref().is_none_or(Composited::draws);
+        let drawing = composited.as_ref().is_none_or(Composited::draws) && has_pass_draws;
         let draws = if drawing { &self.draws[..] } else { &[] };
-        let pass = parameters.pass_state.pass;
         let in_pass =
             |draw: &&GroupDraw| draw.passes.contains(pass) && (pass == drawn_in || draw.passes != Passes::ALL);
-        let (volume, volume_clips) =
+        let (volume, volume_clips) = if self.has_volume && drawing {
             draws.iter().filter(in_pass).fold((false, false), |(volume, clips), draw| match draw.depth {
                 Depth::Volume { .. } => (true, clips || draw.clip),
                 _ => (volume, clips),
-            });
+            })
+        } else {
+            (false, false)
+        };
         let in_runs = !volume && !self.stencil_runs.is_empty();
         let mut volume_stencil = None;
         if volume {
@@ -1077,45 +1115,69 @@ impl Group {
         } else if drawing && !self.stencil_tiles.is_empty() && !in_runs {
             parameters.render_tile_clipping_masks(gpu, &self.stencil_tiles);
         }
-        let mut masked_run = None;
         let mut drawn = true;
-        for (index, draw) in draws.iter().enumerate().filter(|(_, draw)| in_pass(draw)) {
-            if in_runs && draw.clip && draw.tile.is_some() {
-                let run = self.stencil_runs.partition_point(|run| run.first_draw <= index).checked_sub(1);
-                if let Some(at) = run
-                    && masked_run != run
-                    && let Some(run) = self.stencil_runs.get(at)
+        if let Some(mut target) = drawing.then(|| parameters.draw_target()).flatten() {
+            let all_in_pass = match pass {
+                Pass::Opaque => !self.has_translucent_only,
+                Pass::Translucent => drawn_in == Pass::Translucent || !self.has_opaque,
+            };
+            let mut masked_run = None;
+            let mut last_clip_tile: Option<(UnwrappedTileID, StencilMode)> = None;
+            for (index, draw) in draws.iter().enumerate() {
+                if !all_in_pass && !in_pass(&draw) {
+                    continue;
+                }
+                if in_runs && draw.clip && draw.tile.is_some() {
+                    let run = self.stencil_runs.partition_point(|run| run.first_draw <= index).checked_sub(1);
+                    if let Some(at) = run
+                        && masked_run != run
+                        && let Some(run) = self.stencil_runs.get(at)
+                    {
+                        parameters.render_tile_clipping_mask_run(gpu, &self.stencil_tiles, &run.tiles);
+                        masked_run = Some(at);
+                        last_clip_tile = None;
+                        let Some(next) = parameters.draw_target() else {
+                            break;
+                        };
+                        target = next;
+                    }
+                }
+                let stencil = if matches!(draw.depth, Depth::Volume { .. }) {
+                    volume_stencil.filter(|_| draw.clip).unwrap_or_else(StencilMode::disabled)
+                } else if draw.clip
+                    && let Some(tile) = draw.tile
                 {
-                    parameters.render_tile_clipping_mask_run(gpu, &self.stencil_tiles, &run.tiles);
-                    masked_run = Some(at);
-                }
+                    let unwrapped = tile.to_unwrapped();
+                    match last_clip_tile {
+                        Some((cached, mode)) if cached == unwrapped => mode,
+                        _ => {
+                            let mode = parameters.stencil_mode_for_clipping(&unwrapped);
+                            last_clip_tile = Some((unwrapped, mode));
+                            mode
+                        }
+                    }
+                } else {
+                    StencilMode::disabled()
+                };
+                let depth = match draw.depth {
+                    Depth::Off => DepthMode::disabled(),
+                    Depth::Layer { sub_layer, mask } => {
+                        if draw.clip_depth_patch == ClipDepthPatch::FixedViewport {
+                            parameters.depth_mode_for_clip_sublayer(mask)
+                        } else {
+                            parameters.depth_mode_for_sublayer(sub_layer, mask)
+                        }
+                    }
+                    Depth::Volume { mask } => parameters.depth_mode_for_3d(mask),
+                };
+                let Some(mut objects) = parameters.context.take_mesh(&draw.mesh) else {
+                    debug_assert!(false, "a draw of a mesh the context doesn't have");
+                    continue;
+                };
+                let at = DrawAt { global_index: index as u32, ranges: draw.ranges.as_ref() };
+                drawn &= objects.draw(gpu, parameters.context, target, &mut self.buffers, depth, stencil, at);
+                parameters.context.put_mesh(&draw.mesh, objects);
             }
-            let tile_stencil = || match draw.tile.filter(|_| draw.clip) {
-                Some(tile) => parameters.stencil_mode_for_clipping(&tile.to_unwrapped()),
-                None => StencilMode::disabled(),
-            };
-            let (depth, stencil) = match draw.depth {
-                Depth::Off => (DepthMode::disabled(), tile_stencil()),
-                Depth::Layer { sub_layer, mask } => {
-                    let depth = if draw.clip_depth_patch == ClipDepthPatch::FixedViewport {
-                        parameters.depth_mode_for_clip_sublayer(mask)
-                    } else {
-                        parameters.depth_mode_for_sublayer(sub_layer, mask)
-                    };
-                    (depth, tile_stencil())
-                }
-                Depth::Volume { mask } => (
-                    parameters.depth_mode_for_3d(mask),
-                    volume_stencil.filter(|_| draw.clip).unwrap_or_else(StencilMode::disabled),
-                ),
-            };
-            let Some(mut objects) = parameters.context.take_mesh(&draw.mesh) else {
-                debug_assert!(false, "a draw of a mesh the context doesn't have");
-                continue;
-            };
-            let at = DrawAt { global_index: index as u32, ranges: draw.ranges.clone() };
-            drawn &= objects.draw(gpu, parameters, &mut self.buffers, depth, stencil, at);
-            parameters.context.put_mesh(&draw.mesh, objects);
         }
         if let Some(composited) = composited {
             if drawing && let Some(shadow) = &mut self.ground_shadow {
