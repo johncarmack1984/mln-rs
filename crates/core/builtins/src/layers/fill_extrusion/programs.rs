@@ -253,11 +253,13 @@ pub static FILL_EXTRUSION_WALL: Program = Program {
     textures: &[ELEVATION_COLORS, SHADOW_MAP, ROW_TEXTURE],
     properties: FILL_EXTRUSION_PROPERTIES,
     defines: FILL_EXTRUSION_COLOR_DEFINES,
-    // The instanced walls' text with every attribute per vertex. No MSL:
-    // Metal leaves out the walls of devices that rasterize on the CPU.
+    // The instanced walls' text with every attribute per vertex, used when
+    // walls draw as indexed quads (devices without storage-buffer vertex
+    // pulling or CPU rasterizers).
     sources: Sources::NONE
         .vertex_prelude(&rows::TEXTURE)
         .wgsl(&wgsl::FILL_EXTRUSION_INSTANCED)
+        .msl(&msl::FILL_EXTRUSION_INSTANCED)
         .hlsl(&hlsl::FILL_EXTRUSION_INSTANCED)
         .glsl(&glsl::FILL_EXTRUSION_INSTANCED)
         .spirv(mln_gfx::include_spirv!("../../spirv/FillExtrusionInstancedShader.br"))
@@ -420,6 +422,7 @@ pub static FILL_EXTRUSION_PATTERN_WALL: Program = Program {
     sources: Sources::NONE
         .vertex_prelude(&rows::TEXTURE)
         .wgsl(&wgsl::FILL_EXTRUSION_PATTERN_INSTANCED)
+        .msl(&msl::FILL_EXTRUSION_PATTERN_INSTANCED)
         .hlsl(&hlsl::FILL_EXTRUSION_PATTERN_INSTANCED)
         .glsl(&glsl::FILL_EXTRUSION_PATTERN_INSTANCED)
         .spirv(mln_gfx::include_spirv!("../../spirv/FillExtrusionPatternInstancedShader.br"))

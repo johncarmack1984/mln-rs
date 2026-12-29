@@ -271,3 +271,44 @@ fn a_roof_too_large_for_a_segment_is_flat() {
     assert!(bucket.has_data());
     assert!(!bucket.has_pitched_roofs());
 }
+
+#[test]
+fn wall_indices_skip_discarded_edges_and_split_across_chunks() {
+    use super::build_wall_indices;
+
+    // Two closed squares: indices 0..4 and 5..9 are real walls; index 4 and
+    // the trailing closing vertex 9 are discarded.
+    let (indices, segments) = build_wall_indices([0u16, 0, 0, 0, 1, 2, 0, 0, 0, 1].into_iter());
+    assert_eq!(segments.len(), 1);
+    assert_eq!(segments[0].vertex_offset, 0);
+    assert_eq!(segments[0].index_offset, 0);
+    assert_eq!(segments[0].index_length, 8 * 6);
+    assert_eq!(indices.len(), 8 * 6);
+    // Wall 4 (vertices 16..20) is skipped; wall 5 starts at vertex 20.
+    assert_eq!(&indices[4 * 6..5 * 6], &[20, 22, 21, 21, 22, 23]);
+
+    // All-discarded vertices produce no segments.
+    let (empty_indices, empty_segments) = build_wall_indices([1u16, 1, 1].into_iter());
+    assert_eq!(empty_indices.len(), 0);
+    assert_eq!(empty_segments.len(), 0);
+
+    // Vertices exceeding one 16-bit quad chunk split cleanly with a chunk-local
+    // index offset and exact base vertex offset.
+    let chunk_quads = MAX_SEGMENT_VERTICES / 4;
+    let mut words = vec![1u16; chunk_quads + 3];
+    words[0] = 0;
+    words[chunk_quads] = 0;
+    words[chunk_quads + 1] = 0;
+    let (chunked_indices, chunked_segments) = build_wall_indices(words.into_iter());
+    assert_eq!(chunked_segments.len(), 2);
+    assert_eq!(
+        (chunked_segments[0].vertex_offset, chunked_segments[0].index_offset, chunked_segments[0].index_length),
+        (0, 0, 6)
+    );
+    assert_eq!(
+        (chunked_segments[1].vertex_offset, chunked_segments[1].index_offset, chunked_segments[1].index_length),
+        (4 * chunk_quads, 6, 12),
+    );
+    assert_eq!(&chunked_indices[6..12], &[0, 2, 1, 1, 2, 3]);
+    assert_eq!(&chunked_indices[12..18], &[4, 6, 5, 5, 6, 7]);
+}

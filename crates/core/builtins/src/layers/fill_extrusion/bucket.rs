@@ -284,7 +284,11 @@ pub(crate) use mln_engine::draw::EvaluatedLight;
 /// The roof vertices of the quads of [`wall_quad_vertices`]: each of `roofs`
 /// for each corner of its wall.
 pub(crate) fn wall_quad_roofs(roofs: &[FillExtrusionRoofVertex]) -> Vec<FillExtrusionRoofVertex> {
-    roofs.iter().flat_map(|&roof| [roof; 4]).collect()
+    let mut out = Vec::with_capacity(roofs.len() * 4);
+    for &roof in roofs {
+        out.extend_from_slice(&[roof; 4]);
+    }
+    out
 }
 
 /// The quads of the walls of `vertices`: each vertex with each corner of the
@@ -292,16 +296,54 @@ pub(crate) fn wall_quad_roofs(roofs: &[FillExtrusionRoofVertex]) -> Vec<FillExtr
 /// corners, and the next four are the next vertex's.
 pub(crate) fn wall_quad_vertices(vertices: &[FillExtrusionLayoutVertex]) -> Vec<FillExtrusionWallVertex> {
     let corners = crate::layers::fill_extrusion::fill_extrusion_vertices();
-    let quads: Vec<FillExtrusionWallVertex> = vertices
-        .iter()
-        .flat_map(|&vertex| corners.iter().map(move |&corner| FillExtrusionWallVertex { corner, vertex }))
-        .collect();
+    let mut quads = Vec::with_capacity(vertices.len() * 4);
+    for &vertex in vertices {
+        for &corner in &corners {
+            quads.push(FillExtrusionWallVertex { corner, vertex });
+        }
+    }
     quads
 }
 
 fn wall_row_vertices(vertices: &[ExtrusionRowVertex]) -> Vec<WallRowVertex> {
     let corners = crate::layers::fill_extrusion::fill_extrusion_vertices();
-    vertices.iter().flat_map(|&vertex| corners.iter().map(move |&corner| WallRowVertex { corner, vertex })).collect()
+    let mut quads = Vec::with_capacity(vertices.len() * 4);
+    for &vertex in vertices {
+        for &corner in &corners {
+            quads.push(WallRowVertex { corner, vertex });
+        }
+    }
+    quads
+}
+
+/// Builds quad triangle indices and per-chunk segments for non-discarded wall
+/// edges only (lowest bit of `decimals_ed[0]` clear), avoiding wasted GPU
+/// triangles and vertex shader invocations on ring-closing vertices and
+/// tile-boundary clip edges.
+pub(crate) fn build_wall_indices(decimals_ed: impl ExactSizeIterator<Item = u16>) -> (Vec<u16>, Vec<SegmentBase>) {
+    const SEGMENT_QUADS: usize = MAX_SEGMENT_VERTICES / 4;
+    let walls = decimals_ed.len().saturating_sub(1);
+    let mut indices = Vec::with_capacity(walls * 6);
+    let mut segments = Vec::new();
+    let mut iter = decimals_ed.take(walls);
+    for chunk_start in (0..walls).step_by(SEGMENT_QUADS) {
+        let count = SEGMENT_QUADS.min(walls - chunk_start);
+        let index_offset = indices.len();
+        for local in 0..count {
+            if let Some(word) = iter.next()
+                && (word & 1) == 0
+            {
+                let base = 4 * local as u16;
+                // Counter-clockwise quad winding matching `RenderStaticData::quad_indices`.
+                indices.extend_from_slice(&[base, base + 2, base + 1, base + 1, base + 2, base + 3]);
+            }
+        }
+        let index_length = indices.len() - index_offset;
+        if index_length > 0 {
+            segments.push(SegmentBase::with_lengths(4 * chunk_start, index_offset, 4 * count, index_length));
+        }
+    }
+    (indices, segments)
 }
 
 #[derive(Clone, mln_wire::Wire)]
@@ -335,6 +377,12 @@ pub(crate) struct FillExtrusionBucket {
     pub(crate) position_bounds: ([i16; 2], [i16; 2]),
     pub(crate) triangles: GeometryVec<u16>,
     pub(crate) triangle_segments: Vec<SegmentBase>,
+    /// Compact quad triangle indices covering only non-discarded wall edges,
+    /// computed on GPU upload for quad and storage-pulled wall draws.
+    #[wire(skip)]
+    pub(crate) wall_indices: GeometryVec<u16>,
+    #[wire(skip)]
+    pub(crate) wall_segments: Vec<SegmentBase>,
     pub(crate) subdivision_granularity: SubdivisionGranularitySetting,
 
     pub(crate) paint_property_binders: LayerBinders<FillExtrusionBinders>,
@@ -430,6 +478,8 @@ impl FillExtrusionBucket {
             position_bounds: ([0, 0], [0, 0]),
             triangles: GeometryVec::default(),
             triangle_segments: Vec::new(),
+            wall_indices: GeometryVec::default(),
+            wall_segments: Vec::new(),
             subdivision_granularity,
             paint_property_binders,
         }
@@ -705,6 +755,16 @@ impl Bucket for FillExtrusionBucket {
         // own, made of the vertices before those move.
         let indexed = !self.row_vertices.is_empty();
         let wall_quads = up.caps().is_some_and(|caps| !instanced_walls(caps));
+        let needs_wall_indices = up.caps().is_some() && (wall_quads || !self.has_pitched_roofs());
+        if needs_wall_indices && !self.vertices.is_moved() && !self.row_vertices.is_moved() {
+            let (indices, segments) = if indexed {
+                build_wall_indices(self.row_vertices.data().iter().map(|v| v.decimals_ed[0]))
+            } else {
+                build_wall_indices(self.vertices.data().iter().map(|v| v.a2[0]))
+            };
+            *self.wall_indices.get_mut() = indices;
+            self.wall_segments = segments;
+        }
         if wall_quads {
             if indexed {
                 up.derive(&self.row_vertices, wall_row_vertices);
@@ -742,6 +802,9 @@ impl Bucket for FillExtrusionBucket {
             up.vec(&mut self.roofs);
         }
         up.indexes(&mut self.triangles);
+        if !self.wall_segments.is_empty() {
+            up.indexes(&mut self.wall_indices);
+        }
         up.rows(&mut self.paint_property_binders);
     }
 
