@@ -84,6 +84,22 @@ macro_rules! line_constants {
     };
 }
 
+/// Receiver derivatives must precede tile/antimeridian/depth discards.
+macro_rules! sample_line_shadow {
+    () => {
+        r"
+#ifdef PROJECTION_GLOBE
+    highp float ndotl = mln_globe_ndotl(v_globe_normal);
+#else
+    highp float ndotl = paintParams.light_ambient.w;
+#endif
+#ifdef SHADOWS
+    highp float shadow_occlusion = shadow_occluded(v_shadow_coord, shadow.depth_bias, shadow.penumbra, ndotl > 0.0, true);
+#endif
+"
+    };
+}
+
 /// Depth needs paint and coverage only. Shade surviving color fragments.
 macro_rules! finish_raised_line {
     () => {
@@ -102,18 +118,12 @@ macro_rules! finish_raised_line {
         return;
     }
 #endif
-#ifdef PROJECTION_GLOBE
-    highp float ndotl = mln_globe_ndotl(v_globe_normal);
-#else
-    highp float ndotl = paintParams.light_ambient.w;
-#endif
     highp vec4 surface = color * (alpha * opacity);
     highp vec4 lighting = mln_light(surface, ndotl, props.lighting_mix);
 #ifdef SHADOWS
-    highp float occlusion = shadow_occluded(v_shadow_coord, shadow.depth_bias);
     highp vec3 indirect = mln_light(surface, ndotl * (1.0 - shadow.intensity), 1.0).rgb;
     highp vec3 shadowed = mix(surface.rgb * (1.0 - shadow.ground_darkening), indirect, props.lighting_mix);
-    lighting.rgb = mix(lighting.rgb, shadowed, occlusion);
+    lighting.rgb = mix(lighting.rgb, shadowed, shadow_occlusion);
 #endif
     fragColor = mln_fog(lighting, gl_FragCoord.w);
 #ifdef LINE_HEIGHT
@@ -410,7 +420,9 @@ MLN_LOC(8) in highp vec2 v_tile_at;
 MLN_LOC(9) in highp vec3 v_shadow_coord;
 #endif
 
-void main() {
+void main() {",
+                sample_line_shadow!(),
+                r"
 #ifdef PROJECTION_GLOBE
     if (clippedAtAntimeridian(v_tile_x)) {
         discard;
@@ -624,7 +636,9 @@ MLN_LOC(11) in highp vec2 v_tile_at;
 MLN_LOC(12) in highp vec3 v_shadow_coord;
 #endif
 
-void main() {
+void main() {",
+                sample_line_shadow!(),
+                r"
 #ifdef PROJECTION_GLOBE
     if (clippedAtAntimeridian(v_tile_x)) {
         discard;
@@ -914,7 +928,9 @@ MLN_LOC(13) in highp vec3 v_shadow_coord;
 MLN_LOC(10) flat in highp float v_dash_width;
 #endif
 
-void main() {
+void main() {",
+                sample_line_shadow!(),
+                r"
 #ifdef PROJECTION_GLOBE
     if (clippedAtAntimeridian(v_tile_x)) {
         discard;

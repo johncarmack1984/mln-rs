@@ -123,6 +123,7 @@ impl GroundShadowPass {
         let darkening = |mix| ground.shadow_darkening_rgb(params.intensity, params.ground_darkening, mix);
         let props = |[r, g, b]: [f32; 3]| GroundShadowPropsUBO {
             shadow_params: [r, g, b, params.depth_bias],
+            shadow_filter: [params.penumbra, 0.0, 0.0, 0.0],
             shadow_flat_z: frame_rx.flat_z,
             shadow_globe_row0: frame_rx.globe_rows[0],
             shadow_globe_row1: frame_rx.globe_rows[1],

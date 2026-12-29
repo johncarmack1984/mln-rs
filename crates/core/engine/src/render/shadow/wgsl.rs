@@ -125,7 +125,7 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
 #else
     let daylight = 1.0;
 #endif
-    let occluded = shadow_occluded(in.shadow_coord, props.shadow_params.w) * daylight;
+    let occluded = shadow_occluded(in.shadow_coord, props.shadow_params.w, props.shadow_filter.x, daylight > 0.0, false) * daylight;
     let factor = vec3<f32>(1.0) - props.shadow_params.rgb * occluded;
     return vec4<f32>(factor, 1.0);
 }

@@ -288,9 +288,8 @@ impl FrameBackend for EngineFrame<'_, '_> {
             PluginShadowParams {
                 intensity: params.intensity,
                 ground_darkening: params.ground_darkening,
-                normal_bias_m: params.normal_bias_m,
                 depth_bias: params.depth_bias,
-                slope_bias: params.slope_bias,
+                penumbra: params.penumbra,
                 texel_size: params.texel_size,
             },
             PluginShadowFrameReceiver { flat_z: frame_rx.flat_z, globe_rows: frame_rx.globe_rows },

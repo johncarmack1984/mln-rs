@@ -112,7 +112,7 @@ void main() {
 #else
     highp float daylight = 1.0;
 #endif
-    highp float occluded = shadow_occluded(v_shadow_coord, props.shadow_params.w) * daylight;
+    highp float occluded = shadow_occluded(v_shadow_coord, props.shadow_params.w, props.shadow_filter.x, daylight > 0.0, false) * daylight;
     highp vec3 factor = vec3(1.0) - props.shadow_params.rgb * occluded;
     fragColor = vec4(factor, 1.0);
 }

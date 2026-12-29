@@ -63,6 +63,8 @@ uniform_block! {
         pub light_ambient: [f32; 4],
         /// `[direct_r, direct_g, direct_b, shadow_depth_bias]`.
         pub light_direct: [f32; 4],
+        /// `[shadow_penumbra, 0.0, 0.0, 0.0]`.
+        pub shadow_filter: [f32; 4],
         /// `[foreshortening, dv_dz, depth_scale, depth_offset]` for flat Mercator elevation terms.
         pub shadow_flat_z: [f32; 4],
         /// Rows 0..2 of the globe shadow linear 3×3 transform (`w = 0`).
@@ -86,6 +88,7 @@ impl TerrainSurfaceUBO {
             globe_light_dir: [0.0; 4],
             light_ambient: [0.0; 4],
             light_direct: [0.0; 4],
+            shadow_filter: [0.0; 4],
             shadow_flat_z: [0.0; 4],
             shadow_globe_row0: [0.0; 4],
             shadow_globe_row1: [0.0; 4],
@@ -115,6 +118,7 @@ impl TerrainSurfaceUBO {
             block.ground_darkening = params.ground_darkening;
             block.light_ambient[3] = params.intensity;
             block.light_direct[3] = params.depth_bias;
+            block.shadow_filter = [params.penumbra, 0.0, 0.0, 0.0];
             block.shadow_flat_z = receiver.flat_z;
             [block.shadow_globe_row0, block.shadow_globe_row1, block.shadow_globe_row2] = receiver.globe_rows;
         }

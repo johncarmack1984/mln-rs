@@ -656,8 +656,8 @@ impl Layer for RenderLineLayer {
             let block = LineShadowUBO {
                 intensity: params.intensity,
                 ground_darkening: params.ground_darkening,
-                depth_bias: shadow.receiver_bias(),
-                pad1: 0.0,
+                depth_bias: params.depth_bias,
+                penumbra: params.penumbra,
                 flat_z: receiver.flat_z,
                 row0,
                 row1,

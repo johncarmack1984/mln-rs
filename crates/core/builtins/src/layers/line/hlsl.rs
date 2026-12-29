@@ -1,6 +1,18 @@
 use mln_engine::draw::shadow::hlsl::{SHADOW_PROJECT, SHADOW_SAMPLE};
 use mln_gfx::shaders::source::HlslSource;
 
+/// Receiver derivatives must precede tile/antimeridian/depth discards.
+const SAMPLE_LINE_SHADOW: &str = r"
+#ifdef PROJECTION_GLOBE
+    float ndotl = mln_globe_ndotl(input.globe_normal);
+#else
+    float ndotl = paintParams.light_ambient.w;
+#endif
+#ifdef SHADOWS
+    float shadow_occlusion = shadow_occluded(input.shadow_coord, shadow.depth_bias, shadow.penumbra, ndotl > 0.0, true);
+#endif
+";
+
 /// Depth needs paint and coverage only. Shade surviving color fragments.
 const FINISH_RAISED_LINE: &str = concat!(
     r"
@@ -16,18 +28,12 @@ const FINISH_RAISED_LINE: &str = concat!(
         return float4(0.0, 0.0, 0.0, 0.0);
     }
 #endif
-#ifdef PROJECTION_GLOBE
-    float ndotl = mln_globe_ndotl(input.globe_normal);
-#else
-    float ndotl = paintParams.light_ambient.w;
-#endif
     float4 surface = color * (alpha * opacity);
     float4 lighting = mln_light(surface, ndotl, props.lighting_mix);
 #ifdef SHADOWS
-    float occlusion = shadow_occluded(input.shadow_coord, shadow.depth_bias);
     float3 indirect = mln_light(surface, ndotl * (1.0 - shadow.intensity), 1.0).rgb;
     float3 shadowed = lerp(surface.rgb * (1.0 - shadow.ground_darkening), indirect, props.lighting_mix);
-    lighting.rgb = lerp(lighting.rgb, shadowed, occlusion);
+    lighting.rgb = lerp(lighting.rgb, shadowed, shadow_occlusion);
 #endif
     float4 drawn = mln_fog(lighting, input.position);
 #ifdef LINE_HEIGHT
@@ -289,7 +295,9 @@ Varyings main(VertexInput input) {
                 SHADOW_SAMPLE,
                 "#endif\n",
                 r"
-float4 main(Varyings input) : SV_Target {
+float4 main(Varyings input) : SV_Target {",
+                SAMPLE_LINE_SHADOW,
+                r"
 #ifdef PROJECTION_GLOBE
     if (clippedAtAntimeridian(input.tile_x)) {
         discard;
@@ -440,7 +448,9 @@ Varyings main(VertexInput input) {
                 SHADOW_SAMPLE,
                 "#endif\n",
                 r"
-float4 main(Varyings input) : SV_Target {
+float4 main(Varyings input) : SV_Target {",
+                SAMPLE_LINE_SHADOW,
+                r"
 #ifdef PROJECTION_GLOBE
     if (clippedAtAntimeridian(input.tile_x)) {
         discard;
@@ -659,7 +669,9 @@ Varyings main(VertexInput input) {
                 SHADOW_SAMPLE,
                 "#endif\n",
                 r"
-float4 main(Varyings input) : SV_Target {
+float4 main(Varyings input) : SV_Target {",
+                SAMPLE_LINE_SHADOW,
+                r"
 #ifdef PROJECTION_GLOBE
     if (clippedAtAntimeridian(input.tile_x)) {
         discard;

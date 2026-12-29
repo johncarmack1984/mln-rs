@@ -83,7 +83,7 @@ float4 main(Varyings input) : SV_Target {
 #else
     float daylight = 1.0;
 #endif
-    float occluded = shadow_occluded(input.shadow_coord, props.shadow_params.w) * daylight;
+    float occluded = shadow_occluded(input.shadow_coord, props.shadow_params.w, props.shadow_filter.x, daylight > 0.0, false) * daylight;
     float3 factor = (float3)1.0 - props.shadow_params.rgb * occluded;
     return float4(factor, 1.0);
 }

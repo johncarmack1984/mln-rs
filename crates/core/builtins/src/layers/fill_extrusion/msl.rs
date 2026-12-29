@@ -185,18 +185,14 @@ macro_rules! plain_stage {
 static float4 extrusion_shadow_coord(
     const float2 pos,
     const float z,
-    const float3 normal,
     const float ndotl,
     device const FillExtrusionDrawableUBO& drawable,
     device const ProjectionUBO& projection,
     device const FillExtrusionPropsUBO& props
 ) {
-    const float bias_m = props.shadow_params.y;
-    const float2 biased_pos = pos - normal.xy * (bias_m * drawable.shadow_globe.w);
-    const float biased_z = z + normal.z * bias_m;
     const float3 coord = shadow_coord_3d(
-        biased_pos,
-        biased_z,
+        pos,
+        z,
         drawable.shadow_flat,
         props.shadow_flat_z,
         drawable.shadow_globe.xyz,
@@ -296,7 +292,7 @@ FragmentStage plain_stage(const float4 position, const float4 color, const float
     out.shadow_color = half4(shade(color, float2(0.0, light.y), opacity, 1.0, props));
 #endif
 #endif
-    out.shadow_coord = extrusion_shadow_coord(pos, world_z, normal, light.x, drawable, projection, props);
+    out.shadow_coord = extrusion_shadow_coord(pos, world_z, light.x, drawable, projection, props);
 #endif
     return out;
 }
@@ -337,16 +333,12 @@ float4 elevation_color(texture2d<float, access::read> colors, const float elevat
 #endif
 
 fragment FragmentOutput fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS) {
+#if defined(SHADOWS)
+    const float shadow_weight = props.shadow_params.x * shadow_occluded(in.shadow_coord.xyz, props.shadow_params.y, props.shadow_params.z, in.shadow_coord.w > 0.0, true, shadow_map, shadow_map_sampler);
+#endif
 #ifdef PARTIAL_TILE",
         crate::layers::tile_coverage::clip_msl!(),
         r"
-#endif
-#if defined(SHADOWS)
-    float shadow_weight = 0.0;
-    if (in.shadow_coord.w > 0.0) {
-        const float shadow_bias = props.shadow_params.z + props.shadow_params.w * (1.0 - in.shadow_coord.w);
-        shadow_weight = props.shadow_params.x * shadow_occluded(in.shadow_coord.xyz, shadow_bias, shadow_map, shadow_map_sampler);
-    }
 #endif
 #if defined(WALL_OCCLUSION)
 #if defined(ELEVATION_COLOR)
@@ -727,12 +719,9 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_
 #endif
 #endif
 #if defined(SHADOWS)
-    const float bias_m = props.shadow_params.y;
-    const float2 biased_pos = at - normal.xy * (bias_m * drawable.shadow_globe.w);
-    const float biased_z = z + normal.z * bias_m;
     const float3 shadow_uvw = shadow_coord_3d(
-        biased_pos,
-        biased_z,
+        at,
+        z,
         drawable.shadow_flat,
         props.shadow_flat_z,
         drawable.shadow_globe.xyz,
@@ -773,6 +762,9 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_
 }
 
 fragment FragmentOutput fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS) {
+#if defined(SHADOWS)
+    const float shadow_weight = props.shadow_params.x * shadow_occluded(in.shadow_coord.xyz, props.shadow_params.y, props.shadow_params.z, in.shadow_coord.w > 0.0, true, shadow_map, shadow_map_sampler);
+#endif
 #ifdef PARTIAL_TILE",
         crate::layers::tile_coverage::clip_msl!(),
         r"
@@ -811,15 +803,11 @@ fragment FragmentOutput fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_
 
     float4 lighting = in.lighting;
 #if defined(SHADOWS)
-    if (in.shadow_coord.w > 0.0) {
-        const float shadow_bias = props.shadow_params.z + props.shadow_params.w * (1.0 - in.shadow_coord.w);
-        const float shadow_weight = props.shadow_params.x * shadow_occluded(in.shadow_coord.xyz, shadow_bias, shadow_map, shadow_map_sampler);
 #if defined(WALL_OCCLUSION)
-        lighting.x *= 1.0 - shadow_weight;
+    lighting.x *= 1.0 - shadow_weight;
 #else
-        lighting = mix(lighting, in.shadow_lighting, shadow_weight);
+    lighting = mix(lighting, in.shadow_lighting, shadow_weight);
 #endif
-    }
 #endif
 #if defined(WALL_OCCLUSION)
     const float3 lit = lit_color(float3(1.0), lighting.z, lighting.x, lighting.y, wall_occlusion(in.wall_height, props), props);
@@ -962,12 +950,9 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_
 #endif
 #endif
 #if defined(SHADOWS)
-    const float bias_m = props.shadow_params.y;
-    const float2 biased_pos = pos - normal.xy * (bias_m * drawable.shadow_globe.w);
-    const float biased_z = z + normal.z * bias_m;
     const float3 shadow_uvw = shadow_coord_3d(
-        biased_pos,
-        biased_z,
+        pos,
+        z,
         drawable.shadow_flat,
         props.shadow_flat_z,
         drawable.shadow_globe.xyz,
@@ -1005,6 +990,9 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_
 }
 
 fragment FragmentOutput fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS) {
+#if defined(SHADOWS)
+    const float shadow_weight = props.shadow_params.x * shadow_occluded(in.shadow_coord.xyz, props.shadow_params.y, props.shadow_params.z, in.shadow_coord.w > 0.0, true, shadow_map, shadow_map_sampler);
+#endif
 #ifdef PARTIAL_TILE",
         crate::layers::tile_coverage::clip_msl!(),
         r"
@@ -1043,15 +1031,11 @@ fragment FragmentOutput fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_
 
     float4 lighting = in.lighting;
 #if defined(SHADOWS)
-    if (in.shadow_coord.w > 0.0) {
-        const float shadow_bias = props.shadow_params.z + props.shadow_params.w * (1.0 - in.shadow_coord.w);
-        const float shadow_weight = props.shadow_params.x * shadow_occluded(in.shadow_coord.xyz, shadow_bias, shadow_map, shadow_map_sampler);
 #if defined(WALL_OCCLUSION)
-        lighting.x *= 1.0 - shadow_weight;
+    lighting.x *= 1.0 - shadow_weight;
 #else
-        lighting = mix(lighting, in.shadow_lighting, shadow_weight);
+    lighting = mix(lighting, in.shadow_lighting, shadow_weight);
 #endif
-    }
 #endif
 #if defined(WALL_OCCLUSION)
     const float3 lit = lit_color(float3(1.0), lighting.z, lighting.x, lighting.y, wall_occlusion(in.wall_height, props), props);

@@ -198,7 +198,8 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS)
                 $shade,
                 r"
 #if defined(SHADOWS)
-    const float occluded = shadow_occluded(in.shadow_coord.xyz, terrain.light_direct.w, shadow_map, shadow_map_sampler) * in.shadow_coord.w;
+    const float daylight = in.shadow_coord.w;
+    const float occluded = shadow_occluded(in.shadow_coord.xyz, terrain.light_direct.w, terrain.shadow_filter.x, daylight > 0.0, false, shadow_map, shadow_map_sampler) * daylight;
     const float neutral = 1.0 - terrain.ground_darkening * occluded;
 #else
     const float neutral = 1.0;

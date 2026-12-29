@@ -219,32 +219,27 @@ fn main(in: VertexInput) -> VertexOutput {
     out.normal_esu = flat_normal;
 #endif
 #ifdef SHADOWS
-    let bias_enu = normal_enu * props.shadow_params.y;
-    let biased_tile_pos = tile_pos + frame_east * bias_enu.x + frame_north * bias_enu.y;
-    let biased_elev_m = elev_m + bias_enu.z;
 #ifdef PROJECTION_GLOBE
-    let biased_sphere_offset = anchor_offset
-        + (east * (enu_m.x + bias_enu.x) + north * (enu_m.y + bias_enu.y) + up * biased_elev_m) / GLTF_GLOBE_RADIUS;
     let shadow_globe = drawable.shadow_globe.xyz + vec3<f32>(
-        dot(props.shadow_globe_row0.xyz, biased_sphere_offset),
-        dot(props.shadow_globe_row1.xyz, biased_sphere_offset),
-        dot(props.shadow_globe_row2.xyz, biased_sphere_offset),
+        dot(props.shadow_globe_row0.xyz, sphere_offset),
+        dot(props.shadow_globe_row1.xyz, sphere_offset),
+        dot(props.shadow_globe_row2.xyz, sphere_offset),
     );
     if (projection.projection_transition > 0.999) {
         out.shadow_coord = shadow_globe;
     } else {
         let shadow_flat = vec3<f32>(
-            drawable.shadow_flat.x + dot(biased_tile_pos, drawable.shadow_flat.zw),
-            drawable.shadow_flat.y + (biased_tile_pos.y * drawable.shadow_flat.z - biased_tile_pos.x * drawable.shadow_flat.w) * props.shadow_flat_z.x + props.shadow_flat_z.y * biased_elev_m,
-            props.shadow_flat_z.w + props.shadow_flat_z.z * biased_elev_m,
+            drawable.shadow_flat.x + dot(tile_pos, drawable.shadow_flat.zw),
+            drawable.shadow_flat.y + (tile_pos.y * drawable.shadow_flat.z - tile_pos.x * drawable.shadow_flat.w) * props.shadow_flat_z.x + props.shadow_flat_z.y * elev_m,
+            props.shadow_flat_z.w + props.shadow_flat_z.z * elev_m,
         );
         out.shadow_coord = mix(shadow_flat, shadow_globe, projection.projection_transition);
     }
 #else
     out.shadow_coord = vec3<f32>(
-        drawable.shadow_flat.x + dot(biased_tile_pos, drawable.shadow_flat.zw),
-        drawable.shadow_flat.y + (biased_tile_pos.y * drawable.shadow_flat.z - biased_tile_pos.x * drawable.shadow_flat.w) * props.shadow_flat_z.x + props.shadow_flat_z.y * biased_elev_m,
-        props.shadow_flat_z.w + props.shadow_flat_z.z * biased_elev_m,
+        drawable.shadow_flat.x + dot(tile_pos, drawable.shadow_flat.zw),
+        drawable.shadow_flat.y + (tile_pos.y * drawable.shadow_flat.z - tile_pos.x * drawable.shadow_flat.w) * props.shadow_flat_z.x + props.shadow_flat_z.y * elev_m,
+        props.shadow_flat_z.w + props.shadow_flat_z.z * elev_m,
     );
 #endif
 #endif
@@ -295,6 +290,13 @@ struct FragmentInput {
 @fragment
 fn main(in: FragmentInput, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
     let drawable = drawableVector[globalIndex.value];
+    let n = normalize(select(-in.normal_esu, in.normal_esu, front_facing));
+    let ndotl = max(dot(n, normalize(in.light_dir)), 0.0);
+#ifdef SHADOWS
+    // Receiver derivatives must precede both alpha discard and the unlit branch.
+    let sunlit = drawable.unlit == 0 && ndotl > 0.0;
+    let occluded = shadow_occluded(in.shadow_coord, props.shadow_params.y, props.shadow_params.z, sunlit, true);
+#endif
 
     var base_rgb = in.color_lin.rgb;
     var base_alpha = in.color_lin.a;
@@ -320,20 +322,11 @@ fn main(in: FragmentInput, @builtin(front_facing) front_facing: bool) -> @locati
 
     var lit_lin = base_rgb;
     if (drawable.unlit == 0) {
-        var n = normalize(in.normal_esu);
-        if (!front_facing) {
-            n = -n;
-        }
-        let ndotl = max(dot(n, normalize(in.light_dir)), 0.0);
         let hemi = mix(0.28, 0.42, clamp(n.z * 0.5 + 0.5, 0.0, 1.0));
         let ambient = props.ambient_light.rgb + hemi * props.ambient_light.w;
         var direct = ndotl * props.light_dir.w;
 #ifdef SHADOWS
-        if (ndotl > 0.0) {
-            let bias = props.shadow_params.z + props.shadow_params.w * (1.0 - ndotl);
-            let occluded = shadow_occluded(in.shadow_coord, bias);
-            direct *= 1.0 - props.shadow_params.x * occluded;
-        }
+        direct *= 1.0 - props.shadow_params.x * occluded;
 #endif
         lit_lin = base_rgb * (ambient + props.light_color.rgb * direct) + drawable.emissive_and_cutoff.xyz;
     }

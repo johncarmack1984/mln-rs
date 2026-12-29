@@ -28,8 +28,7 @@ uniform_block! {
         pub ground_occlusion_radius: [f32; 2],
         /// `[origin_u, origin_v, du_dx, du_dy]` for flat Mercator shadow projection.
         pub shadow_flat: [f32; 4],
-        /// `[origin_u, origin_v, origin_z, units_per_meter]` for globe shadow
-        /// projection and receiver normal-offset bias.
+        /// `[origin_u, origin_v, origin_z, 0.0]` for globe shadow projection.
         pub shadow_globe: [f32; 4],
         /// Origin and scale mapping the uncovered part to a full tile.
         pub tile_part: [f32; 4],
@@ -85,7 +84,7 @@ uniform_block! {
         pub globe_light_position: [f32; 3],
         pub roof_height: f32,
         pub roof_color: [f32; 4],
-        /// `[intensity, normal_bias_m, depth_bias, slope_bias]` when shadows are active.
+        /// `[intensity, depth_bias, penumbra, texel_size]` when shadows are active.
         pub shadow_params: [f32; 4],
         /// `[foreshortening, dv_dz, depth_scale, depth_offset]` for flat Mercator shadow projection.
         pub shadow_flat_z: [f32; 4],

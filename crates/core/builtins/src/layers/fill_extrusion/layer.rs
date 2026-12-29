@@ -1505,7 +1505,6 @@ impl ExtrusionTileUniforms {
             .as_deref()
             .filter(|_| receives_shadow)
             .map_or_default(|s| s.tile_receiver(&unwrapped, transform));
-        let units_per_meter = tile_bucket.bucket.units_per_meter as f32;
 
         let drawable = FillExtrusionDrawableUBO {
             pixel_coord_upper,
@@ -1525,7 +1524,7 @@ impl ExtrusionTileUniforms {
             tile_mask_0: [0; 4],
             tile_mask_1: [0; 4],
             shadow_flat: shadow_tile.flat,
-            shadow_globe: [shadow_tile.globe[0], shadow_tile.globe[1], shadow_tile.globe[2], units_per_meter],
+            shadow_globe: shadow_tile.globe,
         };
 
         let (pattern_from, pattern_to, pixel_ratio_from, pixel_ratio_to) = if has_pattern {

@@ -86,7 +86,8 @@ float2 surface_slope(float2 pos, float4 dem_coords, float4 dem_scale, float tile
 /// Completes a terrain fragment after any custom shading of the drape.
 pub const SURFACE_LIGHTING: &str = r"
 #ifdef SHADOWS
-    float occluded = shadow_occluded(input.shadow_coord.xyz, terrain.light_direct.w) * input.shadow_coord.w;
+    float daylight = input.shadow_coord.w;
+    float occluded = shadow_occluded(input.shadow_coord.xyz, terrain.light_direct.w, terrain.shadow_filter.x, daylight > 0.0, false) * daylight;
     float neutral = 1.0 - terrain.ground_darkening * occluded;
 #else
     float neutral = 1.0;

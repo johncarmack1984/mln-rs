@@ -78,13 +78,10 @@ float2 light_of(float3 normal, float3 light, float t, float base, float height) 
 }
 
 #ifdef SHADOWS
-float4 extrusion_shadow_coord(float2 pos, float z, float3 normal, float ndotl) {
-    float bias_m = props.shadow_params.y;
-    float2 biased_pos = pos - normal.xy * (bias_m * drawableVector[ubo_index].shadow_globe.w);
-    float biased_z = z + normal.z * bias_m;
+float4 extrusion_shadow_coord(float2 pos, float z, float ndotl) {
     float3 coord = shadow_coord_3d(
-        biased_pos,
-        biased_z,
+        pos,
+        z,
         drawableVector[ubo_index].shadow_flat,
         props.shadow_flat_z,
         drawableVector[ubo_index].shadow_globe.xyz,
@@ -118,7 +115,7 @@ void set_plain_color(inout Varyings output, float4 color, float3 normal, float2 
     output.shadow_color = shade(color, float2(0.0, light.y), opacity, 1.0);
 #endif
 #endif
-    output.shadow_coord = extrusion_shadow_coord(pos, world_z, normal, light.x);
+    output.shadow_coord = extrusion_shadow_coord(pos, world_z, light.x);
 #endif
 }
 ";
@@ -327,16 +324,12 @@ float4 elevation_color(float elevation, float3 run) {
 #endif
 
 float4 main(Varyings input) : SV_Target {
+#ifdef SHADOWS
+    float shadow_weight = props.shadow_params.x * shadow_occluded(input.shadow_coord.xyz, props.shadow_params.y, props.shadow_params.z, input.shadow_coord.w > 0.0, true);
+#endif
 #ifdef PARTIAL_TILE",
         crate::layers::tile_coverage::clip_hlsl!(),
         r"
-#endif
-#ifdef SHADOWS
-    float shadow_weight = 0.0;
-    if (input.shadow_coord.w > 0.0) {
-        float shadow_bias = props.shadow_params.z + props.shadow_params.w * (1.0 - input.shadow_coord.w);
-        shadow_weight = props.shadow_params.x * shadow_occluded(input.shadow_coord.xyz, shadow_bias);
-    }
 #endif
 #ifdef WALL_OCCLUSION
 #ifdef ELEVATION_COLOR
@@ -785,13 +778,10 @@ Varyings main(VertexInput input) {
 #endif
 #endif
 #ifdef SHADOWS
-    float bias_m = props.shadow_params.y;
-    float2 biased_pos = pos - normal.xy * (bias_m * drawableVector[ubo_index].shadow_globe.w);
-    float biased_z = z + normal.z * bias_m;
     output.shadow_coord = float4(
         shadow_coord_3d(
-            biased_pos,
-            biased_z,
+            pos,
+            z,
             drawableVector[ubo_index].shadow_flat,
             props.shadow_flat_z,
             drawableVector[ubo_index].shadow_globe.xyz,
@@ -819,6 +809,9 @@ Varyings main(VertexInput input) {
 #endif
 
 float4 main(Varyings input) : SV_Target {
+#ifdef SHADOWS
+    float shadow_weight = props.shadow_params.x * shadow_occluded(input.shadow_coord.xyz, props.shadow_params.y, props.shadow_params.z, input.shadow_coord.w > 0.0, true);
+#endif
 #ifdef PARTIAL_TILE",
         crate::layers::tile_coverage::clip_hlsl!(),
         r"
@@ -856,15 +849,11 @@ float4 main(Varyings input) : SV_Target {
 
     float4 lighting = input.lighting;
 #ifdef SHADOWS
-    if (input.shadow_coord.w > 0.0) {
-        float shadow_bias = props.shadow_params.z + props.shadow_params.w * (1.0 - input.shadow_coord.w);
-        float shadow_weight = props.shadow_params.x * shadow_occluded(input.shadow_coord.xyz, shadow_bias);
 #ifdef WALL_OCCLUSION
-        lighting.x *= 1.0 - shadow_weight;
+    lighting.x *= 1.0 - shadow_weight;
 #else
-        lighting = lerp(lighting, input.shadow_lighting, shadow_weight);
+    lighting = lerp(lighting, input.shadow_lighting, shadow_weight);
 #endif
-    }
 #endif
 #ifdef WALL_OCCLUSION
     float3 lit = lit_color((float3)1.0, lighting.z, lighting.x, lighting.y, wall_occlusion(input.wall_height));
@@ -1036,13 +1025,10 @@ Varyings main(VertexInput input) {
 #endif
 #endif
 #ifdef SHADOWS
-    float bias_m = props.shadow_params.y;
-    float2 biased_pos = at - normal.xy * (bias_m * drawableVector[ubo_index].shadow_globe.w);
-    float biased_z = z + normal.z * bias_m;
     output.shadow_coord = float4(
         shadow_coord_3d(
-            biased_pos,
-            biased_z,
+            at,
+            z,
             drawableVector[ubo_index].shadow_flat,
             props.shadow_flat_z,
             drawableVector[ubo_index].shadow_globe.xyz,

@@ -81,6 +81,9 @@ struct FragmentInput {
     r"
 @fragment
 fn main(in: FragmentInput) -> @location(0) vec4<f32> {
+#ifdef SHADOWS
+    let shadow_weight = props.shadow_params.x * shadow_occluded(in.shadow_coord.xyz, props.shadow_params.y, props.shadow_params.z, in.shadow_coord.w > 0.0, true);
+#endif
 #ifdef PARTIAL_TILE",
     crate::layers::tile_coverage::clip_wgsl!(),
     r"
@@ -120,15 +123,11 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
 
     var lighting = in.lighting;
 #ifdef SHADOWS
-    if (in.shadow_coord.w > 0.0) {
-        let shadow_bias = props.shadow_params.z + props.shadow_params.w * (1.0 - in.shadow_coord.w);
-        let shadow_weight = props.shadow_params.x * shadow_occluded(in.shadow_coord.xyz, shadow_bias);
 #ifdef WALL_OCCLUSION
-        lighting.x *= 1.0 - shadow_weight;
+    lighting.x *= 1.0 - shadow_weight;
 #else
-        lighting = mix(lighting, in.shadow_lighting, shadow_weight);
+    lighting = mix(lighting, in.shadow_lighting, shadow_weight);
 #endif
-    }
 #endif
 #ifdef WALL_OCCLUSION
     let lit = lit_color(vec3<f32>(1.0), lighting.z, lighting.x, lighting.y, wall_occlusion(in.wall_height));
@@ -211,16 +210,12 @@ fn elevation_color(elevation: f32, run: vec3<f32>) -> vec4<f32> {
 
 @fragment
 fn main(in: FragmentInput) -> @location(0) vec4<f32> {
+#ifdef SHADOWS
+    let shadow_weight = props.shadow_params.x * shadow_occluded(in.shadow_coord.xyz, props.shadow_params.y, props.shadow_params.z, in.shadow_coord.w > 0.0, true);
+#endif
 #ifdef PARTIAL_TILE",
     crate::layers::tile_coverage::clip_wgsl!(),
     r"
-#endif
-#ifdef SHADOWS
-    var shadow_weight = 0.0;
-    if (in.shadow_coord.w > 0.0) {
-        let shadow_bias = props.shadow_params.z + props.shadow_params.w * (1.0 - in.shadow_coord.w);
-        shadow_weight = props.shadow_params.x * shadow_occluded(in.shadow_coord.xyz, shadow_bias);
-    }
 #endif
 #ifdef WALL_OCCLUSION
 #ifdef ELEVATION_COLOR
@@ -304,7 +299,7 @@ fn light_at(pos: vec2<f32>, projection: ProjectionUBO) -> vec3<f32> {
 }
 
 /// `extrusion_shadow_coord`, the vertex shadow coordinate for a fill extrusion
-/// surface with normal bias applied.
+/// surface at its actual elevation.
 macro_rules! extrusion_shadow_coord {
     () => {
         concat!(
@@ -314,17 +309,13 @@ macro_rules! extrusion_shadow_coord {
 fn extrusion_shadow_coord(
     pos: vec2<f32>,
     z: f32,
-    normal: vec3<f32>,
     ndotl: f32,
     drawable: FillExtrusionDrawableUBO,
     projection: ProjectionUBO,
 ) -> vec4<f32> {
-    let bias_m = props.shadow_params.y;
-    let biased_pos = pos - normal.xy * (bias_m * drawable.shadow_globe.w);
-    let biased_z = z + normal.z * bias_m;
     let coord = shadow_coord_3d(
-        biased_pos,
-        biased_z,
+        pos,
+        z,
         drawable.shadow_flat,
         props.shadow_flat_z,
         drawable.shadow_globe.xyz,
@@ -417,7 +408,7 @@ fn set_color(out: ptr<function, VertexOutput>, color: vec4<f32>, normal: vec3<f3
     (*out).shadow_color = shade(color, vec2<f32>(0.0, light.y), opacity, 1.0);
 #endif
 #endif
-    (*out).shadow_coord = extrusion_shadow_coord(pos, worldZ, normal, light.x, drawable, projection);
+    (*out).shadow_coord = extrusion_shadow_coord(pos, worldZ, light.x, drawable, projection);
 #endif
 }
 "#
@@ -973,7 +964,7 @@ fn main(in: VertexInput) -> VertexOutput {
 #ifndef WALL_OCCLUSION
     out.shadow_lighting = lighting_of(normal, vec3<f32>(0.0), 1.0, baseValue, heightValue, opacity);
 #endif
-    out.shadow_coord = extrusion_shadow_coord(roofPos, heightZ, normal, clamp(dot(normal, light), 0.0, 1.0), drawable, projection);
+    out.shadow_coord = extrusion_shadow_coord(roofPos, heightZ, clamp(dot(normal, light), 0.0, 1.0), drawable, projection);
 #endif
     set_pattern(&out, drawable, patternFrom, patternTo, patternPixelRatios, roofPos);
     return out;
@@ -1016,7 +1007,7 @@ fn main(in: VertexInput) -> VertexOutput {
 #ifndef WALL_OCCLUSION
     out.shadow_lighting = lighting_of(normal, vec3<f32>(0.0), t, baseValue, heightValue, opacity);
 #endif
-    out.shadow_coord = extrusion_shadow_coord(at, z, normal, clamp(dot(normal, light), 0.0, 1.0), drawable, projection);
+    out.shadow_coord = extrusion_shadow_coord(at, z, clamp(dot(normal, light), 0.0, 1.0), drawable, projection);
 #endif
     set_pattern(&out, drawable, patternFrom, patternTo, patternPixelRatios, vec2<f32>(edgedistance, z * drawable.height_factor));
     return out;

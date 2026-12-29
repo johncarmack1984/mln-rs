@@ -89,7 +89,7 @@ pub(crate) struct GltfPropsUbo {
     pub(crate) scale_mode: i32,
     pub(crate) pad1: f32,
     pub(crate) pad2: f32,
-    /// `[intensity, normal_bias_m, depth_bias, slope_bias]` when shadows are active.
+    /// `[intensity, depth_bias, penumbra, texel_size]` when shadows are active.
     pub(crate) shadow_params: [f32; 4],
     /// `[foreshortening, dv_dz, depth_scale, depth_offset]` for flat Mercator elevation terms.
     pub(crate) shadow_flat_z: [f32; 4],

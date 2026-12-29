@@ -528,9 +528,8 @@ pub(crate) fn frame_info(handle: u64) -> Result<HostReply, Error> {
         WireShadowFrame {
             intensity: p.intensity,
             ground_darkening: p.ground_darkening,
-            normal_bias_m: p.normal_bias_m,
             depth_bias: p.depth_bias,
-            slope_bias: p.slope_bias,
+            penumbra: p.penumbra,
             texel_size: p.texel_size,
             flat_z: rx.flat_z,
             globe_rows: rx.globe_rows,

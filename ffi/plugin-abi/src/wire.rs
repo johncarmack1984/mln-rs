@@ -668,9 +668,8 @@ pub struct GroundHeightF32Req {
 pub struct WireShadowFrame {
     pub intensity: f32,
     pub ground_darkening: f32,
-    pub normal_bias_m: f32,
     pub depth_bias: f32,
-    pub slope_bias: f32,
+    pub penumbra: f32,
     pub texel_size: f32,
     pub flat_z: [f32; 4],
     pub globe_rows: [[f32; 4]; 3],

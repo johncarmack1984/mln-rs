@@ -54,21 +54,19 @@ pub struct ShadowParams {
     pub intensity: f32,
     /// Neutral shadow darkening for unlit ground.
     pub ground_darkening: f32,
-    /// Receiver normal-offset bias in meters (proportional to one shadow texel).
-    pub normal_bias_m: f32,
     /// Constant receiver depth bias in normalized `[0, 1]` light-depth space.
     pub depth_bias: f32,
-    /// Additional receiver depth bias scaled by `1 - N·L`.
-    pub slope_bias: f32,
-    /// Reciprocal of the shadow map resolution (`1.0 / map_size`).
+    /// Normalized depth interval subtended by a one-texel solar penumbra.
+    pub penumbra: f32,
+    /// Reciprocal of the near shadow map width (`1.0 / map_size`).
     pub texel_size: f32,
 }
 
 impl ShadowParams {
-    /// Packed `[intensity, normal_bias_m, depth_bias, slope_bias]` for UBOs.
+    /// Packed `[intensity, depth_bias, penumbra, texel_size]` for UBOs.
     #[must_use]
     pub const fn packed(&self) -> [f32; 4] {
-        [self.intensity, self.normal_bias_m, self.depth_bias, self.slope_bias]
+        [self.intensity, self.depth_bias, self.penumbra, self.texel_size]
     }
 }
 
@@ -175,8 +173,6 @@ struct FrustumRay {
 pub(crate) struct ShadowFit {
     pub(crate) params: ShadowParams,
     pub(crate) frame_receiver: ShadowFrameReceiver,
-    /// Depth bias including the normal offset for a horizontal receiver.
-    pub(crate) receiver_bias: f32,
     /// Whether the frame needs a second, wider view of the same light.
     pub(crate) cascades: bool,
     /// Mercator world `(world_px_x, world_px_y, elev_m)` to light NDC.
@@ -426,29 +422,17 @@ impl ShadowFit {
         let total = ambient + direct;
         let ground_darkening = if total > 1e-6 { (intensity * direct / total) as f32 } else { 0.0 };
 
-        let texel_meters = texel_px * meters_per_pixel;
-        // Normal offset proportional to 1.5 shadow texels keeps self-shadowing
-        // acne off walls and roofs without detaching shadows from ground bases.
-        let normal_bias = |slab: f64| (1.5 * texel_meters).min(0.15 * slab);
-        let normal_bias_m = normal_bias(effective_slab_m);
-        // Depth bias covers 16-bit depth quantization plus residual grazing slope.
-        let quant = 2.0 / 65535.0;
-        let depth_bias = (quant + 0.15 * texel_meters / effective_slab_m).min(0.01);
-        let slope_bias = (2.0 * quant + 0.45 * texel_meters / effective_slab_m).min(0.025);
-
-        // Curvature widens the globe slab. Convert the normal offset to
-        // depth in each slab before blending, just as shadow_coord_3d does.
-        let t = view.projection_transition();
-        let flat = normal_bias(slab_m) / slab_m;
-        let globe = normal_bias_m / effective_slab_m;
-        let receiver_bias = depth_bias + if t > 0.999 { globe } else { flat * (1.0 - t) + globe * t };
+        // The sun spans ~0.53° (0.0093 rad). A blocker deeper than this toward
+        // the sun subtends more than one shadow texel and softens the edge.
+        let depth_per_meter =
+            (1.0 - view.projection_transition()) / slab_m + view.projection_transition() / effective_slab_m;
+        let penumbra = (texel_px * meters_per_pixel * cos * depth_per_meter / 0.0093) as f32;
 
         let params = ShadowParams {
             intensity: intensity as f32,
             ground_darkening,
-            normal_bias_m: normal_bias_m as f32,
-            depth_bias: depth_bias as f32,
-            slope_bias: slope_bias as f32,
+            depth_bias: 2.0 / 65535.0,
+            penumbra,
             texel_size: 1.0 / map_size as f32,
         };
 
@@ -461,7 +445,6 @@ impl ShadowFit {
         Some(ShadowFit {
             params,
             frame_receiver,
-            receiver_bias: receiver_bias as f32,
             cascades,
             flat_caster_matrix,
             flat_receiver_matrix,

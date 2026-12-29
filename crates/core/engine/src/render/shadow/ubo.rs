@@ -18,6 +18,8 @@ uniform_block! {
     pub struct GroundShadowPropsUBO {
         /// `[ground_darkening_r, ground_darkening_g, ground_darkening_b, depth_bias]`.
         pub shadow_params: [f32; 4],
+        /// `[penumbra, 0.0, 0.0, 0.0]`.
+        pub shadow_filter: [f32; 4],
         /// `[foreshortening, dv_dz, depth_scale, depth_offset]` for flat Mercator elevation terms.
         pub shadow_flat_z: [f32; 4],
         /// Rows 0..2 of the globe shadow linear 3×3 transform (`w = 0`).

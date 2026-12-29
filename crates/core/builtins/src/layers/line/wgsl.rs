@@ -161,6 +161,22 @@ macro_rules! project_line {
     };
 }
 
+/// Receiver derivatives must precede tile/antimeridian/depth discards.
+macro_rules! sample_line_shadow {
+    () => {
+        r"
+#ifdef PROJECTION_GLOBE
+    let ndotl = mln_globe_ndotl(in.v_globe_normal);
+#else
+    let ndotl = paintParams.light_ambient.w;
+#endif
+#ifdef SHADOWS
+    let shadow_occlusion = shadow_occluded(in.v_shadow_coord, shadow.depth_bias, shadow.penumbra, ndotl > 0.0, true);
+#endif
+"
+    };
+}
+
 /// Depth needs paint and coverage only. Shade surviving color fragments.
 macro_rules! finish_raised_line {
     () => {
@@ -178,18 +194,12 @@ macro_rules! finish_raised_line {
         return vec4<f32>(0.0);
     }
 #endif
-#ifdef PROJECTION_GLOBE
-    let ndotl = mln_globe_ndotl(in.v_globe_normal);
-#else
-    let ndotl = paintParams.light_ambient.w;
-#endif
     let surface = color * (alpha * opacity);
     var lighting = mln_light(surface, ndotl, props.lighting_mix);
 #ifdef SHADOWS
-    let occlusion = shadow_occluded(in.v_shadow_coord, shadow.depth_bias);
     let indirect = mln_light(surface, ndotl * (1.0 - shadow.intensity), 1.0).rgb;
     let shadowed = mix(surface.rgb * (1.0 - shadow.ground_darkening), indirect, props.lighting_mix);
-    lighting = vec4<f32>(mix(lighting.rgb, shadowed, occlusion), surface.a);
+    lighting = vec4<f32>(mix(lighting.rgb, shadowed, shadow_occlusion), surface.a);
 #endif
     let shaded = mln_fog_at(lighting, in.position.w, in.position.xy);
 #ifdef LINE_HEIGHT
@@ -382,7 +392,9 @@ struct FragmentInput {
 };
 
 @fragment
-fn main(in: FragmentInput) -> @location(0) vec4<f32> {
+fn main(in: FragmentInput) -> @location(0) vec4<f32> {",
+                sample_line_shadow!(),
+                r"
 #ifdef PROJECTION_GLOBE
     if (clippedAtAntimeridian(in.v_tile_x)) {
         discard;
@@ -681,7 +693,9 @@ struct FragmentInput {
 };
 
 @fragment
-fn main(in: FragmentInput) -> @location(0) vec4<f32> {
+fn main(in: FragmentInput) -> @location(0) vec4<f32> {",
+                sample_line_shadow!(),
+                r"
 #ifdef PROJECTION_GLOBE
     if (clippedAtAntimeridian(in.v_tile_x)) {
         discard;
@@ -896,7 +910,9 @@ struct FragmentInput {
 };
 
 @fragment
-fn main(in: FragmentInput) -> @location(0) vec4<f32> {
+fn main(in: FragmentInput) -> @location(0) vec4<f32> {",
+                sample_line_shadow!(),
+                r"
 #ifdef PROJECTION_GLOBE
     if (clippedAtAntimeridian(in.v_tile_x)) {
         discard;

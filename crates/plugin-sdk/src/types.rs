@@ -668,23 +668,21 @@ impl Default for LightInfo {
 pub struct ShadowParams {
     /// Effective shadow intensity in `[0, 1]`, faded near the horizon.
     pub intensity: f32,
-    /// Ground darkening factor matching a bright horizontal roof's directional share.
+    /// Fraction to subtract from unlit map colors in full shadow.
     pub ground_darkening: f32,
-    /// Receiver normal-offset bias in meters.
-    pub normal_bias_m: f32,
     /// Constant receiver depth bias in `[0, 1]` shadow-map depth units.
     pub depth_bias: f32,
-    /// Additional receiver depth bias scaled by `1 - N·L`.
-    pub slope_bias: f32,
+    /// Normalized depth interval subtended by a one-texel solar penumbra.
+    pub penumbra: f32,
     /// Reciprocal of the near shadow map width, also the atlas height.
     pub texel_size: f32,
 }
 
 impl ShadowParams {
-    /// Packed `[intensity, normal_bias_m, depth_bias, slope_bias]` for shader UBOs.
+    /// Packed `[intensity, depth_bias, penumbra, texel_size]` for shader UBOs.
     #[must_use]
     pub const fn packed(&self) -> [f32; 4] {
-        [self.intensity, self.normal_bias_m, self.depth_bias, self.slope_bias]
+        [self.intensity, self.depth_bias, self.penumbra, self.texel_size]
     }
 }
 
