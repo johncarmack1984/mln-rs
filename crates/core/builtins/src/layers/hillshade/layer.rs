@@ -272,9 +272,9 @@ fn light_dir(altitude: f32, azimuth: f32) -> [f32; 4] {
     [sin_az * cos_alt, -cos_az * cos_alt, sin_alt, azimuth]
 }
 
-/// Rotate precomputed light directions by `-bearing` (in radians) for
-/// viewport-anchored illumination.
-fn rotate_light_dirs(dirs: &mut [[f32; 4]], bearing: f32) {
+/// Rotate precomputed light directions and the primary azimuth vector by
+/// `-bearing` (in radians) for viewport-anchored illumination.
+fn rotate_light_dirs(dirs: &mut [[f32; 4]], azimuth_dir: &mut [f32; 2], bearing: f32) {
     if bearing == 0.0 {
         return;
     }
@@ -285,6 +285,9 @@ fn rotate_light_dirs(dirs: &mut [[f32; 4]], bearing: f32) {
         dir[1] = y * cos_b - x * sin_b;
         dir[3] -= bearing;
     }
+    let [ax, ay] = *azimuth_dir;
+    azimuth_dir[0] = ax * cos_b + ay * sin_b;
+    azimuth_dir[1] = ay * cos_b - ax * sin_b;
 }
 
 /// Pack illumination and layer-wide shading properties into the UBO format.
@@ -294,6 +297,7 @@ fn pack_evaluated_props(
 ) -> HillshadeEvaluatedPropsUBO {
     let exaggeration = *evaluated.hillshade_exaggeration.uniform();
     let (curve_rate, curve_scale) = standard_slope_curve(exaggeration);
+    let (sin_az0, cos_az0) = illumination.direction_radians.first().copied().unwrap_or(0.0).sin_cos();
     let mut ubo = HillshadeEvaluatedPropsUBO {
         accent: evaluated.hillshade_accent_color.uniform().to_premultiplied(),
         exaggeration,
@@ -301,6 +305,8 @@ fn pack_evaluated_props(
         num_lights: illumination.direction_radians.len() as i32,
         curve_rate,
         curve_scale,
+        azimuth_dir: [-sin_az0, cos_az0],
+        standard_intensity: (exaggeration * 2.0).clamp(0.0, 1.0),
         ..HillshadeEvaluatedPropsUBO::default()
     };
 
@@ -658,7 +664,7 @@ impl RenderHillshadeLayer {
         if *evaluated.hillshade_illumination_anchor.uniform() == HillshadeIlluminationAnchorType::Viewport {
             let bearing = -frame.view.bearing_rad() as f32;
             let lights = (props.num_lights.max(0) as usize).min(props.light_dirs.len());
-            rotate_light_dirs(&mut props.light_dirs[..lights], bearing);
+            rotate_light_dirs(&mut props.light_dirs[..lights], &mut props.azimuth_dir, bearing);
         }
         props
     }
@@ -722,11 +728,16 @@ mod tests {
         let az = deg2radf(335.0);
         let bearing = deg2radf(37.5);
         let mut dirs = [light_dir(alt, az)];
-        rotate_light_dirs(&mut dirs, bearing);
+        let (sin_az, cos_az) = az.sin_cos();
+        let mut azimuth_dir = [-sin_az, cos_az];
+        rotate_light_dirs(&mut dirs, &mut azimuth_dir, bearing);
         let expected = light_dir(alt, az - bearing);
         for (actual, expected) in dirs[0].into_iter().zip(expected) {
             assert_abs_diff_eq!(actual, expected, epsilon = 1e-6);
         }
+        let (sin_rot, cos_rot) = (az - bearing).sin_cos();
+        assert_abs_diff_eq!(azimuth_dir[0], -sin_rot, epsilon = 1e-6);
+        assert_abs_diff_eq!(azimuth_dir[1], cos_rot, epsilon = 1e-6);
     }
 
     #[test]

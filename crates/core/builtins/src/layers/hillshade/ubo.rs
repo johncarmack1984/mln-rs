@@ -101,6 +101,12 @@ uniform_block! {
         /// Non-zero when `drape_above` is composited above hillshade in
         /// `TERRAIN_HILLSHADE`.
         pub has_above: i32,
+        /// Unit vector `[-sin(az), cos(az)]` for `light_dirs[0]` so
+        /// `sin(aspect + az) = dot(deriv, azimuth_dir) / length(deriv)`.
+        pub azimuth_dir: [f32; 2],
+        /// Precomputed `clamp(exaggeration * 2.0, 0.0, 1.0)` for `STANDARD`.
+        pub standard_intensity: f32,
+        pub pad0: f32,
     }
 }
 
@@ -158,6 +164,79 @@ mod tests {
                     (f64::from(scaled) - exact).abs() < 4e-4,
                     "exaggeration {exaggeration}, slope {slope}: {scaled} != {exact}"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn algebraic_standard_hillshade_matches_trig_reference() {
+        use std::f64::consts::PI;
+
+        fn half_minus_asin_over_pi(ax: f32) -> f32 {
+            let p = ((-0.006_888_639 * ax + 0.024_822_189) * ax - 0.067_895_9) * ax + 0.5;
+            (1.0 - ax).sqrt() * p
+        }
+
+        for exaggeration in [0.0, 0.1, 0.3, 0.5, 0.75, 1.0_f32] {
+            let (curve_rate, curve_scale) = standard_slope_curve(exaggeration);
+            for az_deg in [0.0, 45.0, 90.0, 180.0, 270.0, 335.0, -37.5_f64] {
+                let az = az_deg.to_radians();
+                let az_dir = [-(az as f32).sin(), (az as f32).cos()];
+                for &(dx, dy) in &[
+                    (0.0_f32, 0.0_f32),
+                    (1e-4, 0.0),
+                    (0.0, -1e-4),
+                    (0.0, 1.0),
+                    (0.0, -1.0),
+                    (1.0, 0.0),
+                    (-1.0, 0.0),
+                    (0.3, 0.7),
+                    (-1.5, 0.8),
+                    (2.4, -3.1),
+                    (4.0, -4.0),
+                    (-0.02, -0.05),
+                ] {
+                    // Reference trig formula.
+                    let slope_ref = (0.625 * f64::from(dx).hypot(f64::from(dy))).atan();
+                    let scaled_ref = exact_scaled_slope(f64::from(exaggeration), slope_ref);
+                    let cos_ref = scaled_ref.cos();
+                    let sin_ref = scaled_ref.sin();
+                    let aspect_ref = if dx != 0.0 {
+                        f64::from(dy).atan2(-f64::from(dx))
+                    } else if dy > 0.0 {
+                        FRAC_PI_2
+                    } else {
+                        -FRAC_PI_2
+                    };
+                    let u = (aspect_ref + az + PI) / PI + 0.5;
+                    let shade_ref = ((u - 2.0 * (u / 2.0).floor()) - 1.0).abs();
+
+                    // Shader's algebraic + minimax formula.
+                    let sx = dx * 0.625;
+                    let sy = dy * 0.625;
+                    let s2 = sx * sx + sy * sy;
+                    if s2 <= 0.0 {
+                        assert!((1.0 - cos_ref).abs() < 1e-12 && sin_ref.abs() < 1e-12);
+                        continue;
+                    }
+                    let inv_s = 1.0 / s2.sqrt();
+                    let s_len = s2 * inv_s;
+                    let mut cos_s = 1.0 / (1.0 + s2).sqrt();
+                    let mut sin_s = s_len * cos_s;
+                    if curve_rate != 0.0 {
+                        let slope = (PI as f32) * (0.5 - half_minus_asin_over_pi(sin_s.min(1.0)));
+                        let scaled = ((curve_rate * slope).exp2() - 1.0) * curve_scale;
+                        cos_s = scaled.cos();
+                        sin_s = scaled.sin();
+                    }
+                    let sin_phi = ((sx * az_dir[0] + sy * az_dir[1]) * inv_s).clamp(-1.0, 1.0);
+                    let t = half_minus_asin_over_pi(sin_phi.abs());
+                    let shade = if sin_phi < 0.0 { t } else { 1.0 - t };
+
+                    assert!((f64::from(cos_s) - cos_ref).abs() < 2e-4, "cos mismatch");
+                    assert!((f64::from(sin_s) - sin_ref).abs() < 2e-4, "sin mismatch");
+                    assert!((f64::from(shade) - shade_ref).abs() < 2e-5, "shade mismatch");
+                }
             }
         }
     }

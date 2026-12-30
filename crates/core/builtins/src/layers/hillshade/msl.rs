@@ -12,29 +12,49 @@ macro_rules! hillshade_common {
 #define MULTIDIRECTIONAL 3
 #define BASIC 4
 
-// Helper function to calculate aspect (normalized direction of slope)
-float get_aspect(float2 deriv) {
-    return deriv.x != 0.0 ? atan2(deriv.y, -deriv.x) : PI / 2.0 * (deriv.y > 0.0 ? 1.0 : -1.0);
+// Minimax degree-3 approximation of `(0.5 - asin(ax) / PI)` for `ax in [0, 1]`
+// (max error < 1.5e-5, exact at 0 and 1).
+static float half_minus_asin_over_pi(float ax) {
+    const float p = ((-0.006888639 * ax + 0.024822189) * ax - 0.067895900) * ax + 0.5;
+    return sqrt(1.0 - ax) * p;
+}
+
+// Evaluates `abs(glMod((aspect + az + PI) / PI + 0.5, 2.0) - 1.0)` =
+// `0.5 + asin(sin(aspect + az)) / PI` for a non-zero slope vector `v` and
+// `inv_len = rsqrt(dot(v, v))`.
+static float aspect_shade(float2 v, float inv_len, float2 azimuth_dir) {
+    const float sin_phi = clamp(dot(v, azimuth_dir) * inv_len, -1.0, 1.0);
+    const float t = half_minus_asin_over_pi(abs(sin_phi));
+    return sin_phi < 0.0 ? t : 1.0 - t;
 }
 
 // MapLibre's legacy hillshade algorithm (Method 0: STANDARD)
 void standard_hillshade(float2 deriv, device const HillshadeEvaluatedPropsUBO& props, thread half4& fragColor) {
-    float azimuth = props.light_dirs[0].w + PI;
-    float slope = atan(0.625 * length(deriv));
-    float aspect = get_aspect(deriv);
+    const float2 s = deriv * 0.625;
+    const float s2 = dot(s, s);
+    if (!(s2 > 0.0)) {
+        fragColor = half4(0.0);
+        return;
+    }
+    const float inv_s = rsqrt(s2);
+    const float s_len = s2 * inv_s;
 
-    float intensity = props.exaggeration;
+    float cos_slope = rsqrt(1.0 + s2);
+    float sin_slope = s_len * cos_slope;
+    // Uniform branch: at default exaggeration (0.5), curve_rate is 0 and
+    // cos/sin(atan(s_len)) are already exact above without exp2, cos, or sin.
+    if (props.curve_rate != 0.0) {
+        const float slope = PI * (0.5 - half_minus_asin_over_pi(min(sin_slope, 1.0)));
+        const float scaled_slope = (exp2(props.curve_rate * slope) - 1.0) * props.curve_scale;
+        cos_slope = cos(scaled_slope);
+        sin_slope = sin(scaled_slope);
+    }
 
-    // Scale the slope exponentially by the layer's curve.
-    float scaledSlope = props.curve_rate != 0.0 ? (exp2(props.curve_rate * slope) - 1.0) * props.curve_scale : slope;
-
-    float accent = cos(scaledSlope);
-    float4 accent_color = (1.0 - accent) * props.accent * clamp(intensity * 2.0, 0.0, 1.0);
-
-    float shade = abs(glMod((aspect + azimuth) / PI + 0.5, 2.0) - 1.0);
-    float4 shade_color = mix(props.shadows[0], props.highlights[0], shade) * sin(scaledSlope) * clamp(intensity * 2.0, 0.0, 1.0);
-
-    fragColor = half4(accent_color * (1.0 - shade_color.a) + shade_color);
+    const float shade = aspect_shade(s, inv_s, props.azimuth_dir);
+    const float intensity = props.standard_intensity;
+    const float4 shade_color = mix(props.shadows[0], props.highlights[0], shade) * (sin_slope * intensity);
+    const float accent_weight = (1.0 - cos_slope) * intensity * (1.0 - shade_color.a);
+    fragColor = half4(props.accent * accent_weight + shade_color);
 }
 "
     };
@@ -112,18 +132,22 @@ void combined_hillshade(float2 deriv, device const HillshadeEvaluatedPropsUBO& p
 // Igor's shadow/highlight method (Method 2: IGOR)
 void igor_hillshade(float2 deriv, device const HillshadeEvaluatedPropsUBO& props, thread half4& fragColor) {
     // Only supports one light source (index 0)
-    deriv = deriv * props.exaggeration * 2.0;
-    float aspect = get_aspect(deriv);
-    float azimuth = props.light_dirs[0].w + PI;
+    const float2 scaled_deriv = deriv * (props.exaggeration * 2.0);
+    const float s2 = dot(scaled_deriv, scaled_deriv);
+    if (!(s2 > 0.0)) {
+        fragColor = half4(0.0);
+        return;
+    }
+    const float inv_s = rsqrt(s2);
 
     // Slope strength is magnitude of slope vector, normalized to [0, 1]
-    float slope_strength = atan(length(deriv)) * 2.0 / PI;
+    const float slope_strength = atan(s2 * inv_s) * (2.0 / PI);
 
     // Aspect strength is difference between aspect and light azimuth, normalized to [0, 1]
-    float aspect_strength = 1.0 - abs(glMod((aspect + azimuth) / PI + 0.5, 2.0) - 1.0);
+    const float aspect_strength = 1.0 - aspect_shade(scaled_deriv, inv_s, props.azimuth_dir);
 
-    float shadow_strength = slope_strength * aspect_strength;
-    float highlight_strength = slope_strength * (1.0 - aspect_strength);
+    const float shadow_strength = slope_strength * aspect_strength;
+    const float highlight_strength = slope_strength * (1.0 - aspect_strength);
 
     fragColor = half4(props.shadows[0] * shadow_strength + props.highlights[0] * highlight_strength);
 }
@@ -379,7 +403,7 @@ pub(crate) const TERRAIN_HILLSHADE: MslSource = mln_engine::shaders::terrain::ms
     }
     float4 shaded = color;
     if (props.num_lights != 0 && color.a != 0.0) {
-        const float2 grid_slope = (color.rg / color.a - 128.0 / 255.0) * 8.0;
+        const float2 grid_slope = color.rg * (8.0 / color.a) - 1024.0 / 255.0;
         const float2 deriv = in.stretch_cap.z > 0.0 ? float2(0.0) : grid_slope * in.stretch_cap.xy;
         shaded = float4(hillshade_color(deriv, props)) * color.a;
     }

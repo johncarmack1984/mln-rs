@@ -12,29 +12,53 @@ macro_rules! hillshade_common {
 #define MULTIDIRECTIONAL 3
 #define BASIC 4
 
-float get_aspect(vec2 deriv) {
-    return deriv.x != 0.0 ? atan(deriv.y, -deriv.x) : PI / 2.0 * (deriv.y > 0.0 ? 1.0 : -1.0);
+// Minimax degree-3 approximation of `(0.5 - asin(ax) / PI)` for `ax in [0, 1]`
+// (max error < 1.5e-5, exact at 0 and 1). Defined as a macro so callers keep
+// their own precision (`mediump` in `aspect_shade`, `highp` on the curved slope path).
+#define HALF_MINUS_ASIN_OVER_PI(ax) (sqrt(1.0 - (ax)) * (((-0.006888639 * (ax) + 0.024822189) * (ax) - 0.067895900) * (ax) + 0.5))
+
+// Evaluates `abs(mod((aspect + az + PI) / PI + 0.5, 2.0) - 1.0)` =
+// `0.5 + asin(sin(aspect + az)) / PI` for a non-zero slope vector `v` and
+// `inv_len = inversesqrt(dot(v, v))`.
+float aspect_shade(highp vec2 v, highp float inv_len) {
+    float sin_phi = clamp(dot(v, props.azimuth_dir) * inv_len, -1.0, 1.0);
+    float ax = abs(sin_phi);
+    float t = HALF_MINUS_ASIN_OVER_PI(ax);
+    return sin_phi < 0.0 ? t : 1.0 - t;
 }
 
 // MapLibre's legacy hillshade algorithm (Method 0: STANDARD), which scales
 // the slope exponentially by `props.curve_rate` and `props.curve_scale`.
 vec4 standard_hillshade(vec2 deriv) {
-    float azimuth = props.light_dirs[0].w + PI;
-    highp float slope = atan(0.625 * length(deriv));
-    float aspect = get_aspect(deriv);
-    float intensity = props.exaggeration;
+    highp vec2 s = deriv * 0.625;
+    highp float s2 = dot(s, s);
+    if (!(s2 > 0.0)) {
+        return vec4(0.0);
+    }
+    highp float inv_s = inversesqrt(s2);
+    highp float s_len = s2 * inv_s;
 
-    // `exp2(...) - 1` cancels for a slope or a rate near 0, which `mediump`,
-    // a 16-bit float on most phone GPUs, would round to 0.
-    highp float scaledSlope = props.curve_rate != 0.0 ? (exp2(props.curve_rate * slope) - 1.0) * props.curve_scale : slope;
+    highp float c0 = inversesqrt(1.0 + s2);
+    highp float s0 = s_len * c0;
+    float cos_slope = c0;
+    float sin_slope = s0;
+    // Uniform branch: at default exaggeration (0.5), curve_rate is 0 and
+    // cos/sin(atan(s_len)) are already exact above without exp2, cos, or sin.
+    if (props.curve_rate != 0.0) {
+        // `exp2(...) - 1` cancels for a slope or a rate near 0, which `mediump`,
+        // a 16-bit float on most phone GPUs, would round to 0.
+        highp float s0_clamped = min(s0, 1.0);
+        highp float slope = PI * (0.5 - HALF_MINUS_ASIN_OVER_PI(s0_clamped));
+        highp float scaled_slope = (exp2(props.curve_rate * slope) - 1.0) * props.curve_scale;
+        cos_slope = cos(scaled_slope);
+        sin_slope = sin(scaled_slope);
+    }
 
-    float accent = cos(scaledSlope);
-    vec4 accent_color = (1.0 - accent) * props.accent * clamp(intensity * 2.0, 0.0, 1.0);
-
-    float shade = abs(mod((aspect + azimuth) / PI + 0.5, 2.0) - 1.0);
-    vec4 shade_color = mix(props.shadows[0], props.highlights[0], shade) * sin(scaledSlope) * clamp(intensity * 2.0, 0.0, 1.0);
-
-    return accent_color * (1.0 - shade_color.a) + shade_color;
+    float shade = aspect_shade(s, inv_s);
+    float intensity = props.standard_intensity;
+    vec4 shade_color = mix(props.shadows[0], props.highlights[0], shade) * (sin_slope * intensity);
+    float accent_weight = (1.0 - cos_slope) * intensity * (1.0 - shade_color.a);
+    return props.accent * accent_weight + shade_color;
 }
 "
     };
@@ -115,15 +139,18 @@ vec4 combined_hillshade(vec2 deriv) {
 // Igor's shadow/highlight method (Method 2: IGOR)
 vec4 igor_hillshade(vec2 deriv) {
     // Only supports one light source (index 0)
-    deriv = deriv * props.exaggeration * 2.0;
-    float aspect = get_aspect(deriv);
-    float azimuth = props.light_dirs[0].w + PI;
+    highp vec2 scaled_deriv = deriv * (props.exaggeration * 2.0);
+    highp float s2 = dot(scaled_deriv, scaled_deriv);
+    if (!(s2 > 0.0)) {
+        return vec4(0.0);
+    }
+    highp float inv_s = inversesqrt(s2);
 
     // Slope strength is magnitude of slope vector, normalized to [0, 1]
-    float slope_strength = atan(length(deriv)) * 2.0 / PI;
+    float slope_strength = atan(s2 * inv_s) * (2.0 / PI);
 
     // Aspect strength is difference between aspect and light azimuth, normalized to [0, 1]
-    float aspect_strength = 1.0 - abs(mod((aspect + azimuth) / PI + 0.5, 2.0) - 1.0);
+    float aspect_strength = 1.0 - aspect_shade(scaled_deriv, inv_s);
 
     float shadow_strength = slope_strength * aspect_strength;
     float highlight_strength = slope_strength * (1.0 - aspect_strength);
@@ -398,7 +425,7 @@ MLN_LOC(4) in highp vec4 v_neighbors;
     }
     vec4 shaded = color;
     if (props.num_lights != 0 && color.a != 0.0) {
-        vec2 grid_slope = (color.rg / color.a - 128.0 / 255.0) * 8.0;
+        vec2 grid_slope = color.rg * (8.0 / color.a) - 1024.0 / 255.0;
         vec2 deriv = v_stretch_cap.z > 0.0 ? vec2(0.0) : grid_slope * v_stretch_cap.xy;
         shaded = hillshade_color(deriv) * color.a;
     }
