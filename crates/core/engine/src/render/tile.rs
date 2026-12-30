@@ -10,11 +10,14 @@
 use std::time::Duration;
 
 use glam::{DMat4, Vec2};
+use mln_gfx::shaders::layer_ubo::ProjectionUBO;
 use mln_style::constants;
 use mln_style::types::TranslateAnchorType;
 
 use crate::camera::{ProjectionData, View};
+use crate::draw::LayerFrame;
 use crate::draw::identity::SimpleIdentity;
+use crate::draw::projection::{TileTransform, tile_projection_ubo};
 use crate::layer::layer_drawing::MadeFrom;
 use crate::layer::render_layer::Layer;
 use crate::layer::tile_input::TileData;
@@ -34,6 +37,10 @@ pub struct RenderTile {
     /// The projection contract for this tile; `matrix` is its main matrix.
     pub(crate) projection: ProjectionData,
     pub(crate) matrix: DMat4,
+    /// Precomputed [`ProjectionUBO`] for [`TileTransform::NONE`], populated by
+    /// [`set_projection`](Self::set_projection) so map-frame layers reuse it
+    /// without locking the per-frame projection cache.
+    projection_ubo: Option<ProjectionUBO>,
 
     /// The overscaled zoom level at which this tile's data was laid out
     /// (`>= id.canonical.z`).
@@ -79,6 +86,7 @@ impl RenderTile {
             projection: ProjectionData::default(),
             // `set_projection` sets it.
             matrix: DMat4::ZERO,
+            projection_ubo: None,
             overscaled_z: data_id.overscaled_z,
             tile_hold_for_fade: hold_for_fade,
             shadow_only: false,
@@ -171,6 +179,7 @@ impl RenderTile {
     pub(crate) fn set_projection(&mut self, transform: &TransformParameters) {
         self.projection = transform.view.projection_data_with(&self.id, &transform.proj_matrix);
         self.matrix = self.projection.main_matrix;
+        self.projection_ubo = Some(self.projection.ubo());
     }
 }
 
@@ -464,6 +473,20 @@ impl<'a, T: Layer> FrameTile<'a, T> {
     #[must_use]
     pub fn draw_id(self) -> OverscaledTileID {
         OverscaledTileID { wrap: self.wrap, ..self.id() }
+    }
+
+    /// The tile's shader projection block with no translation and the frame's
+    /// main projection matrix, reusing the precomputed block on the map frame
+    /// without locking the per-frame projection cache.
+    #[must_use]
+    pub fn base_projection_ubo(self, frame: &LayerFrame<'_>) -> ProjectionUBO {
+        if !frame.is_drape()
+            && self.wrap == self.tile.id.wrap
+            && let Some(ubo) = self.tile.projection_ubo
+        {
+            return ubo;
+        }
+        tile_projection_ubo(&self.draw_id().to_unwrapped(), frame, TileTransform::NONE)
     }
 }
 

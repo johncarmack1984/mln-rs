@@ -1784,7 +1784,7 @@ impl DynamicHosted {
         }
         if !layer_type.has_tiles() {
             for (_, mut entry) in map.entries() {
-                if entry.value.as_ref().is_some_and(|value| !instance.keeps(values, value.as_ref())) {
+                if entry.get().is_some_and(|value| !instance.keeps(values, value.as_ref())) {
                     entry.retire();
                 }
             }
@@ -1793,15 +1793,15 @@ impl DynamicHosted {
         for tile in tiles {
             let Some(mut entry) = map.entry(&tile.id()) else { continue };
             entry.show(tile.made_from());
-            if entry.value.as_ref().is_some_and(|value| !instance.keeps(values, value.as_ref())) {
+            if entry.get().is_some_and(|value| !instance.keeps(values, value.as_ref())) {
                 entry.retire();
             }
-            if entry.value.is_none() && tile.data().is_some() {
+            if entry.get().is_none() && tile.data().is_some() {
                 entry.take_changes();
                 let previous = entry.take_previous();
                 let res = Resources::new(&mut *gpu, &mut *context);
                 let mut cx = DynamicTileCx { base, values, res, frame, paint_resources };
-                *entry.value = instance.tile(&mut cx, tile, previous);
+                entry.set(instance.tile(&mut cx, tile, previous));
             }
         }
     }
@@ -1974,7 +1974,7 @@ impl RenderLayer for DynamicHosted {
                 self.tiles.set_tiles(self.picked.iter().copied());
             }
             if self.layer_type.config().picks_tiles && self.tiles.is_empty() {
-                self.remove_all_draws();
+                self.remove_frame_draws();
             } else {
                 self.draw(gpu, parameters, &[], &[], DynamicDrawsFor::Map(targets), stores.images);
             }
@@ -2013,7 +2013,7 @@ impl RenderLayer for DynamicHosted {
                     .collect();
                 self.draw(gpu, parameters, &tiles, source.occluders(), DynamicDrawsFor::Map(targets), stores.images);
             }
-            _ => self.remove_all_draws(),
+            _ => self.remove_frame_draws(),
         }
     }
 
@@ -2172,6 +2172,10 @@ impl RenderLayer for DynamicHosted {
 
     fn remove_frame_draws(&mut self) {
         self.draws.clear();
+    }
+
+    fn clear_offscreen(&mut self) {
+        self.tiles.clear_offscreen();
     }
 
     fn main_group(&mut self) -> &mut crate::draw::draws::Group {

@@ -242,7 +242,7 @@ impl TerrainDraws {
                 (self.ground.is_some() || self.shadow.is_some()).then(|| mesh(&mut self.meshes, context, false, poles));
             let meshes = &self.meshes;
             for (set, draws) in sets(&mut self.stacks, &mut self.depth, &mut self.ground, &mut self.shadow) {
-                let Some(entry) = draws.tiles.entry(&tile.id) else {
+                let Some(mut entry) = draws.tiles.entry(&tile.id) else {
                     continue;
                 };
                 // Where a stack draws nothing in the tile, it has no drape
@@ -264,7 +264,7 @@ impl TerrainDraws {
                         (ColorMode::unblended(), cull_face_mode)
                     };
                     let mesh = || mesh_objects(context, &depth_shader, color, mesh, cull);
-                    entry.value.get_or_insert_with(mesh)
+                    entry.get_or_insert_with(mesh)
                 } else {
                     let (drape, below_tex, above_tex, shader, color_mode) = match set {
                         Set::Stack(stack) => match roles[stack] {
@@ -324,7 +324,7 @@ impl TerrainDraws {
                         ),
                     };
                     let Some((drape, coords)) = drape else {
-                        *entry.value = None;
+                        entry.set(None);
                         continue;
                     };
                     let drape = drape.clone();
@@ -333,7 +333,7 @@ impl TerrainDraws {
                     drape_coords = coords;
                     let mesh = &meshes[surface_mesh];
                     let mesh = || mesh_objects(context, shader, color_mode, mesh, cull_face_mode);
-                    let draw = entry.value.get_or_insert_with(mesh);
+                    let draw = entry.get_or_insert_with(mesh);
                     if let Some(objects) = context.mesh_mut(draw) {
                         objects.set_shader_define(TERRAIN_SHADOWS, stack_shadow);
                         objects.set_shader_define(TERRAIN_LIGHTING, stack_lighting);
@@ -427,6 +427,13 @@ impl TerrainDraws {
                 frame.project_cascades(shadow.is_some_and(FrameShadow::cascades));
             }
             frame.finish(gpu, context, None, []);
+        }
+    }
+
+    /// Drops offscreen cached terrain tile meshes while preserving active tiles.
+    pub(crate) fn clear_offscreen(&mut self) {
+        for stack in self.stacks.iter_mut().chain(&mut self.depth).chain(&mut self.ground).chain(&mut self.shadow) {
+            stack.tiles.clear_offscreen();
         }
     }
 

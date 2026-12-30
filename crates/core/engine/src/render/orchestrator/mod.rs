@@ -887,6 +887,10 @@ impl RenderOrchestrator {
         self.layer_source_index = Vec::new();
         self.layer_placement = Vec::new();
         self.layer_maps_dirty = true;
+        for layer in &mut self.layers {
+            layer.clear_offscreen();
+        }
+        self.terrain.clear_offscreen();
         self.tile_store.reduce_memory_use();
         let used = self.tile_store.images_used();
         self.tile_store.images_mut().reduce_memory_use(&used);

@@ -930,8 +930,8 @@ impl Layer for RenderSymbolLayer {
 
             let render_data = tile.data_for_any_pass(passes);
             let Some(render_data) = render_data else {
-                if let Some(entry) = cx.tiles.entry(&tile_id) {
-                    *entry.value = None;
+                if let Some(mut entry) = cx.tiles.entry(&tile_id) {
+                    entry.set(None);
                 }
                 continue;
             };
@@ -941,10 +941,10 @@ impl Layer for RenderSymbolLayer {
             let has_paint = bucket.paint_properties.contains_key(layer_id);
             let Some((refresh, has_cached)) = cx.tiles.entry(&tile_id).map(|mut entry| {
                 let refresh = entry.take_changes();
-                let has_cached = entry.value.as_ref().is_some_and(|cached| !cached.draws.is_empty());
+                let has_cached = entry.get().is_some_and(|cached| !cached.draws.is_empty());
                 if has_paint && !has_cached {
                     // The draws are built again, below.
-                    *entry.value = None;
+                    entry.set(None);
                 }
                 (refresh, has_cached)
             }) else {
@@ -1177,9 +1177,9 @@ impl Layer for RenderSymbolLayer {
             }
 
             if !cached.draws.is_empty()
-                && let Some(entry) = cx.tiles.entry(&tile_id)
+                && let Some(mut entry) = cx.tiles.entry(&tile_id)
             {
-                *entry.value = Some(cached);
+                entry.set(Some(cached));
             }
         }
 

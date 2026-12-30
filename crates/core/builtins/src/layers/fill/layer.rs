@@ -8,7 +8,7 @@ use mln_engine::layer::{
     EvaluateCx, EvaluatedLayer, Evaluation, Features, FrameTile, Hit, Layer, LayerValues, OnTerrain, PrepareCx,
     QueryRegion, ShadersCx, TileCx, TileData, bucket_indexes, bucket_vertices, derived_vertices,
 };
-use mln_engine::tile::{OverscaledTileID, UnwrappedTileID};
+use mln_engine::tile::OverscaledTileID;
 use mln_gfx::gpu::{Caps, ShaderKey};
 use mln_gfx::projection_variant::ProjectionVariant;
 use mln_gfx::shaders::bindings::{TextureSlot, VerticesBinding};
@@ -551,12 +551,13 @@ impl<'t> FillTileUniforms<'t> {
     fn new(
         layer_id: &str,
         layer: &EvaluatedLayer<Fill>,
-        tile_id: UnwrappedTileID,
+        frame_tile: FrameTile<'t, RenderFillLayer>,
         bucket: TileData<'t, RenderFillLayer>,
         binders: &'t FillBinders,
         cached: &FillTile,
         frame: &LayerFrame<'_>,
     ) -> Self {
+        let tile_id = frame_tile.draw_id().to_unwrapped();
         let evaluated = &layer.paint;
         let zoom = frame.view.zoom() as f32;
         // An expression can evaluate below the property's minimum of 0.
@@ -564,15 +565,16 @@ impl<'t> FillTileUniforms<'t> {
             * bucket.bucket.units_per_meter) as f32;
         let opacity_t = binders.fill_opacity.interpolation_factor(zoom);
 
-        let projection = tile_projection_ubo(
-            &tile_id,
-            frame,
-            TileTransform {
-                translate: *evaluated.fill_translate.uniform(),
-                anchor: *evaluated.fill_translate_anchor.uniform(),
-                ..TileTransform::NONE
-            },
-        );
+        let translate = *evaluated.fill_translate.uniform();
+        let projection = if translate == [0.0, 0.0] {
+            frame_tile.base_projection_ubo(frame)
+        } else {
+            tile_projection_ubo(
+                &tile_id,
+                frame,
+                TileTransform { translate, anchor: *evaluated.fill_translate_anchor.uniform(), ..TileTransform::NONE },
+            )
+        };
 
         let row_layout = cached.row_layout;
         let pattern = cached.pattern.then(|| {
@@ -835,8 +837,7 @@ impl Layer for RenderFillLayer {
                 rows.update(res, &binders.interleaved_vertex_buffer);
             }
 
-            let uniforms =
-                FillTileUniforms::new(layer_id, layer, tile_id.to_unwrapped(), render_data, binders, cached, cx.frame);
+            let uniforms = FillTileUniforms::new(layer_id, layer, tile, render_data, binders, cached, cx.frame);
             let tile_draws = [
                 (&cached.fill, false, cached.opaque, tile_clip),
                 (&cached.outline, true, false, tile_clip && !cached.hardware_line_outline),

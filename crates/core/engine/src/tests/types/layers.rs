@@ -118,7 +118,7 @@ static TEST: Program = Program {
 fn push_draws<L: Layer<Tile = Mesh>>(cx: &mut PrepareCx<'_, '_, L>, ids: &[OverscaledTileID], out: &mut Draws) {
     for &tile_id in ids {
         let Some(entry) = cx.tiles.entry(&tile_id) else { continue };
-        let Some(mesh) = entry.value.as_ref() else { continue };
+        let Some(mesh) = entry.get() else { continue };
         let projection = tile_projection(&tile_id.to_unwrapped(), cx.frame, TileTransform::NONE);
         let draw = Draw {
             order: mesh.seq(),
@@ -681,10 +681,10 @@ impl Layer for TestBackground {
     fn prepare(&mut self, cx: &mut PrepareCx<'_, '_, Self>, _tiles: &[FrameTile<'_, Self>], out: &mut Draws) {
         let picked = cx.picked.to_vec();
         for &tile_id in &picked {
-            let Some(entry) = cx.tiles.entry(&tile_id) else { continue };
-            if entry.value.is_none() {
+            let Some(mut entry) = cx.tiles.entry(&tile_id) else { continue };
+            if entry.get().is_none() {
                 let shader = background_shader(&mut cx.res, cx.base, cx.base.projection_variant);
-                *entry.value = Some(square_of(&mut cx.res, shader));
+                entry.set(Some(square_of(&mut cx.res, shader)));
             }
         }
         push_draws(cx, &picked, out);

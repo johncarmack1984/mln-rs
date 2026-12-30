@@ -110,6 +110,93 @@ struct TileState {
     tile_built: bool,
 }
 
+/// Maximum number of recently departed populated tiles retained per layer so
+/// tiles rotating temporarily out of the view frustum (e.g. pitched orbits)
+/// keep their GPU meshes, dynamic buffers, and bind groups without rebuilding.
+const MAX_OFFSCREEN_TILES: usize = 32;
+
+/// Non-generic metadata for recently departed tiles retained in a [`TileMap`].
+#[derive(Default)]
+struct OffscreenSet {
+    ids: Vec<OverscaledTileID>,
+    states: Vec<TileState>,
+    stamps: Vec<u64>,
+    clock: u64,
+}
+
+impl OffscreenSet {
+    fn is_empty(&self) -> bool {
+        self.ids.is_empty()
+    }
+
+    fn next_stamp(&mut self) -> u64 {
+        self.clock = self.clock.wrapping_add(1);
+        self.clock
+    }
+
+    fn store(&mut self, id: OverscaledTileID, state: TileState, stamp: u64) -> Option<usize> {
+        if let Some(pos) = self.ids.iter().position(|&existing| existing == id) {
+            if let Some(dst) = self.states.get_mut(pos) {
+                *dst = state;
+            }
+            if let Some(dst) = self.stamps.get_mut(pos) {
+                *dst = stamp;
+            }
+            Some(pos)
+        } else {
+            self.ids.push(id);
+            self.states.push(state);
+            self.stamps.push(stamp);
+            None
+        }
+    }
+
+    fn take(&mut self, id: &OverscaledTileID) -> Option<(usize, TileState)> {
+        let pos = self.ids.iter().position(|existing| existing == id)?;
+        self.ids.swap_remove(pos);
+        self.stamps.swap_remove(pos);
+        let state = self.states.swap_remove(pos);
+        Some((pos, state))
+    }
+
+    fn evict_one(&mut self) -> Option<usize> {
+        if self.ids.len() <= MAX_OFFSCREEN_TILES {
+            return None;
+        }
+        let oldest = self.stamps.iter().enumerate().min_by_key(|&(_, &stamp)| stamp).map(|(index, _)| index)?;
+        self.ids.swap_remove(oldest);
+        self.stamps.swap_remove(oldest);
+        self.states.swap_remove(oldest);
+        Some(oldest)
+    }
+
+    fn clear(&mut self) {
+        self.ids.clear();
+        self.states.clear();
+        self.stamps.clear();
+    }
+
+    fn shift_wraps(&mut self, wrap_delta: i16) {
+        for id in &mut self.ids {
+            *id = id.shifted(wrap_delta);
+        }
+    }
+
+    fn mark_changed(&mut self, changed: &ChangedBuckets) {
+        for (id, state) in self.ids.iter().zip(&mut self.states) {
+            if let Some(changes) = state.made_from.and_then(|(bucket, _)| changed.get(bucket, id.wrap)) {
+                state.changes |= changes;
+            }
+        }
+    }
+
+    fn reset_built(&mut self) {
+        for state in &mut self.states {
+            state.tile_built = false;
+        }
+    }
+}
+
 /// The frame's tiles a layer draws, in id order, each with its
 /// [`TileState`]: the part of a [`TileMap`] that doesn't depend on what the
 /// layer keeps of a tile.
@@ -119,6 +206,8 @@ struct TileSet {
     ids: Vec<OverscaledTileID>,
     /// Each tile's state, at the tile's index.
     states: Vec<TileState>,
+    /// Recently departed tiles retained for reuse if they re-enter the view.
+    offscreen: OffscreenSet,
     /// How the tiles' indexes last changed.
     moves: TileMoves,
     /// The ids that `set_tiles` makes the set's; after it, the ids the set
@@ -133,36 +222,41 @@ struct TileSet {
 /// that move the values of the tiles that stay to their new indexes.
 #[derive(Default)]
 struct TileMoves {
-    /// The swaps: `swaps[..split]` before the values beyond `kept` drop, and
+    /// The swaps: `swaps[..split]` before the values beyond `kept` leave, and
     /// the others after the new tiles' values fill the indexes up to `len`.
     swaps: Vec<(usize, usize)>,
+    /// Indexes in the new tile set that were not present in the old set.
+    entered: Vec<usize>,
     split: usize,
     kept: usize,
     len: usize,
 }
 
 impl TileMoves {
-    /// Moves `values`, one at each index of the set's tiles before the
-    /// change, to their tiles' indexes after it, drops those of the tiles
-    /// that left, and gives the new tiles `fill()`.
-    fn apply<V>(&self, values: &mut Vec<V>, fill: impl FnMut() -> V) {
-        let (before, after) = self.swaps.split_at(self.split);
-        for &(a, b) in before {
+    /// Moves the kept tiles' values to `0..self.kept` and the departing tiles'
+    /// values to `self.kept..`.
+    fn apply_before<V>(&self, values: &mut [V]) {
+        for &(a, b) in &self.swaps[..self.split] {
             values.swap(a, b);
         }
-        values.truncate(self.kept);
+    }
+
+    /// Grows `values` (already truncated to `self.kept`) to `self.len` with
+    /// `fill()` and moves the kept tiles' values to their final indexes.
+    fn apply_after<V>(&self, values: &mut Vec<V>, fill: impl FnMut() -> V) {
         values.resize_with(self.len, fill);
-        for &(a, b) in after {
+        for &(a, b) in &self.swaps[self.split..] {
             values.swap(a, b);
         }
     }
 }
 
 impl TileSet {
-    /// Makes `incoming` the set's tiles: keeps the states of those it has,
-    /// and drops the others. Returns whether that changed any tile's index,
-    /// which `moves` then says.
-    fn set_tiles(&mut self) -> bool {
+    /// Prepares `incoming` to become the set's tiles: computes `moves` and
+    /// partitions `self.ids` and `self.states` so kept tiles sit in
+    /// `0..moves.kept` and departing tiles sit in `moves.kept..`. Returns
+    /// whether the tile set changed.
+    fn prepare_set_tiles(&mut self) -> bool {
         // `self.ids` is already sorted and deduplicated, so an exact match
         // avoids sorting and deduplicating on the common unchanged-cover path.
         if self.ids == self.incoming {
@@ -177,6 +271,7 @@ impl TileSet {
         }
         let (ids, incoming, moves) = (&self.ids, &self.incoming, &mut self.moves);
         moves.swaps.clear();
+        moves.entered.clear();
         // The tiles that stay move to the front, in order, ahead of those
         // that leave...
         let mut kept = 0;
@@ -191,14 +286,18 @@ impl TileSet {
         moves.len = incoming.len();
         // ...and then, from the last to the first, to their new indexes,
         // whose values are the new tiles' until then.
+        let mut next_new = 0;
         for (rank, (_, new)) in kept_tiles(ids, incoming).enumerate() {
+            moves.entered.extend(next_new..new);
+            next_new = new + 1;
             if rank != new {
                 moves.swaps.push((new, rank));
             }
         }
+        moves.entered.extend(next_new..incoming.len());
         moves.swaps[moves.split..].reverse();
-        moves.apply(&mut self.states, TileState::default);
-        std::mem::swap(&mut self.ids, &mut self.incoming);
+        moves.apply_before(&mut self.ids);
+        moves.apply_before(&mut self.states);
         true
     }
 
@@ -209,6 +308,7 @@ impl TileSet {
         for id in &mut self.ids {
             *id = id.shifted(wrap_delta);
         }
+        self.offscreen.shift_wraps(wrap_delta);
     }
 
     /// The index of `tile_id`, if it is one of the set's.
@@ -233,6 +333,7 @@ impl TileSet {
     fn clear(&mut self) {
         self.ids.clear();
         self.states.clear();
+        self.offscreen.clear();
     }
 
     fn mark_changed(&mut self, changed: &ChangedBuckets) -> bool {
@@ -243,6 +344,7 @@ impl TileSet {
                 any = true;
             }
         }
+        self.offscreen.mark_changed(changed);
         any
     }
 
@@ -250,6 +352,11 @@ impl TileSet {
         for state in &mut self.states {
             state.tile_built = false;
         }
+        self.offscreen.reset_built();
+    }
+
+    fn clear_offscreen(&mut self) {
+        self.offscreen.clear();
     }
 }
 
@@ -280,13 +387,19 @@ pub struct TileMap<T> {
     set: TileSet,
     /// Each tile's values, at the tile's index in the set.
     values: Vec<Slot<T>>,
+    /// Values of recently departed tiles, parallel to `set.offscreen_ids`.
+    offscreen_values: Vec<Slot<T>>,
 }
 
-/// A tile's value in a [`TileMap`], and its previous one.
+/// Heap-boxed tile slot so moving and swapping tile entries copies two
+/// pointers regardless of `size_of::<T>()`, with zero allocation when empty
+/// and zero reallocation on [`retire`](Self::retire).
 struct Slot<T> {
-    value: Option<T>,
-    previous: Option<T>,
+    value: Option<Box<T>>,
+    previous: Option<Box<T>>,
 }
+
+const _: () = assert!(size_of::<Slot<[u8; 4096]>>() == 2 * size_of::<usize>());
 
 impl<T> Default for Slot<T> {
     fn default() -> Self {
@@ -295,33 +408,107 @@ impl<T> Default for Slot<T> {
 }
 
 impl<T> Slot<T> {
-    /// Makes the value, if there is one, the previous one.
+    fn is_populated(&self) -> bool {
+        self.value.is_some() || self.previous.is_some()
+    }
+
+    fn value(&self) -> Option<&T> {
+        self.value.as_deref()
+    }
+
+    fn value_mut(&mut self) -> Option<&mut T> {
+        self.value.as_deref_mut()
+    }
+
+    fn set(&mut self, value: Option<T>) {
+        self.value = value.map(Box::new);
+    }
+
+    fn get_or_insert_with(&mut self, f: impl FnOnce() -> T) -> &mut T {
+        self.value.get_or_insert_with(|| Box::new(f()))
+    }
+
+    /// Makes the value, if there is one, the previous one, reusing its heap
+    /// allocation without re-boxing.
     fn retire(&mut self) {
         if let Some(value) = self.value.take() {
             self.previous = Some(value);
         }
     }
+
+    fn clear(&mut self) {
+        self.value = None;
+        self.previous = None;
+    }
+
+    fn take_previous(&mut self) -> Option<T> {
+        self.previous.take().map(|value| *value)
+    }
 }
 
 impl<T> Default for TileMap<T> {
     fn default() -> Self {
-        TileMap { set: TileSet::default(), values: Vec::new() }
+        TileMap { set: TileSet::default(), values: Vec::new(), offscreen_values: Vec::new() }
     }
 }
 
 impl<T> TileMap<T> {
     /// Makes `tiles`, the frame's tiles of the layer in any order, those the
-    /// map has entries for: it keeps the entries of those it had, and drops
-    /// the others. Returns whether the set of tiles changed.
+    /// map has entries for: it keeps the entries of those it had, retains
+    /// departed tiles in a bounded offscreen cache, and restores entering
+    /// tiles that were cached offscreen. Returns whether the set of tiles
+    /// changed.
     pub(crate) fn set_tiles(&mut self, tiles: impl IntoIterator<Item = OverscaledTileID>) -> bool {
         self.set.incoming.clear();
         self.set.incoming.extend(tiles);
-        if self.set.set_tiles() {
-            self.set.moves.apply(&mut self.values, Slot::default);
-            true
-        } else {
-            false
+        self.apply_set_tiles()
+    }
+
+    /// Applies the tile ids already collected into `self.set.incoming`. Kept
+    /// non-generic over the caller's iterator to avoid monomorphizing the
+    /// offscreen-cache logic per call site.
+    fn apply_set_tiles(&mut self) -> bool {
+        if !self.set.prepare_set_tiles() {
+            return false;
         }
+        self.set.moves.apply_before(&mut self.values);
+        let kept = self.set.moves.kept;
+        let TileSet { ids, states, offscreen, moves, incoming, .. } = &mut self.set;
+        if kept < self.values.len() {
+            let stamp = offscreen.next_stamp();
+            for ((id, state), slot) in ids.drain(kept..).zip(states.drain(kept..)).zip(self.values.drain(kept..)) {
+                if slot.is_populated() {
+                    if let Some(pos) = offscreen.store(id, state, stamp) {
+                        if let Some(dst) = self.offscreen_values.get_mut(pos) {
+                            *dst = slot;
+                        }
+                    } else {
+                        self.offscreen_values.push(slot);
+                    }
+                }
+            }
+        }
+        std::mem::swap(ids, incoming);
+        moves.apply_after(states, TileState::default);
+        moves.apply_after(&mut self.values, Slot::default);
+        if !offscreen.is_empty() {
+            for &index in &moves.entered {
+                let Some(&id) = ids.get(index) else { continue };
+                if let Some((pos, state)) = offscreen.take(&id) {
+                    if let Some(dst_state) = states.get_mut(index) {
+                        *dst_state = state;
+                    }
+                    let slot = self.offscreen_values.swap_remove(pos);
+                    if let Some(dst_slot) = self.values.get_mut(index) {
+                        *dst_slot = slot;
+                    }
+                }
+            }
+            while let Some(evicted) = offscreen.evict_one() {
+                self.offscreen_values.swap_remove(evicted);
+            }
+        }
+        true
     }
 
     /// Whether the map has no tiles.
@@ -330,10 +517,17 @@ impl<T> TileMap<T> {
         self.set.ids.is_empty()
     }
 
-    /// Drops the entries of the tiles.
+    /// Drops the entries of the tiles and any offscreen cached entries.
     pub(crate) fn clear_tiles(&mut self) {
         self.set.clear();
         self.values.clear();
+        self.offscreen_values.clear();
+    }
+
+    /// Drops any offscreen cached entries while preserving active tiles.
+    pub(crate) fn clear_offscreen(&mut self) {
+        self.set.clear_offscreen();
+        self.offscreen_values.clear();
     }
 
     /// Moves the tiles' entries to the tiles `wrap_delta` world copies east
@@ -343,7 +537,8 @@ impl<T> TileMap<T> {
     }
 
     /// Adds `changed` to the changes of the tiles whose values were made from
-    /// a bucket in it. Returns whether any tile in this map was affected.
+    /// a bucket in it. Returns whether any active tile in this map was
+    /// affected.
     pub(crate) fn mark_changed(&mut self, changed: &ChangedBuckets) -> bool {
         self.set.mark_changed(changed)
     }
@@ -354,16 +549,21 @@ impl<T> TileMap<T> {
         self.set.reset_built();
     }
 
-    /// Drops the tiles' values and their previous ones. The tiles' entries
-    /// stay.
+    /// Drops the tiles' values, their previous ones, and any offscreen cached
+    /// entries. The active tiles' entries stay.
     pub fn clear(&mut self) {
         self.values.fill_with(Slot::default);
+        self.set.offscreen.clear();
+        self.offscreen_values.clear();
         self.set.reset_built();
     }
 
-    /// Makes the tiles' values their previous ones. The tiles' entries stay.
+    /// Makes the active tiles' values their previous ones and drops offscreen
+    /// cached entries. The active tiles' entries stay.
     pub(crate) fn retire(&mut self) {
         self.values.iter_mut().for_each(Slot::retire);
+        self.set.offscreen.clear();
+        self.offscreen_values.clear();
         self.set.reset_built();
     }
 
@@ -378,26 +578,37 @@ impl<T> TileMap<T> {
     /// and the layer keeps anything of it.
     #[must_use]
     pub fn get(&self, tile_id: &OverscaledTileID) -> Option<&T> {
-        self.values.get(self.set.index_of(tile_id)?)?.value.as_ref()
+        self.values.get(self.set.index_of(tile_id)?)?.value()
+    }
+
+    /// What the layer keeps of the tile at `index` (from [`TileEntry::index`]),
+    /// if the layer keeps anything of it.
+    #[must_use]
+    pub fn get_at(&self, index: usize) -> Option<&T> {
+        self.values.get(index)?.value()
     }
 
     /// What the layer keeps of `tile_id`, if the tile is one of the frame's
     /// and the layer keeps anything of it.
     pub fn get_mut(&mut self, tile_id: &OverscaledTileID) -> Option<&mut T> {
-        self.values.get_mut(self.set.find(tile_id)?)?.value.as_mut()
+        self.values.get_mut(self.set.find(tile_id)?)?.value_mut()
     }
 
     /// Drops what the layer keeps of `tile_id`, its previous value too.
     pub fn drop_value(&mut self, tile_id: &OverscaledTileID) {
         if let Some(slot) = self.set.find(tile_id).and_then(|index| self.values.get_mut(index)) {
-            *slot = Slot::default();
+            slot.clear();
         }
     }
 
-    /// The tiles, in order, each with its entry.
+    /// The tiles, in order, each with its entry handle.
     pub(crate) fn entries(&mut self) -> impl Iterator<Item = (OverscaledTileID, TileEntry<'_, T>)> {
         let TileSet { ids, states, .. } = &mut self.set;
-        ids.iter().zip(states).zip(&mut self.values).map(|((&id, state), slot)| (id, TileEntry::new(state, slot)))
+        ids.iter()
+            .enumerate()
+            .zip(states)
+            .zip(&mut self.values)
+            .map(|(((index, &id), state), slot)| (id, TileEntry { index, state, slot }))
     }
 
     /// The value of `tile_id`, with what of its bucket changed since the
@@ -405,36 +616,59 @@ impl<T> TileMap<T> {
     /// if the tile isn't one of the frame's or the layer keeps no value of
     /// it. Takes the changes either way.
     pub fn take_changes(&mut self, tile_id: &OverscaledTileID) -> Option<(BucketChanges, &mut T)> {
-        let mut entry = self.entry(tile_id)?;
-        Some((entry.take_changes(), entry.value.as_mut()?))
+        let index = self.set.find(tile_id)?;
+        let changes = std::mem::take(&mut self.set.states.get_mut(index)?.changes);
+        Some((changes, self.values.get_mut(index)?.value_mut()?))
     }
 
     /// The entry of `tile_id`, if the tile is one of the frame's.
     pub fn entry(&mut self, tile_id: &OverscaledTileID) -> Option<TileEntry<'_, T>> {
         let index = self.set.find(tile_id)?;
-        Some(TileEntry::new(self.set.states.get_mut(index)?, self.values.get_mut(index)?))
+        Some(TileEntry { index, state: self.set.states.get_mut(index)?, slot: self.values.get_mut(index)? })
     }
 }
 
-/// The entry of a tile in a [`TileMap`].
+/// The entry of a tile in a [`TileMap`]. Allocates its boxed value only when
+/// populated via [`set`](Self::set) or [`get_or_insert_with`](Self::get_or_insert_with).
 pub struct TileEntry<'a, T> {
+    index: usize,
     state: &'a mut TileState,
-    /// What the layer keeps of the tile, if anything.
-    pub value: &'a mut Option<T>,
-    /// The tile's previous value, which the map retired.
-    previous: &'a mut Option<T>,
+    slot: &'a mut Slot<T>,
 }
 
-impl<'a, T> TileEntry<'a, T> {
-    fn new(state: &'a mut TileState, Slot { value, previous }: &'a mut Slot<T>) -> Self {
-        TileEntry { state, value, previous }
+impl<T> TileEntry<'_, T> {
+    /// The entry's stable index within the current tile set, for O(1) lookup
+    /// via [`TileMap::get_at`].
+    #[must_use]
+    pub fn index(&self) -> usize {
+        self.index
+    }
+
+    /// What the layer keeps of the tile, if anything.
+    #[must_use]
+    pub fn get(&self) -> Option<&T> {
+        self.slot.value()
+    }
+
+    /// Mutable access to what the layer keeps of the tile, if anything.
+    pub fn get_mut(&mut self) -> Option<&mut T> {
+        self.slot.value_mut()
+    }
+
+    /// Returns a mutable reference to what the layer keeps of the tile,
+    /// populating it with `f` if empty.
+    pub fn get_or_insert_with(&mut self, f: impl FnOnce() -> T) -> &mut T {
+        self.slot.get_or_insert_with(f)
+    }
+
+    /// Sets what the layer keeps of the tile.
+    pub fn set(&mut self, value: Option<T>) {
+        self.slot.set(value);
     }
 
     /// Makes the tile's value, if it has one, its previous one.
     pub(crate) fn retire(&mut self) {
-        if let Some(value) = self.value.take() {
-            *self.previous = Some(value);
-        }
+        self.slot.retire();
         self.state.tile_built = false;
     }
 
@@ -459,7 +693,7 @@ impl<'a, T> TileEntry<'a, T> {
     /// Takes the tile's previous value, for the layer's next value of the
     /// tile.
     pub(crate) fn take_previous(&mut self) -> Option<T> {
-        self.previous.take()
+        self.slot.take_previous()
     }
 
     /// What the tile's value was made from, if the engine saw it show the
@@ -478,9 +712,8 @@ impl<'a, T> TileEntry<'a, T> {
     pub(crate) fn show(&mut self, made_from: Option<MadeFrom>) -> bool {
         match made_from {
             None => {
-                let changed = self.state.made_from.take().is_some() || self.value.is_some();
-                *self.value = None;
-                *self.previous = None;
+                let changed = self.state.made_from.take().is_some() || self.slot.value().is_some();
+                self.slot.clear();
                 self.state.changes = BucketChanges::default();
                 self.state.tile_built = false;
                 changed
@@ -514,7 +747,7 @@ mod tests {
     /// Sets what `tiles` keeps of `tile_id` to `value`, if the tile is one
     /// of the map's; returns whether it is.
     fn set<T>(tiles: &mut TileMap<T>, tile_id: &OverscaledTileID, value: T) -> bool {
-        tiles.entry(tile_id).map(|entry| *entry.value = Some(value)).is_some()
+        tiles.entry(tile_id).map(|mut entry| entry.set(Some(value))).is_some()
     }
 
     /// The bucket that the value of `tile_id` in `tiles` was made from.
@@ -672,5 +905,128 @@ mod tests {
         tiles.clear();
         assert!(tiles.has_tile(&moved));
         assert!(tiles.get(&moved).is_none());
+    }
+
+    /// A tile that leaves the frame keeps its cached value, bucket, and
+    /// pending bucket changes until it re-enters or is evicted or cleared.
+    #[test]
+    fn offscreen_tiles_retain_values_and_changes_until_reentry() {
+        let (tile, other) = (OverscaledTileID::with_zxy(4, 0, 4, 2, 3), OverscaledTileID::with_zxy(4, 0, 4, 5, 3));
+        let bucket = SimpleIdentity::new();
+        let mut tiles = TileMap::<u32>::default();
+        tiles.set_tiles([tile, other]);
+        assert!(show(&mut tiles, &tile, bucket));
+        assert!(set(&mut tiles, &tile, 42));
+        tiles.entry(&tile).unwrap().mark_tile_built();
+
+        // Tile leaves the frame: no longer active, but cached offscreen.
+        assert!(tiles.set_tiles([other]));
+        assert!(!tiles.has_tile(&tile));
+
+        // Bucket changes while offscreen accumulate without dirtying active tiles.
+        let mut changed = ChangedBuckets::default();
+        changed.mark(bucket, BucketChanges { dynamic: true, ..BucketChanges::default() });
+        assert!(!tiles.mark_changed(&changed));
+
+        // Re-entering restores the value, made_from, tile_built, and pending changes.
+        assert!(tiles.set_tiles([tile, other]));
+        assert_eq!(Some(&42), tiles.get(&tile));
+        assert_eq!(Some(bucket), bucket_of(&mut tiles, &tile));
+        assert!(tiles.entry(&tile).unwrap().tile_built());
+        assert_eq!(
+            Some(BucketChanges { dynamic: true, ..BucketChanges::default() }),
+            tiles.entry(&tile).map(|mut entry| entry.take_changes())
+        );
+
+        // Wrap jumps move offscreen entries too.
+        assert!(tiles.set_tiles([other]));
+        tiles.shift_wraps(1);
+        let shifted = tile.unwrap_to(1);
+        assert!(tiles.set_tiles([shifted, other.unwrap_to(1)]));
+        assert_eq!(Some(&42), tiles.get(&shifted));
+
+        // `retire` drops offscreen entries so stale projections/styles don't return.
+        assert!(tiles.set_tiles([other.unwrap_to(1)]));
+        tiles.retire();
+        assert!(tiles.set_tiles([shifted, other.unwrap_to(1)]));
+        assert!(tiles.get(&shifted).is_none());
+    }
+
+    /// Offscreen retention is bounded and evicts the least-recently departed
+    /// tiles once it exceeds the cap.
+    #[test]
+    fn offscreen_cache_evicts_least_recently_departed() {
+        let total = super::MAX_OFFSCREEN_TILES + 10;
+        let ids: Vec<OverscaledTileID> = (0..total).map(|i| OverscaledTileID::with_zxy(8, 0, 8, i as u32, 0)).collect();
+        let mut tiles = TileMap::<usize>::default();
+
+        for (i, &id) in ids.iter().enumerate() {
+            tiles.set_tiles([id]);
+            assert!(set(&mut tiles, &id, i));
+        }
+        // Move the final active tile offscreen too.
+        tiles.set_tiles(std::iter::empty());
+
+        // The oldest 10 departed tiles were evicted; the newest MAX_OFFSCREEN_TILES remain.
+        tiles.set_tiles(ids.iter().copied());
+        for (i, &id) in ids.iter().enumerate() {
+            if i < 10 {
+                assert_eq!(None, tiles.get(&id), "oldest tile {i} should be evicted");
+            } else {
+                assert_eq!(Some(&i), tiles.get(&id), "recent tile {i} should be retained");
+            }
+        }
+    }
+
+    /// Unpopulated `tile_built` slots are never stored in the offscreen cache
+    /// so empty tiles cannot evict populated GPU tile data.
+    #[test]
+    fn offscreen_cache_skips_unpopulated_built_slots() {
+        let populated = OverscaledTileID::with_zxy(6, 0, 6, 0, 0);
+        let empty_ids: Vec<OverscaledTileID> =
+            (1..=super::MAX_OFFSCREEN_TILES + 8).map(|i| OverscaledTileID::with_zxy(6, 0, 6, i as u32, 0)).collect();
+        let mut tiles = TileMap::<u32>::default();
+
+        tiles.set_tiles([populated]);
+        assert!(set(&mut tiles, &populated, 99));
+        tiles.set_tiles(std::iter::empty());
+
+        for &id in &empty_ids {
+            tiles.set_tiles([id]);
+            tiles.entry(&id).unwrap().mark_tile_built();
+            tiles.set_tiles(std::iter::empty());
+        }
+
+        // The empty built slots never entered the offscreen cache, so the
+        // populated tile is still retained and the empty tiles start fresh.
+        tiles.set_tiles([populated, empty_ids[0]]);
+        assert_eq!(Some(&99), tiles.get(&populated));
+        assert!(!tiles.entry(&empty_ids[0]).unwrap().tile_built());
+
+        // Clearing an empty active set still drops offscreen entries.
+        tiles.set_tiles(std::iter::empty());
+        tiles.clear();
+        tiles.set_tiles([populated]);
+        assert_eq!(None, tiles.get(&populated));
+    }
+
+    /// Trimming offscreen entries drops departed tiles while preserving active ones.
+    #[test]
+    fn clear_offscreen_drops_cached_entries_and_keeps_active_tiles() {
+        let active = OverscaledTileID::with_zxy(6, 0, 6, 0, 0);
+        let departed = OverscaledTileID::with_zxy(6, 0, 6, 1, 0);
+        let mut tiles = TileMap::<u32>::default();
+
+        tiles.set_tiles([active, departed]);
+        assert!(set(&mut tiles, &active, 1));
+        assert!(set(&mut tiles, &departed, 2));
+
+        tiles.set_tiles([active]);
+        tiles.clear_offscreen();
+
+        assert_eq!(Some(&1), tiles.get(&active));
+        tiles.set_tiles([active, departed]);
+        assert_eq!(Some(&1), tiles.get(&active));
+        assert_eq!(None, tiles.get(&departed));
     }
 }

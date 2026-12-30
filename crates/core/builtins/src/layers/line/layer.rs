@@ -605,6 +605,7 @@ impl Layer for RenderLineLayer {
             }
             let shadow_only = tile.shadow_only();
             let clips = tile_clips(if raised { tile.mask() } else { &TileMask::Whole });
+            let frame_tile = *tile;
             let tile = LineUniformTile { tile_id: tile_id.to_unwrapped(), bucket: render_data, binders };
             let transform = TileTransform {
                 translate: *paint.line_translate.uniform(),
@@ -616,8 +617,12 @@ impl Layer for RenderLineLayer {
             if let Some(blocks) = self.uniforms(&cx.values.evaluated, &tile, cached, cx.frame, res, receiver) {
                 // Keep zero-height lines above the globe and a stroke
                 // above the depth of a casing drawn before a volume.
-                let bias = if raised { -SCENE_DEPTH_SETBACK } else { 0.0 };
-                let projection = tile_projection_ubo_with_depth(&tile.tile_id, cx.frame, transform, raised, bias);
+                let projection = if !raised && transform.translate == [0.0, 0.0] {
+                    frame_tile.base_projection_ubo(cx.frame)
+                } else {
+                    let bias = if raised { -SCENE_DEPTH_SETBACK } else { 0.0 };
+                    tile_projection_ubo_with_depth(&tile.tile_id, cx.frame, transform, raised, bias)
+                };
                 // The draws draw in the order their meshes were made.
                 let draw = Draw {
                     order: cached.mesh.seq(),

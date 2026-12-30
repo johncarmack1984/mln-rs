@@ -249,8 +249,8 @@ impl Layer for RenderBackgroundLayer {
             ColorMode::unblended()
         };
         for &tile_id in *picked {
-            let Some(entry) = tiles.entry(&tile_id) else { continue };
-            let cached = entry.value.get_or_insert_with(|| BackgroundTile {
+            let Some(mut entry) = tiles.entry(&tile_id) else { continue };
+            let cached = entry.get_or_insert_with(|| BackgroundTile {
                 mesh: Self::build_tile(geometry, res, &tile_id, shader.clone(), color_mode, variant),
                 built_for,
             });
