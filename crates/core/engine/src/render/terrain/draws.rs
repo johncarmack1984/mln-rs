@@ -279,7 +279,7 @@ impl TerrainDraws {
                                     && above_drape.is_none()
                                     && !writes_base_depth
                                 {
-                                    *entry.value = None;
+                                    entry.set(None);
                                     continue;
                                 }
                                 let primary = lit_drape.unwrap_or((dems.flat(), [1.0, 0.0, 0.0, 0.0]));
