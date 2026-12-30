@@ -143,8 +143,10 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
 /// its extrusion's run of colors ([`super::elevation`]), whose steps are a
 /// quarter of a meter apart, and light it, but for a roof with a color of
 /// its own.
-const FILL_EXTRUSION_FRAGMENT: &str = concat!(
-    r"
+macro_rules! fill_extrusion_fragment {
+    ($elev_base:expr) => {
+        concat!(
+            r"
 struct FragmentInput {
     @builtin(position) position: vec4<f32>,
 #ifdef PARTIAL_TILE
@@ -171,9 +173,9 @@ struct FragmentInput {
 #endif
 };
 ",
-    wall_occlusion!(),
-    shadow_sample!(),
-    r"
+            wall_occlusion!(),
+            mln_engine::draw::shadow::wgsl::shadow_sample!(),
+            r"
 #ifdef ELEVATION_COLOR
 // The texel `index` of the runs, whose rows follow on from each other.
 fn elevation_texel(index: u32) -> vec4<f32> {
@@ -214,12 +216,14 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
     let shadow_weight = props.shadow_params.x * shadow_occluded(in.shadow_coord.xyz, props.shadow_params.y, props.shadow_params.z, in.shadow_coord.w > 0.0, true);
 #endif
 #ifdef PARTIAL_TILE",
-    crate::layers::tile_coverage::clip_wgsl!(),
-    r"
+            crate::layers::tile_coverage::clip_wgsl!(),
+            r"
 #endif
 #ifdef WALL_OCCLUSION
 #ifdef ELEVATION_COLOR
-    let base_color = elevation_color(in.elevation, in.run);
+    let base_color = ",
+            $elev_base,
+            r";
 #else
     let base_color = in.color;
 #endif
@@ -248,7 +252,119 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
     return mln_fog_at(color, in.position.w, in.position.xy);
 }
 "
+        )
+    };
+}
+
+const FILL_EXTRUSION_FRAGMENT: &str = fill_extrusion_fragment!("elevation_color(in.elevation, in.run)");
+const FILL_EXTRUSION_UNIFIED_FRAGMENT: &str = concat!(
+    r"
+#ifdef DEPTH_ONLY
+struct FragmentInput {
+    @builtin(position) position: vec4<f32>,
+#ifdef PARTIAL_TILE
+    @location(8) v_tile_at: vec2<f32>,
+#endif
+};
+
+@fragment
+fn main(in: FragmentInput) -> @location(0) vec4<f32> {
+#ifdef PARTIAL_TILE",
+    crate::layers::tile_coverage::clip_wgsl!(),
+    r"
+#endif
+    return vec4<f32>(0.0);
+}
+#else
+",
+    fill_extrusion_fragment!("select(elevation_color(in.elevation, in.run), in.color, in.color.a > 0.0)"),
+    r"
+#endif
+"
 );
+
+/// Unified plain vertex declarations: minimal `VertexOutput` under `DEPTH_ONLY`,
+/// full color/lighting declarations otherwise.
+macro_rules! unified_plain_declarations {
+    () => {
+        concat!(
+            r#"
+#ifdef DEPTH_ONLY
+struct VertexOutput {
+    @builtin(position) @invariant position: vec4<f32>,
+#ifdef PARTIAL_TILE
+    @location(8) v_tile_at: vec2<f32>,
+#endif
+};
+#else
+"#,
+            plain_declarations!(),
+            r#"
+#endif
+"#
+        )
+    };
+}
+
+/// Coalesces `SOURCE_ROWS` `base` and `height` lookups into a single `row_quad`
+/// fetch when both properties live in the same 4-word quad.
+macro_rules! coalesced_base_and_height {
+    ($feature:expr) => {
+        concat!(
+            r#"
+#ifdef SOURCE_ROWS
+#ifndef HAS_UNIFORM_u_base
+#ifndef HAS_UNIFORM_u_height
+    let base_off = (drawable.row_layout >> 4u) & 15u;
+    let height_off = (drawable.row_layout >> 8u) & 15u;
+    let row_base = "#,
+            $feature,
+            r#" * (drawable.row_layout & 15u);
+    let base_quad = row_quad(row_base + (base_off >> 2u));
+    let baseValue = base_quad[base_off & 3u];
+    var height_quad: vec4<f32>;
+    if ((base_off >> 2u) == (height_off >> 2u)) {
+        height_quad = base_quad;
+    } else {
+        height_quad = row_quad(row_base + (height_off >> 2u));
+    }
+    let heightValue = max(height_quad[height_off & 3u], baseValue);
+#else
+    let baseValue = row_number("#,
+            $feature,
+            r#", drawable.row_layout, 4u, drawable.base_t);
+    let heightValue = max(props.height, baseValue);
+#endif
+#else
+    let baseValue = props.base;
+#ifndef HAS_UNIFORM_u_height
+    let heightValue = max(row_number("#,
+            $feature,
+            r#", drawable.row_layout, 8u, drawable.height_t), baseValue);
+#else
+    let heightValue = max(props.height, baseValue);
+#endif
+#endif
+#else
+#ifndef HAS_UNIFORM_u_base
+    let baseValue = row_number("#,
+            $feature,
+            r#", drawable.row_layout, 4u, drawable.base_t);
+#else
+    let baseValue = props.base;
+#endif
+#ifndef HAS_UNIFORM_u_height
+    let heightValue = max(row_number("#,
+            $feature,
+            r#", drawable.row_layout, 8u, drawable.height_t), baseValue);
+#else
+    let heightValue = max(props.height, baseValue);
+#endif
+#endif
+"#
+        )
+    };
+}
 
 /// Shading shared by solid surfaces, elevation colors and patterns.
 const SHADING: &str = r"
@@ -598,15 +714,6 @@ macro_rules! wall_top {
     };
 }
 
-/// [`wall_top`] of the walls that draw only under flat roofs.
-macro_rules! flat_wall_top {
-    () => {
-        r#"
-    let topValue = heightValue;
-"#
-    };
-}
-
 /// `opacity`, the extrusion's opacity times the props', of the attributes or
 /// the props. Returns `out` for an extrusion at 0, which draws nothing, so
 /// that it hides nothing behind it.
@@ -845,28 +952,97 @@ fn main(in: VertexInput) -> VertexOutput {
     prelude: Some(SHADING),
 };
 
-/// The pulled fill extrusion walls.
+/// Shared projection, `DEPTH_ONLY` early return, wall occlusion, color/roof
+/// shading, and `ELEVATION_COLOR` roof override for unified plain shaders.
+macro_rules! unified_plain_finish {
+    ($feature:expr, $local_ground:expr) => {
+        concat!(
+            r#"
+#ifdef PARTIAL_TILE
+    out.v_tile_at = (at - drawable.tile_part.xy) * drawable.tile_part.zw;
+#endif
+    let projection = projectionVector[globalIndex.value];
+    out.position = projectTileFor3D(at, z, projection);
+#ifdef DEPTH_ONLY
+    return out;
+#else
+#ifdef WALL_OCCLUSION
+#ifdef TERRAIN
+    out.wall_height = select(z - "#,
+            $local_ground,
+            r#", 1.0e9, is_roof);
+#else
+    out.wall_height = select(z, 1.0e9, is_roof);
+#endif
+#endif
+
+#ifndef HAS_UNIFORM_u_color
+#ifdef ELEVATION_COLOR
+    var color = row_block("#,
+            $feature,
+            r#", drawable.row_layout, 20u);
+#else
+    var color = row_color("#,
+            $feature,
+            r#", drawable.row_layout, 20u, drawable.color_t);
+#endif
+#else
+    var color = props.color;
+#endif
+
+    var roofed = false;
+    var roofColor = vec4<f32>(0.0);
+    if (is_roof) {
+#ifdef HAS_UNIFORM_u_roof_color
+        roofed = props.roof_color.x >= 0.0;
+        roofColor = props.roof_color;
+#else
+        let roof_colors = row_color_stops("#,
+            $feature,
+            r#", drawable.row_layout, 24u);
+        roofed = (drawable.roof_color_t >= 1.0 || roof_colors.x >= 0.0)
+            && (drawable.roof_color_t <= 0.0 || roof_colors.z >= 0.0);
+        roofColor = unpack_mix_color(roof_colors, drawable.roof_color_t);
+#endif
+#ifndef ELEVATION_COLOR
+        if (roofed) {
+            color = roofColor;
+        }
+#endif
+    }
+
+    let light = light_at(at, projection);
+    set_color(&out, color, normal, light, t, baseValue, heightValue, opacity, z - ele, drawable.color_t, at, z, drawable, projection);
+#ifdef ELEVATION_COLOR
+    if (roofed) {
+#ifdef WALL_OCCLUSION
+        out.color = vec4<f32>(roofColor.rgb, 1.0);
+#else
+        let roof_light = light_of(normal, light, 1.0, baseValue, heightValue);
+        out.color = shade(roofColor, roof_light, opacity, 1.0);
+#ifdef SHADOWS
+        out.shadow_color = shade(roofColor, vec2<f32>(0.0, roof_light.y), opacity, 1.0);
+#endif
+#endif
+    }
+#endif
+    return out;
+#endif
+"#
+        )
+    };
+}
+
+/// The unified pulled fill extrusion roofs and walls.
 pub(crate) const FILL_EXTRUSION_PULLED: WgslSource = WgslSource {
     vertex: Some(concat!(
+        unified_plain_declarations!(),
         r#"
-// What the instanced walls read as attributes.
-struct VertexInput {
-    pos: vec2<i32>,
-    outline_pos: vec2<i32>,
-    decimals_ed: vec2<u32>,
-    next_outline_pos: vec2<i32>,
-    next_decimals_ed: vec2<u32>,
-#ifdef MLN_PER_VERTEX
-    feature: u32,
-#endif
-#ifdef TERRAIN
-    ground_height: vec3<f32>,
-#endif
-};
+#ifndef DEPTH_ONLY
 "#,
-        plain_declarations!(),
         wall_normal!(),
         r#"
+#endif
 // An optional third word selects a feature row. Both endpoints have the
 // same stride even when a layer uses only uniforms.
 @vertex
@@ -874,59 +1050,132 @@ fn main(@builtin(vertex_index) vertex_index: u32, @builtin(instance_index) insta
     var out: VertexOutput;
     let drawable = drawableVector[globalIndex.value];
 
-    // Four vertices a wall, in the order of the static quad's corners. The draw's
-    // first wall is its instance index (`RenderStaticData::pulled_quads_segments`).
-    let wall = instance_index + vertex_index / 4u;
-    let corner = vertex_index % 4u;
-    let stride = 2u + (drawable.row_layout >> 31u);
-    let vertex = stride * wall;
-    let pos = wallVertices[vertex];
-    let decimals_ed = wallVertices[vertex + 1u];
-    let next_pos = wallVertices[vertex + stride];
-    let next_decimals_ed = wallVertices[vertex + stride + 1u];
+    // Wall corners occupy `0..0xC000` (`4 * local + corner`, bit-shift decoded),
+    // while chunk roofs occupy contiguous indices `0xC000 + local`. Bit 30 of
+    // `instance_index` selects wide roof-only indexing (`0 + vertex_index`) for
+    // oversized polygons.
+    let roof_wide = (instance_index & 0x40000000u) != 0u;
+    let is_roof = roof_wide || vertex_index >= 0xc000u;
+    let base_idx = instance_index & 0x3fffffffu;
+    let idx = base_idx + select(vertex_index >> 2u, vertex_index - select(0xc000u, 0u, roof_wide), is_roof);
+    let slot = vertex_index & 3u;
 
-    var in: VertexInput;
-    in.pos = vec2<i32>(i32(corner < 2u), i32(corner & 1u));
-    in.outline_pos = vec2<i32>(i32(pos << 16u) >> 16u, i32(pos) >> 16u);
-    in.decimals_ed = vec2<u32>(decimals_ed & 0xffffu, decimals_ed >> 16u);
-    in.next_outline_pos = vec2<i32>(i32(next_pos << 16u) >> 16u, i32(next_pos) >> 16u);
-    in.next_decimals_ed = vec2<u32>(next_decimals_ed & 0xffffu, next_decimals_ed >> 16u);
-#ifdef TERRAIN
-#ifdef WALL_OCCLUSION
-    in.ground_height = vec3<f32>(wallHeights[2u * wall], wallHeights[2u * wall + 1u], wallHeights[2u * wall + 3u]);
-#else
-    in.ground_height.x = wallHeights[wall];
-#endif
-#endif
+    let stride = 2u + (drawable.row_layout >> 31u);
+    let vertex = stride * idx;
+    let pos_word = wallVertices[vertex];
+    let p1 = vec2<f32>(f32(i32(pos_word << 16u) >> 16u), f32(i32(pos_word) >> 16u));
 
 #ifdef MLN_PER_VERTEX
-    in.feature = wallVertices[vertex + 2u];
+    let feature = wallVertices[vertex + 2u];
 #endif
 "#,
-        base_and_height!(),
-        opacity!(),
-        flat_wall_top!(),
-        stand!("in.ground_height.x"),
-        wall!(),
+        coalesced_base_and_height!("feature"),
         r#"
+#ifndef HAS_UNIFORM_u_opacity
+    let opacity = clamp(row_number(feature, drawable.row_layout, 12u, drawable.opacity_t), 0.0, 1.0) * props.opacity;
+    if (opacity <= 0.0) {
+        return out;
+    }
+#else
+    let opacity = props.opacity;
+#endif
 
-#ifndef HAS_UNIFORM_u_color
-#ifdef ELEVATION_COLOR
-    let color = row_block(in.feature, drawable.row_layout, 20u);
+#ifdef TERRAIN
+#ifdef WALL_OCCLUSION
+    let ele = wallHeights[2u * idx];
 #else
-    let color = row_color(in.feature, drawable.row_layout, 20u, drawable.color_t);
+    let ele = wallHeights[idx];
 #endif
+    let baseZ = baseValue + ele - select(10.0, 0.0, baseValue != 0.0);
+    let heightZ = heightValue + ele;
 #else
-    let color = props.color;
+    let ele = 0.0;
+    let baseZ = baseValue;
+    let heightZ = heightValue;
 #endif
-    let projection = projectionVector[globalIndex.value];
-    let light = light_at(at, projection);
-    set_color(&out, color, normal, light, t, baseValue, heightValue, opacity, z - ele, drawable.color_t, at, z, drawable, projection);
-    return out;
+
+    var at: vec2<f32>;
+    var t: f32;
+#ifndef DEPTH_ONLY
+    var normal: vec3<f32>;
+    var pos_x = 0u;
+#endif
+    if (is_roof) {
+        at = p1;
+        t = 1.0;
+#ifndef DEPTH_ONLY
+        normal = vec3<f32>(0.0, 0.0, 1.0);
+#endif
+    } else {
+        let dec1 = wallVertices[vertex + 1u] & 0xffffu;
+        if ((dec1 & 1u) != 0u) {
+            return out;
+        }
+        let next_pos_word = wallVertices[vertex + stride];
+        let p2 = vec2<f32>(f32(i32(next_pos_word << 16u) >> 16u), f32(i32(next_pos_word) >> 16u));
+        let corner_x = select(0u, 1u, slot < 2u);
+        at = select(p1, p2, corner_x != 0u);
+        t = f32(slot & 1u);
+#ifndef DEPTH_ONLY
+        pos_x = corner_x;
+        let next_dec = wallVertices[vertex + stride + 1u] & 0xffffu;
+        let edgevector = normalize(p2 - p1);
+        let own = vec2<f32>(-edgevector.y, edgevector.x);
+        normal = vec3<f32>(select(wall_normal(next_dec, own), wall_normal(dec1, own), corner_x == 0u), 0.0);
+#endif
+    }
+
+    let z = select(baseZ, heightZ, t > 0.0);
+"#,
+        unified_plain_finish!("feature", "select(wallHeights[2u * idx + 3u], wallHeights[2u * idx + 1u], pos_x == 0u)"),
+        r#"
 }
 "#
     )),
-    fragment: Some(FILL_EXTRUSION_FRAGMENT),
+    fragment: Some(FILL_EXTRUSION_UNIFIED_FRAGMENT),
+    prelude: Some(SHADING),
+};
+
+/// The unified vertex-attribute fill extrusion roofs and walls (WebGL 2 / GLES).
+pub(crate) const FILL_EXTRUSION_UNIFIED: WgslSource = WgslSource {
+    vertex: Some(concat!(
+        unified_plain_declarations!(),
+        r#"
+@vertex
+fn main(in: VertexInput) -> VertexOutput {
+    var out: VertexOutput;
+    let drawable = drawableVector[globalIndex.value];
+"#,
+        coalesced_base_and_height!("in.feature"),
+        opacity!(),
+        r#"
+    let is_roof = in.normal_t.x == 0 && in.normal_t.y == 0;
+    let t = select(f32(in.normal_t.x & 1), 1.0, is_roof);
+#ifndef DEPTH_ONLY
+    let normal = select(
+        vec3<f32>(f32(in.normal_t.x >> 1u) / 16383.0, f32(in.normal_t.y) / 32767.0, 0.0),
+        vec3<f32>(0.0, 0.0, 1.0),
+        is_roof,
+    );
+#endif
+#ifdef TERRAIN
+    let ele = in.ground_height.x;
+    let baseZ = baseValue + ele - select(10.0, 0.0, baseValue != 0.0);
+    let heightZ = heightValue + ele;
+#else
+    let ele = 0.0;
+    let baseZ = baseValue;
+    let heightZ = heightValue;
+#endif
+    let at = vec2<f32>(in.pos);
+    let z = select(baseZ, heightZ, t > 0.0);
+"#,
+        unified_plain_finish!("in.feature", "in.ground_height.y"),
+        r#"
+}
+"#
+    )),
+    fragment: Some(FILL_EXTRUSION_UNIFIED_FRAGMENT),
     prelude: Some(SHADING),
 };
 

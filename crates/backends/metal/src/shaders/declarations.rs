@@ -260,7 +260,7 @@ mod tests {
     fn a_pulled_program_reads_its_vertices_as_words() {
         let vertex = parameters(&FILL_EXTRUSION_PULLED, Stage::Vertex);
         assert!(vertex.contains(", device const uint* wallVertices [[buffer(7)]]\n"), "{vertex}");
-        let paint = "#if !defined(HAS_UNIFORM_u_base) || !defined(HAS_UNIFORM_u_color) || !defined(HAS_UNIFORM_u_height) || !defined(HAS_UNIFORM_u_opacity)\n\
+        let paint = "#if !defined(HAS_UNIFORM_u_base) || !defined(HAS_UNIFORM_u_color) || !defined(HAS_UNIFORM_u_height) || !defined(HAS_UNIFORM_u_opacity) || !defined(HAS_UNIFORM_u_roof_color)\n\
                      , device const float4* featureRows [[buffer(8)]]\n#endif\n";
         assert!(vertex.contains(paint), "{vertex}");
         assert_eq!(vertex_input(&FILL_EXTRUSION_PULLED), "");

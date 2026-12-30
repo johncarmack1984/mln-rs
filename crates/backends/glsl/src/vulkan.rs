@@ -2,7 +2,7 @@
 
 use mln_gfx::gpu::ShaderKey;
 use mln_gfx::projection_variant::ProjectionVariant;
-use mln_gfx::shaders::program::{Define, Program, PropertySet, Stage};
+use mln_gfx::shaders::program::{BufferKind, Define, Program, PropertySet, Stage};
 use mln_gfx::shaders::source::GlslSource;
 use mln_gfx::shaders::spirv;
 use sha2::{Digest, Sha256};
@@ -52,9 +52,28 @@ pub fn variants(program: &'static Program, projections: &[ProjectionVariant]) ->
     if switches.len() > Define::CAPACITY {
         return Err("too many variant defines".into());
     }
+    let depth_only = switches.iter().position(|&name| name == "DEPTH_ONLY").map(|i| 1usize << i);
+    let wall_occlusion = switches.iter().position(|&name| name == "WALL_OCCLUSION").map(|i| 1usize << i);
+    let color_only: usize = switches
+        .iter()
+        .enumerate()
+        .filter(|&(_, &name)| matches!(name, "SHADOWS" | "ELEVATION_COLOR"))
+        .fold(0, |mask, (i, _)| mask | (1 << i));
+    let pulls_vertices = program.buffers.iter().any(|b| matches!(b.kind, BufferKind::Vertices(_)));
     let mut keys = Vec::new();
     for bits in 0..1 << switches.len() {
+        let is_depth_only = depth_only.is_some_and(|bit| bits & bit != 0);
+        // Depth-only variants never sample shadow maps or elevation colors.
+        if is_depth_only && bits & color_only != 0 {
+            continue;
+        }
+        let has_wall_occlusion = wall_occlusion.is_some_and(|bit| bits & bit != 0);
         for &projection in projections {
+            // Only pulled shaders over terrain need `WALL_OCCLUSION` in depth-only
+            // passes (to read stride-2 height records).
+            if is_depth_only && has_wall_occlusion && !(pulls_vertices && projection.stands()) {
+                continue;
+            }
             let mut key = program.variant_key([], projection);
             for (i, name) in switches.iter().enumerate() {
                 if bits & (1 << i) != 0 {

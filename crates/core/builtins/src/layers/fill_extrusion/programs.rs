@@ -3,7 +3,7 @@
 use mln_engine::draw::POS;
 use mln_engine::draw::ground::GROUND_HEIGHT;
 use mln_engine::draw::shadow::{SHADOW_MAP, SHADOWS_DEFINE};
-use mln_gfx::gfx_types::AttributeDataType::{Float3, Short2, UInt, UShort2, UShort4};
+use mln_gfx::gfx_types::AttributeDataType::{Float2, Float3, Short2, UInt, UShort2, UShort4};
 use mln_gfx::shaders::program::{
     Attribute, Define, Program, ProgramBuffer, ProgramTexture, Projection, Property, Stages, Variants, VertexWord,
 };
@@ -33,8 +33,17 @@ pub(crate) const WALL_OCCLUSION_DEFINE: &str = "WALL_OCCLUSION";
 const PARTIAL_TILE_DEFINE: &str = "PARTIAL_TILE";
 pub(crate) const PARTIAL_TILE: Define = FILL_EXTRUSION.define(PARTIAL_TILE_DEFINE);
 
-/// The defines that the roofs' and walls' text tests.
+/// The define of unified variants that write only depth (translucent depth
+/// prepass and shadow-map casters), skipping color, lighting, and fog.
+pub(crate) const DEPTH_ONLY_DEFINE: &str = "DEPTH_ONLY";
+pub(crate) const DEPTH_ONLY: Define = FILL_EXTRUSION_PULLED.define(DEPTH_ONLY_DEFINE);
+
+/// The defines that the split roofs' and walls' text tests.
 const FILL_EXTRUSION_DEFINES: &[&str] = &[PARTIAL_TILE_DEFINE, WALL_OCCLUSION_DEFINE, "SOURCE_ROWS"];
+
+/// The defines that the unified flat-roof + wall text tests.
+const FILL_EXTRUSION_UNIFIED_TEXT_DEFINES: &[&str] =
+    &[PARTIAL_TILE_DEFINE, WALL_OCCLUSION_DEFINE, DEPTH_ONLY_DEFINE, "SOURCE_ROWS"];
 pub(crate) const SOURCE_ROWS: Define = FILL_EXTRUSION.define("SOURCE_ROWS");
 
 /// The define of the variant of [`FILL_EXTRUSION_GROUND_OCCLUSION`] that
@@ -69,9 +78,15 @@ const FILL_EXTRUSION_COLOR_DEFINES: &[&str] = &[
     "SOURCE_ROWS",
 ];
 
-/// The defines of the pulled walls, which draw only under flat roofs.
-const FILL_EXTRUSION_PULLED_DEFINES: &[&str] =
-    &[PARTIAL_TILE_DEFINE, ELEVATION_COLOR_DEFINE, WALL_OCCLUSION_DEFINE, SHADOWS_DEFINE, "SOURCE_ROWS"];
+/// The defines of the unified flat-roof + wall programs (pulled and quad).
+const FILL_EXTRUSION_PULLED_DEFINES: &[&str] = &[
+    PARTIAL_TILE_DEFINE,
+    ELEVATION_COLOR_DEFINE,
+    WALL_OCCLUSION_DEFINE,
+    SHADOWS_DEFINE,
+    DEPTH_ONLY_DEFINE,
+    "SOURCE_ROWS",
+];
 
 /// The defines of the pattern programs, which don't color by elevation.
 const FILL_EXTRUSION_PATTERN_DEFINES: &[&str] =
@@ -107,6 +122,12 @@ const FILL_EXTRUSION_ROOF: Attribute = Attribute::new("roof", UShort4).only_in(V
 
 const FILL_EXTRUSION_DECIMALS_ED: Attribute = Attribute::new("decimals_ed", UShort2);
 
+/// Packed wall normal + top/bottom flag (`normal_t == [0, 0]` for roofs).
+const FILL_EXTRUSION_NORMAL_T: Attribute = Attribute::new("normal_t", Short2);
+
+/// Anchor height and, with wall occlusion, local ground height at a unified vertex.
+const UNIFIED_GROUND: Attribute = Attribute::new("ground_height", Float2).only_in(Variants::Standing);
+
 const FEATURE: Attribute = Attribute::new("feature", UInt).only_in(Variants::PerVertex);
 const ROW_TEXTURE: ProgramTexture = ProgramTexture::texels("feature_rows", Stages::Vertex).only_in(Variants::PerVertex);
 const ROW_BUFFER: ProgramBuffer =
@@ -141,9 +162,14 @@ const FILL_EXTRUSION_ROOF_PROPERTIES: &[Property] = &[
     Property::new("roof_color"),
 ];
 
-/// The properties of the pulled walls, which draw only under flat roofs.
-const FILL_EXTRUSION_PULLED_PROPERTIES: &[Property] =
-    &[Property::new("base"), Property::new("color"), Property::new("height"), Property::new("opacity")];
+/// The properties of the unified flat-roof + wall programs (pulled and quad).
+const FILL_EXTRUSION_PULLED_PROPERTIES: &[Property] = &[
+    Property::new("base"),
+    Property::new("color"),
+    Property::new("height"),
+    Property::new("opacity"),
+    Property::new("roof_color"),
+];
 
 const FILL_EXTRUSION_PATTERN_PROPERTIES: &[Property] = &[
     Property::new("base"),
@@ -279,10 +305,9 @@ pub static FILL_EXTRUSION_WALL_BUFFER: Program = Program {
     ..FILL_EXTRUSION_WALL
 };
 
-/// The walls of [`FILL_EXTRUSION_INSTANCED`] as quads without vertex
-/// attributes: a vertex reads its wall's outline vertices and paint values
-/// from storage buffers, by its index. Only under flat roofs: a program has
-/// no slot left for the roofs' vertices.
+/// Unified flat-roof + wall mesh drawn from storage buffers without vertex
+/// attributes: a vertex reads its outline vertex (and next vertex for walls)
+/// and paint values by index.
 pub static FILL_EXTRUSION_PULLED: Program = Program {
     name: "FillExtrusionPulledShader",
     buffers: &[
@@ -308,7 +333,31 @@ pub static FILL_EXTRUSION_PULLED: Program = Program {
         .hlsl(&hlsl::FILL_EXTRUSION_PULLED)
         .glsl(&glsl::FILL_EXTRUSION_PULLED)
         .spirv(mln_gfx::include_spirv!("../../spirv/FillExtrusionPulledShader.br"))
-        .defines(FILL_EXTRUSION_DEFINES),
+        .defines(FILL_EXTRUSION_UNIFIED_TEXT_DEFINES),
+};
+
+/// Unified flat-roof + wall mesh with compact per-vertex attributes for
+/// backends without storage-buffer vertex pulling (WebGL 2 / OpenGL ES).
+pub static FILL_EXTRUSION_UNIFIED: Program = Program {
+    name: "FillExtrusionUnifiedShader",
+    buffers: FILL_EXTRUSION_BUFFERS,
+    paint_params: Some(Stages::Fragment),
+    projection: Projection::PerDraw,
+    clip_layer_depth: false,
+    attributes: &[POS, FILL_EXTRUSION_NORMAL_T, FEATURE, UNIFIED_GROUND],
+    instance_attributes: &[],
+    textures: &[ELEVATION_COLORS, SHADOW_MAP, ROW_TEXTURE],
+    properties: FILL_EXTRUSION_PULLED_PROPERTIES,
+    defines: FILL_EXTRUSION_PULLED_DEFINES,
+    sources: Sources::NONE
+        .vertex_prelude(&rows::TEXTURE)
+        .wgsl(&wgsl::FILL_EXTRUSION_UNIFIED)
+        .msl(&msl::FILL_EXTRUSION_UNIFIED)
+        .hlsl(&hlsl::FILL_EXTRUSION_UNIFIED)
+        .glsl(&glsl::FILL_EXTRUSION_UNIFIED)
+        .spirv(mln_gfx::include_spirv!("../../spirv/FillExtrusionUnifiedShader.br"))
+        .glsl_es(&glsl::FILL_EXTRUSION_UNIFIED_ES)
+        .defines(FILL_EXTRUSION_UNIFIED_TEXT_DEFINES),
 };
 
 pub static FILL_EXTRUSION_PATTERN: Program = Program {

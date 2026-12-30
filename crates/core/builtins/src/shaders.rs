@@ -119,6 +119,8 @@ pub static PROGRAMS: &[&Program] = &[
     #[cfg(feature = "layer-fill-extrusion")]
     &fill_extrusion::programs::FILL_EXTRUSION_PULLED,
     #[cfg(feature = "layer-fill-extrusion")]
+    &fill_extrusion::programs::FILL_EXTRUSION_UNIFIED,
+    #[cfg(feature = "layer-fill-extrusion")]
     &fill_extrusion::programs::FILL_EXTRUSION_PATTERN,
     #[cfg(feature = "layer-fill-extrusion")]
     &fill_extrusion::programs::FILL_EXTRUSION_PATTERN_BUFFER,
@@ -215,6 +217,8 @@ pub static STANDING: &[&Program] = &[
     &fill_extrusion::programs::FILL_EXTRUSION_WALL_BUFFER,
     #[cfg(feature = "layer-fill-extrusion")]
     &fill_extrusion::programs::FILL_EXTRUSION_PULLED,
+    #[cfg(feature = "layer-fill-extrusion")]
+    &fill_extrusion::programs::FILL_EXTRUSION_UNIFIED,
     #[cfg(feature = "layer-fill-extrusion")]
     &fill_extrusion::programs::FILL_EXTRUSION_PATTERN,
     #[cfg(feature = "layer-fill-extrusion")]

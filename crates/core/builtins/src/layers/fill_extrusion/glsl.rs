@@ -102,15 +102,6 @@ macro_rules! wall_top {
     };
 }
 
-/// [`wall_top`] of the walls that draw only under flat roofs.
-macro_rules! flat_wall_top {
-    () => {
-        r"
-    highp float top = height;
-"
-    };
-}
-
 /// `light_at`, the light on a surface at a point of the tile.
 macro_rules! light_at {
     () => {
@@ -308,9 +299,11 @@ void set_plain_color(vec4 color, vec3 normal, vec2 light, float opacity, float e
 /// elevation read the color at the fragment's height above the ground from
 /// its extrusion's run of colors ([`super::elevation`]) and light it, but
 /// for a roof with a color of its own.
-const PLAIN_FRAGMENT: &str = concat!(
-    shading!(),
-    r"
+macro_rules! plain_fragment {
+    ($elev_base:expr) => {
+        concat!(
+            shading!(),
+            r"
 MLN_LOC(0) in vec4 v_color;
 #ifdef PARTIAL_TILE
 MLN_LOC(8) in highp vec2 v_tile_at;
@@ -362,20 +355,22 @@ MLN_LOC(5) in vec4 v_shadow_color;
 MLN_LOC(6) in highp vec4 v_shadow_coord;
 #endif
 ",
-    wall_occlusion!("4"),
-    shadow_sample!(),
-    r"
+            wall_occlusion!("4"),
+            mln_engine::draw::shadow::glsl::shadow_sample!(),
+            r"
 void main() {
 #ifdef SHADOWS
     highp float shadow_weight = props.shadow_params.x * shadow_occluded(v_shadow_coord.xyz, props.shadow_params.y, props.shadow_params.z, v_shadow_coord.w > 0.0, true);
 #endif
 #ifdef PARTIAL_TILE",
-    crate::layers::tile_coverage::clip_glsl!(),
-    r"
+            crate::layers::tile_coverage::clip_glsl!(),
+            r"
 #endif
 #ifdef WALL_OCCLUSION
 #ifdef ELEVATION_COLOR
-    highp vec4 base_color = elevation_color(v_elevation, v_run);
+    highp vec4 base_color = ",
+            $elev_base,
+            r";
 #else
     highp vec4 base_color = v_color;
 #endif
@@ -404,7 +399,176 @@ void main() {
     fragColor = mln_fog(color, gl_FragCoord.w);
 }
 "
+        )
+    };
+}
+
+const PLAIN_FRAGMENT: &str = plain_fragment!("elevation_color(v_elevation, v_run)");
+const UNIFIED_PLAIN_FRAGMENT: &str = concat!(
+    r"
+#ifdef DEPTH_ONLY
+#ifdef PARTIAL_TILE
+MLN_LOC(8) in highp vec2 v_tile_at;
+#endif
+void main() {
+#ifdef PARTIAL_TILE",
+    crate::layers::tile_coverage::clip_glsl!(),
+    r"
+#endif
+    fragColor = vec4(0.0);
+}
+#else
+",
+    plain_fragment!("v_color.a > 0.0 ? v_color : elevation_color(v_elevation, v_run)"),
+    r"
+#endif
+"
 );
+
+macro_rules! unified_plain_vertex {
+    () => {
+        concat!(
+            r"
+#ifdef DEPTH_ONLY
+invariant gl_Position;
+#ifdef PARTIAL_TILE
+MLN_LOC(8) out highp vec2 v_tile_at;
+#endif
+#else
+",
+            plain_vertex!(),
+            r"
+#endif
+"
+        )
+    };
+}
+
+// Keeps `HAS_UNIFORM_u_base` and `HAS_UNIFORM_u_height` guards unnested so
+// Vulkan's SPIR-V property specialization rewriter can lower each independently.
+macro_rules! coalesced_base_and_height_glsl {
+    ($feature:expr) => {
+        concat!(
+            r"
+#ifdef SOURCE_ROWS
+    highp uint base_quad_off = 0xffffffffu;
+    highp vec4 base_quad = vec4(0.0);
+    highp float base;
+#if defined(HAS_UNIFORM_u_base)
+    base = props.base;
+#else
+    highp uint base_off = (MLN_drawableVector_row_layout >> 4u) & 15u;
+    base_quad_off = base_off >> 2u;
+    base_quad = ROW_QUAD(uint(",
+            $feature,
+            r") * (MLN_drawableVector_row_layout & 15u) + base_quad_off);
+    base = base_quad[base_off & 3u];
+#endif
+
+    highp float height;
+#if defined(HAS_UNIFORM_u_height)
+    height = max(props.height, base);
+#else
+    highp uint height_off = (MLN_drawableVector_row_layout >> 8u) & 15u;
+    highp uint height_quad_off = height_off >> 2u;
+    highp vec4 height_quad;
+    if (height_quad_off == base_quad_off) {
+        height_quad = base_quad;
+    } else {
+        height_quad = ROW_QUAD(uint(",
+            $feature,
+            r") * (MLN_drawableVector_row_layout & 15u) + height_quad_off);
+    }
+    height = max(height_quad[height_off & 3u], base);
+#endif
+#else
+    highp float base;
+#if defined(HAS_UNIFORM_u_base)
+    base = props.base;
+#else
+    base = row_number(uint(",
+            $feature,
+            r"), MLN_drawableVector_row_layout, 4u, MLN_drawableVector_base_t);
+#endif
+
+    highp float height;
+#if defined(HAS_UNIFORM_u_height)
+    height = max(props.height, base);
+#else
+    height = max(row_number(uint(",
+            $feature,
+            r"), MLN_drawableVector_row_layout, 8u, MLN_drawableVector_height_t), base);
+#endif
+#endif
+"
+        )
+    };
+}
+
+macro_rules! unified_plain_finish_glsl {
+    ($local_ground:expr) => {
+        concat!(
+            r"
+#ifdef PARTIAL_TILE
+    v_tile_at = (at - MLN_drawableVector_tile_part.xy) * MLN_drawableVector_tile_part.zw;
+#endif
+    gl_Position = projectTileFor3D(at, z);
+#ifndef DEPTH_ONLY
+#ifdef WALL_OCCLUSION
+#ifdef TERRAIN
+    v_wall_height = is_roof ? 1.0e9 : z - (",
+            $local_ground,
+            r");
+#else
+    v_wall_height = is_roof ? 1.0e9 : z;
+#endif
+#endif
+
+    highp vec4 color;
+#if defined(HAS_UNIFORM_u_color)
+    color = props.color;
+#else
+    color = EXTRUSION_COLOR;
+#endif
+
+    bool roofed = false;
+    highp vec4 roof_color = vec4(0.0);
+    if (is_roof) {
+#if defined(HAS_UNIFORM_u_roof_color)
+        roofed = props.roof_color.x >= 0.0;
+        roof_color = props.roof_color;
+#else
+        highp float roof_color_t = MLN_drawableVector_roof_color_t;
+        highp vec4 roof_colors = row_color_stops(uint(a_feature), MLN_drawableVector_row_layout, 24u);
+        roofed = (roof_color_t >= 1.0 || roof_colors.x >= 0.0) && (roof_color_t <= 0.0 || roof_colors.z >= 0.0);
+        roof_color = unpack_mix_color(roof_colors, roof_color_t);
+#endif
+#if !defined(ELEVATION_COLOR)
+        if (roofed) {
+            color = roof_color;
+        }
+#endif
+    }
+
+    vec2 light = light_of(normal, light_at(at), t, base, height);
+    set_plain_color(color, normal, light, opacity, z - ele, MLN_drawableVector_color_t, at, z);
+#ifdef ELEVATION_COLOR
+    if (roofed) {
+#ifdef WALL_OCCLUSION
+        v_color = vec4(roof_color.rgb, 1.0);
+#else
+        v_color = shade(roof_color, light, opacity, 1.0);
+#ifdef SHADOWS
+        v_shadow_color = shade(roof_color, vec2(0.0, light.y), opacity, 1.0);
+#endif
+#endif
+    }
+#endif
+#endif
+"
+        )
+    };
+}
 
 pub(crate) const FILL_EXTRUSION: GlslSource = GlslSource {
     vertex: concat!(
@@ -620,44 +784,149 @@ pub(crate) const FILL_EXTRUSION_INSTANCED_ES: GlslEsSource = FILL_EXTRUSION_INST
 /// read no storage buffers.)
 pub(crate) const FILL_EXTRUSION_PULLED: GlslSource = GlslSource {
     vertex: concat!(
+        r"
+#ifndef DEPTH_ONLY
+",
         wall_normal!(),
-        plain_vertex!(),
+        r"
+#endif
+",
+        unified_plain_vertex!(),
         r"
 void main() {
-    // Four vertices a wall, in the order of the static quad's corners. The draw's
-    // first wall is its instance index (`RenderStaticData::pulled_quads_segments`).
-    const uint wall = uint(gl_InstanceIndex) + uint(gl_VertexIndex) / 4u;
-    const uint corner = uint(gl_VertexIndex) % 4u;
+    // Wall corners occupy `0..0xC000` (`4 * local + corner`, bit-shift decoded),
+    // while chunk roofs occupy contiguous indices `0xC000 + local`. Bit 30 of
+    // `gl_InstanceIndex` selects wide roof-only indexing (`0 + gl_VertexIndex`)
+    // for oversized polygons.
+    const uint inst = uint(gl_InstanceIndex);
+    const uint vid = uint(gl_VertexIndex);
+    const bool roof_wide = (inst & 0x40000000u) != 0u;
+    const bool is_roof = roof_wide || vid >= 0xc000u;
+    const uint base_idx = inst & 0x3fffffffu;
+    const uint idx = base_idx + (is_roof ? (vid - (roof_wide ? 0u : 0xc000u)) : (vid >> 2u));
+    const uint slot = vid & 3u;
+
     const uint stride = 2u + (MLN_drawableVector_row_layout >> 31u);
-    const uint vertex_at = stride * wall;
-    const uint pos = wallVertices.words[vertex_at];
-    const uint decimals_ed = wallVertices.words[vertex_at + 1u];
-    const uint next_pos = wallVertices.words[vertex_at + stride];
-    const uint next_decimals_ed = wallVertices.words[vertex_at + stride + 1u];
-
-    // What the instanced walls read as vertex inputs.
-    const ivec2 a_pos = ivec2(corner < 2u ? 1 : 0, int(corner & 1u));
-    const ivec2 a_outline_pos = ivec2(int(pos << 16u) >> 16, int(pos) >> 16);
-    const uvec2 a_decimals_ed = uvec2(decimals_ed & 0xffffu, decimals_ed >> 16u);
-    const ivec2 a_next_outline_pos = ivec2(int(next_pos << 16u) >> 16, int(next_pos) >> 16);
-    const uvec2 a_next_decimals_ed = uvec2(next_decimals_ed & 0xffffu, next_decimals_ed >> 16u);
-#ifdef TERRAIN
-    // The height of the ground under the wall's polygon's centroid.
-#ifdef WALL_OCCLUSION
-    const vec3 a_ground_height = vec3(wallHeights.words[2u * wall], wallHeights.words[2u * wall + 1u], wallHeights.words[2u * wall + 3u]);
-#else
-    const vec3 a_ground_height = vec3(wallHeights.words[wall], 0.0, 0.0);
-#endif
-#endif
-
+    const uint vertex_at = stride * idx;
+    const uint pos_word = wallVertices.words[vertex_at];
+    const uint decimals_ed_word = wallVertices.words[vertex_at + 1u];
+    const vec2 p1 = vec2(float(int(pos_word << 16u) >> 16), float(int(pos_word) >> 16));
+    const uint dec1 = decimals_ed_word & 0xffffu;
     const uint a_feature = stride == 3u ? wallVertices.words[vertex_at + 2u] : 0u;
 ",
-        fill_extrusion_wall_main!(flat_wall_top!()),
-        r"}
+        coalesced_base_and_height_glsl!("a_feature"),
+        r"
+    highp float opacity;
+#if defined(HAS_UNIFORM_u_opacity)
+    opacity = props.opacity;
+#else
+    opacity = clamp(row_number(a_feature, MLN_drawableVector_row_layout, 12u, MLN_drawableVector_opacity_t), 0.0, 1.0) * props.opacity;
+    if (opacity <= 0.0) {
+        gl_Position = vec4(0.0);
+        return;
+    }
+#endif
+
+    highp vec2 at;
+    float t;
+#ifndef DEPTH_ONLY
+    vec3 normal;
+    uint pos_x = 0u;
+#endif
+    if (is_roof) {
+        at = p1;
+        t = 1.0;
+#ifndef DEPTH_ONLY
+        normal = vec3(0.0, 0.0, 1.0);
+#endif
+    } else {
+        if ((dec1 & 1u) != 0u) {
+            gl_Position = vec4(0.0);
+            return;
+        }
+        const uint next_pos_word = wallVertices.words[vertex_at + stride];
+        const vec2 p2 = vec2(float(int(next_pos_word << 16u) >> 16), float(int(next_pos_word) >> 16));
+        const uint corner_x = slot < 2u ? 1u : 0u;
+        at = corner_x != 0u ? p2 : p1;
+        t = float(slot & 1u);
+#ifndef DEPTH_ONLY
+        pos_x = corner_x;
+        const uint next_dec = wallVertices.words[vertex_at + stride + 1u] & 0xffffu;
+        const vec2 edgevector = normalize(p2 - p1);
+        const vec2 own = vec2(-edgevector.y, edgevector.x);
+        normal = vec3(corner_x == 0u ? wall_normal(dec1, own) : wall_normal(next_dec, own), 0.0);
+#endif
+    }
+
+#ifdef TERRAIN
+#ifdef WALL_OCCLUSION
+    float ele = wallHeights.words[2u * idx];
+#else
+    float ele = wallHeights.words[idx];
+#endif
+    float z = t > 0.0 ? height + ele : base + ele - (base != 0.0 ? 0.0 : 10.0);
+#else
+    float ele = 0.0;
+    float z = t > 0.0 ? height : base;
+#endif
+",
+        unified_plain_finish_glsl!("pos_x == 0u ? wallHeights.words[2u * idx + 1u] : wallHeights.words[2u * idx + 3u]"),
+        r"
+}
 "
     ),
-    fragment: PLAIN_FRAGMENT,
+    fragment: UNIFIED_PLAIN_FRAGMENT,
 };
+
+/// Unified flat-roof + wall mesh with compact per-vertex attributes for
+/// OpenGL / WebGL 2.
+pub(crate) const FILL_EXTRUSION_UNIFIED: GlslSource = GlslSource {
+    vertex: concat!(
+        unified_plain_vertex!(),
+        r"
+void main() {
+",
+        coalesced_base_and_height_glsl!("a_feature"),
+        r"
+    highp float opacity;
+#if defined(HAS_UNIFORM_u_opacity)
+    opacity = props.opacity;
+#else
+    opacity = clamp(row_number(uint(a_feature), MLN_drawableVector_row_layout, 12u, MLN_drawableVector_opacity_t), 0.0, 1.0) * props.opacity;
+    if (opacity <= 0.0) {
+        gl_Position = vec4(0.0);
+        return;
+    }
+#endif
+
+    highp ivec2 normal_t = ivec2(a_normal_t);
+    bool is_roof = normal_t.x == 0 && normal_t.y == 0;
+    float t = is_roof ? 1.0 : float(normal_t.x & 1);
+#ifndef DEPTH_ONLY
+    vec3 normal = is_roof
+        ? vec3(0.0, 0.0, 1.0)
+        : vec3(float(normal_t.x >> 1) / 16383.0, float(normal_t.y) / 32767.0, 0.0);
+#endif
+
+#ifdef TERRAIN
+    float ele = a_ground_height.x;
+    float z = t > 0.0 ? height + ele : base + ele - (base != 0.0 ? 0.0 : 10.0);
+#else
+    float ele = 0.0;
+    float z = t > 0.0 ? height : base;
+#endif
+
+    highp vec2 at = vec2(a_pos);
+",
+        unified_plain_finish_glsl!("a_ground_height.y"),
+        r"
+}
+"
+    ),
+    fragment: UNIFIED_PLAIN_FRAGMENT,
+};
+
+pub(crate) const FILL_EXTRUSION_UNIFIED_ES: GlslEsSource = FILL_EXTRUSION_UNIFIED.es(&DECLARATIONS);
 
 /// The patterned roofs' and walls' fragment stage.
 const PATTERN_FRAGMENT: &str = concat!(

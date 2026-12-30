@@ -17,11 +17,14 @@ impl StyleLayerType for FillExtrusion {
     type Extra = ();
 
     /// A color by `["elevation"]` is laid out up to each extrusion's height,
-    /// so a change of the height lays it out again. Wall ambient occlusion
-    /// keeps outline positions only in tiles laid out to, so turning it on
-    /// lays them out again; turning it off doesn't.
+    /// so a change of the height lays it out again. Wall/ground ambient
+    /// occlusion and patterns change which geometry buffers upload keeps, so
+    /// enabling occlusion or toggling a pattern lays tiles out again.
     fn paint_lays_out(a: &LayerStyle<Self>, b: &LayerStyle<Self>) -> bool {
-        if !occludes_walls(a) && occludes_walls(b) {
+        if (!occludes_walls(a) && occludes_walls(b))
+            || (!occludes_ground(a) && occludes_ground(b))
+            || (has_pattern(a) != has_pattern(b))
+        {
             return true;
         }
         let by_elevation = |style: &LayerStyle<Self>| {
@@ -84,4 +87,28 @@ pub fn occludes_walls(style: &LayerStyle<FillExtrusion>) -> bool {
         PropertyValue::Undefined | PropertyValue::Expression(_) => true,
     };
     intensity && radius
+}
+
+/// Whether a fill-extrusion layer may darken the ground near its walls:
+/// whether `fill-extrusion-ambient-occlusion-ground-intensity` may be positive
+/// and `fill-extrusion-ambient-occlusion-ground-radius` is not constant `<= 0`.
+#[must_use]
+pub fn occludes_ground(style: &LayerStyle<FillExtrusion>) -> bool {
+    let intensity = match &style.paint.fill_extrusion_ambient_occlusion_ground_intensity.value {
+        PropertyValue::Undefined => false,
+        PropertyValue::Constant(value) => *value > 0.0,
+        PropertyValue::Expression(_) => true,
+    };
+    let radius = match &style.paint.fill_extrusion_ambient_occlusion_ground_radius.value {
+        PropertyValue::Constant(value) => *value > 0.0,
+        PropertyValue::Undefined | PropertyValue::Expression(_) => true,
+    };
+    intensity && radius
+}
+
+/// Whether a fill-extrusion layer draws with a pattern, which uses separate
+/// roof and wall meshes instead of the unified plain mesh on non-pulled backends.
+#[must_use]
+pub fn has_pattern(style: &LayerStyle<FillExtrusion>) -> bool {
+    !style.paint.fill_extrusion_pattern.value.is_undefined()
 }

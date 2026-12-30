@@ -1,32 +1,22 @@
-// Each tile draws its roofs from the bucket's triangles and its walls as
-// instances of one static quad, an instance per bucket vertex. The walls
-// also read the next vertex as attributes of their own (`next_outline_pos`
-// and `next_decimals_ed`), from the same buffer one vertex further on, so a
-// tile draws an instance for every vertex but the last, which ends a ring and
-// has no wall.
+// Plain flat extrusions combine roofs and walls into one indexed draw per tile
+// and pass. On devices that bind vertex buffers as storage buffers
+// (`Caps::binds_vertex_buffers`), `FILL_EXTRUSION_PULLED` reads the compact
+// outline buffer directly (`0..0xC000` for 4 wall corners decoded via shifts,
+// `0xC000 + local` for roofs, or bit 30 wide-roof mode for oversized polygons).
+// On devices without storage-buffer vertex pulling (WebGL 2 / OpenGL ES),
+// `FILL_EXTRUSION_UNIFIED` draws a compact per-vertex roof+wall buffer built on
+// upload. Depth prepasses and shadow-map casters on unified paths use minimal
+// `DEPTH_ONLY` shader variants that omit color, lighting, shadow, and fog work.
 //
-// A device that rasterizes on the CPU runs its vertex pipeline once per
-// instance, so there each wall is a quad of its own in the vertex buffer:
-// every outline vertex is in it four times, once with each corner of the
-// quad (`FillExtrusionWallVertex`), and a wall reads the next outline vertex
-// from the same buffer four vertices further on. The wall shaders run the
-// instanced ones' code with every attribute per vertex: the same vertices in
-// the same order, drawn without instances.
-//
-// A device that binds vertex buffers for shaders to read as storage buffers
-// draws four vertices a wall without attributes: the shader reads the wall's
-// outline vertex, the next one and its paint values from the buffers the
-// roofs read, by the vertex's index. A layer with a pattern draws instances
-// there too.
+// Patterned layers and buckets with pitched roofs draw roofs and walls
+// separately: roofs from the bucket's triangles and walls as instances of one
+// static quad (or expanded wall quads on CPU rasterizers and non-pulled
+// devices), reading the next outline vertex as attributes of their own.
 //
 // Over terrain, each extrusion stands on the ground under its polygon's
-// centroid: the tile keeps that height for each of its bucket's vertices,
-// which the roofs and instanced walls read as an attribute, the walls'
-// quads in a copy four times over, and the pulled walls by index. With wall
-// occlusion, pulled walls pair each vertex's anchor with the local ground
-// height (reading the next vertex's local height for the wall's other end),
-// while instanced and quad walls pack the ground at both ends of the wall:
-// the face stays upright and the darkening follows the slope.
+// centroid: the tile keeps that height for each vertex, paired with local
+// ground height when wall occlusion is enabled (stride 2 on unified paths,
+// stride 3 on split walls).
 //
 // A bucket with roofs that aren't flat has a second vector of vertices, each
 // bucket vertex's place on its roof, which its roofs read per vertex and its
@@ -99,8 +89,9 @@ use mln_style::types::{FillExtrusionRoofOrientationType, FillExtrusionRoofShapeT
 
 use crate::layers::atlas_binding::AtlasBinding;
 use crate::layers::fill_extrusion::bucket::{
-    ExtrusionRowVertex, FillExtrusionBinders, FillExtrusionBucket, FillExtrusionLayoutSpec, FillExtrusionLayoutVertex,
-    FillExtrusionRoofVertex, FillExtrusionStaticVertex, FillExtrusionWallVertex, RoofStyle, WallRowVertex,
+    ExtrusionRowVertex, ExtrusionUnifiedRowVertex, ExtrusionUnifiedVertex, FillExtrusionBinders, FillExtrusionBucket,
+    FillExtrusionLayoutSpec, FillExtrusionLayoutVertex, FillExtrusionRoofVertex, FillExtrusionStaticVertex,
+    FillExtrusionWallVertex, RoofStyle, WallRowVertex,
 };
 use crate::layers::fill_extrusion::elevation::reads_elevation;
 use crate::layers::fill_extrusion::programs;
@@ -127,6 +118,14 @@ const _: () = {
     assert!(
         programs::FILL_EXTRUSION_PATTERN.texture_slot("shadow_map").index() == SHADOW_MAP_SLOT.index(),
         "shadow_map texture slot must match across fill-extrusion programs"
+    );
+    assert!(
+        programs::FILL_EXTRUSION_UNIFIED.texture_slot("shadow_map").index() == SHADOW_MAP_SLOT.index(),
+        "shadow_map texture slot must match on FILL_EXTRUSION_UNIFIED"
+    );
+    assert!(
+        programs::FILL_EXTRUSION_UNIFIED.texture_slot("feature_rows").index() == ROW_TEXTURE.index(),
+        "feature_rows texture slot must match on FILL_EXTRUSION_UNIFIED"
     );
 };
 
@@ -269,13 +268,16 @@ impl ExtrusionTile {
         tile: UnwrappedTileID,
         bucket: &FillExtrusionBucket,
     ) {
-        if bucket.centroids.is_empty() || self.heights.is_valid_for(ground, tile) {
+        let unified_quads = self.walls == Walls::UnifiedQuads;
+        let centroids = if unified_quads { &bucket.unified_centroids } else { &bucket.centroids };
+        let positions = if unified_quads { &bucket.unified_positions } else { &bucket.positions };
+        if centroids.is_empty() || self.heights.is_valid_for(ground, tile) {
             return;
         }
-        let wall_heights = self.occludes.walls && !bucket.positions.is_empty();
+        let wall_heights = self.occludes.walls && !positions.is_empty();
         let stride = if !self.occludes.walls {
             1
-        } else if self.walls == Walls::Pulled {
+        } else if matches!(self.walls, Walls::UnifiedPulled | Walls::UnifiedQuads) {
             2
         } else {
             3
@@ -283,7 +285,7 @@ impl ExtrusionTile {
         let mut min = [i16::MAX; 2];
         let mut max = [i16::MIN; 2];
         let mut vertex_count = 0usize;
-        for &(centroid, count) in &bucket.centroids {
+        for &(centroid, count) in centroids {
             min[0] = min[0].min(centroid[0]);
             min[1] = min[1].min(centroid[1]);
             max[0] = max[0].max(centroid[0]);
@@ -303,24 +305,24 @@ impl ExtrusionTile {
         if wall_heights && stride == 2 {
             // Single pass writes each `[anchor, local]` pair once and warms
             // the sampler's cell cache with each polygon's centroid before
-            // sampling its outline vertices.
-            let mut positions = bucket.positions.iter().copied();
-            for &(centroid, count) in &bucket.centroids {
+            // sampling its outline/unified vertices.
+            let mut pos_iter = positions.iter().copied();
+            for &(centroid, count) in centroids {
                 let anchor = sampler.height(centroid);
-                for pos in positions.by_ref().take(count as usize) {
+                for pos in pos_iter.by_ref().take(count as usize) {
                     heights.push(anchor);
                     heights.push(sampler.height(pos));
                 }
             }
         } else {
-            for &(centroid, count) in &bucket.centroids {
+            for &(centroid, count) in centroids {
                 let anchor = sampler.height(centroid);
                 heights.resize(heights.len() + count as usize * stride, anchor);
             }
             if wall_heights {
                 // Adjacent walls share the sample at their common vertex. The
                 // last vertex of each ring starts no wall.
-                let mut points = bucket.positions.iter().copied().map(|pos| sampler.height(pos));
+                let mut points = positions.iter().copied().map(|pos| sampler.height(pos));
                 let mut start = points.next().unwrap_or_default();
                 for ([_, from, to], end) in heights.as_chunks_mut::<3>().0.iter_mut().zip(points) {
                     *from = start;
@@ -339,13 +341,23 @@ impl ExtrusionTile {
             .and_then(|quad_heights| self.quad_heights.write_for(res, ground, tile, bounds, &quad_heights));
         let heights = self.heights.write_for(res, ground, tile, bounds, &heights);
         for draw in self.draws.iter_mut().chain(self.shadow_casters.iter_mut()) {
-            let buffer = match (draw.walls, self.walls) {
-                (true, Walls::Pulled) => {
-                    if let Some(heights) = &heights {
-                        draw.mesh.read_as_storage(res, WALL_HEIGHTS_ID, Some(heights.clone()));
-                    }
-                    continue;
+            if self.walls == Walls::UnifiedPulled {
+                if let Some(heights) = &heights {
+                    draw.mesh.read_as_storage(res, WALL_HEIGHTS_ID, Some(heights.clone()));
                 }
+                continue;
+            }
+            if self.walls == Walls::UnifiedQuads {
+                if let Some(buffer) = &heights {
+                    const ANCHOR: &[VertexAttribute] = &[attribute("ground_height", AttributeDataType::Float, 0)];
+                    const UNIFIED: &[VertexAttribute] = &[attribute("ground_height", AttributeDataType::Float2, 0)];
+                    let attrs = if self.occludes.walls { UNIFIED } else { ANCHOR };
+                    let binding = VertexBinding::new(buffer, (stride * size_of::<f32>()) as u32, attrs);
+                    draw.mesh.set_paint(res, &binding);
+                }
+                continue;
+            }
+            let buffer = match (draw.walls, self.walls) {
                 (true, Walls::Quads) => &quad_heights,
                 _ => &heights,
             };
@@ -380,28 +392,36 @@ pub(crate) fn instanced_walls(caps: &Caps) -> bool {
     caps.binds_vertex_buffers && !caps.cpu_rasterizer
 }
 
-/// How a layer's walls draw.
+/// How a layer's walls (and flat plain extrusions) draw.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Walls {
     /// Instances of the static quad, one per bucket vertex.
     Instanced,
-    /// Quads of their own in a vertex buffer.
+    /// Quads of their own in a vertex buffer (separate roof and wall draws).
     Quads,
-    /// The shader looks up both endpoints by vertex index and reads
-    /// the first endpoint’s feature row.
-    Pulled,
+    /// Flat plain extrusions drawn in one pass from the compact outline buffer
+    /// bound as a storage buffer (`FILL_EXTRUSION_PULLED`).
+    UnifiedPulled,
+    /// Flat plain extrusions drawn in one pass from a compact unified roof+wall
+    /// vertex buffer (`FILL_EXTRUSION_UNIFIED`).
+    UnifiedQuads,
 }
 
 impl Walls {
+    /// Whether this draw path combines roofs and walls into a single mesh.
+    fn is_unified(self) -> bool {
+        matches!(self, Walls::UnifiedPulled | Walls::UnifiedQuads)
+    }
+
     /// How a layer's walls draw on `res`'s device, of a bucket whose roofs
     /// are all flat unless `pitched`.
     fn of(res: &Resources<'_>, has_pattern: bool, pitched: bool) -> Walls {
-        if !instanced_walls(res.caps()) {
-            Walls::Quads
-        } else if res.caps().binds_vertex_buffers && !has_pattern && !pitched {
-            Walls::Pulled
-        } else {
+        if !has_pattern && !pitched {
+            if res.caps().binds_vertex_buffers { Walls::UnifiedPulled } else { Walls::UnifiedQuads }
+        } else if instanced_walls(res.caps()) {
             Walls::Instanced
+        } else {
+            Walls::Quads
         }
     }
 }
@@ -418,29 +438,34 @@ fn roof_variants(values: &LayerValues<FillExtrusion>) -> impl Iterator<Item = bo
     [(flat, false), (pitched, true)].into_iter().filter_map(|(drawn, pitched)| drawn.then_some(pitched))
 }
 
-/// The roofs and walls share a row resource. Pulled walls always read
-/// storage buffers, including the buffer with both endpoints.
-fn extrusion_programs(pattern: bool, walls: Walls, buffers: bool) -> (&'static Program, &'static Program) {
+/// The roofs and walls share a row resource. Unified paths return
+/// `(unified_program, None)`.
+fn extrusion_programs(pattern: bool, walls: Walls, buffers: bool) -> (&'static Program, Option<&'static Program>) {
     let choose = |texture, buffer| if buffers { buffer } else { texture };
-    if pattern {
-        let roof = choose(&programs::FILL_EXTRUSION_PATTERN, &programs::FILL_EXTRUSION_PATTERN_BUFFER);
-        let wall = match walls {
-            Walls::Quads => {
-                choose(&programs::FILL_EXTRUSION_PATTERN_WALL, &programs::FILL_EXTRUSION_PATTERN_WALL_BUFFER)
-            }
-            Walls::Instanced | Walls::Pulled => {
-                choose(&programs::FILL_EXTRUSION_PATTERN_INSTANCED, &programs::FILL_EXTRUSION_PATTERN_INSTANCED_BUFFER)
-            }
-        };
-        (roof, wall)
-    } else {
-        let roof = choose(&programs::FILL_EXTRUSION, &programs::FILL_EXTRUSION_BUFFER);
-        let wall = match walls {
-            Walls::Quads => choose(&programs::FILL_EXTRUSION_WALL, &programs::FILL_EXTRUSION_WALL_BUFFER),
-            Walls::Instanced => choose(&programs::FILL_EXTRUSION_INSTANCED, &programs::FILL_EXTRUSION_INSTANCED_BUFFER),
-            Walls::Pulled => &programs::FILL_EXTRUSION_PULLED,
-        };
-        (roof, wall)
+    match walls {
+        Walls::UnifiedPulled => (&programs::FILL_EXTRUSION_PULLED, None),
+        Walls::UnifiedQuads => (&programs::FILL_EXTRUSION_UNIFIED, None),
+        Walls::Quads | Walls::Instanced if pattern => {
+            let roof = choose(&programs::FILL_EXTRUSION_PATTERN, &programs::FILL_EXTRUSION_PATTERN_BUFFER);
+            let wall = match walls {
+                Walls::Quads => {
+                    choose(&programs::FILL_EXTRUSION_PATTERN_WALL, &programs::FILL_EXTRUSION_PATTERN_WALL_BUFFER)
+                }
+                Walls::Instanced | Walls::UnifiedPulled | Walls::UnifiedQuads => choose(
+                    &programs::FILL_EXTRUSION_PATTERN_INSTANCED,
+                    &programs::FILL_EXTRUSION_PATTERN_INSTANCED_BUFFER,
+                ),
+            };
+            (roof, Some(wall))
+        }
+        Walls::Quads => (
+            choose(&programs::FILL_EXTRUSION, &programs::FILL_EXTRUSION_BUFFER),
+            Some(choose(&programs::FILL_EXTRUSION_WALL, &programs::FILL_EXTRUSION_WALL_BUFFER)),
+        ),
+        Walls::Instanced => (
+            choose(&programs::FILL_EXTRUSION, &programs::FILL_EXTRUSION_BUFFER),
+            Some(choose(&programs::FILL_EXTRUSION_INSTANCED, &programs::FILL_EXTRUSION_INSTANCED_BUFFER)),
+        ),
     }
 }
 
@@ -464,19 +489,24 @@ struct ExtrusionShaders {
     wall_occlusion: bool,
     /// Whether the draws sample the frame's shadow map.
     shadows: bool,
+    /// Depth-only variant for unified depth prepasses and shadow casters.
+    depth_only: bool,
     projection: ProjectionVariant,
 }
 
 impl ExtrusionShaders {
-    /// The keys of the roofs' shader and of the walls', of the variants
-    /// that read `uniforms`, the layer's constant paint properties, from
-    /// uniforms.
-    fn keys(self, res: &mut Resources<'_>, uniforms: Uniforms) -> (ShaderKey, ShaderKey) {
+    /// The key(s) of the tile's shader(s): `(unified, None)` for unified paths,
+    /// or `(roofs, Some(walls))` for split paths.
+    fn keys(self, res: &mut Resources<'_>, uniforms: Uniforms) -> (ShaderKey, Option<ShaderKey>) {
         let mut uniforms = uniforms;
         if !self.pitched {
             uniforms.insert("roof_height");
         }
-        let (roofs, walls) = extrusion_programs(self.has_pattern, self.walls, res.caps().binds_vertex_buffers);
+        if self.depth_only {
+            uniforms.insert("color");
+            uniforms.insert("roof_color");
+        }
+        let (primary, secondary) = extrusion_programs(self.has_pattern, self.walls, res.caps().binds_vertex_buffers);
         let key = |program: &'static Program, wall_occlusion: bool| {
             let mut key = res.shader_key(program, uniforms, self.projection);
             key.set_define(programs::SOURCE_ROWS, self.source_only && key.includes(Variants::PerVertex));
@@ -492,9 +522,16 @@ impl ExtrusionShaders {
             if self.shadows {
                 key = key.with_define(programs::SHADOWS);
             }
+            if self.depth_only {
+                key = key.with_define(programs::DEPTH_ONLY);
+            }
             key
         };
-        (key(roofs, false), key(walls, self.wall_occlusion))
+        if let Some(walls) = secondary {
+            (key(primary, false), Some(key(walls, self.wall_occlusion)))
+        } else {
+            (key(primary, self.wall_occlusion), None)
+        }
     }
 }
 
@@ -774,27 +811,47 @@ impl Layer for RenderFillExtrusionLayer {
             cx.add(key.clone());
             cx.add(key.with_define(programs::PARTIAL_TILE));
         };
+        let depth_pass = translucent(&cx.values.evaluated) || has_pattern;
         for pitched in roof_variants(cx.values) {
+            let walls = Walls::of(&cx.res, has_pattern, pitched);
             let shaders = ExtrusionShaders {
                 source_only,
                 has_pattern,
-                walls: Walls::of(&cx.res, has_pattern, pitched),
+                walls,
                 pitched,
                 by_elevation,
                 wall_occlusion: occludes.walls,
                 shadows,
+                depth_only: false,
                 projection: cx.projection,
             };
-            let (roofs, walls) = shaders.keys(&mut cx.res, uniforms);
-            add_with_partial(cx, roofs);
-            add_with_partial(cx, walls);
-            if shadows || by_elevation {
-                let wall_occlusion = shaders.wall_occlusion && shaders.walls == Walls::Pulled && cx.projection.stands();
-                let (depth_roofs, depth_walls) =
-                    ExtrusionShaders { shadows: false, wall_occlusion, by_elevation: false, ..shaders }
+            let (primary, secondary) = shaders.keys(&mut cx.res, uniforms);
+            add_with_partial(cx, primary);
+            if let Some(walls_key) = secondary {
+                add_with_partial(cx, walls_key);
+            }
+            if walls.is_unified() {
+                if depth_pass || shadows {
+                    let wall_occlusion =
+                        shaders.wall_occlusion && walls == Walls::UnifiedPulled && cx.projection.stands();
+                    let (depth_primary, _) = ExtrusionShaders {
+                        shadows: false,
+                        wall_occlusion,
+                        by_elevation: false,
+                        depth_only: true,
+                        ..shaders
+                    }
+                    .keys(&mut cx.res, uniforms);
+                    add_with_partial(cx, depth_primary);
+                }
+            } else if shadows || by_elevation {
+                let (depth_primary, depth_secondary) =
+                    ExtrusionShaders { shadows: false, wall_occlusion: false, by_elevation: false, ..shaders }
                         .keys(&mut cx.res, uniforms);
-                add_with_partial(cx, depth_roofs);
-                add_with_partial(cx, depth_walls);
+                add_with_partial(cx, depth_primary);
+                if let Some(depth_walls) = depth_secondary {
+                    add_with_partial(cx, depth_walls);
+                }
             }
         }
         // The ground's occlusion draws in the frame's projection, or over
@@ -1101,9 +1158,9 @@ struct TileBuilder<'a> {
     projection_variant: ProjectionVariant,
     /// How the walls draw.
     walls: Walls,
-    /// The static quad, and the indexes the walls draw.
-    static_vertices: &'a VertexBuffer,
-    static_indices: &'a IndexBuffer,
+    /// The static quad, and the indexes the instanced walls draw.
+    static_vertices: Option<&'a VertexBuffer>,
+    static_indices: Option<&'a IndexBuffer>,
     has_pattern: bool,
     /// Whether the layer draws into depth before it draws in color.
     depth_pass: bool,
@@ -1117,9 +1174,27 @@ struct TileBuilder<'a> {
 }
 
 impl TileBuilder<'_> {
+    fn empty_tile(&self) -> ExtrusionTile {
+        ExtrusionTile {
+            draws: Vec::new(),
+            shadow_casters: Vec::new(),
+            has_shadows: self.shadow_map.is_some(),
+            shadow_map_id: self.shadow_map.map(Texture::id),
+            opaque: self.opaque,
+            walls: self.walls,
+            rows: None,
+            row_layout: 0,
+            heights: GroundHeights::default(),
+            quad_heights: GroundHeights::default(),
+            occludes: self.occludes,
+            stands: self.projection_variant.stands(),
+            ground: None,
+        }
+    }
+
     /// The draws of `tile`'s `bucket`, laid out with the layer's `evaluated`
-    /// values: of its roofs, then of its walls, each into depth, where the
-    /// layer draws it, then in color.
+    /// values: unified in one draw per pass for flat plain extrusions, or
+    /// separate roofs and walls otherwise.
     fn build(
         &self,
         res: &mut Resources<'_>,
@@ -1127,6 +1202,9 @@ impl TileBuilder<'_> {
         binders: &FillExtrusionBinders,
         evaluated: &FillExtrusionPaintProperties<PossiblyEvaluated>,
     ) -> ExtrusionTile {
+        if self.walls.is_unified() {
+            return self.build_unified(res, tile_bucket, binders, evaluated);
+        }
         let (bucket, geometry) = (tile_bucket.bucket, tile_bucket.geometry());
         let indexed = !bucket.row_vertices.is_empty();
         let vertices = if indexed {
@@ -1135,21 +1213,7 @@ impl TileBuilder<'_> {
             bucket_vertices(geometry, &bucket.vertices)
         };
         let (Some(vertices), Some(triangles)) = (vertices, bucket_indexes(geometry, &bucket.triangles)) else {
-            return ExtrusionTile {
-                draws: Vec::new(),
-                shadow_casters: Vec::new(),
-                has_shadows: self.shadow_map.is_some(),
-                shadow_map_id: self.shadow_map.map(Texture::id),
-                opaque: self.opaque,
-                walls: self.walls,
-                rows: None,
-                row_layout: 0,
-                heights: GroundHeights::default(),
-                quad_heights: GroundHeights::default(),
-                occludes: self.occludes,
-                stands: self.projection_variant.stands(),
-                ground: None,
-            };
+            return self.empty_tile();
         };
         let vertex_count = vertices.count();
         // A wall from each vertex to the next, but from the last, which
@@ -1185,24 +1249,14 @@ impl TileBuilder<'_> {
                 (!bucket.wall_segments.is_empty()).then(|| bucket_indexes(geometry, &bucket.wall_indices)).flatten();
             let ranges: Vec<DrawRange> = bucket.wall_segments.iter().map(SegmentBase::range).collect();
             (None, 4 * walls, indexes, ranges)
-        } else if self.walls == Walls::Pulled {
-            let indexes =
-                (!bucket.wall_segments.is_empty()).then(|| bucket_indexes(geometry, &bucket.wall_indices)).flatten();
-            let ranges: Vec<DrawRange> = bucket
-                .wall_segments
-                .iter()
-                .map(|segment| {
-                    let range = segment.range();
-                    DrawRange { base_vertex: 0, first_instance: range.base_vertex as u32 / 4, ..range }
-                })
-                .collect();
-            (None, 4 * walls, indexes, ranges)
-        } else {
-            let (corners, outline) = read_wall_instances(self.static_vertices, &vertices, indexed);
+        } else if let (Some(static_vertices), Some(static_indices)) = (self.static_vertices, self.static_indices) {
+            let (corners, outline) = read_wall_instances(static_vertices, &vertices, indexed);
             wall_vertices.push(corners);
             let instances: Vec<VertexBinding> = outline.into_iter().chain(wall_roofs).collect();
             let ranges = vec![crate::layers::fill_extrusion::fill_extrusion_segment(walls).range()];
-            (Some(instances), self.static_vertices.count(), Some(self.static_indices.clone()), ranges)
+            (Some(instances), static_vertices.count(), Some(static_indices.clone()), ranges)
+        } else {
+            (None, 0, None, Vec::new())
         };
 
         // A pattern draws over the color, and a bucket laid out for a color
@@ -1218,14 +1272,17 @@ impl TileBuilder<'_> {
             by_elevation: elevation_colors.is_some(),
             wall_occlusion: self.occludes.walls,
             shadows: has_shadows,
+            depth_only: false,
             projection: self.projection_variant,
         };
-        let (shader, wall_shader) = shaders.keys(res, uniforms);
+        let (shader, Some(wall_shader)) = shaders.keys(res, uniforms) else {
+            return self.empty_tile();
+        };
         let (depth_shader, depth_wall_shader) = if has_shadows || elevation_colors.is_some() {
-            // The pulled walls index the same height records in every pass.
-            let wall_occlusion =
-                shaders.wall_occlusion && self.walls == Walls::Pulled && self.projection_variant.stands();
-            ExtrusionShaders { shadows: false, wall_occlusion, by_elevation: false, ..shaders }.keys(res, uniforms)
+            let (depth_roof, depth_wall) =
+                ExtrusionShaders { shadows: false, wall_occlusion: false, by_elevation: false, ..shaders }
+                    .keys(res, uniforms);
+            (depth_roof, depth_wall.unwrap_or_else(|| wall_shader.clone()))
         } else {
             (shader.clone(), wall_shader.clone())
         };
@@ -1349,15 +1406,162 @@ impl TileBuilder<'_> {
             None
         };
         for draw in draws.iter().chain(&shadow_casters) {
-            let pulled = draw.walls && self.walls == Walls::Pulled;
-            if pulled {
-                draw.mesh.read_as_storage(res, WALL_VERTICES_ID, Some(vertices.clone()));
-            }
             let reads_rows = if draw.walls { wall_rows } else { roof_rows };
             if let Some(rows) = &rows
                 && reads_rows
             {
-                rows.bind(res, &draw.mesh, if pulled { PULLED_ROWS } else { ROW_BUFFER }, ROW_TEXTURE);
+                rows.bind(res, &draw.mesh, ROW_BUFFER, ROW_TEXTURE);
+            }
+        }
+
+        ExtrusionTile {
+            draws,
+            shadow_casters,
+            has_shadows,
+            shadow_map_id: self.shadow_map.map(Texture::id),
+            opaque: self.opaque,
+            walls: self.walls,
+            rows,
+            row_layout,
+            heights: GroundHeights::default(),
+            quad_heights: GroundHeights::default(),
+            occludes: self.occludes,
+            stands: self.projection_variant.stands(),
+            ground: None,
+        }
+    }
+
+    /// Builds a single unified roof+wall mesh per pass for flat plain extrusions
+    /// (`Walls::UnifiedPulled` on storage-buffer backends and `Walls::UnifiedQuads`
+    /// on non-pulled backends).
+    fn build_unified(
+        &self,
+        res: &mut Resources<'_>,
+        tile_bucket: TileData<'_, RenderFillExtrusionLayer>,
+        binders: &FillExtrusionBinders,
+        evaluated: &FillExtrusionPaintProperties<PossiblyEvaluated>,
+    ) -> ExtrusionTile {
+        let (bucket, geometry) = (tile_bucket.bucket, tile_bucket.geometry());
+        let Some(indexes) =
+            (!bucket.unified_ranges.is_empty()).then(|| bucket_indexes(geometry, &bucket.unified_indices)).flatten()
+        else {
+            return self.empty_tile();
+        };
+
+        let (indexed, storage_vertices, vertex_bindings, vertex_count) = match self.walls {
+            Walls::UnifiedPulled => {
+                let indexed = !bucket.row_vertices.is_empty();
+                let Some(vertices) = (if indexed {
+                    bucket_vertices(geometry, &bucket.row_vertices)
+                } else {
+                    bucket_vertices(geometry, &bucket.vertices)
+                }) else {
+                    return self.empty_tile();
+                };
+                let count = vertices.count();
+                (indexed, Some(vertices), Vec::new(), count)
+            }
+            Walls::UnifiedQuads => {
+                let indexed = !bucket.unified_row_vertices.is_empty();
+                let Some(vertices) = (if indexed {
+                    bucket_vertices(geometry, &bucket.unified_row_vertices)
+                } else {
+                    bucket_vertices(geometry, &bucket.unified_vertices)
+                }) else {
+                    return self.empty_tile();
+                };
+                let count = vertices.count();
+                let binding = if indexed {
+                    VertexBinding::of::<ExtrusionUnifiedRowVertex>(&vertices)
+                } else {
+                    VertexBinding::of::<ExtrusionUnifiedVertex>(&vertices)
+                };
+                (indexed, None, vec![binding], count)
+            }
+            Walls::Instanced | Walls::Quads => return self.empty_tile(),
+        };
+
+        let uniforms = binders.row_uniforms(evaluated);
+        let row_layout = binders.row_layout(false) | u32::from(indexed) << 31;
+        let by_elevation = !uniforms.contains("color");
+        let elevation_colors = binders.fill_extrusion_color.elevation().filter(|_| by_elevation);
+        let has_shadows = self.shadow_map.is_some();
+        let shaders = ExtrusionShaders {
+            source_only: binders.source_rows(),
+            has_pattern: false,
+            walls: self.walls,
+            pitched: false,
+            by_elevation: elevation_colors.is_some(),
+            wall_occlusion: self.occludes.walls,
+            shadows: has_shadows,
+            depth_only: false,
+            projection: self.projection_variant,
+        };
+        let (shader, _) = shaders.keys(res, uniforms);
+        let depth_shader = (self.depth_pass || has_shadows).then(|| {
+            // Pulled terrain reads stride-2 height records in every pass when
+            // wall occlusion is enabled.
+            let wall_occlusion =
+                shaders.wall_occlusion && self.walls == Walls::UnifiedPulled && self.projection_variant.stands();
+            ExtrusionShaders { shadows: false, wall_occlusion, by_elevation: false, depth_only: true, ..shaders }
+                .keys(res, uniforms)
+                .0
+        });
+        let elevation_colors = elevation_colors.map(|colors| colors.texture(res));
+        let color = Some(extrusion_color_mode(self.opaque));
+        let color_textures =
+            DrawTextures { atlases: None, elevation_colors: elevation_colors.as_ref(), shadow_map: self.shadow_map };
+        let depth_textures = DrawTextures { atlases: None, elevation_colors: None, shadow_map: None };
+
+        let shared = SharedGeometry {
+            vertices: &vertex_bindings,
+            instances: None,
+            vertex_count,
+            mode: DrawMode::Triangles(),
+            indexes: &indexes,
+            ranges: &bucket.unified_ranges,
+        };
+        let clip = self.depth_pass;
+        let back_cull = CullFaceMode::back_ccw();
+        let two_sided = CullFaceMode::disabled();
+        let mut draws = Vec::with_capacity(1 + usize::from(self.depth_pass));
+        let mut shadow_casters = Vec::with_capacity(usize::from(has_shadows));
+        if let Some(depth_shader) = &depth_shader {
+            if self.depth_pass {
+                draws.push(extrusion_draw(res, depth_shader, false, None, back_cull, false, &shared, depth_textures));
+            }
+            if has_shadows {
+                shadow_casters.push(extrusion_draw(
+                    res,
+                    depth_shader,
+                    false,
+                    None,
+                    two_sided,
+                    false,
+                    &shared,
+                    depth_textures,
+                ));
+            }
+        }
+        draws.push(extrusion_draw(res, &shader, false, color, back_cull, clip, &shared, color_textures));
+
+        let color_rows = shader.includes(Variants::PerVertex);
+        let depth_rows = depth_shader.as_ref().is_some_and(|s| s.includes(Variants::PerVertex));
+        let rows = if color_rows || depth_rows {
+            FeatureRows::upload(res, geometry, &binders.interleaved_vertex_buffer)
+        } else {
+            None
+        };
+        let row_buffer = if self.walls == Walls::UnifiedPulled { PULLED_ROWS } else { ROW_BUFFER };
+        for draw in draws.iter().chain(&shadow_casters) {
+            if let Some(vertices) = &storage_vertices {
+                draw.mesh.read_as_storage(res, WALL_VERTICES_ID, Some(vertices.clone()));
+            }
+            let reads_rows = if draw.priority == 0 { depth_rows } else { color_rows };
+            if let Some(rows) = &rows
+                && reads_rows
+            {
+                rows.bind(res, &draw.mesh, row_buffer, ROW_TEXTURE);
             }
         }
 
@@ -1590,12 +1794,17 @@ impl RenderFillExtrusionLayer {
         shadow_map: Option<&Texture>,
     ) -> ExtrusionTile {
         let walls = Walls::of(res, has_pattern, render_data.bucket.has_pitched_roofs());
-        let static_vertices = &*self
-            .static_data_vertices
-            .get_or_insert_with(|| res.vertices(&crate::layers::fill_extrusion::fill_extrusion_vertices()));
-        let static_indices = &*self
-            .strip_indices
-            .get_or_insert_with(|| res.indexes(&crate::layers::fill_extrusion::fill_extrusion_strip_indices()));
+        let (static_vertices, static_indices) = if walls == Walls::Instanced {
+            let v = &*self
+                .static_data_vertices
+                .get_or_insert_with(|| res.vertices(&crate::layers::fill_extrusion::fill_extrusion_vertices()));
+            let i = &*self
+                .strip_indices
+                .get_or_insert_with(|| res.indexes(&crate::layers::fill_extrusion::fill_extrusion_strip_indices()));
+            (Some(v), Some(i))
+        } else {
+            (None, None)
+        };
         let builder = TileBuilder {
             projection_variant,
             walls,

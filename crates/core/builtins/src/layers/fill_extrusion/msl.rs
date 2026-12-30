@@ -99,15 +99,6 @@ macro_rules! wall_top {
     };
 }
 
-/// [`wall_top`] of the walls that draw only under flat roofs.
-macro_rules! flat_wall_top {
-    () => {
-        r"
-    const float top = height;
-"
-    };
-}
-
 /// `light_at`, the light on a surface at a point of the tile.
 macro_rules! light_at {
     () => {
@@ -168,11 +159,7 @@ float3 lit_color(const float3 base, const float peak, const float facing, const 
     };
 }
 
-/// The plain roofs' and walls' lighting, their fragment stage and
-/// `plain_stage`, which sets a vertex's stage. The variants that color by
-/// elevation read the color at the fragment's height above the ground from
-/// its extrusion's run of colors ([`super::elevation`]) and light it.
-macro_rules! plain_stage {
+macro_rules! plain_stage_decls {
     () => {
         concat!(
             light_at!(),
@@ -331,18 +318,27 @@ float4 elevation_color(texture2d<float, access::read> colors, const float elevat
     return mix(at_min, at_max, run.z);
 }
 #endif
+"
+        )
+    };
+}
 
-fragment FragmentOutput fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS) {
+macro_rules! plain_fragment_body {
+    ($elev_base:expr) => {
+        concat!(
+            r"
 #if defined(SHADOWS)
     const float shadow_weight = props.shadow_params.x * shadow_occluded(in.shadow_coord.xyz, props.shadow_params.y, props.shadow_params.z, in.shadow_coord.w > 0.0, true, shadow_map, shadow_map_sampler);
 #endif
 #ifdef PARTIAL_TILE",
-        crate::layers::tile_coverage::clip_msl!(),
-        r"
+            crate::layers::tile_coverage::clip_msl!(),
+            r"
 #endif
 #if defined(WALL_OCCLUSION)
 #if defined(ELEVATION_COLOR)
-    const float4 base_color = elevation_color(elevation_colors, in.elevation, in.run);
+    const float4 base_color = ",
+            $elev_base,
+            r";
 #else
     const float4 base_color = float4(in.color);
 #endif
@@ -369,6 +365,24 @@ fragment FragmentOutput fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_
 #endif
 #endif
     return { half4(mln_fog_at(color, in.position.w, in.position.xy, paintParams)) };
+"
+        )
+    };
+}
+
+/// The plain roofs' and walls' lighting, their fragment stage and
+/// `plain_stage`, which sets a vertex's stage. The variants that color by
+/// elevation read the color at the fragment's height above the ground from
+/// its extrusion's run of colors ([`super::elevation`]) and light it.
+macro_rules! plain_stage {
+    () => {
+        concat!(
+            plain_stage_decls!(),
+            r"
+fragment FragmentOutput fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS) {
+",
+            plain_fragment_body!("elevation_color(elevation_colors, in.elevation, in.run)"),
+            r"
 }
 "
         )
@@ -495,65 +509,313 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_
     fast_math: true,
 };
 
-// The pulled walls read the bucket's vertices and paint values by vertex
-// index, four vertices a wall, as storage buffers
-// (`FILL_EXTRUSION_PULLED`'s `wallVertices` and on).
+/// Unified plain fragment/stage prelude: minimal `FragmentStage` and empty
+/// fragment under `DEPTH_ONLY`, full shading otherwise. Keeps one
+/// `fragmentMain` signature so `MLN_FRAGMENT_BINDINGS` appears exactly once.
+macro_rules! unified_plain_stage {
+    () => {
+        concat!(
+            r"
+#if defined(DEPTH_ONLY)
+struct FragmentStage {
+    float4 position [[position, invariant]];
+#ifdef PARTIAL_TILE
+    float2 tile_at;
+#endif
+};
+
+struct FragmentOutput {
+    half4 color [[color(0)]];
+};
+#else
+",
+            plain_stage_decls!(),
+            r"
+#endif
+
+fragment FragmentOutput fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS) {
+#if defined(DEPTH_ONLY)
+#ifdef PARTIAL_TILE",
+            crate::layers::tile_coverage::clip_msl!(),
+            r"
+#endif
+    return { half4(0.0h) };
+#else
+",
+            plain_fragment_body!(
+                "in.color.a > 0.0h ? float4(in.color) : elevation_color(elevation_colors, in.elevation, in.run)"
+            ),
+            r"
+#endif
+}
+"
+        )
+    };
+}
+
+macro_rules! coalesced_base_and_height_msl {
+    ($feature:expr) => {
+        concat!(
+            r"
+#if !defined(HAS_UNIFORM_u_base) && !defined(HAS_UNIFORM_u_height) && defined(SOURCE_ROWS)
+    const uint base_off = (drawable.row_layout >> 4u) & 15u;
+    const uint height_off = (drawable.row_layout >> 8u) & 15u;
+    const uint row_base = ",
+            $feature,
+            r" * (drawable.row_layout & 15u);
+    const float4 base_quad = row_quad(ROW_DATA, row_base + (base_off >> 2u));
+    const float base = base_quad[base_off & 3u];
+    float4 height_quad;
+    if ((base_off >> 2u) == (height_off >> 2u)) {
+        height_quad = base_quad;
+    } else {
+        height_quad = row_quad(ROW_DATA, row_base + (height_off >> 2u));
+    }
+    const float height = max(height_quad[height_off & 3u], base);
+#else
+#if defined(HAS_UNIFORM_u_base)
+    const auto base = props.base;
+#else
+    const auto base = row_number(ROW_DATA, ",
+            $feature,
+            r", drawable.row_layout, 4u, drawable.base_t);
+#endif
+#if defined(HAS_UNIFORM_u_height)
+    const auto height = max(props.height, base);
+#else
+    const auto height = max(row_number(ROW_DATA, ",
+            $feature,
+            r", drawable.row_layout, 8u, drawable.height_t), base);
+#endif
+#endif
+"
+        )
+    };
+}
+
+macro_rules! unified_plain_finish_msl {
+    ($feature:expr, $local_ground:expr) => {
+        concat!(
+            r"
+#if defined(DEPTH_ONLY)
+    FragmentStage out;
+    out.position = position;
+#ifdef PARTIAL_TILE
+    out.tile_at = (at - drawable.tile_part.xy) * drawable.tile_part.zw;
+#endif
+    return out;
+#else
+#if defined(ELEVATION_COLOR) && !defined(HAS_UNIFORM_u_color)
+    float4 color = row_block(ROW_DATA, ",
+            $feature,
+            r", drawable.row_layout, 20u);
+#elif defined(HAS_UNIFORM_u_color)
+    float4 color = props.color;
+#else
+    float4 color = row_color(ROW_DATA, ",
+            $feature,
+            r", drawable.row_layout, 20u, drawable.color_t);
+#endif
+
+    bool roofed = false;
+    float4 roof_color = float4(0.0);
+    if (is_roof) {
+#if defined(HAS_UNIFORM_u_roof_color)
+        roofed = props.roof_color.x >= 0.0;
+        roof_color = props.roof_color;
+#else
+        const float4 roof_colors = row_color_stops(ROW_DATA, ",
+            $feature,
+            r", drawable.row_layout, 24u);
+        roofed = (drawable.roof_color_t >= 1.0 || roof_colors.x >= 0.0)
+            && (drawable.roof_color_t <= 0.0 || roof_colors.z >= 0.0);
+        roof_color = unpack_mix_color(roof_colors, drawable.roof_color_t);
+#endif
+#if !defined(ELEVATION_COLOR)
+        if (roofed) {
+            color = roof_color;
+        }
+#endif
+    }
+
+    const float2 light = light_of(normal, light_at(at, projection, props), t, base, height, props);
+    FragmentStage out = plain_stage(position, color, normal, light, opacity, z - ele, drawable.color_t, at, z, drawable, projection, props);
+#if defined(WALL_OCCLUSION)
+#if defined(TERRAIN)
+    out.wall_height = is_roof ? 1.0e9 : z - (",
+            $local_ground,
+            r");
+#else
+    out.wall_height = is_roof ? 1.0e9 : z;
+#endif
+#endif
+#if defined(ELEVATION_COLOR)
+    if (roofed) {
+#if defined(WALL_OCCLUSION)
+        out.color = half4(half3(roof_color.rgb), 1.0h);
+#else
+        out.color = half4(shade(roof_color, light, opacity, 1.0, props));
+#if defined(SHADOWS)
+        out.shadow_color = half4(shade(roof_color, float2(0.0, light.y), opacity, 1.0, props));
+#endif
+#endif
+    }
+#endif
+    return out;
+#endif
+"
+        )
+    };
+}
+
+// Unified flat-roof + wall mesh drawn from storage buffers without vertex
+// attributes (`FILL_EXTRUSION_PULLED`'s `wallVertices` and on).
 pub(crate) const FILL_EXTRUSION_PULLED: MslSource = MslSource {
     vertex_main_function: r"vertexMain",
     fragment_main_function: r"fragmentMain",
     source: concat!(
+        r"
+#if !defined(DEPTH_ONLY)
+",
         wall_normal!(),
         r"
-#if !defined(HAS_UNIFORM_u_base) || !defined(HAS_UNIFORM_u_color) || !defined(HAS_UNIFORM_u_height) || !defined(HAS_UNIFORM_u_opacity)
+#endif
+#if !defined(HAS_UNIFORM_u_base) || !defined(HAS_UNIFORM_u_color) || !defined(HAS_UNIFORM_u_height) || !defined(HAS_UNIFORM_u_opacity) || !defined(HAS_UNIFORM_u_roof_color)
 #define MLN_PER_VERTEX
 #endif
-
-// What the instanced walls read as attributes.
-struct WallVertex {
-    short2 pos;
-    short2 outline_pos;
-    ushort2 decimals_ed;
-    short2 next_outline_pos;
-    ushort2 next_decimals_ed;
-    uint feature;
-#if defined(TERRAIN)
-    float3 ground_height;
-#endif
-};
 ",
-        extrusion_wall!(flat_wall_top!()),
+        unified_plain_stage!(),
         r"
 FragmentStage vertex vertexMain(uint vertex_id [[vertex_id]], uint instance_id [[instance_id]] MLN_VERTEX_BINDINGS) {
     device const FillExtrusionDrawableUBO& drawable = drawableVector[uboIndex];
+    device const ProjectionUBO& projection = projectionVector[uboIndex];
 
-    // Four vertices a wall, in the order of the static quad's corners. The draw's
-    // first wall is its instance index (`RenderStaticData::pulled_quads_segments`).
-    const uint wall_index = instance_id + vertex_id / 4;
-    const uint corner = vertex_id % 4;
+    // Wall corners occupy `0..0xC000` (`4 * local + corner`, bit-shift decoded),
+    // while chunk roofs occupy contiguous indices `0xC000 + local`. Bit 30 of
+    // `instance_id` selects wide roof-only indexing (`0 + vertex_id`) for
+    // oversized polygons.
+    const bool roof_wide = (instance_id & 0x40000000u) != 0u;
+    const bool is_roof = roof_wide || vertex_id >= 0xc000u;
+    const uint base_idx = instance_id & 0x3fffffffu;
+    const uint idx = base_idx + (is_roof ? (vertex_id - (roof_wide ? 0u : 0xc000u)) : (vertex_id >> 2u));
+    const uint slot = vertex_id & 3u;
+
     const uint stride = 2u + (drawable.row_layout >> 31u);
-    const uint start = stride * wall_index;
-    WallVertex vertx;
-    vertx.pos = short2(corner < 2 ? 1 : 0, corner & 1);
-    vertx.outline_pos = as_type<short2>(wallVertices[start]);
-    vertx.decimals_ed = as_type<ushort2>(wallVertices[start + 1u]);
-    vertx.next_outline_pos = as_type<short2>(wallVertices[start + stride]);
-    vertx.next_decimals_ed = as_type<ushort2>(wallVertices[start + stride + 1u]);
+    const uint start = stride * idx;
+    const float2 p1 = float2(as_type<short2>(wallVertices[start]));
+    const uint dec1 = wallVertices[start + 1u] & 0xffffu;
 #ifdef MLN_PER_VERTEX
-    vertx.feature = wallVertices[start + 2u];
+    const uint feature = wallVertices[start + 2u];
+#else
+    const uint feature = 0u;
 #endif
+",
+        coalesced_base_and_height_msl!("feature"),
+        r"
+#if defined(HAS_UNIFORM_u_opacity)
+    const float opacity = props.opacity;
+#else
+    const float opacity = clamp(row_number(ROW_DATA, feature, drawable.row_layout, 12u, drawable.opacity_t), 0.0, 1.0) * props.opacity;
+    if (opacity <= 0.0) {
+        FragmentStage empty{};
+        empty.position = float4(0.0);
+        return empty;
+    }
+#endif
+
+    float2 at;
+    float t;
+#if !defined(DEPTH_ONLY)
+    float3 normal;
+    uint pos_x = 0u;
+#endif
+    if (is_roof) {
+        at = p1;
+        t = 1.0;
+#if !defined(DEPTH_ONLY)
+        normal = float3(0.0, 0.0, 1.0);
+#endif
+    } else {
+        if ((dec1 & 1u) != 0u) {
+            FragmentStage empty{};
+            empty.position = float4(0.0);
+            return empty;
+        }
+        const float2 p2 = float2(as_type<short2>(wallVertices[start + stride]));
+        const uint corner_x = slot < 2u ? 1u : 0u;
+        at = corner_x != 0u ? p2 : p1;
+        t = float(slot & 1u);
+#if !defined(DEPTH_ONLY)
+        pos_x = corner_x;
+        const uint next_dec = wallVertices[start + stride + 1u] & 0xffffu;
+        const float2 edgevector = normalize(p2 - p1);
+        const float2 own = float2(-edgevector.y, edgevector.x);
+        normal = float3(corner_x == 0u ? wall_normal(dec1, own) : wall_normal(next_dec, own), 0.0);
+#endif
+    }
+
 #if defined(TERRAIN)
 #if defined(WALL_OCCLUSION)
-    vertx.ground_height = float3(wallHeights[2 * wall_index], wallHeights[2 * wall_index + 1], wallHeights[2 * wall_index + 3]);
+    const float ele = wallHeights[2u * idx];
 #else
-    vertx.ground_height = float3(wallHeights[wall_index], 0.0, 0.0);
+    const float ele = wallHeights[idx];
 #endif
+    const float z = (t != 0.0) ? height + ele : base + ele - (base != 0.0 ? 0.0 : 10.0);
+#else
+    const float ele = 0.0;
+    const float z = (t != 0.0) ? height : base;
 #endif
 
-    return wall(vertx, drawable, projectionVector[uboIndex], props
-#ifdef MLN_PER_VERTEX
-                , ROW_DATA
+    const float4 position = projectTileFor3D(at, z, projection);
+",
+        unified_plain_finish_msl!("feature", "pos_x == 0u ? wallHeights[2u * idx + 1u] : wallHeights[2u * idx + 3u]"),
+        r"
+}
+"
+    ),
+    fast_math: true,
+};
+
+// Unified flat-roof + wall mesh with compact per-vertex attributes.
+pub(crate) const FILL_EXTRUSION_UNIFIED: MslSource = MslSource {
+    vertex_main_function: r"vertexMain",
+    fragment_main_function: r"fragmentMain",
+    source: concat!(
+        unified_plain_stage!(),
+        r"
+FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_VERTEX_BINDINGS) {
+    device const FillExtrusionDrawableUBO& drawable = drawableVector[uboIndex];
+    device const ProjectionUBO& projection = projectionVector[uboIndex];
+",
+        coalesced_base_and_height_msl!("vertx.feature"),
+        r"
+#if defined(HAS_UNIFORM_u_opacity)
+    const float opacity = props.opacity;
+#else
+    const float opacity = clamp(row_number(ROW_DATA, vertx.feature, drawable.row_layout, 12u, drawable.opacity_t), 0.0, 1.0) * props.opacity;
 #endif
-    );
+
+    const bool is_roof = vertx.normal_t.x == 0 && vertx.normal_t.y == 0;
+    const float t = is_roof ? 1.0 : float(vertx.normal_t.x & 1);
+#if !defined(DEPTH_ONLY)
+    const float3 normal = is_roof
+        ? float3(0.0, 0.0, 1.0)
+        : float3(float(vertx.normal_t.x >> 1) / 16383.0, float(vertx.normal_t.y) / 32767.0, 0.0);
+#endif
+
+#if defined(TERRAIN)
+    const float ele = vertx.ground_height.x;
+    const float z = (t != 0.0) ? height + ele : base + ele - (base != 0.0 ? 0.0 : 10.0);
+#else
+    const float ele = 0.0;
+    const float z = (t != 0.0) ? height : base;
+#endif
+
+    const float2 at = float2(vertx.pos);
+    const float4 position = opacity > 0.0 ? projectTileFor3D(at, z, projection) : float4(0.0);
+",
+        unified_plain_finish_msl!("vertx.feature", "vertx.ground_height.y"),
+        r"
 }
 "
     ),
