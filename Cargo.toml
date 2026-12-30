@@ -728,14 +728,10 @@ fsst-rs = { path = "patches/fsst-rs" }
 # checkout's test build gigabytes larger, more so where it goes into the
 # binaries, as on Linux and Android.
 #
-# Incremental compilation is off: its caches hold a second copy of every
-# workspace crate's code for each feature set and target it builds for, and
-# take half of a checkout's test build. Without it a workspace crate builds
-# from scratch after an edit, taking seconds longer, and sccache can share it
-# between checkouts. `CARGO_INCREMENTAL=1` turns it back on.
+# Incremental compilation stays on for local edit loops (`CARGO_INCREMENTAL=0`
+# turns it off when disk space is tight; CI disables it via `rust-cache`).
 [profile.dev]
 debug = "line-tables-only"
-incremental = false
 
 # Dependencies build without debug info, so a backtrace names their frames
 # without files and lines, and at opt-level 1, which shrinks the test binaries
@@ -744,14 +740,13 @@ incremental = false
 debug = false
 opt-level = 1
 
-# Interactive apps keep debug checks and line tables, with optimized code
-# and incremental compilation for development.
+# Interactive apps keep debug checks and line tables, with optimized code for
+# development.
 [profile.dev-opt]
 inherits = "dev"
 opt-level = 2
 lto = false
 codegen-units = 16
-incremental = true
 
 # Overrides the opt-level that dev-opt inherits from dev's dependencies.
 [profile.dev-opt.package."*"]
