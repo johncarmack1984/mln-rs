@@ -52,10 +52,21 @@ components. No URL means no fetch. This gives the host enough information to
 apply resource policy, share downloads and enumerate explicit URLs for offline
 use. Template expansions require actual names.
 
+## Example SVG plugin
+
+Register `mln_vector_sprites::register(&mut builder)?` or load the
+[standalone SVG module](../ffi/plugin-c/examples/vector_sprites.rs). An asset
+takes a `url` or an `inline` SVG document. Documents are static, limited to 1
+MiB, and cannot fetch other images. The plugin rasterizes at the requested
+density, up to 8× and 1024 pixels per side.
+
 ## Writing a provider
 
 Register a [`SpritePlugin`](../crates/plugin-sdk/src/sprite.rs) with
-`RegistryBuilder::add_sprite_plugin`.
+`RegistryBuilder::add_sprite_plugin` or through the standalone plugin registrar.
+The [SVG provider](../crates/plugins/vector-sprites/src/lib.rs) returns pixels.
+The [animated marker example](../ffi/plugin-c/examples/dynamic_test_plugin.rs)
+shows both GPU and CPU animation.
 
 `prepare` runs on a worker. It receives the local name, JSON options without the
 URL, optional file bytes and the requested density. The renderer uses display
@@ -96,3 +107,9 @@ resolved textures keyed by `(name, style_image_version)`. Reacquire a cached
 texture when `style_image_version` changes. Frame updates preserve the
 registration and version. `style_image_pixels` returns `None` for dynamic images
 even while paused.
+
+The [standalone ABI](../ffi/c/include/maplibre_plugin_abi.h) uses the same
+worker and renderer split. Register a provider with `REGISTER_SPRITE` and
+implement `SPRITE_PREPARE`. Recipes also require `SPRITE_CREATE_INSTANCE`,
+`SPRITE_RENDER` and `SPRITE_DESTROY_INSTANCE`. Draw and resource handles
+borrowed by a render are valid only during that call.

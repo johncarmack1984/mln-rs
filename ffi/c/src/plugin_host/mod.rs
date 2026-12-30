@@ -15,6 +15,7 @@ pub(crate) mod program;
 pub(crate) mod projection;
 pub(crate) mod query;
 pub(crate) mod resources;
+mod sprite;
 pub(crate) mod web;
 
 use core::ffi::{CStr, c_void};
@@ -512,6 +513,7 @@ pub(crate) struct StagedLoad {
     layers: Vec<layer::StagedLayer>,
     expressions: Vec<(String, Vec<DynamicOverload>)>,
     projections: Vec<Crs>,
+    sprites: Vec<sprite::Plugin>,
     members: Vec<Arc<dyn ErasedMember>>,
     feature_transforms: Vec<Arc<dyn FeatureTransformer>>,
     targets: Vec<Arc<GuestTarget>>,
@@ -588,6 +590,9 @@ impl StagedLoad {
         for (name, overloads) in self.expressions {
             builder.functions_mut().add_dynamic(&name, overloads).map_err(crate::registry::map_register_error)?;
         }
+        for sprite in self.sprites {
+            builder.add_sprite_provider(sprite).map_err(plugin_error)?;
+        }
         for crs in self.projections {
             builder.add_projection(crs).map_err(crate::registry::map_register_error)?;
         }
@@ -626,6 +631,7 @@ pub(crate) enum BorrowedEntry {
     TileGeometry(*const DynamicBucket),
     Resources(*const HostResources),
     Draws(*mut HostDraws<'static>),
+    SpriteGroup(*mut mln_engine::draw::Group),
     TileBuildCx(*mut EngineTileBuildCx<'static, 'static>),
     TileGeometryBuilder(*mut DynamicBucket),
     ResourceBuilder(*mut ResourceDecodeBuilder),

@@ -38,6 +38,7 @@ pub(crate) fn handle_host_call(
         // 0x0000: Registration & global
         HostOp::RegisterLayer => layer::register_layer(owner, req, payload),
         HostOp::RegisterExpression => expression::register_expression(owner, req, payload),
+        HostOp::RegisterSprite => super::sprite::register(owner, req, payload),
         HostOp::RegisterProjection => projection::register_projection(owner, req, payload),
         HostOp::RegisterMember => extension::register_member(owner, req, payload),
         HostOp::RegisterFeatureTransform => extension::register_feature_transform(owner, req, payload),

@@ -3195,6 +3195,7 @@ dependencies = [
  "mln-rs-render-test",
  "mln-rs-space",
  "mln-rs-style",
+ "mln-rs-vector-sprites",
  "mln-rs-wire",
  "parking_lot",
  "serde_json",
@@ -3387,6 +3388,18 @@ name = "mln-rs-unicode-tables"
 version = "0.0.28"
 dependencies = [
  "unicode-bidi",
+]
+
+[[package]]
+name = "mln-rs-vector-sprites"
+version = "0.0.28"
+dependencies = [
+ "data-url",
+ "mln-rs-plugin",
+ "mln-rs-render-test",
+ "resvg",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -58,6 +58,14 @@ pub(crate) struct HostResources {
 }
 
 impl HostResources {
+    pub(crate) fn from_sprite(res: &mut Resources<'_>) -> Self {
+        unsafe fn access_sprite(owner: *mut c_void, f: &mut dyn FnMut(&mut Resources<'_>)) {
+            // SAFETY: the renderer lends its allocator for this synchronous callback.
+            f(unsafe { &mut *owner.cast::<Resources<'_>>() });
+        }
+        Self { owner: core::ptr::from_mut(res).cast(), access: access_sprite }
+    }
+
     pub(crate) fn from_tile_cx(cx: *mut DynamicTileCx<'_, '_>) -> Self {
         unsafe fn access_tile(owner: *mut c_void, f: &mut dyn FnMut(&mut Resources<'_>)) {
             // SAFETY: `owner` points to the live `DynamicTileCx` for this synchronous call.
@@ -704,6 +712,23 @@ pub(crate) fn draws_push(
     req: &[u8],
     payload: &[u8],
 ) -> Result<HostReply, Error> {
+    if let Some(BorrowedEntry::SpriteGroup(ptr)) = lookup_borrowed(handle.id()) {
+        // SAFETY: this exclusive handle borrows the group during the sprite call.
+        let group = unsafe { &mut *ptr };
+        decode_draws_push_borrowed(req, payload, |target, mesh, tile, _, blocks| -> Result<(), Error> {
+            if target.is_some() || tile.is_some() {
+                return Err(Error::invalid_argument("sprite draws cannot target a layer or tile"));
+            }
+            with_render_handles(|tables| {
+                let mesh =
+                    tables.meshes.get(owner, mesh).ok_or_else(|| Error::invalid_argument("unknown sprite mesh"))?;
+                group.push_raw(mesh, Draw { order: 0, opaque: false, depth: Depth::Off, clip: false }, blocks)?;
+                Ok(())
+            })
+        })
+        .map_err(abi_error)??;
+        return Ok(HostReply::empty());
+    }
     let draws = borrow_draws(handle)?;
     decode_draws_push_borrowed(req, payload, |target_handle, mesh_handle, tile, options, slices| {
         let draw = to_draw_options(options)?;

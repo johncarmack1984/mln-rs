@@ -82,6 +82,7 @@ mln_runtime = { package = "mln-rs-runtime", path = "ffi/runtime", default-featur
 mln_space = { package = "mln-rs-space", path = "crates/plugins/space", default-features = false }
 mln_style = { package = "mln-rs-style", path = "crates/core/style", version = "=0.0.28" }
 mln_style_derive = { package = "mln-rs-style-derive", path = "crates/core/style-derive", version = "=0.0.28" }
+mln_vector_sprites = { package = "mln-rs-vector-sprites", path = "crates/plugins/vector-sprites" }
 mln_vulkan = { package = "mln-rs-vulkan", path = "crates/backends/vulkan", version = "=0.0.28", default-features = false }
 mln_wire = { package = "mln-rs-wire", path = "crates/core/wire", version = "=0.0.28", default-features = false }
 mln_wire_derive = { package = "mln-rs-wire-derive", path = "crates/core/wire-derive", version = "=0.0.28" }
@@ -98,6 +99,8 @@ render_test = { package = "mln-rs-render-test", path = "tools/render-test" }
 #
 # The coverage of the font-face glyphs' outlines (mln_engine's text/rasterize.rs).
 ab_glyph_rasterizer = { version = "0.1.10" }
+data-url = "0.3.2"
+resvg = { version = "0.50.0", default-features = false }
 # tools/image-diff's comparison: pixelmatch's YIQ distance and antialiasing
 # detection. Without its default features, which add image codecs and a CLI.
 blazediff = { version = "8.1.3", default-features = false }

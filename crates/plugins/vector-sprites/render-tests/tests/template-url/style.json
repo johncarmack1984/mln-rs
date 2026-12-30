@@ -1,0 +1,81 @@
+{
+  "version": 8,
+  "metadata": {
+    "test": {
+      "width": 256,
+      "height": 128
+    }
+  },
+  "center": [0, 0],
+  "zoom": 1,
+  "sprite": [
+    {
+      "id": "poi",
+      "org.maplibre.mlnrs:type": "svg",
+      "url": "local://sprites/svg/{name}.svg"
+    }
+  ],
+  "sources": {
+    "points": {
+      "type": "geojson",
+      "data": {
+        "type": "FeatureCollection",
+        "features": [
+          {
+            "type": "Feature",
+            "geometry": {
+              "type": "Point",
+              "coordinates": [-30, 0]
+            },
+            "properties": {
+              "icon": "poi:pin"
+            }
+          },
+          {
+            "type": "Feature",
+            "geometry": {
+              "type": "Point",
+              "coordinates": [30, 0]
+            },
+            "properties": {
+              "icon": "poi:star"
+            }
+          },
+          {
+            "type": "Feature",
+            "geometry": {
+              "type": "Point",
+              "coordinates": [0, 0]
+            },
+            "properties": {
+              "icon": "poi:absent"
+            }
+          }
+        ]
+      }
+    }
+  },
+  "layers": [
+    {
+      "id": "bg",
+      "type": "background",
+      "paint": {
+        "background-color": "#f8fafc"
+      }
+    },
+    {
+      "id": "icons",
+      "type": "symbol",
+      "source": "points",
+      "layout": {
+        "icon-image": [
+          "coalesce",
+          ["image", ["get", "icon"]],
+          ["image", "poi:pin"]
+        ],
+        "icon-size": 3.0,
+        "icon-allow-overlap": true
+      }
+    }
+  ]
+}

@@ -132,6 +132,41 @@ fn push_vertex(out: &mut Vec<u8>, pos: [f32; 2], color: [f32; 4]) {
     }
 }
 
+fn quad_program(create: impl FnOnce(&ProgramDesc<'_>) -> Result<Program>) -> Result<Program> {
+    let attributes =
+        [AttributeDesc::new("pos", AttributeFormat::Float2), AttributeDesc::new("color", AttributeFormat::Float4)];
+    create(&ProgramDesc {
+        name: "test.dynamic-layer.program",
+        buffers: &[],
+        paint_params: Some(mln_plugin::ShaderStages::Vertex),
+        projection: ProjectionUniforms::None,
+        clip_layer_depth: false,
+        attributes: &attributes,
+        instance_attributes: &[],
+        textures: &[],
+        properties: &[],
+        wgsl: Some(WgslSource { vertex: WGSL_VERTEX, fragment: WGSL_FRAGMENT, prelude: "" }),
+        msl: Some(MslSource {
+            vertex_main_function: "vertexMain",
+            fragment_main_function: "fragmentMain",
+            source: MSL_SOURCE,
+            fast_math: true,
+        }),
+        #[cfg(windows)]
+        hlsl: Some(QUAD_HLSL),
+        #[cfg(not(windows))]
+        hlsl: None,
+        spirv: mln_plugin::program::vulkan_pack(include_bytes!("quad.br")),
+        glsl_es: Some(GlslEsSource {
+            vertex: GLSL_VERTEX,
+            fragment: GLSL_FRAGMENT,
+            member_precisions: &[],
+            attribute_precisions: &[],
+            highp_samplers: &[],
+        }),
+    })
+}
+
 impl LayerPlugin for DynamicLayerPlugin {
     type Instance = DynamicLayerInstance;
 
@@ -140,38 +175,7 @@ impl LayerPlugin for DynamicLayerPlugin {
     }
 
     fn init(&mut self, host: &Host<'_>) -> Result<()> {
-        let attributes =
-            [AttributeDesc::new("pos", AttributeFormat::Float2), AttributeDesc::new("color", AttributeFormat::Float4)];
-        let program = host.create_program(&ProgramDesc {
-            name: "test.dynamic-layer.program",
-            buffers: &[],
-            paint_params: Some(mln_plugin::ShaderStages::Vertex),
-            projection: ProjectionUniforms::None,
-            clip_layer_depth: false,
-            attributes: &attributes,
-            instance_attributes: &[],
-            textures: &[],
-            properties: &[],
-            wgsl: Some(WgslSource { vertex: WGSL_VERTEX, fragment: WGSL_FRAGMENT, prelude: "" }),
-            msl: Some(MslSource {
-                vertex_main_function: "vertexMain",
-                fragment_main_function: "fragmentMain",
-                source: MSL_SOURCE,
-                fast_math: true,
-            }),
-            #[cfg(windows)]
-            hlsl: Some(QUAD_HLSL),
-            #[cfg(not(windows))]
-            hlsl: None,
-            spirv: mln_plugin::program::vulkan_pack(include_bytes!("quad.br")),
-            glsl_es: Some(GlslEsSource {
-                vertex: GLSL_VERTEX,
-                fragment: GLSL_FRAGMENT,
-                member_precisions: &[],
-                attribute_precisions: &[],
-                highp_samplers: &[],
-            }),
-        })?;
+        let program = quad_program(|desc| host.create_program(desc))?;
         self.program = Some(program);
         Ok(())
     }
@@ -367,9 +371,99 @@ fn parse_config(registrar: &PluginRegistrar<'_>) -> Result<(Color, String)> {
     Ok((color, tag))
 }
 
+/// A clock-driven marker shared by every feature using its name.
+struct Pulse;
+
+impl mln_plugin::SpritePlugin for Pulse {
+    fn name(&self) -> &'static str {
+        "test.pulse"
+    }
+
+    fn prepare(&self, request: mln_plugin::SpriteRequest<'_>) -> Result<mln_plugin::PreparedSprite> {
+        let side = 24 * request.density as u32;
+        let info = mln_plugin::StyleImageInfo { width: side, height: side, pixel_ratio: request.density, sdf: false };
+        Ok(mln_plugin::PreparedSprite::Render { info, recipe: request.name.as_bytes().to_vec() })
+    }
+
+    fn create_instance(
+        &self,
+        info: mln_plugin::StyleImageInfo,
+        recipe: &[u8],
+    ) -> Result<Box<dyn mln_plugin::SpriteInstance>> {
+        Ok(Box::new(Marker { cpu: recipe == b"cpu", side: info.width, geometry: None }))
+    }
+}
+
+struct Marker {
+    cpu: bool,
+    side: u32,
+    geometry: Option<(mln_plugin::VertexBuffer, Mesh)>,
+}
+
+impl mln_plugin::SpriteInstance for Marker {
+    fn render(&mut self, cx: &mut mln_plugin::SpriteRenderCx<'_>) -> Result<()> {
+        let phase = cx.time_point_ns().unwrap_or(0).rem_euclid(1_000_000_000) as f32 * 1e-9;
+        let value = 0.75 + 0.25 * (phase * std::f32::consts::TAU).cos();
+        if self.cpu {
+            cx.write_pixels(&[0, 0, (255. * value) as u8, 255].repeat((self.side * self.side) as usize))?;
+            cx.request_repaint_after_ns(100_000_000);
+            return Ok(());
+        }
+        let mut bytes = Vec::with_capacity(4 * VERTEX_STRIDE as usize);
+        // The transparent bottom quarter makes the texture orientation visible.
+        for pos in [[-1., -0.5], [1., -0.5], [1., 1.], [-1., 1.]] {
+            push_vertex(&mut bytes, pos, [0., value, value, 1.]);
+        }
+        let res = cx.resources();
+        let mesh = match &mut self.geometry {
+            Some((vb, mesh)) => {
+                if !res.update_vertices(vb, &bytes) {
+                    return Err(Error::invalid_state("pulse vertex update failed"));
+                }
+                mesh
+            }
+            slot @ None => {
+                let program = quad_program(|desc| res.create_program(desc))?;
+                let vb = res.create_dynamic_vertices(&bytes, 4, VERTEX_STRIDE)?;
+                let indexes = res.create_indexes(&[0, 1, 2, 0, 2, 3])?;
+                let attributes = [
+                    VertexAttribute::new("pos", AttributeFormat::Float2, 0),
+                    VertexAttribute::new("color", AttributeFormat::Float4, 8),
+                ];
+                let mesh = res.create_mesh(&MeshDesc {
+                    program: &program,
+                    projection_variant: mln_plugin::ProjectionVariant::Mercator,
+                    extra_defines: &[],
+                    paint_attributes: None,
+                    color_mode: ColorMode::AlphaBlended,
+                    cull_face_mode: CullFaceMode::DISABLED,
+                    draw_mode: DrawMode::Triangles,
+                    vertex_bindings: &[VertexBinding {
+                        buffer: &vb,
+                        stride: VERTEX_STRIDE,
+                        first_vertex: 0,
+                        attributes: &attributes,
+                    }],
+                    vertex_count: 4,
+                    instance_bindings: &[],
+                    indexes: &indexes,
+                    ranges: &[DrawRange::indexes(6)],
+                    textures: &[],
+                })?;
+                &mut slot.insert((vb, mesh)).1
+            }
+        };
+        cx.draw(mesh, &[])?;
+        cx.request_repaint();
+        Ok(())
+    }
+}
+
 fn register_dynamic_test_plugin(registrar: &mut PluginRegistrar<'_>) -> Result<()> {
     let (color, tag) = parse_config(registrar)?;
     registrar.register_layer(DynamicLayerPlugin { color, program: None })?;
+    registrar.register_sprite(Pulse)?;
+    mln_vector_sprites::register(registrar)?;
     registrar.register_expression(DoubleExpr)?;
     registrar.register_expression(ConfigTagExpr { tag })?;
     registrar.register_projection(DynamicPlanarProjection)?;

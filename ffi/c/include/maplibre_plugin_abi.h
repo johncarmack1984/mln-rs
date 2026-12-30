@@ -244,6 +244,8 @@ typedef enum mln_plugin_host_op : uint32_t {
   MLN_PLUGIN_HOST_OP_REGISTER_PROJECTION = 0x0003u,
   MLN_PLUGIN_HOST_OP_REGISTER_MEMBER = 0x0004u,
   MLN_PLUGIN_HOST_OP_REGISTER_FEATURE_TRANSFORM = 0x0006u,
+  /** Registers a sprite type. The request is its UTF-8 name. */
+  MLN_PLUGIN_HOST_OP_REGISTER_SPRITE = 0x0007u,
   MLN_PLUGIN_HOST_OP_CLOCK_NOW_NS = 0x0010u,
 
   /* 0x0100: Shader programs & ground-height caches */
@@ -457,7 +459,31 @@ typedef enum mln_plugin_guest_op : uint32_t {
   MLN_PLUGIN_GUEST_OP_MEMBER_DESTROY_VALUE = 0x0402u,
   MLN_PLUGIN_GUEST_OP_FEATURE_TRANSFORM_PLAN = 0x0404u,
   MLN_PLUGIN_GUEST_OP_FEATURE_TRANSFORM_RUN = 0x0405u,
+
+  /** Worker call on a registration. JSON request with local name, options
+   * (JSON string), density and file (whether the payload contains file bytes).
+   * Return JSON width, height, pixel_ratio, sdf and render. Payload holds
+   * top-first premultiplied RGBA8 pixels or, for render=true, a portable
+   * recipe. */
+  MLN_PLUGIN_GUEST_OP_SPRITE_PREPARE = 0x0501u,
+  /** Renderer call on a registration with the prepared JSON and recipe.
+   * Return a nonzero u64 instance handle. All calls on this instance,
+   * including destruction, run on the creating renderer thread. */
+  MLN_PLUGIN_GUEST_OP_SPRITE_CREATE_INSTANCE = 0x0502u,
+  /** Instance call with mln_plugin_sprite_render_req. Use DRAWS_PUSH with
+   * no target or tile to draw into this sprite, or return a complete RGBA8
+   * payload. Reply empty to stop, or return a u64 delay in nanoseconds
+   * (zero requests the next display frame). */
+  MLN_PLUGIN_GUEST_OP_SPRITE_RENDER = 0x0503u,
+  /** Release this instance. No request or reply. */
+  MLN_PLUGIN_GUEST_OP_SPRITE_DESTROY_INSTANCE = 0x0504u,
 } mln_plugin_guest_op;
+
+typedef struct mln_plugin_sprite_render_req {
+  uint64_t resources;
+  uint64_t draws;
+  int64_t time_ns; /**< INT64_MIN when the map supplies no time. */
+} mln_plugin_sprite_render_req;
 
 /* -------------------------------------------------------------------------
  * Flat pointer-free POD types for C-authorable hot-path callbacks

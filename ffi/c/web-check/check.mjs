@@ -54,7 +54,7 @@ if (!pkg || !backend)
   throw new Error(
     "usage: check.mjs <package dir> <backend> [test-plugin.wasm]",
   );
-const here = path.dirname(new URL(import.meta.url).pathname);
+const here = import.meta.dirname;
 
 const types = {
   ".js": "text/javascript",

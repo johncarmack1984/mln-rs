@@ -137,6 +137,7 @@ mod tests {
             HostOp::RegisterLayer,
             HostOp::RegisterExpression,
             HostOp::RegisterProjection,
+            HostOp::RegisterSprite,
             HostOp::RegisterMember,
             HostOp::RegisterFeatureTransform,
             HostOp::ClockNowNs,
@@ -302,6 +303,10 @@ mod tests {
             GuestOp::GpuEnd,
             GuestOp::ExprEval,
             GuestOp::ProjectionForward,
+            GuestOp::SpritePrepare,
+            GuestOp::SpriteCreateInstance,
+            GuestOp::SpriteRender,
+            GuestOp::SpriteDestroyInstance,
             GuestOp::ProjectionInverse,
             GuestOp::MemberParse,
             GuestOp::MemberDestroyValue,
@@ -773,7 +778,7 @@ mod tests {
                 guest_count += 1;
             }
         }
-        assert_eq!(host_count, 143, "HostOp count drifted from maplibre_plugin_abi.h");
-        assert_eq!(guest_count, 23, "GuestOp count drifted from maplibre_plugin_abi.h");
+        assert_eq!(host_count, 144, "HostOp count drifted from maplibre_plugin_abi.h");
+        assert_eq!(guest_count, 27, "GuestOp count drifted from maplibre_plugin_abi.h");
     }
 }

@@ -846,6 +846,8 @@ mod imp {
             | GuestOp::ProjectionForward
             | GuestOp::ProjectionInverse
             | GuestOp::MemberParse
+            | GuestOp::SpritePrepare
+            | GuestOp::SpriteCreateInstance
             | GuestOp::FeatureTransformPlan
             | GuestOp::FeatureTransformRun => {
                 let reg = WASM_STATE
@@ -856,7 +858,7 @@ mod imp {
                     .cloned()
                     .ok_or_else(|| Error::invalid_argument(format!("unknown registration handle {handle}")))?;
                 let reply = reg.invoke(HostClient, op, handle, req, payload)?;
-                if matches!(op, GuestOp::LayerCreateInstance | GuestOp::MemberParse) {
+                if matches!(op, GuestOp::LayerCreateInstance | GuestOp::SpriteCreateInstance | GuestOp::MemberParse) {
                     let obj_handle = pod::decode_u64(&reply.reply).map_err(abi_err)?;
                     if obj_handle != 0 {
                         WASM_STATE
@@ -868,7 +870,8 @@ mod imp {
                 }
                 Ok(reply)
             }
-            GuestOp::LayerEvaluate
+            GuestOp::SpriteRender
+            | GuestOp::LayerEvaluate
             | GuestOp::LayerUpdate
             | GuestOp::LayerCreateTileResources
             | GuestOp::LayerPrepare
@@ -895,7 +898,10 @@ mod imp {
                 }
                 Ok(reply)
             }
-            GuestOp::LayerDestroyInstance | GuestOp::LayerDestroyTileResources | GuestOp::MemberDestroyValue => {
+            GuestOp::SpriteDestroyInstance
+            | GuestOp::LayerDestroyInstance
+            | GuestOp::LayerDestroyTileResources
+            | GuestOp::MemberDestroyValue => {
                 let reg = WASM_STATE
                     .lock()
                     .map_err(|_| Error::invalid_state("wasm plugin state poisoned"))?

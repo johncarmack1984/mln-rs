@@ -29,11 +29,19 @@ name = "dynamic_test_plugin"
 path = "examples/dynamic_test_plugin.rs"
 crate-type = ["cdylib"]
 
+[[example]]
+name = "vector_sprites"
+path = "examples/vector_sprites.rs"
+crate-type = ["cdylib"]
+
 [dependencies]
 mln_plugin.workspace = true
 mln_plugin_abi.workspace = true
 mln_wire.workspace = true
 serde_json.workspace = true
+
+[dev-dependencies]
+mln_vector_sprites.workspace = true
 
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
 approx.workspace = true

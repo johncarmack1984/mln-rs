@@ -194,3 +194,59 @@ fn library_path_reports_not_found_for_missing_file_or_symbol() {
         .expect_err("missing symbol must fail");
     assert_eq!(err.status, Status::NotFound);
 }
+
+#[test]
+#[cfg_attr(
+    any(target_os = "android", target_os = "ios", target_env = "ohos"),
+    ignore = "dynamic shared-library example is not bundled onto mobile test devices"
+)]
+fn a_still_captures_both_gpu_and_cpu_sprites_from_a_dynamic_module() {
+    let lib = locate_or_build_dynamic_test_plugin();
+    let mut builder = RegistryBuilder::with_builtins().unwrap();
+    builder.register_layer(mln_location_puck::LocationPuckPlugin::new()).unwrap();
+    builder.load_library_path(lib.to_str().unwrap(), None, &[]).unwrap();
+    let registry = builder.build().unwrap();
+    let host = CMapHost::new(&registry, 128, 64);
+    host.set_style_json(r##"{
+        "version":8,"zoom":0,"center":[0,0],
+        "sprite":[{"id":"marker","org.maplibre.mlnrs:type":"test.pulse","org.maplibre.mlnrs:assets":{"gpu":{},"cpu":{},"puck":{}}}],
+        "sources":{"pts":{"type":"geojson","data":{"type":"FeatureCollection","features":[
+            {"type":"Feature","properties":{"name":"gpu"},"geometry":{"type":"Point","coordinates":[-22.5,0]}},
+            {"type":"Feature","properties":{"name":"cpu"},"geometry":{"type":"Point","coordinates":[22.5,0]}}
+        ]}}},
+        "layers":[{"id":"bg","type":"background","paint":{"background-color":"#ff0000"}},
+            {"id":"puck","type":"org.maplibre.mlnrs.plugin.location-puck","paint":{"puck-position":[0,0],"puck-image":"marker:puck"}},
+            {"id":"icons","type":"symbol","source":"pts","layout":{"icon-image":["concat","marker:",["get","name"]],"icon-allow-overlap":true}}]
+    }"##);
+    host.render_still();
+    let image = host.read_image();
+    assert_eq!(image.pixel(32, 23), [0, 255, 255, 255]);
+    assert_eq!(image.pixel(32, 41), [255, 0, 0, 255]);
+    assert_eq!(image.pixel(64, 32), [0, 255, 255, 255]);
+    assert_eq!(image.pixel(96, 32), [0, 0, 255, 255]);
+}
+
+#[test]
+#[cfg_attr(
+    any(target_os = "android", target_os = "ios", target_env = "ohos"),
+    ignore = "dynamic shared-library example is not bundled onto mobile test devices"
+)]
+fn a_still_waits_for_a_pattern_requested_without_any_source_tiles() {
+    let lib = locate_or_build_dynamic_test_plugin();
+    let mut builder = RegistryBuilder::with_builtins().unwrap();
+    builder.load_library_path(lib.to_str().unwrap(), None, &[]).unwrap();
+    let registry = builder.build().unwrap();
+    let host = CMapHost::new(&registry, 64, 64);
+    host.set_style_json(
+        r#"{
+        "version":8, "sources":{},
+        "sprite":[{"id":"marker","org.maplibre.mlnrs:type":"test.pulse","org.maplibre.mlnrs:assets":{"gpu":{}}}],
+        "layers":[{"id":"wall","type":"background","paint":{"background-pattern":"marker:gpu"}}]
+    }"#,
+    );
+    host.render_still();
+    let image = host.read_image();
+    for x in 0..64 {
+        assert_eq!(image.pixel(x, 32), [0, 255, 255, 255]);
+    }
+}

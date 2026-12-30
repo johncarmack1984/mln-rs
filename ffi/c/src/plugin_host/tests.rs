@@ -1657,6 +1657,9 @@ unsafe extern "C" fn rollback_entry(
         register_callbacks_payload(&cbs),
     )
     .expect("stage projection");
+    let cbs = make_cbs();
+    host_call(raw_host, HostOp::RegisterSprite, 0, b"test-sprite", register_callbacks_payload(&cbs))
+        .expect("stage sprite");
 
     let member_desc = MemberDescJson { name: "test:staged-rollback-member".into(), place: MemberPlaceJson::Root };
     let cbs = make_cbs();
@@ -1689,8 +1692,8 @@ fn failed_plugin_entry_rolls_back_staged_registrations_and_allows_retry() {
     );
     assert_eq!(
         failed_releases.load(Ordering::SeqCst),
-        4,
-        "all 4 staged registrations must release their user_data on rollback"
+        5,
+        "all staged registrations must release their user_data on rollback"
     );
 
     // Retry registering the exact same names must succeed with no collisions.
@@ -1711,7 +1714,7 @@ fn failed_plugin_entry_rolls_back_staged_registrations_and_allows_retry() {
     crate::base::tests::dispose(registry);
     assert_eq!(
         retry_releases.load(Ordering::SeqCst),
-        4,
+        5,
         "committed registrations must release their user_data when the registry drops"
     );
 }

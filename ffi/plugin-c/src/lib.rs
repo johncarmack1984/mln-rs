@@ -24,6 +24,7 @@ mod extension;
 mod layer;
 mod program;
 mod projection;
+mod sprite;
 mod transport;
 
 pub use mln_plugin;
@@ -98,6 +99,12 @@ impl<'a> PluginRegistrar<'a> {
         Ok(self)
     }
 
+    /// Registers a sprite type with the host.
+    pub fn register_sprite<P: mln_plugin::SpritePlugin>(&mut self, plugin: P) -> Result<&mut Self> {
+        sprite::register(self.host, plugin)?;
+        Ok(self)
+    }
+
     /// Returns the host's current monotonic clock timestamp in nanoseconds on
     /// the same epoch as [`mln_plugin::FrameInfo::time_point_ns`].
     pub fn clock_now_ns(&self) -> Result<i64> {
@@ -106,6 +113,11 @@ impl<'a> PluginRegistrar<'a> {
 }
 
 impl SdkPluginRegistrar for PluginRegistrar<'_> {
+    fn add_sprite_plugin<P: mln_plugin::SpritePlugin>(&mut self, plugin: P) -> Result<()> {
+        self.register_sprite(plugin)?;
+        Ok(())
+    }
+
     fn add_layer_plugin<P: LayerPlugin>(&mut self, plugin: P) -> Result<()> {
         self.register_layer(plugin)?;
         Ok(())

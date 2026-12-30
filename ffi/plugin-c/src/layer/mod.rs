@@ -1,7 +1,7 @@
 //! Memory-isolated Plugin ABI registration & callback dispatcher for
 //! [`mln_plugin::LayerPlugin`] and [`mln_plugin::LayerInstance`].
 
-mod context;
+pub(crate) mod context;
 mod handles;
 mod query;
 
@@ -34,7 +34,7 @@ use crate::layer::handles::{AbiAfterGpuRef, AbiHost, AbiResourceBuilder, AbiReso
 use crate::layer::query::{AbiFrameQueryCxMut, AbiFrameQueryCxRead, AbiHitCx};
 use crate::transport::{GuestRegistration, GuestReply, HostClient, next_guest_handle};
 
-/// Wrapper allowing per-instance render-thread state (`LayerInstance` and its
+/// Wrapper allowing per-instance render-thread state (sprite instances, `LayerInstance` and its
 /// `TileResources`, which are `!Send`) to be stored in a synchronized table.
 ///
 /// # Safety invariant
@@ -42,7 +42,7 @@ use crate::transport::{GuestRegistration, GuestReply, HostClient, next_guest_han
 /// The host guarantees that every callback on a given `LayerInstance` (and its
 /// `TileResources`), including destruction, executes exclusively on the render
 /// thread that created it.
-struct RenderThreadBox<T>(T);
+pub(crate) struct RenderThreadBox<T>(pub(crate) T);
 
 // SAFETY: Enforced by the host render-thread affinity contract documented above.
 unsafe impl<T> Send for RenderThreadBox<T> {}

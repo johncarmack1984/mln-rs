@@ -1,0 +1,85 @@
+{
+  "version": 8,
+  "metadata": {
+    "test": {
+      "width": 96,
+      "height": 64,
+      "description": "One image repeats as a pattern and keeps its intrinsic size in small text at high display density.",
+      "pixelRatio": 2
+    }
+  },
+  "center": [0, 0],
+  "zoom": 1,
+  "sprite": [
+    {
+      "id": "svg",
+      "org.maplibre.mlnrs:type": "svg",
+      "org.maplibre.mlnrs:assets": {
+        "circle": {
+          "inline": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"32\" height=\"32\"><circle cx=\"16\" cy=\"16\" r=\"12\" fill=\"#247f72\"/></svg>"
+        }
+      }
+    }
+  ],
+  "sources": {
+    "points": {
+      "type": "geojson",
+      "data": {
+        "type": "FeatureCollection",
+        "features": [
+          {
+            "type": "Feature",
+            "properties": {},
+            "geometry": { "type": "Point", "coordinates": [0, 0] }
+          },
+          {
+            "type": "Feature",
+            "properties": {},
+            "geometry": {
+              "type": "Polygon",
+              "coordinates": [
+                [
+                  [-18, -15],
+                  [-6, -15],
+                  [-6, 15],
+                  [-18, 15],
+                  [-18, -15]
+                ]
+              ]
+            }
+          }
+        ]
+      }
+    }
+  },
+  "layers": [
+    {
+      "id": "bg",
+      "type": "background",
+      "paint": {
+        "background-color": "#e2e8f0"
+      }
+    },
+    {
+      "id": "repeated",
+      "type": "fill",
+      "source": "points",
+      "paint": { "fill-pattern": "svg:circle" }
+    },
+    {
+      "id": "icons",
+      "filter": ["==", "$type", "Point"],
+      "type": "symbol",
+      "source": "points",
+      "layout": {
+        "text-font": ["Sign"],
+        "text-field": ["format", ["image", "svg:circle"], {}],
+        "text-size": 12,
+        "text-allow-overlap": true
+      }
+    }
+  ],
+  "font-faces": {
+    "Sign": "local://glyphs/icons.ttf"
+  }
+}

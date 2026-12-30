@@ -677,3 +677,20 @@ mod opt_base64 {
         }
     }
 }
+
+#[derive(Serialize, Deserialize)]
+pub struct SpriteRequestJson {
+    pub name: String,
+    pub options: String,
+    pub density: f32,
+    pub file: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct SpriteInfoJson {
+    pub width: u32,
+    pub height: u32,
+    pub pixel_ratio: f32,
+    pub sdf: bool,
+    pub render: bool,
+}

@@ -1235,10 +1235,6 @@ async function showPluginSourceAndLayer() {
   );
   const builder = view().getBigUint64(outHandle, true);
   check(
-    wasm.mln_registry_builder_enable_experimental_style(builder, prepare()),
-    "plugin: mln_registry_builder_enable_experimental_style",
-  );
-  check(
     wasm.mln_registry_builder_register_source_type(
       builder,
       sourceOpts,
@@ -1356,6 +1352,23 @@ async function showPluginSourceAndLayer() {
   const pluginStyle = {
     version: 8,
     projection: { type: "test:dynamic-planar" },
+    sprite: [
+      {
+        id: "marker",
+        "org.maplibre.mlnrs:type": "test.pulse",
+        "org.maplibre.mlnrs:assets": { gpu: {}, cpu: {} },
+      },
+      {
+        id: "art",
+        "org.maplibre.mlnrs:type": "svg",
+        "org.maplibre.mlnrs:assets": {
+          dot: {
+            inline:
+              '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><circle cx="12" cy="12" r="11" fill="yellow"/></svg>',
+          },
+        },
+      },
+    ],
     sources: {
       "plugin-src": { type: "test.web-plugin-source" },
     },
@@ -1378,6 +1391,20 @@ async function showPluginSourceAndLayer() {
         type: "test.dynamic-layer",
         source: "plugin-src",
       },
+      ...["marker:cpu", "marker:gpu", "art:dot"].map((name, index) => ({
+        id: name,
+        type: "symbol",
+        source: "plugin-src",
+        layout: {
+          "icon-image": name,
+          "icon-allow-overlap": true,
+          "icon-offset": [
+            [-40, 0],
+            [40, 0],
+            [0, 40],
+          ][index],
+        },
+      })),
     ],
   };
   const pluginStyled = completion();
@@ -1452,11 +1479,21 @@ async function showPluginSourceAndLayer() {
       scratch.clearRect(0, 0, SIZE, SIZE);
       scratch.drawImage(canvas, 0, 0);
       const [r, g, b] = scratch.getImageData(SIZE / 2, SIZE / 2, 1, 1).data;
-      seen = `plugin center ${[r, g, b]}, fetches=${fetchCount}, projection=${seenProjection}`;
+      const svg = scratch.getImageData(SIZE / 2, SIZE / 2 + 40, 1, 1).data;
+      const cpu = scratch.getImageData(SIZE / 2 - 40, SIZE / 2, 1, 1).data;
+      const gpu = scratch.getImageData(SIZE / 2 + 40, SIZE / 2 - 9, 1, 1).data;
+      seen = `plugin center ${[r, g, b]}, svg=${svg}, cpu=${cpu}, gpu=${gpu}, fetches=${fetchCount}, projection=${seenProjection}`;
       if (
         g > 200 &&
         r < 50 &&
         b < 50 &&
+        svg[0] > 200 &&
+        svg[1] > 200 &&
+        svg[2] < 50 &&
+        cpu[2] > 100 &&
+        cpu[1] < 50 &&
+        gpu[1] > 100 &&
+        gpu[2] > 100 &&
         fetchCount > 0 &&
         seenProjection === "test:dynamic-planar"
       )

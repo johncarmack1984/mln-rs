@@ -1737,6 +1737,10 @@ pub(crate) struct AbiDrawGroup {
 }
 
 impl AbiDrawGroup {
+    pub(crate) fn sprite(host: HostClient, draws_handle: u64) -> Self {
+        Self { host, draws_handle, target_handle: None }
+    }
+
     fn push_impl(
         &mut self,
         mesh: &Mesh,

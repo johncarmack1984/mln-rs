@@ -1333,6 +1333,35 @@ impl FeatureTransformRunReqPod {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct SpriteRenderReqPod {
+    pub resources: u64,
+    pub draws: u64,
+    pub time_ns: Option<i64>,
+}
+impl SpriteRenderReqPod {
+    pub const BYTE_SIZE: usize = 24;
+    #[must_use]
+    pub fn to_bytes(self) -> [u8; Self::BYTE_SIZE] {
+        let mut buf = [0; Self::BYTE_SIZE];
+        write_u64(&mut buf, 0, self.resources);
+        write_u64(&mut buf, 8, self.draws);
+        write_i64(&mut buf, 16, self.time_ns.unwrap_or(i64::MIN));
+        buf
+    }
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, AbiError> {
+        if bytes.len() != Self::BYTE_SIZE {
+            return Err(AbiError::InvalidPodLength { expected: Self::BYTE_SIZE, actual: bytes.len() });
+        }
+        let time = read_i64(bytes, 16);
+        Ok(Self {
+            resources: read_u64(bytes, 0),
+            draws: read_u64(bytes, 8),
+            time_ns: (time != i64::MIN).then_some(time),
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

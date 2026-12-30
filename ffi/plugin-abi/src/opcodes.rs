@@ -10,6 +10,7 @@ pub enum HostOp {
     RegisterProjection = 0x0003,
     RegisterMember = 0x0004,
     RegisterFeatureTransform = 0x0006,
+    RegisterSprite = 0x0007,
     ClockNowNs = 0x0010,
 
     // 0x0100: Shader programs & ground-height caches
@@ -186,6 +187,7 @@ impl HostOp {
             0x0003 => Some(Self::RegisterProjection),
             0x0004 => Some(Self::RegisterMember),
             0x0006 => Some(Self::RegisterFeatureTransform),
+            0x0007 => Some(Self::RegisterSprite),
             0x0010 => Some(Self::ClockNowNs),
 
             0x0101 => Some(Self::ProgramCreate),
@@ -377,6 +379,12 @@ pub enum GuestOp {
     MemberDestroyValue = 0x0402,
     FeatureTransformPlan = 0x0404,
     FeatureTransformRun = 0x0405,
+
+    // 0x0500: SpritePlugin
+    SpritePrepare = 0x0501,
+    SpriteCreateInstance = 0x0502,
+    SpriteRender = 0x0503,
+    SpriteDestroyInstance = 0x0504,
 }
 
 impl GuestOp {
@@ -415,6 +423,10 @@ impl GuestOp {
             0x0402 => Some(Self::MemberDestroyValue),
             0x0404 => Some(Self::FeatureTransformPlan),
             0x0405 => Some(Self::FeatureTransformRun),
+            0x0501 => Some(Self::SpritePrepare),
+            0x0502 => Some(Self::SpriteCreateInstance),
+            0x0503 => Some(Self::SpriteRender),
+            0x0504 => Some(Self::SpriteDestroyInstance),
 
             _ => None,
         }
