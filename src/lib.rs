@@ -140,7 +140,14 @@ pub use mln_engine::resources::{CacheDatabaseOperation, ResourceProvider, Resour
 pub use mln_engine::storage::network_status::{
     NetworkController, NetworkGuard, NetworkMode, NetworkStatus, Status as NetworkReachability,
 };
-pub use mln_engine::target::*;
+pub use mln_engine::target::{
+    AcquiredFrame, Adapter, BackendRef, BackendType, BorrowedRing, CanvasFormat, ConsumerSync, DemandMode,
+    DemandOrigin, DepthStencilFormat, DepthStencilFormats, Device, DeviceOptions, DiscardFrameError, DmaBufFormat,
+    DmaBufPlane, ExportKind, ExportKinds, ExportPlan, ExportedImage, ExportedRing, FrameDemand, FrameDepth,
+    FrameDisposition, FrameResult, FrameTexture, FrameTextureKind, GlApi, GpuSync, LocalTarget, NativeTexture,
+    PowerPreference, ReleaseFrameError, RingPlan, SharedFd, SharedHandle, Surface, SurfaceOverlay, SurfaceType,
+    SyncKind, SyncKinds, SyncPlan, physical_size,
+};
 #[cfg(target_family = "wasm")]
 pub use mln_engine::web;
 pub use mln_engine::{
