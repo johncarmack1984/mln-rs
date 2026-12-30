@@ -54,26 +54,35 @@ fn basic_hillshade(deriv: vec2<f32>) -> vec4<f32> {
                   shade > 0.5);
 }
 
+fn multidirectional_light(deriv: vec2<f32>, denom: f32, light: vec4<f32>, highlight: vec4<f32>, shadow: vec4<f32>) -> vec4<f32> {
+    let cang = (light.z - dot(deriv, light.xy)) / denom;
+    let shade = clamp(cang, 0.0, 1.0);
+    let t = 2.0 * shade - 1.0;
+    return highlight * max(t, 0.0) + shadow * max(-t, 0.0);
+}
+
 fn multidirectional_hillshade(deriv: vec2<f32>) -> vec4<f32> {
     let scaled_deriv = deriv * props.exaggeration * 2.0;
     let denom = sqrt(1.0 + dot(scaled_deriv, scaled_deriv));
-    var total_color = vec4<f32>(0.0, 0.0, 0.0, 0.0);
-
-    let num_lights = min(props.num_lights, 4);
-
-    for (var i: i32 = 0; i < num_lights; i = i + 1) {
-        let light = props.light_dirs[i];
-        let cang = (light.z - dot(scaled_deriv, light.xy)) / denom;
-        let shade = clamp(cang, 0.0, 1.0);
-
-        if (shade > 0.5) {
-            total_color = total_color + props.highlights[i] * (2.0 * shade - 1.0) / f32(num_lights);
-        } else {
-            total_color = total_color + props.shadows[i] * (1.0 - 2.0 * shade) / f32(num_lights);
-        }
+    let count = min(props.num_lights, 4);
+    if (count <= 0) {
+        return vec4<f32>(0.0);
     }
 
-    return total_color;
+    // Unroll the up to 4 lights with constant UBO indices so mobile Vulkan
+    // compilers (Adreno 830) do not miscompile dynamically indexed UBO loads.
+    var total_color = multidirectional_light(scaled_deriv, denom, props.light_dirs[0], props.highlights[0], props.shadows[0]);
+    if (count > 1) {
+        total_color = total_color + multidirectional_light(scaled_deriv, denom, props.light_dirs[1], props.highlights[1], props.shadows[1]);
+    }
+    if (count > 2) {
+        total_color = total_color + multidirectional_light(scaled_deriv, denom, props.light_dirs[2], props.highlights[2], props.shadows[2]);
+    }
+    if (count > 3) {
+        total_color = total_color + multidirectional_light(scaled_deriv, denom, props.light_dirs[3], props.highlights[3], props.shadows[3]);
+    }
+
+    return total_color / f32(count);
 }
 
 fn combined_hillshade(deriv: vec2<f32>) -> vec4<f32> {

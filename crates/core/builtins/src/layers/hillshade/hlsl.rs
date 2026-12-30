@@ -55,33 +55,34 @@ float4 basic_hillshade(float2 deriv) {
     }
 }
 
+float4 multidirectional_light(float2 deriv, float denom, float4 light, float4 highlight, float4 shadow) {
+    float cang = (light.z - dot(deriv, light.xy)) / denom;
+    float shade = clamp(cang, 0.0, 1.0);
+    float t = 2.0 * shade - 1.0;
+    return highlight * max(t, 0.0) + shadow * max(-t, 0.0);
+}
+
 // Multidirectional hillshade (Method 3: MULTIDIRECTIONAL)
 float4 multidirectional_hillshade(float2 deriv) {
     deriv = deriv * props.exaggeration * 2.0;
     float denom = sqrt(1.0 + dot(deriv, deriv));
-    float4 total_color = float4(0.0, 0.0, 0.0, 0.0);
-
     int count = min(props.num_lights, 4);
-
-    // Iterate through all light sources
-    for (int i = 0; i < 4; i++) {
-        if (i >= count) break;
-
-        float4 light = props.light_dirs[i];
-
-        // Calculate the cosine of the angle between the light vector and the surface normal
-        float cang = (light.z - dot(deriv, light.xy)) / denom;
-        float shade = clamp(cang, 0.0, 1.0);
-
-        // Accumulate shadow/highlight contribution from each light
-        if (shade > 0.5) {
-            total_color += props.highlights[i] * (2.0 * shade - 1.0) / float(count);
-        } else {
-            total_color += props.shadows[i] * (1.0 - 2.0 * shade) / float(count);
-        }
+    if (count <= 0) {
+        return float4(0.0, 0.0, 0.0, 0.0);
     }
 
-    return total_color;
+    float4 total_color = multidirectional_light(deriv, denom, props.light_dirs[0], props.highlights[0], props.shadows[0]);
+    if (count > 1) {
+        total_color += multidirectional_light(deriv, denom, props.light_dirs[1], props.highlights[1], props.shadows[1]);
+    }
+    if (count > 2) {
+        total_color += multidirectional_light(deriv, denom, props.light_dirs[2], props.highlights[2], props.shadows[2]);
+    }
+    if (count > 3) {
+        total_color += multidirectional_light(deriv, denom, props.light_dirs[3], props.highlights[3], props.shadows[3]);
+    }
+
+    return total_color / float(count);
 }
 
 // Combined shadow and highlight method (Method 1: COMBINED)
