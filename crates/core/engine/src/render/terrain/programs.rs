@@ -27,6 +27,21 @@ pub const GROUND_DEPTH: ProgramTexture =
 /// for its own textures.
 pub const GROUND_DEM: ProgramTexture = ProgramTexture::texels("ground_dem", Stages::Vertex);
 
+/// The primary drape texture of a terrain surface draw (slot 1).
+pub const DRAPE: ProgramTexture = ProgramTexture::new("drape", Stages::Fragment);
+
+/// Adjacent plain drape composited beneath a custom-shaded drape in a single
+/// terrain surface pass (slot 3).
+pub const DRAPE_BELOW: ProgramTexture = ProgramTexture::new("drape_below", Stages::Fragment);
+
+/// Adjacent plain drape composited above a custom-shaded drape in a single
+/// terrain surface pass (slot 4).
+pub const DRAPE_ABOVE: ProgramTexture = ProgramTexture::new("drape_above", Stages::Fragment);
+
+/// Texture layout for a custom terrain surface shader that composites adjacent
+/// plain drapes (`drape_below` and `drape_above`) in one pass.
+pub const COMPOSITE_TEXTURES: &[ProgramTexture] = &[SHADOW_MAP, DRAPE, GROUND_DEM, DRAPE_BELOW, DRAPE_ABOVE];
+
 /// Per-tile terrain drawable storage block (DEM, drape, and shadow coordinates).
 pub const TERRAIN_DRAWABLE: ProgramBuffer =
     ProgramBuffer::storage::<TerrainDrawableUBO>("drawableVector", Stages::Vertex);

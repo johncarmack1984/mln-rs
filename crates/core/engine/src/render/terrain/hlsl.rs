@@ -1,7 +1,5 @@
 use mln_gfx::shaders::source::HlslSource;
 
-use crate::render::shadow::hlsl::{SHADOW_PROJECT, SHADOW_SAMPLE};
-
 pub const GROUND_HEIGHT: &str = r"
 // The height in meters of the DEM's bordered texel at `texel`, clamped to the
 // texture, decoded by `terrain`.
@@ -43,7 +41,7 @@ float surface_height(float2 pos, float4 dem_coords) {
 }
 ";
 
-const SURFACE_SLOPE: &str = r"
+pub const SURFACE_SLOPE: &str = r"
 #ifdef LIGHTING
 float2 surface_slope(float2 pos, float4 dem_coords, float4 dem_scale, float tile_y) {
     float dim = dem_coords.w;
@@ -108,30 +106,48 @@ pub const SURFACE_LIGHTING: &str = r"
 }
 ";
 
-/// Shared grid projection and varyings for terrain surface programs.
-pub const TERRAIN: HlslSource = HlslSource {
-    shared: r"
+/// Builds an HLSL terrain surface shader ([`HlslSource`]): with no arguments
+/// for plain drapes, or with `($extra_varyings, $vertex_extra, $defs, $shade)`
+/// to inject extra varyings, vertex computations (`pos`, `tile_pos`, `output`),
+/// fragment helpers, and shading that defines `float4 shaded`.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! terrain_hlsl_surface {
+    () => {
+        $crate::terrain_hlsl_surface!(
+            "",
+            "",
+            "",
+            "    float4 shaded = drape_texture.Sample(drape_sampler, input.drape_pos);\n"
+        )
+    };
+    ($extra_varyings:expr, $vertex_extra:expr, $defs:expr, $shade:expr) => {
+        mln_gfx::shaders::source::HlslSource {
+            shared: concat!(
+                r"
 struct Varyings {
     float4 position : SV_Position;
     float2 drape_pos : TEXCOORD0;
-    float2 tile_pos : TEXCOORD1;
-    float cap : TEXCOORD2;
 #ifdef SHADOWS
-    float4 shadow_coord : TEXCOORD3;
+    float4 shadow_coord : TEXCOORD1;
 #endif
 #ifdef LIGHTING
-    float ndotl : TEXCOORD4;
+    float ndotl : TEXCOORD2;
 #endif
-};
 ",
-    vertex: &[
-        GROUND_HEIGHT,
-        SURFACE_SLOPE,
-        r"
+                $extra_varyings,
+                r"
+};
+"
+            ),
+            vertex: &[
+                $crate::shaders::terrain::hlsl::GROUND_HEIGHT,
+                $crate::shaders::terrain::hlsl::SURFACE_SLOPE,
+                r"
 #ifdef SHADOWS
 ",
-        SHADOW_PROJECT,
-        r"
+                $crate::draw::shadow::hlsl::SHADOW_PROJECT,
+                r"
 #endif
 
 Varyings main(VertexInput input) {
@@ -148,8 +164,9 @@ Varyings main(VertexInput input) {
     output.position = projectTileFor3D(pos, elev);
     float2 drape_pos = tile_pos * drawableVector[ubo_index].drape_coords.x + drawableVector[ubo_index].drape_coords.yz;
     output.drape_pos = drape_pos;
-    output.tile_pos = tile_pos;
-    output.cap = pos.y < GLOBE_POLE_NORTH_Y || pos.y > GLOBE_POLE_SOUTH_Y ? 1.0 : 0.0;
+",
+                $vertex_extra,
+                r"
 #ifdef SHADOWS
 #ifdef PROJECTION_GLOBE
     float3 radial = normalize(MLN_PROJECTION.anchor.xyz + projectToSphere(pos + MLN_PROJECTION.translate, pos));
@@ -187,23 +204,28 @@ Varyings main(VertexInput input) {
     return output;
 }
 ",
-    ],
-    fragment: &[
-        r"
+            ],
+            fragment: &[
+                r"
 #ifdef SHADOWS
 ",
-        SHADOW_SAMPLE,
-        r"
+                $crate::draw::shadow::hlsl::SHADOW_SAMPLE,
+                r"
 #endif
-
-float4 main(Varyings input) : SV_Target {
-    float4 color = drape_texture.Sample(drape_sampler, input.drape_pos);
-    float4 shaded = color;
-
 ",
-        SURFACE_LIGHTING,
-    ],
-};
+                $defs,
+                r"
+float4 main(Varyings input) : SV_Target {
+",
+                $shade,
+                $crate::shaders::terrain::hlsl::SURFACE_LIGHTING,
+            ],
+        }
+    };
+}
+
+/// Shared grid projection and varyings for terrain surface programs.
+pub const TERRAIN: HlslSource = terrain_hlsl_surface!();
 
 pub(crate) const TERRAIN_DEPTH: HlslSource = HlslSource {
     shared: r"

@@ -75,15 +75,22 @@ highp float surface_height(highp vec2 pos, highp vec4 dem_coords) {
 pub(crate) use crate::terrain_glsl_terrain_props as terrain_props;
 
 /// Builds a GLSL terrain surface shader ([`GlslSource`]): with no arguments for
-/// plain drapes, or with `($defs, $shade)` to inject custom fragment-stage
-/// helpers and shading (`color`, `v_tile_pos`, `v_cap` -> `shaded`).
+/// plain drapes, or with `($vertex_outs, $vertex_extra, $fragment_ins, $defs,
+/// $shade)` to inject extra varyings, vertex computations (`pos`, `tile_pos`),
+/// fragment helpers, and shading that defines `vec4 shaded`.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! terrain_glsl_surface {
     () => {
-        $crate::terrain_glsl_surface!("", "")
+        $crate::terrain_glsl_surface!(
+            "",
+            "",
+            "",
+            "",
+            "    vec4 shaded = texture(u_drape, v_drape_pos);\n"
+        )
     };
-    ($defs:expr, $shade:expr) => {
+    ($vertex_outs:expr, $vertex_extra:expr, $fragment_ins:expr, $defs:expr, $shade:expr) => {
         mln_gfx::shaders::source::GlslSource {
             vertex: concat!(
                 $crate::terrain_glsl_terrain_props!(),
@@ -128,17 +135,15 @@ highp vec2 surface_slope(highp vec2 pos, highp vec4 dem_coords, highp vec4 dem_s
 #endif
 
 MLN_LOC(0) out highp vec2 v_drape_pos;
-// The position within the tile itself, 0 to 1 from its top left
-// corner, for custom surface shading.
-MLN_LOC(1) out highp vec2 v_tile_pos;
-// Past 0 on a cap to a pole, whose vertex at the pole has 1.
-MLN_LOC(2) out float v_cap;
 #ifdef SHADOWS
-MLN_LOC(3) out highp vec4 v_shadow_coord;
+MLN_LOC(1) out highp vec4 v_shadow_coord;
 #endif
 #ifdef LIGHTING
-MLN_LOC(4) out highp float v_ndotl;
+MLN_LOC(2) out highp float v_ndotl;
 #endif
+",
+                $vertex_outs,
+                r"
 
 void main() {
     vec2 pos = vec2(a_pos.xy);
@@ -157,8 +162,9 @@ void main() {
 #else
     v_drape_pos = drape_pos;
 #endif
-    v_tile_pos = tile_pos;
-    v_cap = pos.y < GLOBE_POLE_NORTH_Y || pos.y > GLOBE_POLE_SOUTH_Y ? 1.0 : 0.0;
+",
+                $vertex_extra,
+                r"
 #ifdef SHADOWS
 #ifdef PROJECTION_GLOBE
     highp vec3 radial = normalize(MLN_PROJECTION_anchor.xyz + projectToSphere(pos + MLN_PROJECTION_translate, pos));
@@ -202,21 +208,20 @@ void main() {
                 r"
 
 MLN_LOC(0) in highp vec2 v_drape_pos;
-MLN_LOC(1) in highp vec2 v_tile_pos;
-MLN_LOC(2) in float v_cap;
 #ifdef SHADOWS
-MLN_LOC(3) in highp vec4 v_shadow_coord;
+MLN_LOC(1) in highp vec4 v_shadow_coord;
 #endif
 #ifdef LIGHTING
-MLN_LOC(4) in highp float v_ndotl;
+MLN_LOC(2) in highp float v_ndotl;
 #endif
+",
+                $fragment_ins,
+                r"
 
 ",
                 $defs,
                 r"
 void main() {
-    vec4 color = texture(u_drape, v_drape_pos);
-    vec4 shaded = color;
 ",
                 $shade,
                 r"

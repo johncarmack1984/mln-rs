@@ -51,15 +51,21 @@ static float ground_height(float2 pos, float4 dem_coords, texture2d<float, acces
 pub(crate) use crate::terrain_msl_ground_height as ground_height;
 
 /// Builds an MSL terrain surface shader ([`MslSource`]): with no arguments for
-/// plain drapes, or with `($defs, $shade)` to inject custom fragment-stage
-/// helpers and shading (`color`, `in.tile_pos`, `in.cap` -> `shaded`).
+/// plain drapes, or with `($extra_varyings, $vertex_extra, $defs, $shade)` to
+/// inject extra varyings, vertex computations (`pos`, `tile_pos`, `out`),
+/// fragment helpers, and shading that defines `float4 shaded`.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! terrain_msl_surface {
     () => {
-        $crate::terrain_msl_surface!("", "")
+        $crate::terrain_msl_surface!(
+            "",
+            "",
+            "",
+            "    float4 shaded = drape.sample(drape_sampler, in.drape_pos);\n"
+        )
     };
-    ($defs:expr, $shade:expr) => {
+    ($extra_varyings:expr, $vertex_extra:expr, $defs:expr, $shade:expr) => {
         mln_gfx::shaders::source::MslSource {
             vertex_main_function: r"vertexMain",
             fragment_main_function: r"fragmentMain",
@@ -121,17 +127,15 @@ static float2 surface_slope(float2 pos, float4 dem_coords, float4 dem_scale, flo
 struct FragmentStage {
     float4 position [[position, invariant]];
     float2 drape_pos;
-    // The position within the tile itself, 0 to 1 from its top left
-    // corner, for custom surface shading.
-    float2 tile_pos;
-    // Past 0 on a cap to a pole, whose vertex at the pole has 1.
-    float cap;
 #if defined(SHADOWS)
     float4 shadow_coord;
 #endif
 #if defined(LIGHTING)
     float ndotl;
 #endif
+",
+                $extra_varyings,
+                r"
 };
 
 FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_VERTEX_BINDINGS) {
@@ -150,8 +154,9 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_
     FragmentStage out;
     out.position = position;
     out.drape_pos = tile_pos * drawable.drape_coords.x + drawable.drape_coords.yz;
-    out.tile_pos = tile_pos;
-    out.cap = pos.y < GLOBE_POLE_NORTH_Y || pos.y > GLOBE_POLE_SOUTH_Y ? 1.0 : 0.0;
+",
+                $vertex_extra,
+                r"
 #if defined(SHADOWS)
 #if defined(PROJECTION_GLOBE)
     const float3 radial = normalize(projection.anchor.xyz + projectToSphere(pos + projection.translate, pos, projection));
@@ -192,8 +197,6 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_
 }
 
 half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS) {
-    const float4 color = drape.sample(drape_sampler, in.drape_pos);
-    float4 shaded = color;
 ",
                 $shade,
                 r"

@@ -60,7 +60,7 @@ pub use elevation::{TerrainElevation, TileGround, TileGroundSampler};
 pub use ground::{FrameGround, GroundHeights, StandingDraw, height_binding, point_bounds, point_center};
 use mln_gfx::gpu::Gpu;
 use mln_gfx::shaders::block::Block;
-use mln_gfx::shaders::program::Program;
+use mln_gfx::shaders::program::{Define, Program};
 use mln_style::crs::WorldMapping;
 use mln_style::hash::HashMap;
 use mln_style::tile_id::CanonicalTileID;
@@ -137,12 +137,23 @@ pub trait SurfaceShading {
     /// The terrain surface [`Program`] used to draw tiles of this stack.
     ///
     /// Must use the terrain grid's `pos` (`Short4`) attribute, standard
-    /// terrain textures (`shadow_map`, `drape`, `ground_dem`), the `SHADOWS`
-    /// define, [`TERRAIN_DRAWABLE`](programs::TERRAIN_DRAWABLE) as its first
+    /// terrain textures (`shadow_map`, `drape`, `ground_dem` — or
+    /// [`COMPOSITE_TEXTURES`](programs::COMPOSITE_TEXTURES) with `drape_below`
+    /// and `drape_above` when [`composites_neighbors`](Self::composites_neighbors)
+    /// is true), [`TERRAIN_DRAWABLE`](programs::TERRAIN_DRAWABLE) as its first
     /// per-draw storage block, and
     /// [`TERRAIN_SURFACE_BOTH`](programs::TERRAIN_SURFACE_BOTH) as uniform
-    /// slot 0.
+    /// slot 0. Declaring the `SHADOWS` and
+    /// [`LIGHTING`](programs::LIGHTING_DEFINE) defines opts into shadow
+    /// reception and ground lighting (resolved by name against each program's
+    /// [`Program::define_index`]).
     fn program(&self) -> &'static Program;
+
+    /// Optional compile-time define (e.g. method specialization) active for
+    /// this frame's terrain surface shader.
+    fn shader_define(&self) -> Option<Define> {
+        None
+    }
 
     /// Optional stack-level uniform block bound beyond
     /// [`TERRAIN_SURFACE_BOTH`](programs::TERRAIN_SURFACE_BOTH).
@@ -158,6 +169,31 @@ pub trait SurfaceShading {
     /// Writes any extra per-tile storage block bytes for `tile` into `out`
     /// (after [`TERRAIN_DRAWABLE`](programs::TERRAIN_DRAWABLE)).
     fn write_tile_block(&self, _tile: &CanonicalTileID, _out: &mut Vec<u8>) {}
+
+    /// Whether [`program`](Self::program) supports compositing adjacent plain
+    /// drapes (`drape_below` at slot 3 and `drape_above` at slot 4) in the same
+    /// terrain surface pass.
+    fn composites_neighbors(&self) -> bool {
+        false
+    }
+
+    /// Tells the shading whether the current frame's terrain pass composites
+    /// an absorbed plain stack beneath (`has_below`) and/or above (`has_above`)
+    /// this stack, before [`uniform_block`](Self::uniform_block) is read.
+    fn set_composite_neighbors(&mut self, _has_below: bool, _has_above: bool) {}
+
+    /// Writes extra per-tile storage block bytes for `tile` into `out`,
+    /// including the UV transforms of any adjacent plain drapes absorbed
+    /// beneath (`neighbor_below`) and/or above (`neighbor_above`) this stack.
+    fn write_tile_block_with_neighbors(
+        &self,
+        tile: &CanonicalTileID,
+        _neighbor_below: Option<[f32; 4]>,
+        _neighbor_above: Option<[f32; 4]>,
+        out: &mut Vec<u8>,
+    ) {
+        self.write_tile_block(tile, out);
+    }
 }
 
 /// The textures of the DEM tiles that the frame's terrain tiles read, which

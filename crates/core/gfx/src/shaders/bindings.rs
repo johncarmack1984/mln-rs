@@ -213,8 +213,10 @@ pub const GLOBAL_INDEX_ID: BlockBinding = BlockBinding(1);
 /// A program's buffer of each draw's values that only its vertex stage
 /// reads.
 pub const VERTEX_DRAW_ID: BlockBinding = BlockBinding(2);
-/// A program's buffer of each draw's values that only its fragment stage
-/// reads.
+/// A program's second per-draw storage buffer binding: defaults to
+/// fragment-only draws, and may also hold a vertex-only second per-draw
+/// buffer ([`ProgramBuffer::vertex_only`](crate::shaders::program::ProgramBuffer::vertex_only))
+/// when [`VERTEX_DRAW_ID`] is already occupied.
 pub const FRAGMENT_DRAW_ID: BlockBinding = BlockBinding(3);
 /// A draw's projection block
 /// ([`ProjectionUBO`](crate::shaders::layer_ubo::ProjectionUBO)).
@@ -234,6 +236,6 @@ pub const FIRST_VERTICES_ID: VerticesBinding = VerticesBinding(BUFFER_IDS as u8)
 /// buffers, at the ids from [`FIRST_VERTICES_ID`].
 pub const VERTICES_SLOTS: usize = 3;
 /// How many textures a program can sample.
-pub const MAX_TEXTURES: usize = 4;
+pub const MAX_TEXTURES: usize = 5;
 /// How many vertex attributes a program can read.
 pub const MAX_ATTRIBUTES: usize = 15;

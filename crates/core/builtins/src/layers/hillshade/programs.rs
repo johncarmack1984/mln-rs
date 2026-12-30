@@ -1,6 +1,7 @@
 //! The hillshades' programs.
 
 use mln_engine::draw::POS;
+use mln_engine::draw::shadow::SHADOWS_DEFINE;
 use mln_engine::shaders::terrain::programs as terrain;
 use mln_gfx::shaders::program::{Program, ProgramBuffer, Projection, Stages};
 use mln_gfx::shaders::source::Sources;
@@ -57,13 +58,18 @@ pub static HILLSHADE_PREPARE: Program = Program {
         .glsl_es(&glsl::HILLSHADE_PREPARE_ES),
 };
 
+/// Compile-time define specializing [`TERRAIN_HILLSHADE`] to the default
+/// `STANDARD` method so mobile GPUs avoid allocating registers for unused
+/// hillshade methods.
+pub const HILLSHADE_STANDARD: &str = "HILLSHADE_STANDARD";
+
 /// Terrain surface shader that shades a viewport-lit hillshade drape holding
 /// premultiplied slope vectors with per-frame bearing-rotated lights.
 pub static TERRAIN_HILLSHADE: Program = Program {
     name: "TerrainHillshadeShader",
     buffers: &[
         terrain::TERRAIN_DRAWABLE,
-        ProgramBuffer::storage::<HillshadeTilePropsUBO>("lightVector", Stages::Fragment),
+        ProgramBuffer::storage::<HillshadeTilePropsUBO>("lightVector", Stages::Fragment).vertex_only(),
         terrain::TERRAIN_SURFACE_BOTH,
         ProgramBuffer::uniform::<HillshadeEvaluatedPropsUBO>("props", 1, Stages::Fragment),
     ],
@@ -72,9 +78,9 @@ pub static TERRAIN_HILLSHADE: Program = Program {
     clip_layer_depth: false,
     attributes: terrain::TERRAIN.attributes,
     instance_attributes: &[],
-    textures: terrain::TERRAIN.textures,
+    textures: terrain::COMPOSITE_TEXTURES,
     properties: &[],
-    defines: terrain::TERRAIN.defines,
+    defines: &[SHADOWS_DEFINE, terrain::LIGHTING_DEFINE, HILLSHADE_STANDARD],
     sources: Sources::NONE
         .wgsl(&wgsl::TERRAIN_HILLSHADE)
         .msl(&msl::TERRAIN_HILLSHADE)
@@ -82,5 +88,5 @@ pub static TERRAIN_HILLSHADE: Program = Program {
         .glsl(&glsl::TERRAIN_HILLSHADE)
         .spirv(mln_gfx::include_spirv!("../../spirv/TerrainHillshadeShader.br"))
         .glsl_es(&glsl::TERRAIN_HILLSHADE_ES)
-        .defines(terrain::TERRAIN.sources.defines),
+        .defines(&[terrain::LIGHTING_DEFINE, HILLSHADE_STANDARD]),
 };

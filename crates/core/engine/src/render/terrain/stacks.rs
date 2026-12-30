@@ -30,6 +30,9 @@ struct Stack {
     lit: bool,
     /// A mixed blend has no single surface mix. Its layers shade before blending.
     surface_mix: Option<f32>,
+    /// Contiguous draped run index; stacks sharing `run` have no non-draped
+    /// layer drawn between them.
+    run: u16,
 }
 
 /// A frame's stacks of draped layers: each a run of consecutive frame layers
@@ -46,6 +49,7 @@ pub(crate) struct DrapeStacks {
     /// drawing order.
     layers: SmallVec<[u32; 16]>,
     ends: SmallVec<[Stack; 4]>,
+    runs: u16,
 }
 
 impl DrapeStacks {
@@ -70,6 +74,9 @@ impl DrapeStacks {
 
     /// Adds the stacks of `run`, a run of draped layers, and empties it.
     fn end_run(&mut self, run: &mut SmallVec<[(u32, Draped); 16]>) {
+        if run.is_empty() {
+            return;
+        }
         // The layers under the last that blends are in its drapes.
         let blended =
             run.iter().rposition(|(_, draped)| matches!(draped, Draped::Blends(_))).map_or(0, |last| last + 1);
@@ -103,13 +110,20 @@ impl DrapeStacks {
             self.layers.push(index);
         }
         self.end_stack(false, (!mixed).then_some(current.unwrap_or_default()));
+        self.runs = self.runs.saturating_add(1);
     }
 
     fn end_stack(&mut self, lit: bool, surface_mix: Option<f32>) {
         let end = self.layers.len();
         if self.ends.last().map_or(0, |stack| stack.end) < end {
-            self.ends.push(Stack { end, lit, surface_mix });
+            self.ends.push(Stack { end, lit, surface_mix, run: self.runs });
         }
+    }
+
+    /// Whether `a` and `b` belong to the same contiguous draped run (no
+    /// non-draped layer drawn between them).
+    pub(crate) fn same_run(&self, a: usize, b: usize) -> bool {
+        self.ends[a].run == self.ends[b].run
     }
 
     pub(crate) fn lights_before_blending(&self, stack: usize) -> bool {
@@ -270,5 +284,16 @@ mod tests {
         assert_eq!(stacks.lighting_mix(1), 0.0);
         assert_eq!(stacks.layers(2), &[3]);
         assert_eq!(stacks.lighting_mix(2), 0.5);
+    }
+
+    #[test]
+    fn same_run_groups_only_contiguous_draped_stacks() {
+        let stacks =
+            DrapeStacks::of([(0, PLAIN), (1, LIT), (2, PLAIN), (3, STANDS), (4, PLAIN), (5, ON_GROUND), (6, PLAIN)]);
+        assert_eq!(stacks.len(), 5);
+        assert!(stacks.same_run(0, 1));
+        assert!(stacks.same_run(1, 2));
+        assert!(!stacks.same_run(2, 3));
+        assert!(!stacks.same_run(3, 4));
     }
 }

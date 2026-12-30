@@ -281,6 +281,14 @@ impl ProgramBuffer {
         ProgramBuffer { stages: Stages::Both, ..self }
     }
 
+    /// Moves this buffer to the vertex stage while keeping its existing
+    /// binding slot (for example, [`FRAGMENT_DRAW_ID`] when another vertex
+    /// storage buffer already occupies [`VERTEX_DRAW_ID`]).
+    #[must_use]
+    pub const fn vertex_only(self) -> ProgramBuffer {
+        ProgramBuffer { stages: Stages::Vertex, ..self }
+    }
+
     /// The block the shaders read of it, or of each of its elements; `None`
     /// for a vertex buffer.
     #[must_use]
@@ -641,18 +649,25 @@ impl Program {
         index < self.textures.len() && self.textures[index].is_depth_compare()
     }
 
+    /// The slot of the texture `name` in `textures`. For a `const`, whose
+    /// build fails where `textures` has no such texture, as the call does.
+    #[must_use]
+    pub const fn texture_slot_in(textures: &[ProgramTexture], name: &str) -> TextureSlot {
+        let mut slot = 0;
+        while slot < textures.len() && (textures[slot].is_unused() || !same(textures[slot].name, name)) {
+            slot += 1;
+        }
+        assert!(slot < textures.len(), "the program has no texture of the name");
+        assert!(slot < MAX_TEXTURES, "the program has more textures than a program can sample");
+        TextureSlot(slot as u8)
+    }
+
     /// The slot of the texture `name`, its index in
     /// [`textures`](Program::textures). For a `const`, whose build fails
     /// where the program has no such texture, as the call does.
     #[must_use]
     pub const fn texture_slot(&self, name: &str) -> TextureSlot {
-        let mut slot = 0;
-        while slot < self.textures.len() && (self.textures[slot].is_unused() || !same(self.textures[slot].name, name)) {
-            slot += 1;
-        }
-        assert!(slot < self.textures.len(), "the program has no texture of the name");
-        assert!(slot < MAX_TEXTURES, "the program has more textures than a program can sample");
-        TextureSlot(slot as u8)
+        Self::texture_slot_in(self.textures, name)
     }
 
     /// The id of the buffer `name` of [`buffers`](Program::buffers). For a

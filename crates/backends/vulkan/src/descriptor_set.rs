@@ -2,7 +2,7 @@
 //! made of them, and the pools the sets are allocated from.
 
 use ash::vk;
-use mln_gfx::shaders::bindings::{BufferBinding, FRAGMENT_DRAW_ID, PROJECTION_ID, TextureSlot};
+use mln_gfx::shaders::bindings::{BufferBinding, PROJECTION_ID, TextureSlot};
 use mln_gfx::shaders::layout::{
     BufferSetShape, DRAWABLE_UNIFORM_COUNT, DRAWABLE_VERTEX_COUNT, DescriptorSetType, GLOBAL_UNIFORM_COUNT,
     LAYER_STORAGE_COUNT, LAYER_UNIFORM_COUNT, image_sampler_binding, image_texture_binding,
@@ -28,18 +28,16 @@ pub(crate) const fn buffer_shape(kind: DescriptorSetType, vertex_buffers: bool) 
 
 /// How many storage buffers the vertex stage of a pipeline reads at most
 /// with the bindings of vertex buffers, which a device's
-/// `maxPerStageDescriptorStorageBuffers` has to allow: the layer set's but
-/// its fragment-only one, and the vertex buffers.
-pub(crate) const VERTEX_STAGE_STORAGE_BUFFERS: usize = LAYER_STORAGE_COUNT - 1 + DRAWABLE_VERTEX_COUNT;
+/// `maxPerStageDescriptorStorageBuffers` has to allow: the layer set's and
+/// the vertex buffers.
+pub(crate) const VERTEX_STAGE_STORAGE_BUFFERS: usize = LAYER_STORAGE_COUNT + DRAWABLE_VERTEX_COUNT;
 
 /// The stages that read the buffer at `binding` of a set of `kind`: vertex-only
-/// for the projection and vertex buffers, fragment-only for a layer's
-/// fragment-only buffer, and both stages for everything else.
+/// for the projection and vertex buffers, and both stages for everything else.
 fn buffer_stages(kind: DescriptorSetType, binding: u32) -> vk::ShaderStageFlags {
     match (kind, kind.buffer_id(binding)) {
         (_, Some(BufferBinding::Vertices(_)))
         | (DescriptorSetType::Layer, Some(BufferBinding::Block(PROJECTION_ID))) => vk::ShaderStageFlags::VERTEX,
-        (DescriptorSetType::Layer, Some(BufferBinding::Block(FRAGMENT_DRAW_ID))) => vk::ShaderStageFlags::FRAGMENT,
         _ => vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
     }
 }
