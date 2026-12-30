@@ -363,6 +363,10 @@ impl Parser {
                         tracing::warn!(target: log_target::PARSE_STYLE, "Invalid sprite type");
                         continue;
                     };
+                    if kind == "font" && !self.registry.experimental_style() {
+                        tracing::warn!(target: log_target::PARSE_STYLE, "Experimental font sprites disabled");
+                        continue;
+                    }
                     let Some(id) = sprite_value.get("id").as_str().filter(|id| !id.is_empty() && !id.contains(':'))
                     else {
                         tracing::warn!(target: log_target::PARSE_STYLE, "Invalid typed sprite id");
@@ -481,24 +485,56 @@ fn sprite_collection(value: &Json<'_>, id: &str, kind: &str) -> Option<Sprite> {
         None => None,
     };
     let items = member(object, "org.maplibre.mlnrs:assets");
-    let mut assets = HashMap::default();
-    if let Some(items) = items {
-        for (name, item) in members(items.as_object()?) {
-            if name.is_empty() {
-                tracing::warn!(target: log_target::PARSE_STYLE, sprite = id, "Invalid sprite asset name");
-                continue;
-            }
-            let Some(asset) = parse_plugin_sprite_asset(item) else {
-                tracing::warn!(target: log_target::PARSE_STYLE, sprite = id, asset = name, "Invalid sprite asset");
-                continue;
-            };
-            assets.insert(name.to_owned(), asset);
+    let source = if kind == "font" {
+        if template.is_some() {
+            return None;
         }
-    }
-    if assets.is_empty() && template.is_none() {
-        return None;
-    }
-    Some(Sprite::from_source(id, SpriteSource::Plugin { kind: kind.to_owned(), template, assets }))
+        let family = value.get("org.maplibre.mlnrs:font").as_str().filter(|s| !s.is_empty())?.to_owned();
+        let assets = match items {
+            Some(items) => {
+                let mut map = HashMap::default();
+                for (name, item) in members(items.as_object()?) {
+                    let Some(text) = item.as_str().filter(|s| !name.is_empty() && SpriteSource::is_valid_font_text(s))
+                    else {
+                        tracing::warn!(
+                            target: log_target::PARSE_STYLE,
+                            sprite = id,
+                            asset = name,
+                            "Invalid font sprite asset"
+                        );
+                        continue;
+                    };
+                    map.insert(name.to_owned(), text.to_owned());
+                }
+                if map.is_empty() {
+                    return None;
+                }
+                Some(map)
+            }
+            None => None,
+        };
+        SpriteSource::Font { family, assets }
+    } else {
+        let mut assets = HashMap::default();
+        if let Some(items) = items {
+            for (name, item) in members(items.as_object()?) {
+                if name.is_empty() {
+                    tracing::warn!(target: log_target::PARSE_STYLE, sprite = id, "Invalid sprite asset name");
+                    continue;
+                }
+                let Some(asset) = parse_plugin_sprite_asset(item) else {
+                    tracing::warn!(target: log_target::PARSE_STYLE, sprite = id, asset = name, "Invalid sprite asset");
+                    continue;
+                };
+                assets.insert(name.to_owned(), asset);
+            }
+        }
+        if assets.is_empty() && template.is_none() {
+            return None;
+        }
+        SpriteSource::Plugin { kind: kind.to_owned(), template, assets }
+    };
+    Some(Sprite::from_source(id, source))
 }
 
 fn parse_plugin_sprite_asset(item: &Json<'_>) -> Option<crate::sprite::SpriteAsset> {

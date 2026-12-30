@@ -271,8 +271,8 @@ macro_rules! symbol_sdf_vertex_tail {
             r"
     output.flags = (is_halo ? 1u : 0u) | (is_text_prop != 0 ? 2u : 0u);
     float haloBlurGamma = is_halo ? halo_blur * 1.19 / SDF_PX : 0.0;
-    output.gamma_scaled = (haloBlurGamma + EDGE_GAMMA) / (fontScale * drawableVector[ubo_index].gamma_scale) * pos.w;
-    output.halo_edge = (6.0 - halo_width / fontScale) / SDF_PX;
+    output.gamma_scaled = (haloBlurGamma + EDGE_GAMMA) / (sdf_scale * drawableVector[ubo_index].gamma_scale) * pos.w;
+    output.halo_edge = (6.0 - halo_width / sdf_scale) / SDF_PX;
 
 #if !defined(HAS_UNIFORM_u_fill_color)
     output.fill_color = row_color(ROW_DATA, input.a_feature, drawableVector[ubo_index].row_layout, 4u, drawableVector[ubo_index].fill_color_t);
@@ -288,7 +288,7 @@ macro_rules! symbol_sdf_vertex_tail {
 
 /// Shared fragment stage for `SYMBOL_SDF` and `SYMBOL_TEXT_AND_ICON`.
 macro_rules! symbol_sdf_fragment {
-    ($icon_branch:expr) => {
+    ($icon_branch:expr, $sample_sdf:expr) => {
         concat!(
             r"
 // The texture coordinate is relative to the quad's atlas origin, which
@@ -323,8 +323,9 @@ float4 main(Varyings input) : SV_Target {
     // A halo's inner edge sits a gamma outside the fill's.
     float fillInnerEdge = (256.0 - 64.0) / 256.0;
     float innerEdge = is_halo ? fillInnerEdge + gammaScaled : fillInnerEdge;
-    float4 texel = texture_texture.Sample(texture_sampler, uv);
-    float dist = is_text ? texel.r : texel.a;
+",
+            $sample_sdf,
+            r"
     float alpha = smoothstep(innerEdge - gammaScaled, innerEdge + gammaScaled, dist);
     if (is_halo) {
         // When drawing halos, if the fill is translucent we want
@@ -399,20 +400,24 @@ pub(crate) const SYMBOL_SDF: HlslSource = HlslSource {
             header: "#define SDF_PX 8.0\n",
             params: "VertexInput input, uint instance_id : SV_InstanceID",
             early_cull: "    bool is_halo = drawableVector[ubo_index].draws_halo != 0 && (instance_id + first_instance) == 0u;\n",
-            pos_offset: symbol_sdf_offset!(),
+            pos_offset: concat!(symbol_sdf_offset!(), "    float sdf_scale = fontScale;\n"),
             texsize: "drawableVector[ubo_index].texsize",
             tail: symbol_sdf_vertex_tail!(),
         },
     ],
-    fragment: &[symbol_sdf_fragment!("")],
+    fragment: &[symbol_sdf_fragment!(
+        "",
+        r"    float4 texel = texture_texture.Sample(texture_sampler, uv);
+    float dist = is_text ? texel.r : texel.a;"
+    )],
 };
 
 macro_rules! text_and_icon_cull {
     () => {
         r"    bool is_halo = drawableVector[ubo_index].draws_halo != 0 && (instance_id + first_instance) == 0u;
     bool is_icon = a_size[0] - 2.0 * a_size_min == 0.0;
-    // Inline RGBA icons and color glyphs have no halo; cull them during the halo pass.
-    if (is_halo && is_icon) {
+    uint color_planes = is_icon ? (uint(input.a_pixeloffset.x) | (uint(input.a_pixeloffset.y) << 15u)) : 0u;
+    if (is_halo && color_planes != 0u) {
         output.position = float4(-2.0, -2.0, -2.0, 1.0);
         return output;
     }
@@ -503,10 +508,10 @@ pub(crate) const SYMBOL_TEXT_AND_ICON: HlslSource = HlslSource {
             header: "#define SDF_PX 8.0\n",
             params: "VertexInput input, uint instance_id : SV_InstanceID",
             early_cull: text_and_icon_cull!(),
-            pos_offset: symbol_sdf_offset!(),
+            pos_offset: concat!(symbol_sdf_offset!(), "    float sdf_scale = is_icon && color_planes == 0u ? fontScale * offset.z / 256.0 : fontScale;\n"),
             texsize: "is_icon ? drawableVector[ubo_index].texsize_icon : drawableVector[ubo_index].texsize",
-            tail: symbol_sdf_vertex_tail!(r"    output.planes = is_icon ? max(1u, uint(input.a_pixeloffset.x) | (uint(input.a_pixeloffset.y) << 15u)) : 0u;
-    output.plane_step = float(input.a_pixeloffset.z) / texsize.y;
+            tail: symbol_sdf_vertex_tail!(r"    output.planes = color_planes;
+    output.plane_step = is_icon ? offset.z / texsize.y : 0.0;
 #ifndef HAS_UNIFORM_u_palette
     output.palette_1 = (is_icon && (drawableVector[ubo_index].palette_layout & 65536u) != 0u)
             ? linear_paint(row_color(ROW_DATA, input.a_feature, drawableVector[ubo_index].palette_layout, 4u, drawableVector[ubo_index].palette_1_t)) : props.palette_1;
@@ -518,5 +523,8 @@ pub(crate) const SYMBOL_TEXT_AND_ICON: HlslSource = HlslSource {
 "),
         },
     ],
-    fragment: &[symbol_sdf_fragment!(text_and_icon_branch!())],
+    fragment: &[symbol_sdf_fragment!(
+        text_and_icon_branch!(),
+        "    float dist = input.plane_step > 0.0 ? texture_icon_texture.SampleLevel(texture_icon_sampler, uv, 0.0).a : texture_texture.SampleLevel(texture_sampler, uv, 0.0).r;"
+    )],
 };

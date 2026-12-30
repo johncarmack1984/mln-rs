@@ -20,7 +20,9 @@ use vello_common::strip_generator::{StripGenerator, StripStorage};
 use vello_common::tile::Tile;
 
 use crate::text::face::{Face, SDF_FONT_SIZE};
-use crate::text::glyph::{Glyph, GlyphBitmap, GlyphID, GlyphMetrics, GlyphPaint, PaletteIndices};
+use crate::text::glyph::{
+    Glyph, GlyphBitmap, GlyphID, GlyphMetrics, GlyphPaint, PaletteIndices, linear_to_srgb, srgb_to_linear, to_u8,
+};
 
 /// OpenType `CPAL` sentinel index meaning the application foreground color.
 const FOREGROUND_PALETTE_INDEX: u16 = 0xFFFF;
@@ -133,9 +135,9 @@ thread_local! {
 // A strip of equal-sized planes shares one atlas bin and one symbol quad.
 // An uninterrupted run of fixed paint flattens on the CPU. Each foreground
 // fill stays separate because overlapping translucent fills compound.
-const FIXED: u32 = GlyphPaint::FIXED.planes();
-const MASK: u32 = 2;
-const GRADIENT: u32 = 3;
+const FIXED: u32 = GlyphPaint::PLANE_FIXED;
+const MASK: u32 = GlyphPaint::PLANE_MASK;
+const GRADIENT: u32 = GlyphPaint::PLANE_GRADIENT;
 
 /// Dynamic coefficients occupy a single premultiplied texel. RGB carries
 /// the three palette weights. Alpha is the total, including foreground.
@@ -315,8 +317,9 @@ pub(crate) fn rasterize_color_glyph(face: &Face, glyph: GlyphID, scale: u8, bind
 
     // Fit every plane and its padding on a 2048-pixel page. Leave two
     // pixels for rounding the scaled edges outwards.
+    let gap = GlyphPaint::PLANE_GAP;
     let max_width = f64::from(MAX_DIMENSION);
-    let max_height = f64::from(MAX_DIMENSION.min(2046 / plan.count - 2));
+    let max_height = f64::from(MAX_DIMENSION.min((2048 - gap) / plan.count - gap));
     if width > 0.0 && height > 0.0 && (width > max_width || height > max_height) {
         texture_scale *= ((max_width - 2.0) / width).min((max_height - 2.0) / height);
         pixels = bounds(texture_scale);
@@ -642,6 +645,7 @@ impl<'a> SoftwarePainter<'a> {
         [width, height]: [usize; 2],
         scratch: &'a mut ColrScratch,
     ) -> Self {
+        let gap = GlyphPaint::PLANE_GAP as usize;
         SoftwarePainter {
             bindings: plan.bindings,
             outlines,
@@ -649,7 +653,7 @@ impl<'a> SoftwarePainter<'a> {
             dynamic: plan.planes != FIXED,
             flatten_groups: plan.planes != FIXED && !plan.needs_isolation,
             plane: 0,
-            output: Vec::with_capacity(width * ((height + 2) * plan.count as usize - 2) * 4),
+            output: Vec::with_capacity(width * ((height + gap) * plan.count as usize - gap) * 4),
             scale,
             left_px,
             top_px,
@@ -823,7 +827,7 @@ impl<'a> SoftwarePainter<'a> {
         // The atlas adds the outermost padding. Two transparent rows
         // between planes keep linear filtering inside each padded quad.
         if !self.output.is_empty() {
-            self.output.resize(self.output.len() + 8 * self.width, 0);
+            self.output.resize(self.output.len() + GlyphPaint::PLANE_GAP as usize * self.width * 4, 0);
         }
         let start = self.output.len();
         self.output.resize(start + self.width * self.height * 4, 0);
@@ -981,19 +985,6 @@ impl PaintSink for SoftwarePainter<'_> {
             }
         }
     }
-}
-
-fn srgb_to_linear(c: f32) -> f32 {
-    if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
-}
-
-fn linear_to_srgb(c: f32) -> f32 {
-    let c = c.clamp(0.0, 1.0);
-    if c <= 0.003_130_8 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 }
-}
-
-fn to_u8(v: f32) -> u8 {
-    (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
 }
 
 fn scale_rgba(c: Rgba, s: f32) -> Rgba {

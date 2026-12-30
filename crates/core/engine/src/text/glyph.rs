@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::num::{NonZeroU16, NonZeroU32};
 use std::sync::Arc;
@@ -210,6 +211,18 @@ impl GlyphPaint {
     /// A single RGBA bitmap with its own colors.
     pub const FIXED: Self = Self(NonZeroU32::MIN);
 
+    /// Two-bit plane tags packed bottom-to-top in [`planes`](Self::planes).
+    pub(crate) const PLANE_FIXED: u32 = 1;
+    pub(crate) const PLANE_MASK: u32 = 2;
+    pub(crate) const PLANE_GRADIENT: u32 = 3;
+
+    /// Transparent separator rows between stacked planes in a color glyph strip.
+    pub(crate) const PLANE_GAP: u32 = 2;
+
+    /// Total logical margin (in 24 px/em units) around an [`OUTLINE`](Self::OUTLINE)
+    /// glyph once the atlas adds its 1-texel border.
+    const OUTLINE_MARGIN: f32 = 6.0;
+
     // Plane codes occupy bits 0..29. A palette mask can be visible even
     // with transparent text, just like a plane of fixed color.
     const PALETTE: u32 = 1 << 31;
@@ -293,6 +306,33 @@ impl GlyphMetrics {
         let [sx, sy] = self.texture_scale;
         [if sx.is_finite() && sx > 0.0 { sx } else { 1.0 }, if sy.is_finite() && sy > 0.0 { sy } else { 1.0 }]
     }
+
+    /// Logical padding (in 24 px/em units) stored inside the glyph's bitmap on
+    /// each side, excluding the 1-texel border added when packing into an atlas.
+    #[must_use]
+    pub(crate) fn bitmap_padding(&self) -> [f32; 2] {
+        if self.paint == GlyphPaint::OUTLINE {
+            let [sx, sy] = self.texture_scale();
+            [GlyphPaint::OUTLINE_MARGIN - 1.0 / sx, GlyphPaint::OUTLINE_MARGIN - 1.0 / sy]
+        } else if !self.paint.is_color() {
+            [f32::from(Glyph::BORDER_SIZE); 2]
+        } else {
+            [0.0, 0.0]
+        }
+    }
+}
+
+pub(crate) fn srgb_to_linear(c: f32) -> f32 {
+    if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+}
+
+pub(crate) fn linear_to_srgb(c: f32) -> f32 {
+    let c = c.clamp(0.0, 1.0);
+    if c <= 0.003_130_8 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 }
+}
+
+pub(crate) fn to_u8(v: f32) -> u8 {
+    (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
 }
 
 /// A glyph's pixel data: a single-channel coverage or SDF bitmap, or a
@@ -381,6 +421,111 @@ impl Glyph {
     /// throughout the Mapbox GL ecosystem. If this is different, the glyphs
     /// also need to be reencoded.
     pub(crate) const BORDER_SIZE: u8 = 3;
+
+    /// Returns the glyph's single-plane bitmap, flattening any multi-plane
+    /// `COLR` strip into premultiplied sRGBA with the default opaque-black
+    /// OpenType foreground color baked in.
+    ///
+    /// Returns `None` if the bitmap is empty, invalid, or malformed.
+    #[must_use]
+    pub(crate) fn flatten_bitmap(&self) -> Option<FlatGlyphBitmap<'_>> {
+        if self.bitmap.size().is_empty() || !self.bitmap.valid() {
+            return None;
+        }
+        let paint = self.metrics.paint;
+        match &self.bitmap {
+            GlyphBitmap::Alpha(image) if !paint.is_color() => Some(FlatGlyphBitmap::Sdf(image)),
+            GlyphBitmap::Color(image) if paint == GlyphPaint::FIXED => {
+                Some(FlatGlyphBitmap::Color(Cow::Borrowed(image)))
+            }
+            GlyphBitmap::Color(image) if paint.is_color() => {
+                Some(FlatGlyphBitmap::Color(Cow::Owned(flatten_color_planes(image, paint)?)))
+            }
+            _ => None,
+        }
+    }
+}
+
+/// A glyph's decoded single-plane bitmap: either an alpha signed distance
+/// field or a premultiplied sRGBA image with any multi-plane strip flattened.
+pub(crate) enum FlatGlyphBitmap<'a> {
+    Sdf(&'a AlphaImage),
+    Color(Cow<'a, PremultipliedImage>),
+}
+
+impl FlatGlyphBitmap<'_> {
+    #[must_use]
+    pub(crate) fn size(&self) -> Size {
+        match self {
+            Self::Sdf(image) => image.size,
+            Self::Color(image) => image.size,
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn is_sdf(&self) -> bool {
+        matches!(self, Self::Sdf(_))
+    }
+}
+
+fn flatten_color_planes(image: &PremultipliedImage, paint: GlyphPaint) -> Option<PremultipliedImage> {
+    let gap = GlyphPaint::PLANE_GAP;
+    let plane_count = u32::from(paint.plane_count());
+    let total_with_gap = image.size.height.checked_add(gap)?;
+    if !total_with_gap.is_multiple_of(plane_count) {
+        return None;
+    }
+    let rows = total_with_gap / plane_count;
+    let height = rows.checked_sub(gap)?;
+    if height == 0 {
+        return None;
+    }
+    let stride = (image.size.width as usize).checked_mul(4)?;
+    let step = (rows as usize).checked_mul(stride)?;
+    let mut pixels = vec![0u8; stride.checked_mul(height as usize)?];
+    for (i, dst) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        *dst = compose_planes(&image.data[i * 4..], step, paint.planes())?;
+    }
+    Some(PremultipliedImage::from_vec(Size::new(image.size.width, height), pixels))
+}
+
+/// Composites a vertical stack of `COLR` planes bottom-to-top in linear light.
+/// Foreground masks contribute only their coverage because the default OpenType
+/// foreground color is opaque black. Mixed gradients combine their fixed and
+/// foreground halves before source-over.
+fn compose_planes(data: &[u8], step: usize, mut planes: u32) -> Option<[u8; 4]> {
+    let mut color = [0.0f32; 3];
+    let mut alpha = 0.0f32;
+    let mut gradient = ([0.0f32; 3], 0.0f32);
+    let mut offset = 0usize;
+    while planes != 0 {
+        let pixel = data.get(offset..offset + 4)?;
+        let mut a = f32::from(pixel[3]) / 255.0;
+        let kind = planes & 3;
+        let rgb = match kind {
+            GlyphPaint::PLANE_FIXED | GlyphPaint::PLANE_GRADIENT if a > 0.0 => {
+                std::array::from_fn(|i| srgb_to_linear((f32::from(pixel[i]) / 255.0 / a).clamp(0.0, 1.0)) * a)
+            }
+            GlyphPaint::PLANE_FIXED | GlyphPaint::PLANE_GRADIENT | GlyphPaint::PLANE_MASK => [0.0; 3],
+            _ => return None,
+        };
+        if kind == GlyphPaint::PLANE_GRADIENT {
+            gradient = (rgb, a);
+        } else {
+            a = (a + gradient.1).min(1.0);
+            color = std::array::from_fn(|i| rgb[i] + gradient.0[i] + color[i] * (1.0 - a));
+            alpha = a + alpha * (1.0 - a);
+            gradient = ([0.0; 3], 0.0);
+        }
+        planes >>= 2;
+        offset = offset.checked_add(step)?;
+    }
+    let a = to_u8(alpha);
+    if a == 0 {
+        return Some([0; 4]);
+    }
+    let [r, g, b] = color.map(|c| to_u8(linear_to_srgb(c / alpha) * alpha).min(a));
+    Some([r, g, b, a])
 }
 
 pub(crate) type Glyphs = BTreeMap<GlyphID, Option<Arc<Glyph>>>;
@@ -491,7 +636,7 @@ pub enum TextImages {
     None,
     /// Inline images use the image atlas alongside the glyph atlas.
     Inline,
-    /// Color glyphs also need linear filtering at a constant text size.
+    /// Inline distance fields and color glyphs need linear filtering even at a constant text size.
     Foreground,
     /// A glyph with its own colors can draw even with transparent text-color.
     FixedColor,
@@ -836,7 +981,21 @@ pub(crate) fn style_font_faces(
 pub enum TextOrientation {
     #[default]
     Horizontal,
+    /// A horizontal run whose direction was resolved before splitting by face.
+    Run {
+        rtl: bool,
+    },
     Upright,
+}
+
+impl TextOrientation {
+    pub(crate) fn direction(self) -> Option<crate::text::ShapeDirection> {
+        match self {
+            Self::Horizontal => None,
+            Self::Run { rtl } => Some(crate::text::ShapeDirection::horizontal(rtl)),
+            Self::Upright => Some(crate::text::ShapeDirection::TopToBottom),
+        }
+    }
 }
 
 /// CPAL indices represented by the RGB coverage channels. The reserved
@@ -1238,5 +1397,74 @@ mod tests {
 
         assert_eq!(color_scales(0).collect::<Vec<_>>(), [DEFAULT_COLOR_SCALE]);
         assert_eq!(color_scales(1 | 4 | 8).collect::<Vec<_>>(), [1, 4, 8]);
+    }
+
+    #[test]
+    fn bitmap_padding_matches_each_paint_kind() {
+        let outline = GlyphMetrics { paint: GlyphPaint::OUTLINE, texture_scale: [4.0 / 3.0; 2], ..Default::default() };
+        assert_eq!(outline.bitmap_padding(), [5.25, 5.25]);
+
+        let sdf = GlyphMetrics { paint: GlyphPaint::SDF, ..Default::default() };
+        assert_eq!(sdf.bitmap_padding(), [3.0, 3.0]);
+
+        let color = GlyphMetrics { paint: GlyphPaint::FIXED, texture_scale: [2.0; 2], ..Default::default() };
+        assert_eq!(color.bitmap_padding(), [0.0, 0.0]);
+    }
+
+    #[test]
+    fn flatten_bitmap_composites_multi_plane_strips_and_rejects_malformed_input() {
+        // Plane 0: opaque blue fixed color; Plane 1: 50% foreground (black) mask;
+        // separated by PLANE_GAP (2) transparent rows.
+        let mut strip = vec![0u8; 4 * (1 + GlyphPaint::PLANE_GAP as usize + 1)];
+        strip[0..4].copy_from_slice(&[0, 0, 255, 255]);
+        let second_plane = (1 + GlyphPaint::PLANE_GAP as usize) * 4;
+        strip[second_plane..second_plane + 4].copy_from_slice(&[0, 0, 0, 128]);
+        let paint = GlyphPaint::from_planes(GlyphPaint::PLANE_FIXED | (GlyphPaint::PLANE_MASK << 2));
+        let glyph = Glyph {
+            bitmap: GlyphBitmap::Color(PremultipliedImage::from_vec(Size::new(1, 4), strip)),
+            metrics: GlyphMetrics { paint, ..Default::default() },
+            ..Default::default()
+        };
+        let Some(FlatGlyphBitmap::Color(flat)) = glyph.flatten_bitmap() else {
+            panic!("expected flattened color bitmap");
+        };
+        assert_eq!(flat.size, Size::new(1, 1));
+        assert_eq!(flat.data[3], 255);
+        assert!(flat.data[0] == 0 && flat.data[1] == 0);
+        // 50% black over linear blue (1.0) -> 0.5 linear -> ~187 sRGB.
+        assert!((185..=190).contains(&flat.data[2]), "got {}", flat.data[2]);
+
+        // Mixed gradient (plane 0 = blue fixed half, plane 1 = foreground half).
+        let mut grad_strip = vec![0u8; 4 * (1 + GlyphPaint::PLANE_GAP as usize + 1)];
+        grad_strip[0..4].copy_from_slice(&[0, 0, 127, 127]);
+        grad_strip[second_plane..second_plane + 4].copy_from_slice(&[0, 0, 0, 128]);
+        let grad_paint = GlyphPaint::from_planes(GlyphPaint::PLANE_GRADIENT | (GlyphPaint::PLANE_MASK << 2));
+        let grad_glyph = Glyph {
+            bitmap: GlyphBitmap::Color(PremultipliedImage::from_vec(Size::new(1, 4), grad_strip)),
+            metrics: GlyphMetrics { paint: grad_paint, ..Default::default() },
+            ..Default::default()
+        };
+        let Some(FlatGlyphBitmap::Color(grad_flat)) = grad_glyph.flatten_bitmap() else {
+            panic!("expected flattened gradient bitmap");
+        };
+        assert_eq!(grad_flat.size, Size::new(1, 1));
+        assert_eq!(grad_flat.data[3], 255);
+        assert!((185..=190).contains(&grad_flat.data[2]), "got {}", grad_flat.data[2]);
+
+        // Strip height not divisible by plane_count must return None rather than misaligning.
+        let malformed = Glyph {
+            bitmap: GlyphBitmap::Color(PremultipliedImage::from_vec(Size::new(1, 3), vec![0; 12])),
+            metrics: GlyphMetrics { paint, ..Default::default() },
+            ..Default::default()
+        };
+        assert!(malformed.flatten_bitmap().is_none());
+
+        // Mismatched Alpha bitmap with color paint must return None.
+        let mismatched = Glyph {
+            bitmap: GlyphBitmap::Alpha(AlphaImage::new(Size::new(2, 2))),
+            metrics: GlyphMetrics { paint: GlyphPaint::FIXED, ..Default::default() },
+            ..Default::default()
+        };
+        assert!(mismatched.flatten_bitmap().is_none());
     }
 }

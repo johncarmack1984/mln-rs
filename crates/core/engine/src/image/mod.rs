@@ -11,6 +11,7 @@
 mod browser_decoder;
 pub(crate) mod decoder;
 mod frame;
+mod glyph;
 #[expect(clippy::module_inception, reason = "`image::image` holds `decode_image`")]
 mod image;
 pub(crate) mod provider;

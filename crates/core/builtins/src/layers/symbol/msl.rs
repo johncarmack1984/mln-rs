@@ -293,8 +293,8 @@ macro_rules! symbol_sdf_vertex_tail {
     () => {
         r"
     const float haloBlurGamma = is_halo ? halo_blur * 1.19 / SDF_PX : 0.0;
-    const float gamma_scaled = (haloBlurGamma + EDGE_GAMMA) / (fontScale * drawable.gamma_scale) * position.w;
-    const float halo_edge = (6.0 - halo_width / fontScale) / SDF_PX;
+    const float gamma_scaled = (haloBlurGamma + EDGE_GAMMA) / (sdf_scale * drawable.gamma_scale) * position.w;
+    const float halo_edge = (6.0 - halo_width / sdf_scale) / SDF_PX;
 "
     };
 }
@@ -319,7 +319,7 @@ macro_rules! symbol_sdf_result {
 
 /// Shared fragment stage for `SYMBOL_SDF` and `SYMBOL_TEXT_AND_ICON`.
 macro_rules! symbol_sdf_fragment {
-    ($icon_branch:expr) => {
+    ($icon_branch:expr, $sample_sdf:expr) => {
         concat!(
             r"
 half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS) {
@@ -351,8 +351,9 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS)
     // A halo's inner edge sits a gamma outside the fill's.
     const float fillInnerEdge = (256.0 - 64.0) / 256.0;
     const float innerEdge = is_halo ? fillInnerEdge + gammaScaled : fillInnerEdge;
-    const float4 texel = texture.sample(texture_sampler, uv);
-    const float dist = is_text ? texel.r : texel.a;
+",
+            $sample_sdf,
+            r"
 
     float alpha = smoothstep(innerEdge - gammaScaled, innerEdge + gammaScaled, dist);
     if (is_halo) {
@@ -397,8 +398,8 @@ macro_rules! text_and_icon_cull {
     () => {
         r"    const bool is_halo = drawable.draws_halo && instance_id == 0;
     const bool is_icon = a_size[0] - 2.0 * a_size_min == 0.0;
-    // Inline RGBA icons and color glyphs have no halo; cull them during the halo pass.
-    if (is_halo && is_icon) {
+    const uint color_planes = is_icon ? (uint(vertx.pixeloffset.x) | (uint(vertx.pixeloffset.y) << 15u)) : 0u;
+    if (is_halo && color_planes != 0u) {
         return {
             .position     = float4(c_offscreen_degenerate_triangle_location,
                                    c_offscreen_degenerate_triangle_location,
@@ -508,12 +509,16 @@ pub(crate) const SYMBOL_SDF: MslSource = MslSource {
             stage: symbol_sdf_stage!(),
             params: "thread const VertexStage vertx [[stage_in]], uint instance_id [[instance_id]] MLN_VERTEX_BINDINGS",
             early_cull: "    const bool is_halo = drawable.draws_halo && instance_id == 0;\n",
-            pos_offset: symbol_sdf_offset!(),
+            pos_offset: concat!(symbol_sdf_offset!(), "    float sdf_scale = fontScale;\n"),
             texsize: "drawable.texsize",
             tail: symbol_sdf_vertex_tail!(),
             result: symbol_sdf_result!(),
         },
-        symbol_sdf_fragment!(""),
+        symbol_sdf_fragment!(
+            "",
+            r"    const float4 texel = texture.sample(texture_sampler, uv);
+    const float dist = is_text ? texel.r : texel.a;"
+        ),
     ),
     fast_math: true,
 };
@@ -539,11 +544,11 @@ pub(crate) const SYMBOL_TEXT_AND_ICON: MslSource = MslSource {
 "),
             params: "thread const VertexStage vertx [[stage_in]], uint instance_id [[instance_id]] MLN_VERTEX_BINDINGS",
             early_cull: text_and_icon_cull!(),
-            pos_offset: symbol_sdf_offset!(),
+            pos_offset: concat!(symbol_sdf_offset!(), "    float sdf_scale = is_icon && color_planes == 0u ? fontScale * offset.z / 256.0 : fontScale;\n"),
             texsize: "is_icon ? drawable.texsize_icon : drawable.texsize",
             tail: symbol_sdf_vertex_tail!(),
-            result: symbol_sdf_result!(r"        .planes = is_icon ? max(1u, uint(vertx.pixeloffset.x) | (uint(vertx.pixeloffset.y) << 15u)) : 0u,
-        .plane_step = float(vertx.pixeloffset.z) / texsize.y,
+            result: symbol_sdf_result!(r"        .planes = color_planes,
+        .plane_step = is_icon ? offset.z / texsize.y : 0.0,
 #ifndef HAS_UNIFORM_u_palette
         .palette_1 = (is_icon && (drawable.palette_layout & 65536u) != 0u)
             ? linear_paint(row_color(ROW_DATA, vertx.feature, drawable.palette_layout, 4u, drawable.palette_1_t)) : props.palette_1,
@@ -554,7 +559,10 @@ pub(crate) const SYMBOL_TEXT_AND_ICON: MslSource = MslSource {
 #endif
 "),
         },
-        symbol_sdf_fragment!(text_and_icon_branch!()),
+        symbol_sdf_fragment!(
+            text_and_icon_branch!(),
+            "    float dist = in.plane_step > 0.0 ? texture_icon.sample(texture_icon_sampler, uv, level(0.0)).a : texture.sample(texture_sampler, uv, level(0.0)).r;"
+        ),
     ),
     fast_math: true,
 };

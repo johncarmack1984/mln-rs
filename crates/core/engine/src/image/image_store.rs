@@ -245,6 +245,10 @@ impl ImageStore {
         }
     }
 
+    pub(crate) fn sprite_fonts(&self) -> impl Iterator<Item = &String> {
+        self.sprites.iter().flat_map(|sprites| sprites.fonts.iter())
+    }
+
     pub(crate) fn set_sprites(
         &mut self,
         sprites: &[mln_style::sprite::Sprite],
@@ -277,17 +281,34 @@ impl ImageStore {
         self.sprites.is_some()
     }
 
-    /// Requests any pending plugin sprite preparations. Returns whether all
-    /// sprite requests have settled.
+    /// Once every sprite has settled, report missing font ranges alongside
+    /// those of ordinary labels so a recovered face re-lays out both.
     pub(crate) fn request_sprites(
         &mut self,
         wants: &ImageDependencies,
         wait: &mut ImageWait,
         resources: &mut crate::tile_store::layer_resources::LayerResourceStore,
         cx: &crate::tile_store::layer_resources::LoadCx<'_>,
-    ) -> bool {
-        let Some(sprites) = self.sprites.as_mut() else { return true };
-        !sprites.request(wants, &self.images, &mut wait.sprites, resources, cx)
+        glyphs: &mut crate::text::glyph_store::GlyphStore,
+        glyph_wait: &mut crate::text::glyph_store::GlyphWait,
+    ) -> Option<crate::text::glyph_store::GlyphRanges> {
+        let Some(sprites) = self.sprites.as_mut() else { return Some(VecSet::default()) };
+        let mut batch = super::glyph::Batch::default();
+        let waiting =
+            sprites.request(wants, &self.images, &mut wait.sprites, resources, cx, |id, family, text, scale| {
+                batch.add(id, family, text, scale, glyphs);
+            });
+        let failed = batch.resolve(glyphs, glyph_wait, cx, |id, scale, result| {
+            let result = sprites.publish(&id, scale, result, None, None, false);
+            if result.is_ok() {
+                self.requested.remove(&id);
+                Arc::make_mut(&mut self.available_images).insert(id.clone());
+                self.images_version += 1;
+                self.changes.insert(id);
+            }
+            self.revision += 1;
+        })?;
+        (!waiting).then_some(failed)
     }
 
     /// Tell the worker which scales its atlas answer satisfies. A failed

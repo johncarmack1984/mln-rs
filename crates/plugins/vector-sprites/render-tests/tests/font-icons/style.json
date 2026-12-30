@@ -1,0 +1,151 @@
+{
+  "version": 8,
+  "metadata": {
+    "test": {
+      "width": 464,
+      "height": 112,
+      "description": "A missing face leaves the other range, shaped pair, ligature and color icons visible."
+    }
+  },
+  "font-faces": {
+    "Signs": [
+      {
+        "url": "local://glyphs/icons.ttf",
+        "unicode-range": ["U+25C6-25C6", "U+0048-0049"]
+      },
+      {
+        "url": "local://glyphs/absent.ttf",
+        "unicode-range": ["U+0051-0051"]
+      }
+    ],
+    "Paints": [
+      {
+        "url": "local://glyphs/icons.ttf",
+        "org.maplibre.mlnrs:override-colors": {
+          "0": "#ff8800"
+        }
+      }
+    ],
+    "Symbols": "local://glyphs/icons.ttf"
+  },
+  "sprite": [
+    {
+      "id": "signs",
+      "org.maplibre.mlnrs:type": "font",
+      "org.maplibre.mlnrs:font": "Signs",
+      "org.maplibre.mlnrs:assets": {
+        "diamond": "◆",
+        "two": "HI",
+        "unavailable": "HQ"
+      }
+    },
+    {
+      "id": "symbols",
+      "org.maplibre.mlnrs:type": "font",
+      "org.maplibre.mlnrs:font": "Symbols"
+    },
+    {
+      "id": "paints",
+      "org.maplibre.mlnrs:type": "font",
+      "org.maplibre.mlnrs:font": "Paints",
+      "org.maplibre.mlnrs:assets": {
+        "gradient": "Z",
+        "square": "V"
+      }
+    }
+  ],
+  "sources": {
+    "points": {
+      "type": "geojson",
+      "data": {
+        "type": "FeatureCollection",
+        "features": [
+          {
+            "type": "Feature",
+            "geometry": {
+              "type": "Point",
+              "coordinates": [-134, 0]
+            },
+            "properties": {
+              "icon": "signs:diamond"
+            }
+          },
+          {
+            "type": "Feature",
+            "geometry": {
+              "type": "Point",
+              "coordinates": [-78, 0]
+            },
+            "properties": {
+              "icon": "symbols:pin"
+            }
+          },
+          {
+            "type": "Feature",
+            "geometry": {
+              "type": "Point",
+              "coordinates": [-22, 0]
+            },
+            "properties": {
+              "icon": "paints:square"
+            }
+          },
+          {
+            "type": "Feature",
+            "geometry": {
+              "type": "Point",
+              "coordinates": [34, 0]
+            },
+            "properties": {
+              "icon": "paints:gradient"
+            }
+          },
+          {
+            "type": "Feature",
+            "geometry": {
+              "type": "Point",
+              "coordinates": [110, 0]
+            },
+            "properties": {
+              "icon": "signs:two"
+            }
+          },
+          {
+            "type": "Feature",
+            "geometry": {
+              "type": "Point",
+              "coordinates": [0, 0]
+            },
+            "properties": {
+              "icon": "signs:unavailable"
+            }
+          }
+        ]
+      }
+    }
+  },
+  "layers": [
+    {
+      "id": "paper",
+      "type": "background",
+      "paint": {
+        "background-color": "#f1f5f9"
+      }
+    },
+    {
+      "id": "icons",
+      "type": "symbol",
+      "source": "points",
+      "layout": {
+        "icon-image": ["get", "icon"],
+        "icon-size": 2.5,
+        "icon-allow-overlap": true
+      },
+      "paint": {
+        "icon-color": "#047857",
+        "icon-halo-color": "#f59e0b",
+        "icon-halo-width": 3
+      }
+    }
+  ]
+}

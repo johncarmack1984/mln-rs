@@ -530,7 +530,9 @@ impl RenderOrchestrator {
         }
 
         if layer_changes.order_changed || !layer_changes.is_empty() {
-            self.tile_store.glyphs().evict(&layer::font_stacks(layers.iter().map(Layer::style)));
+            let mut stacks = layer::font_stacks(layers.iter().map(Layer::style));
+            stacks.extend(self.tile_store.images().sprite_fonts().map(|font| vec![font.clone()]));
+            self.tile_store.glyphs().evict(&stacks);
         }
     }
 

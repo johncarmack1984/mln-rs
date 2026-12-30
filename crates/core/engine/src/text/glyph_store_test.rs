@@ -16,8 +16,9 @@ use mln_style::collections::{VecMap, VecSet};
 use mln_style::i18n;
 use mln_style::size::Size;
 use parking_lot::Mutex;
+use rstest::rstest;
 
-use super::{GlyphStore, GlyphWait, ResolvedGlyphs};
+use super::{GlyphStore, GlyphUse, GlyphWait, ResolvedGlyphs};
 use crate::exec::pool::{Pool, TaskGroup};
 use crate::exec::queue::Queue;
 use crate::render::events::RendererEvent;
@@ -190,8 +191,13 @@ impl Store {
         let waits = std::mem::take(&mut *self.waits.borrow_mut());
         let file_source = self.file_source.borrow().clone();
         for (dependencies, mut wait) in waits {
-            let resolved =
-                self.glyphs.borrow_mut().resolve(&dependencies, &mut wait, file_source.as_ref(), self.inbox.sender());
+            let resolved = self.glyphs.borrow_mut().resolve(
+                &dependencies,
+                &mut wait,
+                file_source.as_ref(),
+                self.inbox.sender(),
+                GlyphUse::Text,
+            );
             match resolved {
                 Some(resolved) => self.answers.borrow_mut().push_back(resolved),
                 None => self.waits.borrow_mut().push((dependencies, wait)),
@@ -509,13 +515,20 @@ fn a_wait_resolves_a_range_that_failed_during_it_as_missing() {
     let file_source = fixture.store.file_source.borrow().clone().unwrap();
     let inbox = fixture.store.inbox.sender().clone();
     let mut wait = GlyphWait::default();
-    assert!(fixture.glyphs().resolve(&dependencies(&['a']), &mut wait, Some(&file_source), &inbox).is_none());
+    assert!(
+        fixture
+            .glyphs()
+            .resolve(&dependencies(&['a']), &mut wait, Some(&file_source), &inbox, GlyphUse::Text)
+            .is_none()
+    );
     fixture.turn();
     fixture.store.take_responses();
     fixture.glyphs().update();
     for _ in 0..2 {
-        let resolved =
-            fixture.glyphs().resolve(&dependencies(&['a']), &mut wait, Some(&file_source), &inbox).expect("answered");
+        let resolved = fixture
+            .glyphs()
+            .resolve(&dependencies(&['a']), &mut wait, Some(&file_source), &inbox, GlyphUse::Text)
+            .expect("answered");
         assert!(!resolved.failed.is_empty());
         assert!(glyph(&resolved, 'a').is_none());
     }
@@ -742,6 +755,27 @@ fn font_face_dependencies() -> GlyphDependencies {
 
 fn face_codes(answer: &ResolvedGlyphs) -> Vec<u16> {
     shaped(answer, font_face(), &FACE_TEXT).iter().map(|glyph| glyph.code).collect()
+}
+
+#[rstest]
+#[case::same_stack("Icon")]
+#[case::alias("Label")]
+fn text_joining_an_optional_icon_download_still_reports_a_resource_error(#[case] text_stack: &str) {
+    let fixture = font_face_fixture(&Arc::new(DeferredEngine::default()));
+    fixture.respond(|_| Some(failure(Reason::Other)));
+    let file_source = fixture.store.file_source.borrow();
+    for (usage, name) in [(GlyphUse::Sprite, "Icon"), (GlyphUse::Text, text_stack)] {
+        let mut deps = GlyphDependencies::default();
+        deps.record_pbf_glyphs(&[name.to_owned()], 0, [GlyphID::with_type(0, font_face())]);
+        assert!(
+            fixture
+                .glyphs()
+                .resolve(&deps, &mut GlyphWait::default(), file_source.as_ref(), fixture.store.inbox.sender(), usage,)
+                .is_none()
+        );
+    }
+    fixture.store.take_responses();
+    assert!(fixture.store.events.borrow().iter().any(|event| matches!(event, RendererEvent::ResourceError(_))));
 }
 
 #[test]

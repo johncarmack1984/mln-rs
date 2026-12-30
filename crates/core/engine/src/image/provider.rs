@@ -79,6 +79,9 @@ impl Output {
     fn new(info: StyleImageInfo, bytes: Vec<u8>, render: bool) -> Self {
         Self { width: info.width, height: info.height, ratio: info.pixel_ratio, sdf: info.sdf, render, bytes }
     }
+    pub(super) fn pixels(info: StyleImageInfo, bytes: Vec<u8>) -> Self {
+        Self::new(info, bytes, false)
+    }
 
     fn register(self, id: &str, old: Option<&StyleImage>) -> Result<(StyleImage, Option<Vec<u8>>), Error> {
         let Self { width, height, ratio, sdf, render, bytes } = self;
@@ -148,6 +151,7 @@ pub(super) struct Sprites {
     plugins: HashMap<String, Arc<dyn SpriteProvider>>,
     pending: Vec<Weak<Prepare>>,
     entries: HashMap<String, Entry>,
+    pub(super) fonts: HashSet<String>,
     pub(super) render: HashSet<String>,
     pub(super) bytes: usize,
     failures: u64,
@@ -186,6 +190,9 @@ impl Sprites {
         let mut store = Self::default();
         for sprite in sprites {
             match sprite.source() {
+                SpriteSource::Font { family, .. } => {
+                    store.fonts.insert(family.clone());
+                }
                 SpriteSource::Plugin { kind, .. } => {
                     let Some(provider) = registry.sprite_type(kind) else {
                         tracing::warn!(target:log_target::STYLE,kind,"Unknown sprite type");
@@ -253,6 +260,7 @@ impl Sprites {
         wait: &mut Wait,
         resources: &mut LayerResourceStore,
         cx: &LoadCx<'_>,
+        mut glyph: impl FnMut(&str, &str, &str, u8),
     ) -> bool {
         let since = *wait.since.get_or_insert(self.failures);
         let mut held = Vec::new();
@@ -273,6 +281,15 @@ impl Sprites {
             let (prefix, name) = split(id);
             let Some(collection) = self.collections.get(prefix) else { continue };
             match collection.source() {
+                SpriteSource::Font { family, assets } => {
+                    let text = match assets {
+                        Some(assets) => assets.get(name).map(String::as_str),
+                        None => SpriteSource::is_valid_font_text(name).then_some(name),
+                    };
+                    if let Some(text) = text {
+                        glyph(id, family, text, want.scale);
+                    }
+                }
                 SpriteSource::Plugin { kind, template: url_template, assets } => {
                     let Some(asset) = assets.get(name).cloned().or_else(|| {
                         let url = url_template.as_deref()?;

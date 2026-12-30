@@ -484,6 +484,7 @@ fn with_shaping(
                 TextOrientation::Horizontal => {
                     shaped_string.add_shaped_section(shaped, starts_right_to_left(sub_string), range, section.clone());
                 }
+                TextOrientation::Run { rtl } => shaped_string.add_shaped_section(shaped, rtl, range, section.clone()),
                 TextOrientation::Upright => shaped_string.add_upright_section(shaped, range, section.clone()),
             }
         }

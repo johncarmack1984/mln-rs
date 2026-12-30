@@ -1,6 +1,8 @@
 # Sprite providers
 
-Register a sprite plugin to use its collections in a style.
+Register a sprite plugin to use its collections in a style. Only the built-in
+`font` collection requires
+[experimental style extensions](experimental-style.md).
 
 A name identifies one image with one layout box. A thousand features using
 `status:live` share a picture and animation phase. Adding an image with that
@@ -17,12 +19,19 @@ updates.
 
 Ordinary sheets and typed collections share the same list. Use unqualified names
 for the `default` collection. This example assumes the app has registered the
-`svg` and `pulse` plugins.
+`svg` and `pulse` plugins and enabled experimental styles for `font`.
 
 ```json
 {
+  "font-faces": { "Signs": "https://example.org/signs.woff2" },
   "sprite": [
     { "id": "default", "url": "https://example.org/sheet" },
+    {
+      "id": "routes",
+      "org.maplibre.mlnrs:type": "font",
+      "org.maplibre.mlnrs:font": "Signs",
+      "org.maplibre.mlnrs:assets": { "express": "A12", "rail": "train" }
+    },
     {
       "id": "places",
       "org.maplibre.mlnrs:type": "svg",
@@ -40,9 +49,10 @@ for the `default` collection. This example assumes the app has registered the
 }
 ```
 
-Use `"icon-image": "places:park"`, `["image", "status:live"]` or a data-driven
-name as usual. A collection ID has one owner. An unknown type produces a
-diagnostic and the entry is skipped. Its URL is never tried as a sheet.
+Use `"icon-image": "routes:express"`, `["image", "status:live"]` or a
+data-driven name as usual. A collection ID has one owner. An unknown type
+produces a diagnostic and the entry is skipped. Its URL is never tried as a
+sheet.
 
 The host indexes the names once. For plugin entries, each named asset is an
 object with an optional `url` and provider-specific options. A named entry
@@ -51,6 +61,21 @@ with `{name}` escaped as one safe path component. The host rejects traversal
 components. No URL means no fetch. This gives the host enough information to
 apply resource policy, share downloads and enumerate explicit URLs for offline
 use. Template expansions require actual names.
+
+## Font images
+
+A font collection shapes a single line of text, up to 256 UTF-8 bytes, as one
+icon. Provide `org.maplibre.mlnrs:assets` to map explicit alias names to text,
+or omit it to shape any requested local name directly (for example,
+`"shields:shield|US:I|90"` with a data-driven `icon-image` expression). The
+renderer shapes the whole string using the named family's declared faces,
+ranges, font settings and language. A ligature, a combining sequence or several
+glyphs can all form one icon. A missing glyph or a run with no ink leaves the
+image missing. No system font substitutes for an undeclared face.
+
+The icon uses 24 logical pixels per em at `icon-size: 1`. Monochrome glyphs form
+a single distance field for tint and halo. Runs with color glyphs use RGBA with
+the face palette, its static overrides and black for foreground.
 
 ## Example SVG plugin
 

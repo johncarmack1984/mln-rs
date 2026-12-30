@@ -13,6 +13,12 @@ Without opt-in, the renderer warns and skips experimental properties when
 loading a style. Adding a layer with one of those properties or setting one
 through the API returns an error.
 
+## Font sprites
+
+The built-in [`font` sprite collection](sprite-providers.md#font-images) shapes
+a string as one icon. Plugin sprite collections work independently of this
+opt-in once the app registers the plugin.
+
 ## Label fonts
 
 Set font options alongside `url` in a `font-faces` file entry. This example

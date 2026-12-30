@@ -305,8 +305,8 @@ macro_rules! symbol_sdf_vertex_tail {
             r"
     v_flags = (is_halo ? 1u : 0u) | (is_text_prop != 0 ? 2u : 0u);
     float haloBlurGamma = is_halo ? halo_blur * 1.19 / SDF_PX : 0.0;
-    v_gamma_scaled = (haloBlurGamma + EDGE_GAMMA) / (fontScale * MLN_drawableVector_gamma_scale) * pos.w;
-    v_halo_edge = (6.0 - halo_width / fontScale) / SDF_PX;
+    v_gamma_scaled = (haloBlurGamma + EDGE_GAMMA) / (sdf_scale * MLN_drawableVector_gamma_scale) * pos.w;
+    v_halo_edge = (6.0 - halo_width / sdf_scale) / SDF_PX;
 
 #if !defined(HAS_UNIFORM_u_fill_color)
     v_fill_color = row_color(uint(a_feature), MLN_drawableVector_row_layout, 4u, MLN_drawableVector_fill_color_t);
@@ -325,6 +325,7 @@ macro_rules! symbol_sdf_fragment {
     (
         decls: $decls:expr,
         icon_branch: $icon_branch:expr,
+        sample_sdf: $sample_sdf:expr,
     ) => {
         concat!(
             "\n",
@@ -362,8 +363,9 @@ void main() {
     // A halo's inner edge sits a gamma outside the fill's.
     lowp float fillInnerEdge = (256.0 - 64.0) / 256.0;
     lowp float innerEdge = is_halo ? fillInnerEdge + gammaScaled : fillInnerEdge;
-    lowp vec4 texel = texture(u_texture, uv);
-    lowp float dist = is_text ? texel.r : texel.a;
+",
+            $sample_sdf,
+            r"
     highp float alpha = smoothstep(innerEdge - gammaScaled, innerEdge + gammaScaled, dist);
     if (is_halo) {
         // When drawing halos, if the fill is translucent we want
@@ -397,8 +399,8 @@ macro_rules! text_and_icon_cull {
         concat!(
             symbol_sdf_instance!(),
             r"    bool is_icon = a_size[0] - 2.0 * a_size_min == 0.0;
-    // Inline RGBA icons and color glyphs have no halo; cull them during the halo pass.
-    if (is_halo && is_icon) {
+    uint color_planes = is_icon ? (uint(a_pixeloffset.x) | (uint(a_pixeloffset.y) << 15u)) : 0u;
+    if (is_halo && color_planes != 0u) {
         gl_Position = vec4(-2.0, -2.0, -2.0, 1.0);
         return;
     }
@@ -497,13 +499,15 @@ pub(crate) const SYMBOL_SDF: GlslSource = GlslSource {
     vertex: symbol_vertex! {
         decls: concat!("#define SDF_PX 8.0\n", symbol_sdf_varyings!("out")),
         early_cull: symbol_sdf_instance!(),
-        pos_offset: symbol_sdf_offset!(),
+        pos_offset: concat!(symbol_sdf_offset!(), "    float sdf_scale = fontScale;\n"),
         texsize: "MLN_drawableVector_texsize",
         tail: symbol_sdf_vertex_tail!(),
     },
     fragment: symbol_sdf_fragment! {
         decls: symbol_sdf_varyings!("in"),
         icon_branch: "",
+        sample_sdf: r"    lowp vec4 texel = texture(u_texture, uv);
+    lowp float dist = is_text ? texel.r : texel.a;",
     },
 };
 
@@ -535,10 +539,10 @@ MLN_LOC(8) flat out highp vec4 v_palette_3;
 "),
         ),
         early_cull: text_and_icon_cull!(),
-        pos_offset: symbol_sdf_offset!(),
+        pos_offset: concat!(symbol_sdf_offset!(), "    float sdf_scale = is_icon && color_planes == 0u ? fontScale * offset.z / 256.0 : fontScale;\n"),
         texsize: "is_icon ? MLN_drawableVector_texsize_icon : MLN_drawableVector_texsize",
-        tail: symbol_sdf_vertex_tail!(r"    v_planes = is_icon ? max(1u, uint(a_pixeloffset.x) | (uint(a_pixeloffset.y) << 15u)) : 0u;
-    v_plane_step = float(a_pixeloffset.z) / texsize.y;
+        tail: symbol_sdf_vertex_tail!(r"    v_planes = color_planes;
+    v_plane_step = is_icon ? offset.z / texsize.y : 0.0;
 #ifndef HAS_UNIFORM_u_palette
     v_palette_1 = (is_icon && (MLN_drawableVector_palette_layout & 65536u) != 0u)
             ? linear_paint(row_color(uint(a_feature), MLN_drawableVector_palette_layout, 4u, MLN_drawableVector_palette_1_t)) : props.palette_1;
@@ -559,6 +563,7 @@ MLN_LOC(8) flat in highp vec4 v_palette_3;
 #endif
 ")),
         icon_branch: text_and_icon_branch!(),
+        sample_sdf: "    lowp float dist = v_plane_step > 0.0 ? textureLod(u_texture_icon, uv, 0.0).a : textureLod(u_texture, uv, 0.0).r;",
     },
 };
 

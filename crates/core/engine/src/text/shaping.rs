@@ -795,7 +795,7 @@ impl LineShaper<'_> {
                         top: -f32::from(Glyph::BORDER_SIZE),
                         advance: if vertical { pixel_height } else { pixel_width },
                         texture_scale: [1.0, 1.0],
-                        paint: GlyphPaint::SDF,
+                        paint: if image.sdf { GlyphPaint::SDF } else { GlyphPaint::FIXED },
                     };
                     content = PositionedContent::Image(id.as_str().into());
                     rect = image.padded_rect;
@@ -909,10 +909,10 @@ fn shape_lines(
         glyph.y += shift.y;
         verticalizable |= glyph.vertical;
         let paint = glyph.metrics.paint;
-        if paint.is_color() {
+        if matches!(glyph.content, PositionedContent::Image(_)) {
+            images = images.max(if paint.is_color() { TextImages::Inline } else { TextImages::Foreground });
+        } else if paint.is_color() {
             images = images.max(if paint.has_fixed_color() { TextImages::FixedColor } else { TextImages::Foreground });
-        } else if matches!(glyph.content, PositionedContent::Image(_)) {
-            images = images.max(TextImages::Inline);
         }
     }
 

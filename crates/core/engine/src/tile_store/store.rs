@@ -40,7 +40,7 @@ use crate::source::erased::ErasedOrigin;
 use crate::source::source_state::SourceFeatureState;
 use crate::source::{Cover, TileKind};
 use crate::storage::FileSource;
-use crate::text::glyph_store::GlyphStore;
+use crate::text::glyph_store::{GlyphStore, GlyphUse};
 use crate::tile::cut::{Ancestor, Cut, CutData};
 use crate::tile::{DataTileID, TileData};
 use crate::tile_store::contents::{Answer, Contents, TileAtlases};
@@ -205,21 +205,35 @@ impl StoreContext {
         if wait.revisions == Some(revisions) {
             return None;
         }
-        let glyphs = self.glyphs.resolve(&needs.glyphs, &mut wait.glyphs, self.file_source.as_ref(), &self.inbox);
+        let glyphs = self.glyphs.resolve(
+            &needs.glyphs,
+            &mut wait.glyphs,
+            self.file_source.as_ref(),
+            &self.inbox,
+            GlyphUse::Text,
+        );
         let cx = LoadCx { file_source: self.file_source.as_ref(), inbox: &self.inbox };
         let images = self
             .images
-            .request_sprites(&needs.images, &mut wait.images, &mut self.layer_resources, &cx)
-            .then(|| self.images.resolve(&needs.images, &mut wait.images))
-            .flatten();
+            .request_sprites(
+                &needs.images,
+                &mut wait.images,
+                &mut self.layer_resources,
+                &cx,
+                &mut self.glyphs,
+                &mut wait.glyphs,
+            )
+            .and_then(|failed| self.images.resolve(&needs.images, &mut wait.images).map(|images| (images, failed)));
         let layer_resources =
             self.layer_resources.resolve(&needs.layer_resources, &mut wait.layer_resources, &self.registry, &cx);
         self.collect_resource_events();
-        let (Some(glyphs), Some(images), Some(layer_resources)) = (glyphs, images, layer_resources) else {
+        let (Some(mut glyphs), Some((images, failed)), Some(layer_resources)) = (glyphs, images, layer_resources)
+        else {
             wait.revisions = Some((self.glyphs.revision(), self.images.revision(), self.layer_resources.revision()));
             return None;
         };
 
+        glyphs.failed.extend(failed);
         let (glyph_page, mut image_page) =
             self.atlas.pack_tile(&glyphs.glyphs, &glyphs.color_glyphs, &images.icons, &images.patterns);
         let failed_sprite = self.images.record_scales(&needs.images, &mut image_page);
@@ -338,6 +352,7 @@ struct LayerImages {
     /// A new still retries failed downloads just as it does for tiles.
     failed: ImageDependencies,
     images: ImageWait,
+    glyphs: crate::text::glyph_store::GlyphWait,
 }
 
 pub(crate) struct TileStore {
@@ -861,6 +876,7 @@ impl TileStore {
         if previous != layer.pending.len() {
             if layer.pending.is_empty() {
                 layer.images = ImageWait::default();
+                layer.glyphs = crate::text::glyph_store::GlyphWait::default();
             } else {
                 layer.images.retain(&layer.pending);
             }
@@ -880,15 +896,22 @@ impl TileStore {
         }
         let ctx = &mut self.ctx;
         let cx = LoadCx { file_source: ctx.file_source.as_ref(), inbox: &ctx.inbox };
-        if ctx.images.request_sprites(&layer.pending, &mut layer.images, &mut ctx.layer_resources, &cx)
-            && ctx.images.resolve(&layer.pending, &mut layer.images).is_some()
+        if let Some(failed_ranges) = ctx.images.request_sprites(
+            &layer.pending,
+            &mut layer.images,
+            &mut ctx.layer_resources,
+            &cx,
+            &mut ctx.glyphs,
+            &mut layer.glyphs,
+        ) && ctx.images.resolve(&layer.pending, &mut layer.images).is_some()
         {
             for (id, request) in layer.pending.drain() {
-                if ctx.images.retryable_sprite(&id) {
+                if ctx.images.retryable_sprite(&id) || (!failed_ranges.is_empty() && ctx.images.image(&id).is_none()) {
                     layer.failed.insert(id, request);
                 }
             }
             layer.images = ImageWait::default();
+            layer.glyphs = crate::text::glyph_store::GlyphWait::default();
             ctx.changed();
         }
     }

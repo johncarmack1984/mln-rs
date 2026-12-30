@@ -31,7 +31,7 @@ use mln_wire::payload::pod;
 use crate::layers::segments::SegmentBase;
 use crate::layers::symbol::instance::{SymbolInstance, SymbolInstancePools, WritingMode};
 use crate::layers::symbol::pool::PoolRange;
-use crate::layers::symbol::quads::SymbolQuad;
+use crate::layers::symbol::quads::{QuadPaint, SymbolQuad};
 
 mln_engine::paint_property_binders!(
     [rows]
@@ -781,7 +781,9 @@ impl SymbolBucket {
     ) -> SymbolLayoutVertex {
         let pack = |size: f32| MAX_PACKED_SIZE.min((size * f32::from(SIZE_PACK_FACTOR)) as u16);
         let QuadCorner { offset, tex, pixel_offset } = corner;
-        let planes = quad.paint.planes();
+        // The low bit selects the glyph atlas. Color glyphs and inline
+        // images, including distance fields, live in the icon atlas.
+        let glyph_atlas = matches!(quad.paint, QuadPaint::Glyph(paint) if !paint.is_color());
         SymbolLayoutVertex {
             // The position and the offset share an attribute, as some
             // devices take only eight.
@@ -792,27 +794,34 @@ impl SymbolBucket {
                 (offset.x * 32.0).round() as i16,
                 ((offset.y + quad.glyph_offset.y) * 32.0).round() as i16,
             ],
-            a2: [tex[0], tex[1], (pack(size.min) << 1).wrapping_add(u16::from(quad.is_sdf)), pack(size.max)],
+            a2: [tex[0], tex[1], (pack(size.min) << 1).wrapping_add(u16::from(glyph_atlas)), pack(size.max)],
             // Text has no stretched-icon offsets. For outline fields, store
             // the inward diagonal in both rotated label and atlas space.
             // The shader can trim 5.25 of the six layout units for each
             // fill and halo, leaving one texel for filtering at 32 px/em.
-            a3: if quad.paint == GlyphPaint::OUTLINE {
-                let x = if tex[0] == quad.tex.x { 1 } else { -1 };
-                let y = if tex[1] == quad.tex.y { 1 } else { -1 };
-                let dx = (quad.tr - quad.tl) * (f32::from(x) / f32::from(quad.tex.w));
-                let dy = (quad.bl - quad.tl) * (f32::from(y) / f32::from(quad.tex.h));
-                let inset = (dx + dy) * 2048.0;
-                [inset.x.round() as i16, inset.y.round() as i16, x, y]
-            } else if planes > 1 {
-                [(planes & 0x7fff) as i16, (planes >> 15) as i16, quad.tex.h as i16, 0]
-            } else {
-                [
+            a3: match quad.paint {
+                QuadPaint::Glyph(GlyphPaint::OUTLINE) => {
+                    let x = if tex[0] == quad.tex.x { 1 } else { -1 };
+                    let y = if tex[1] == quad.tex.y { 1 } else { -1 };
+                    let dx = (quad.tr - quad.tl) * (f32::from(x) / f32::from(quad.tex.w));
+                    let dy = (quad.bl - quad.tl) * (f32::from(y) / f32::from(quad.tex.h));
+                    let inset = (dx + dy) * 2048.0;
+                    [inset.x.round() as i16, inset.y.round() as i16, x, y]
+                }
+                // In the icon atlas, a zero plane code means an inline SDF.
+                // Its third component carries the image's scale in text
+                // units. The field already accounts for pixel density.
+                QuadPaint::InlineSdf { scale } => [0, 0, (scale * 256.0).round().max(1.0) as i16, 0],
+                QuadPaint::Glyph(paint) => {
+                    let planes = paint.planes();
+                    [(planes & 0x7fff) as i16, (planes >> 15) as i16, quad.tex.h as i16, 0]
+                }
+                QuadPaint::Icon => [
                     (pixel_offset.x * 16.0) as i16,
                     (pixel_offset.y * 16.0) as i16,
                     (quad.min_font_scale.x * 256.0) as i16,
                     (quad.min_font_scale.y * 256.0) as i16,
-                ]
+                ],
             },
             a4: [quad.tex.x, quad.tex.y],
             a5: height_offset,

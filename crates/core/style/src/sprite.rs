@@ -14,8 +14,20 @@ pub struct SpriteAsset {
 pub enum SpriteSource {
     /// A sprite sheet fetched from `{url}.json` and `{url}.png`.
     Sheet(String),
+    /// A built-in font-icon collection (experimental). When `assets` is
+    /// `None`, any requested local name is shaped directly as text.
+    Font { family: String, assets: Option<HashMap<String, String>> },
     /// An on-demand collection backed by a registered sprite provider plugin.
     Plugin { kind: String, template: Option<String>, assets: HashMap<String, SpriteAsset> },
+}
+
+impl SpriteSource {
+    /// Whether `text` is a valid single-line font-sprite input (1..=256 UTF-8
+    /// bytes, with no line breaks).
+    #[must_use]
+    pub fn is_valid_font_text(text: &str) -> bool {
+        !text.is_empty() && text.len() <= 256 && !text.contains(['\r', '\n'])
+    }
 }
 
 impl Default for SpriteSource {
@@ -53,7 +65,7 @@ impl Sprite {
     pub fn sheet_url(&self) -> Option<&str> {
         match self.source.as_ref() {
             SpriteSource::Sheet(url) => Some(url.as_str()),
-            SpriteSource::Plugin { .. } => None,
+            SpriteSource::Font { .. } | SpriteSource::Plugin { .. } => None,
         }
     }
 

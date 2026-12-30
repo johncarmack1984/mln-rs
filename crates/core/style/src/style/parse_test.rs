@@ -137,13 +137,15 @@ fn sprite_is_a_url_or_an_array_of_them() {
 }
 
 #[test]
-fn typed_plugin_sprites_parse_without_experimental_style() {
+fn only_font_sprites_require_experimental_style() {
     use crate::sprite::SpriteSource;
 
     let json = r#"{"version":8,"sprite":[
         {"id":"bad","org.maplibre.mlnrs:type":false,"url":"invalid"},
         {"id":"icons","org.maplibre.mlnrs:type":"test","url":"{name}"},
-        {"id":"map","url":"sheet"}
+        {"id":"map","url":"sheet"},
+        {"id":"routes","org.maplibre.mlnrs:type":"font","org.maplibre.mlnrs:font":"Signs",
+         "org.maplibre.mlnrs:assets":{"express":"A12"}}
     ]}"#;
     let mut standard = Parser::new(&StyleRegistry::with_builtins());
     standard.parse(json).unwrap();
@@ -152,6 +154,33 @@ fn typed_plugin_sprites_parse_without_experimental_style() {
         matches!(standard.sprites[0].source(), SpriteSource::Plugin { kind, template, .. } if kind == "test" && template.as_deref() == Some("{name}"))
     );
     assert_eq!(standard.sprites[1], Sprite::new("map", "sheet"));
+
+    let mut experimental = Parser::new(&StyleRegistry::experimental_builtins());
+    experimental.parse(json).unwrap();
+    assert_eq!(experimental.sprites[..2], standard.sprites);
+    assert!(matches!(experimental.sprites[2].source(), SpriteSource::Font { assets: Some(_), .. }));
+}
+
+#[test]
+fn font_sprite_assets_are_optional_for_direct_text_shaping() {
+    use crate::sprite::SpriteSource;
+
+    let json = r#"{"version":8,"sprite":[
+        {"id":"shields","org.maplibre.mlnrs:type":"font","org.maplibre.mlnrs:font":"AmericanaShields"},
+        {"id":"empty","org.maplibre.mlnrs:type":"font","org.maplibre.mlnrs:font":"Signs","org.maplibre.mlnrs:assets":{}},
+        {"id":"bad_assets","org.maplibre.mlnrs:type":"font","org.maplibre.mlnrs:font":"Signs","org.maplibre.mlnrs:assets":[]}
+    ]}"#;
+    let mut parser = Parser::new(&StyleRegistry::experimental_builtins());
+    parser.parse(json).unwrap();
+    assert_eq!(parser.sprites.len(), 1);
+    assert!(matches!(
+        parser.sprites[0].source(),
+        SpriteSource::Font { family, assets: None } if family == "AmericanaShields"
+    ));
+    assert!(SpriteSource::is_valid_font_text("shield|US:I|90"));
+    assert!(!SpriteSource::is_valid_font_text(""));
+    assert!(!SpriteSource::is_valid_font_text("line1\nline2"));
+    assert!(!SpriteSource::is_valid_font_text(&"a".repeat(257)));
 }
 
 #[test]

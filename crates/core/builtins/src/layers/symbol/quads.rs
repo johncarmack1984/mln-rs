@@ -7,6 +7,15 @@ use mln_style::image::ImageStretch;
 use mln_style::math::deg2radf;
 use mln_style::types::{SymbolPlacementType, TextRotationAlignmentType};
 
+/// How a quad samples its atlas. Inline fields use the icon atlas but
+/// follow the text's fill, halo and scale.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum QuadPaint {
+    Icon,
+    Glyph(GlyphPaint),
+    InlineSdf { scale: f32 },
+}
+
 /// A glyph's or an icon's quad, relative to its symbol's anchor.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct SymbolQuad {
@@ -27,9 +36,7 @@ pub(crate) struct SymbolQuad {
     /// `glyph_offset.x` except for grouped line glyphs, where `glyph_offset.x`
     /// is the shared group center.
     pub(crate) glyph_center_x: f32,
-    pub(crate) is_sdf: bool,
-    /// Glyph paint determines the atlas margin and any additional planes.
-    pub(crate) paint: GlyphPaint,
+    pub(crate) paint: QuadPaint,
     pub(crate) section_index: usize,
     /// The smallest scale of a stretched icon, where its fixed parts fill it.
     pub(crate) min_font_scale: Vec2,
@@ -189,8 +196,7 @@ pub(crate) fn icon_quads(
             pixel_offset_br: Vec2::new(x.px(right), y.px(bottom)) * fixed_scale,
             glyph_offset: Vec2::ZERO,
             glyph_center_x: 0.0,
-            is_sdf: image.sdf,
-            paint: if image.sdf { GlyphPaint::SDF } else { GlyphPaint::FIXED },
+            paint: QuadPaint::Icon,
             section_index: 0,
             min_font_scale,
         }
@@ -277,22 +283,24 @@ pub(crate) fn glyph_quads(
                 }
 
                 let [scale_x, scale_y] = glyph.metrics.texture_scale;
-                let (rect_buffer, pixel_ratio, is_sdf, image_width) = match &glyph.content {
+                let mut paint = QuadPaint::Glyph(glyph.metrics.paint);
+                let (rect_buffer, pixel_ratio, image_width) = match &glyph.content {
                     PositionedContent::Image(image_id) => {
                         let Some(image) = icons.get(image_id.as_ref()) else {
                             continue;
                         };
                         let buf = f32::from(ImagePosition::PADDING) / image.pixel_ratio;
-                        ([buf, buf], image.pixel_ratio, image.sdf, Some(image.display_size()[0] as u32))
+                        if image.sdf {
+                            paint = QuadPaint::InlineSdf { scale: glyph.scale };
+                        }
+                        ([buf, buf], image.pixel_ratio, Some(image.display_size()[0] as u32))
                     }
                     PositionedContent::Glyph(_) if glyph.metrics.paint.is_color() => {
                         let padding = f32::from(ImagePosition::PADDING);
-                        ([padding / scale_x, padding / scale_y], 1.0, false, None)
+                        ([padding / scale_x, padding / scale_y], 1.0, None)
                     }
-                    PositionedContent::Glyph(_) if glyph.metrics.paint == GlyphPaint::OUTLINE => {
-                        ([6.0; 2], 1.0, true, None)
-                    }
-                    PositionedContent::Glyph(_) => ([GLYPH_RECT_BUFFER; 2], 1.0, true, None),
+                    PositionedContent::Glyph(_) if glyph.metrics.paint == GlyphPaint::OUTLINE => ([6.0; 2], 1.0, None),
+                    PositionedContent::Glyph(_) => ([GLYPH_RECT_BUFFER; 2], 1.0, None),
                 };
 
                 let rotate_vertical_glyph = (along_line || layout.allow_vertical_placement) && glyph.vertical;
@@ -389,8 +397,7 @@ pub(crate) fn glyph_quads(
                     pixel_offset_br: Vec2::ZERO,
                     glyph_offset,
                     glyph_center_x,
-                    is_sdf,
-                    paint: glyph.metrics.paint,
+                    paint,
                     section_index: glyph.section_index,
                     min_font_scale: Vec2::ZERO,
                 });
