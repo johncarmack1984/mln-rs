@@ -50,7 +50,7 @@ use crate::enums::{self, AttributeFormat};
 use crate::glow;
 use crate::log_target;
 use crate::renderer_backend::GlContext;
-use crate::shaders::declarations::{self, Stage, default_storage_uniform};
+use crate::shaders::declarations::{self, Stage, default_flat_uniform};
 use crate::shaders::precision;
 use crate::shaders::shader_source::{StorageWindows, compose, uniform_block};
 use crate::state::State;
@@ -170,10 +170,7 @@ impl Block {
     fn element_size(&self) -> Option<usize> {
         match &self.backing {
             BlockBacking::Ubo { elements } => elements.as_ref().map(|e| e.size),
-            BlockBacking::Uniforms { target: UniformTarget::StorageArray { element_size, .. }, .. } => {
-                Some(*element_size)
-            }
-            BlockBacking::Uniforms { target: UniformTarget::Struct { .. }, .. } => None,
+            BlockBacking::Uniforms { element_size, .. } => *element_size,
         }
     }
 }
@@ -186,8 +183,18 @@ enum BlockBacking {
         /// elements; `None` where it reads a uniform buffer.
         elements: Option<BlockElements>,
     },
-    /// Lowered to default-block GLSL uniforms (zero UBOs).
-    Uniforms { target: UniformTarget, last_upload: Option<UniformStamp> },
+    /// Lowered to default-block GLSL uniforms whose active members are
+    /// uploaded individually (zero UBOs).
+    Uniforms {
+        /// Storage element stride in bytes when this block reads a storage
+        /// buffer, or `None` when it reads a uniform buffer.
+        element_size: Option<usize>,
+        fields: Vec<UniformField>,
+        /// Word-level mirror of the last uploaded values for `fields`
+        /// (concatenated in `fields` order). Empty until the first upload.
+        last_words: Vec<u32>,
+        last_upload: Option<UniformStamp>,
+    },
 }
 
 /// Identifies the exact buffer slice and content revision last uploaded to a
@@ -199,30 +206,7 @@ struct UniformStamp {
     version: u64,
 }
 
-/// A default-block GLSL uniform target replacing a uniform or storage block.
-enum UniformTarget {
-    /// A storage buffer element uploaded as a `vec4[]` or `uvec4[]` uniform
-    /// array (`mln_ub_<name>`).
-    StorageArray {
-        location: UniformLocationID,
-        element_size: usize,
-        vecs: usize,
-        uint: bool,
-        /// Bit-exact mirror of the last uploaded `vecs * 4` words, empty until
-        /// the first upload.
-        last_words: Vec<u32>,
-    },
-    /// A uniform block lowered to a `uniform struct` whose active members are
-    /// uploaded individually.
-    Struct {
-        fields: Vec<UniformField>,
-        /// Word-level mirror of the last uploaded values for `fields`
-        /// (concatenated in `fields` order). Empty until the first upload.
-        last_words: Vec<u32>,
-    },
-}
-
-/// One active member of a `uniform struct` block.
+/// One active member of a default-block uniform block.
 struct UniformField<L = UniformLocationID> {
     location: L,
     offset: usize,
@@ -339,21 +323,24 @@ struct Bindings {
 
 impl Bindings {
     /// Binds the uniform blocks of `program` for a draw at `global_index`,
-    /// uploading the storage buffers' `elements` they read, and with
-    /// `textures`, the textures. `gl`'s context is current, with the state
-    /// `state`, `uploads` hands it the elements' bytes, and `spaced` is the
-    /// scratch [`Elements::upload`] spaces them out in.
+    /// uploading the storage buffers' `elements` they read. When `rebind` is
+    /// false, only per-draw storage elements (`BlockRange::Element`) are
+    /// updated; unchanged uniform blocks and textures are skipped. `gl`'s
+    /// context is current, with the state `state`, `uploads` hands it the
+    /// elements' bytes, and `spaced` is the scratch [`Elements::upload`]
+    /// spaces them out in.
     fn bind(
         &self,
         (gl, state, uploads): (&Gl, &mut State, Bytes<'_>),
         (buffers, elements, spaced): (&mut SlotMap<BufferId, Buffer>, &mut SlotMap<ElementsId, Elements>, &mut Vec<u8>),
         program: &mut Program,
         global_index: u32,
-        textures: bool,
+        rebind: bool,
     ) -> Result<(), GpuError> {
         state.use_program(gl, Some(program.object));
         for (block, of) in self.blocks.iter().zip(&mut program.blocks) {
             match (&block.range, &mut of.backing) {
+                (BlockRange::Uniform { .. }, _) if !rebind => {}
                 (BlockRange::Uniform { buffer, gl_buffer: Some(object), offset, size }, BlockBacking::Ubo { .. }) => {
                     let entry = buffers.get_mut(*buffer).ok_or(GpuError::UnknownId("buffer"))?;
                     // SAFETY: the context is current; `bind_uniform_buffer_range` follows.
@@ -369,7 +356,7 @@ impl Bindings {
                 }
                 (
                     BlockRange::Uniform { buffer, offset, .. },
-                    BlockBacking::Uniforms { target: UniformTarget::Struct { fields, last_words }, last_upload },
+                    BlockBacking::Uniforms { element_size: None, fields, last_words, last_upload },
                 ) => {
                     let entry = buffers.get(*buffer).ok_or(GpuError::UnknownId("buffer"))?;
                     let offset = *offset as usize;
@@ -384,10 +371,7 @@ impl Bindings {
                 }
                 (
                     BlockRange::Element { elements: key, first },
-                    BlockBacking::Uniforms {
-                        target: UniformTarget::StorageArray { location, element_size, vecs, uint, last_words },
-                        last_upload,
-                    },
+                    BlockBacking::Uniforms { element_size: Some(element_size), fields, last_words, last_upload },
                 ) => {
                     let entry = elements.get(*key).ok_or(GpuError::UnknownId("buffer"))?;
                     let index = (*first + u64::from(global_index)) as usize;
@@ -396,15 +380,15 @@ impl Bindings {
                     if *last_upload != Some(stamp) {
                         let bytes = entry.data.get(offset..).unwrap_or(&[]);
                         let mut sink = gl;
-                        // SAFETY: `program.object` is in use and `location` belongs to it.
-                        unsafe { upload_vec4_array(&mut sink, location, bytes, *vecs, *uint, last_words) };
+                        // SAFETY: `program.object` is in use and `fields` belong to it.
+                        unsafe { upload_struct_fields(&mut sink, fields, bytes, last_words) };
                         *last_upload = Some(stamp);
                     }
                 }
                 _ => return Err(GpuError::UnknownId("shader")),
             }
         }
-        if textures {
+        if rebind {
             for binding in &self.textures {
                 match binding.texture {
                     Some(texture) if binding.external => state.bind_external_texture(gl, binding.unit, Some(texture)),
@@ -431,8 +415,9 @@ trait UniformSink {
     unsafe fn uniform_1_u32(&mut self, location: &Self::Location, x: u32);
     unsafe fn uniform_2_f32(&mut self, location: &Self::Location, x: f32, y: f32);
     unsafe fn uniform_3_f32(&mut self, location: &Self::Location, x: f32, y: f32, z: f32);
+    unsafe fn uniform_4_f32(&mut self, location: &Self::Location, x: f32, y: f32, z: f32, w: f32);
+    unsafe fn uniform_4_u32(&mut self, location: &Self::Location, x: u32, y: u32, z: u32, w: u32);
     unsafe fn uniform_4_f32_slice(&mut self, location: &Self::Location, values: &[f32]);
-    unsafe fn uniform_4_u32_slice(&mut self, location: &Self::Location, values: &[u32]);
     unsafe fn uniform_matrix_4_f32_slice(&mut self, location: &Self::Location, values: &[f32]);
 }
 
@@ -464,57 +449,25 @@ impl UniformSink for &Gl {
         unsafe { (*self).uniform_3_f32(Some(location), x, y, z) };
     }
 
+    unsafe fn uniform_4_f32(&mut self, location: &UniformLocationID, x: f32, y: f32, z: f32, w: f32) {
+        // SAFETY: caller's preconditions.
+        unsafe { (*self).uniform_4_f32(Some(location), x, y, z, w) };
+    }
+
+    unsafe fn uniform_4_u32(&mut self, location: &UniformLocationID, x: u32, y: u32, z: u32, w: u32) {
+        // SAFETY: caller's preconditions.
+        unsafe { (*self).uniform_4_u32(Some(location), x, y, z, w) };
+    }
+
     unsafe fn uniform_4_f32_slice(&mut self, location: &UniformLocationID, values: &[f32]) {
         // SAFETY: caller's preconditions.
         unsafe { (*self).uniform_4_f32_slice(Some(location), values) };
-    }
-
-    unsafe fn uniform_4_u32_slice(&mut self, location: &UniformLocationID, values: &[u32]) {
-        // SAFETY: caller's preconditions.
-        unsafe { (*self).uniform_4_u32_slice(Some(location), values) };
     }
 
     unsafe fn uniform_matrix_4_f32_slice(&mut self, location: &UniformLocationID, values: &[f32]) {
         // SAFETY: caller's preconditions.
         unsafe { (*self).uniform_matrix_4_f32_slice(Some(location), false, values) };
     }
-}
-
-/// Uploads `vecs` `vec4` or `uvec4` elements from `bytes` (zero-padded if
-/// shorter) to `location` of the program in use, skipping the GL call when
-/// every word matches `last_words`.
-///
-/// # Safety
-///
-/// The context is current and `location` belongs to the program in use.
-unsafe fn upload_vec4_array<S: UniformSink>(
-    sink: &mut S,
-    location: &S::Location,
-    bytes: &[u8],
-    vecs: usize,
-    uint: bool,
-    last_words: &mut Vec<u32>,
-) {
-    let count = vecs * 4;
-    with_words(bytes, count, u32::from_ne_bytes, |words| {
-        if last_words.as_slice() == words {
-            return;
-        }
-        if last_words.len() == words.len() {
-            last_words.copy_from_slice(words);
-        } else {
-            last_words.clear();
-            last_words.extend_from_slice(words);
-        }
-        // SAFETY: caller's preconditions.
-        unsafe {
-            if uint {
-                sink.uniform_4_u32_slice(location, words);
-            } else {
-                sink.uniform_4_f32_slice(location, bytemuck::cast_slice(words));
-            }
-        }
-    });
 }
 
 fn words_changed(cached: &mut [u32], words: &[u32], has_last: bool) -> bool {
@@ -525,9 +478,9 @@ fn words_changed(cached: &mut [u32], words: &[u32], has_last: bool) -> bool {
     true
 }
 
-/// Uploads each active `field` of a default-block `uniform struct` from
-/// `bytes` (zero-padded if shorter) to the program in use, skipping any field
-/// whose bit pattern matches `last_words`.
+/// Uploads each active `field` of a default-block uniform block from `bytes`
+/// (zero-padded if shorter) to the program in use, skipping any field whose
+/// bit pattern matches `last_words`.
 ///
 /// # Safety
 ///
@@ -540,11 +493,36 @@ unsafe fn upload_struct_fields<S: UniformSink>(
     last_words: &mut Vec<u32>,
 ) {
     let has_last = !last_words.is_empty();
+    // Fast path for the common Mercator projection block: one `mat4` at byte 0.
+    if let [field] = fields
+        && field.ty == MemberType::Mat4
+        && field.offset == 0
+        && let Some(prefix) = bytes.get(..64)
+        && let Ok(mat) = bytemuck::try_cast_slice::<u8, u32>(prefix)
+    {
+        if has_last && last_words.as_slice() == mat {
+            return;
+        }
+        if has_last {
+            last_words.copy_from_slice(mat);
+        } else {
+            last_words.extend_from_slice(mat);
+        }
+        // SAFETY: caller's preconditions.
+        unsafe { sink.uniform_matrix_4_f32_slice(&field.location, bytemuck::cast_slice(mat)) };
+        return;
+    }
     if !has_last {
         let total_words = fields.iter().map(|f| member_word_len(f.ty)).sum();
         last_words.resize(total_words, 0);
     }
+    let aligned_words = bytemuck::try_cast_slice::<u8, u32>(&bytes[..bytes.len() & !3]).ok();
     let word = |off: usize| -> u32 {
+        if let Some(words) = aligned_words
+            && off.is_multiple_of(4)
+        {
+            return words.get(off >> 2).copied().unwrap_or(0);
+        }
         bytes.get(off..off + 4).and_then(|s| <[u8; 4]>::try_from(s).ok()).map_or(0, u32::from_ne_bytes)
     };
     let mut cursor = 0;
@@ -592,19 +570,24 @@ unsafe fn upload_struct_fields<S: UniformSink>(
                 MemberType::Vec4 => {
                     let w = [word(off), word(off + 4), word(off + 8), word(off + 12)];
                     if words_changed(cached, &w, has_last) {
-                        let v: [f32; 4] = bytemuck::cast(w);
-                        sink.uniform_4_f32_slice(loc, &v);
+                        sink.uniform_4_f32(
+                            loc,
+                            f32::from_bits(w[0]),
+                            f32::from_bits(w[1]),
+                            f32::from_bits(w[2]),
+                            f32::from_bits(w[3]),
+                        );
                     }
                 }
                 MemberType::UVec4 => {
                     let w = [word(off), word(off + 4), word(off + 8), word(off + 12)];
                     if words_changed(cached, &w, has_last) {
-                        sink.uniform_4_u32_slice(loc, &w);
+                        sink.uniform_4_u32(loc, w[0], w[1], w[2], w[3]);
                     }
                 }
                 MemberType::Mat4 => {
                     let slice = bytes.get(off..).unwrap_or(&[]);
-                    with_words(slice, 16, u32::from_ne_bytes, |words| {
+                    with_u32_words(slice, 16, |words| {
                         if words_changed(cached, words, has_last) {
                             sink.uniform_matrix_4_f32_slice(loc, bytemuck::cast_slice(words));
                         }
@@ -612,7 +595,7 @@ unsafe fn upload_struct_fields<S: UniformSink>(
                 }
                 MemberType::Vec4Array(n) => {
                     let slice = bytes.get(off..).unwrap_or(&[]);
-                    with_words(slice, n * 4, u32::from_ne_bytes, |words| {
+                    with_u32_words(slice, n * 4, |words| {
                         if words_changed(cached, words, has_last) {
                             sink.uniform_4_f32_slice(loc, bytemuck::cast_slice(words));
                         }
@@ -623,32 +606,28 @@ unsafe fn upload_struct_fields<S: UniformSink>(
     }
 }
 
-/// Calls `f` with `count` 4-byte native-endian values from `bytes`, zero-copy
-/// when aligned and long enough, otherwise copying into a stack or heap buffer.
-fn with_words<T: bytemuck::Pod + Default>(
-    bytes: &[u8],
-    count: usize,
-    from_bytes: fn([u8; 4]) -> T,
-    f: impl FnOnce(&[T]),
-) {
+/// Calls `f` with `count` 4-byte native-endian words from `bytes`, zero-copy
+/// when aligned and long enough, otherwise zero-padded in a stack or heap
+/// buffer.
+fn with_u32_words(bytes: &[u8], count: usize, f: impl FnOnce(&[u32])) {
     const STACK: usize = 256;
     if let Some(prefix) = bytes.get(..count * 4)
-        && let Ok(slice) = bytemuck::try_cast_slice::<u8, T>(prefix)
+        && let Ok(slice) = bytemuck::try_cast_slice::<u8, u32>(prefix)
     {
         f(slice);
         return;
     }
-    let fill = |buf: &mut [T]| {
+    let fill = |buf: &mut [u32]| {
         for (slot, &chunk) in buf.iter_mut().zip(bytes.as_chunks::<4>().0) {
-            *slot = from_bytes(chunk);
+            *slot = u32::from_ne_bytes(chunk);
         }
     };
     if count <= STACK {
-        let mut buf = [T::default(); STACK];
+        let mut buf = [0u32; STACK];
         fill(&mut buf[..count]);
         f(&buf[..count]);
     } else {
-        let mut buf = vec![T::default(); count];
+        let mut buf = vec![0u32; count];
         fill(&mut buf);
         f(&buf);
     }
@@ -672,6 +651,7 @@ struct Geometry {
     /// take.
     shader: ShaderId,
     layouts: Vec<VertexBufferLayout>,
+    has_instance_attributes: bool,
     vertex_buffers: Vec<(BufferId, BufferID, u64)>,
     index_buffer: (BufferId, BufferID),
     vertex_arrays: Vec<(DrawOffsets, VertexArrayID)>,
@@ -1258,7 +1238,7 @@ impl GlGpu {
                 cpu_rasterizer: renderer.contains("llvmpipe") || renderer.contains("softpipe"),
                 max_line_width,
                 binds_vertex_buffers: false,
-                shader_tile_clip: false,
+                shader_tile_clip: cfg!(target_family = "wasm"),
                 sample_counts,
             };
             let builds_ahead = (cfg!(target_family = "wasm")
@@ -1782,7 +1762,7 @@ impl GlGpu {
                     let projection = (declared.projection != Projection::None).then(|| {
                         let element_size =
                             (declared.projection == Projection::PerDraw).then_some(ProjectionUBO::BLOCK.size);
-                        (PROJECTION.id, PROJECTION.name, ProjectionUBO::BLOCK, element_size)
+                        (PROJECTION.id, "projection", ProjectionUBO::BLOCK, element_size, true)
                     });
                     let others = declarations::blocks(declared).filter_map(|(buffer, _)| {
                         let block = buffer.block()?;
@@ -1790,56 +1770,34 @@ impl GlGpu {
                             BufferKind::Storage { stride, .. } => Some(stride),
                             _ => None,
                         };
-                        Some((buffer.id, buffer.name, block, element_size))
+                        Some((buffer.id, buffer.name, block, element_size, element_size.is_some()))
                     });
-                    for (binding, buffer_name, block, element_size) in projection.into_iter().chain(others) {
+                    for (binding, buffer_name, block, element_size, flat) in projection.into_iter().chain(others) {
                         let BufferBinding::Block(id) = binding else { continue };
-                        if let Some(element_size) = element_size {
-                            if let Some(location) =
-                                gl.get_uniform_location(object, &default_storage_uniform(buffer_name))
-                            {
-                                let vecs = block.size.div_ceil(16).max(1);
-                                let uint = declarations::block_has_integers(block);
-                                program
-                                    .reads
-                                    .push(ShaderBinding::Buffer { id: id.into(), min_size: element_size as u64 });
-                                program.blocks.push(Block {
-                                    id,
-                                    size: block.size,
-                                    backing: BlockBacking::Uniforms {
-                                        target: UniformTarget::StorageArray {
-                                            location,
-                                            element_size,
-                                            vecs,
-                                            uint,
-                                            last_words: Vec::new(),
-                                        },
-                                        last_upload: None,
-                                    },
-                                });
+                        let mut fields = Vec::new();
+                        for member in block.members.iter().filter(|m| !precision::is_pad(m)) {
+                            let uniform_name = if flat {
+                                default_flat_uniform(buffer_name, member.name)
+                            } else {
+                                format!("{buffer_name}.{}", member.name)
+                            };
+                            if let Some(location) = gl.get_uniform_location(object, &uniform_name) {
+                                fields.push(UniformField { location, offset: member.offset, ty: member.ty });
                             }
-                        } else {
-                            let mut fields = Vec::new();
-                            for member in block.members.iter().filter(|m| !precision::is_pad(m)) {
-                                if let Some(location) =
-                                    gl.get_uniform_location(object, &format!("{buffer_name}.{}", member.name))
-                                {
-                                    fields.push(UniformField { location, offset: member.offset, ty: member.ty });
-                                }
-                            }
-                            if !fields.is_empty() {
-                                program
-                                    .reads
-                                    .push(ShaderBinding::Buffer { id: id.into(), min_size: block.size as u64 });
-                                program.blocks.push(Block {
-                                    id,
-                                    size: block.size,
-                                    backing: BlockBacking::Uniforms {
-                                        target: UniformTarget::Struct { fields, last_words: Vec::new() },
-                                        last_upload: None,
-                                    },
-                                });
-                            }
+                        }
+                        if !fields.is_empty() {
+                            let min_size = element_size.unwrap_or(block.size) as u64;
+                            program.reads.push(ShaderBinding::Buffer { id: id.into(), min_size });
+                            program.blocks.push(Block {
+                                id,
+                                size: block.size,
+                                backing: BlockBacking::Uniforms {
+                                    element_size,
+                                    fields,
+                                    last_words: Vec::new(),
+                                    last_upload: None,
+                                },
+                            });
                         }
                     }
                 } else {
@@ -2923,6 +2881,7 @@ impl Gpu for GlGpu {
             .collect::<Result<Vec<_>, GpuError>>()?;
         let index_buffer = (desc.index_buffer, native(desc.index_buffer)?);
         let layouts = desc.vertex_buffers.iter().map(|binding| binding.layout);
+        let has_instance_attributes = desc.vertex_buffers.iter().any(|b| b.layout.step == VertexStep::Instance);
         let tags = GeometryTags { layout: self.layout_tags.tag(desc.shader, layouts.clone()), ranges };
         Ok(self.dependents.insert_geometry(
             &mut self.geometries,
@@ -2930,6 +2889,7 @@ impl Gpu for GlGpu {
             Geometry {
                 shader: desc.shader,
                 layouts: layouts.cloned().collect(),
+                has_instance_attributes,
                 vertex_buffers,
                 index_buffer,
                 vertex_arrays: Vec::new(),
@@ -3103,10 +3063,15 @@ impl Gpu for GlGpu {
         // The Android 8.0 emulator's GLES driver draws nothing when a draw that
         // isn't instanced reads per-instance attributes, so one instance of
         // them is an instanced draw too.
-        let instanced = draw.instance_count > 1 || geometry.layouts.iter().any(|l| l.step == VertexStep::Instance);
+        let instanced = draw.instance_count > 1 || geometry.has_instance_attributes;
         let mode = enums::draw_mode(pipeline.state.primitive);
         if open.state.geometry != Some((draw.geometry, bases)) {
-            self.bind_vertex_array(draw.geometry, bases)?;
+            if let Some(&(_, vertex_array)) = geometry.vertex_arrays.iter().find(|(made, _)| *made == bases) {
+                let (gl, state) = self.context.parts();
+                state.bind_vertex_array(gl, Some(vertex_array));
+            } else {
+                self.bind_vertex_array(draw.geometry, bases)?;
+            }
         }
         if let Some(open) = &mut self.pass {
             open.state.pipeline = Some(draw.pipeline);
@@ -3647,12 +3612,16 @@ mod uniform_dedup_tests {
             self.emitted.push((*location, vec![x.to_bits(), y.to_bits(), z.to_bits()]));
         }
 
-        unsafe fn uniform_4_f32_slice(&mut self, location: &&'static str, values: &[f32]) {
-            self.emitted.push((*location, values.iter().map(|v| v.to_bits()).collect()));
+        unsafe fn uniform_4_f32(&mut self, location: &&'static str, x: f32, y: f32, z: f32, w: f32) {
+            self.emitted.push((*location, vec![x.to_bits(), y.to_bits(), z.to_bits(), w.to_bits()]));
         }
 
-        unsafe fn uniform_4_u32_slice(&mut self, location: &&'static str, values: &[u32]) {
-            self.emitted.push((*location, values.to_vec()));
+        unsafe fn uniform_4_u32(&mut self, location: &&'static str, x: u32, y: u32, z: u32, w: u32) {
+            self.emitted.push((*location, vec![x, y, z, w]));
+        }
+
+        unsafe fn uniform_4_f32_slice(&mut self, location: &&'static str, values: &[f32]) {
+            self.emitted.push((*location, values.iter().map(|v| v.to_bits()).collect()));
         }
 
         unsafe fn uniform_matrix_4_f32_slice(&mut self, location: &&'static str, values: &[f32]) {
@@ -3672,21 +3641,23 @@ mod uniform_dedup_tests {
             ("offset", 80, MemberType::Vec2),
             ("opacity", 88, MemberType::Float),
             ("flags", 92, MemberType::Int),
+            ("bits", 96, MemberType::UVec4),
         ]);
-        let mut data = [0u32; 24];
+        let mut data = [0u32; 28];
         data[0] = 1.0f32.to_bits();
         data[16] = 0.5f32.to_bits();
         data[20] = 2.0f32.to_bits();
         data[22] = 0.75f32.to_bits();
         data[23] = 3;
+        data[24] = 0x1234_5678;
 
         let mut sink = RecordingSink::default();
         let mut last_words = Vec::new();
 
-        // First upload emits all 5 fields.
+        // First upload emits all 6 fields.
         unsafe { upload_struct_fields(&mut sink, &fields, bytemuck::cast_slice(&data), &mut last_words) };
         let names: Vec<&str> = sink.emitted.iter().map(|(name, _)| *name).collect();
-        assert_eq!(names, ["matrix", "color", "offset", "opacity", "flags"]);
+        assert_eq!(names, ["matrix", "color", "offset", "opacity", "flags", "bits"]);
 
         // Identical bytes emit nothing.
         sink.emitted.clear();
@@ -3699,6 +3670,14 @@ mod uniform_dedup_tests {
         assert_eq!(sink.emitted.len(), 1);
         assert_eq!(sink.emitted[0].0, "matrix");
         assert_eq!(sink.emitted[0].1[15], 4.0f32.to_bits());
+
+        // Changing only `bits` emits ONLY `bits`.
+        sink.emitted.clear();
+        data[27] = 99;
+        unsafe { upload_struct_fields(&mut sink, &fields, bytemuck::cast_slice(&data), &mut last_words) };
+        assert_eq!(sink.emitted.len(), 1);
+        assert_eq!(sink.emitted[0].0, "bits");
+        assert_eq!(sink.emitted[0].1, [0x1234_5678, 0, 0, 99]);
 
         // Changing only `opacity` (including +0.0 vs -0.0) emits ONLY `opacity`.
         sink.emitted.clear();
@@ -3715,26 +3694,40 @@ mod uniform_dedup_tests {
     }
 
     #[test]
-    fn storage_array_upload_skips_unchanged_blocks() {
-        let mut data = [0u32; 8];
-        data[0] = 1.0f32.to_bits();
-        data[7] = 42;
+    fn single_mat4_at_zero_deduplicates_and_handles_unaligned_and_short_bytes() {
+        let fields = build_fields(&[("matrix", 0, MemberType::Mat4)]);
+        let mut mat = [0.0f32; 16];
+        mat[0] = 1.0;
+        mat[5] = 2.0;
+        mat[10] = 3.0;
+        mat[15] = 1.0;
 
         let mut sink = RecordingSink::default();
         let mut last_words = Vec::new();
 
-        unsafe { upload_vec4_array(&mut sink, &"block", bytemuck::cast_slice(&data), 2, true, &mut last_words) };
+        // First upload emits the 16-word matrix.
+        unsafe { upload_struct_fields(&mut sink, &fields, bytemuck::cast_slice(&mat), &mut last_words) };
         assert_eq!(sink.emitted.len(), 1);
+        assert_eq!(sink.emitted[0].0, "matrix");
+        assert_eq!(sink.emitted[0].1[5], 2.0f32.to_bits());
 
-        // Identical block skipped.
+        // Identical bytes emit nothing.
         sink.emitted.clear();
-        unsafe { upload_vec4_array(&mut sink, &"block", bytemuck::cast_slice(&data), 2, true, &mut last_words) };
+        unsafe { upload_struct_fields(&mut sink, &fields, bytemuck::cast_slice(&mat), &mut last_words) };
         assert_eq!(sink.emitted, Vec::new());
 
-        // Mutated word re-uploads.
-        data[3] = 7;
-        unsafe { upload_vec4_array(&mut sink, &"block", bytemuck::cast_slice(&data), 2, true, &mut last_words) };
+        // Unaligned byte slice with a changed element emits the updated matrix.
+        mat[12] = -7.5;
+        let mut padded = [0u8; 65];
+        padded[1..65].copy_from_slice(bytemuck::cast_slice(&mat));
+        unsafe { upload_struct_fields(&mut sink, &fields, &padded[1..65], &mut last_words) };
         assert_eq!(sink.emitted.len(), 1);
-        assert_eq!(sink.emitted[0].1[3], 7);
+        assert_eq!(sink.emitted[0].1[12], (-7.5f32).to_bits());
+
+        // Short slice (fewer than 64 bytes) zero-pads without panicking.
+        sink.emitted.clear();
+        unsafe { upload_struct_fields(&mut sink, &fields, &[0u8; 16], &mut last_words) };
+        assert_eq!(sink.emitted.len(), 1);
+        assert_eq!(sink.emitted[0].1, [0; 16]);
     }
 }

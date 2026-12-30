@@ -377,15 +377,21 @@ impl WebGl {
         }
     }
 
-    pub(crate) unsafe fn uniform_4_f32_slice(&self, location: Option<&UniformLocationID>, values: &[f32]) {
+    pub(crate) unsafe fn uniform_4_f32(&self, location: Option<&UniformLocationID>, x: f32, y: f32, z: f32, w: f32) {
         if let Some(loc) = location {
-            self.cmds.lock().uniform_4_f32_slice(loc.0.get(), values);
+            self.cmds.lock().uniform_4_f32(loc.0.get(), x, y, z, w);
         }
     }
 
-    pub(crate) unsafe fn uniform_4_u32_slice(&self, location: Option<&UniformLocationID>, values: &[u32]) {
+    pub(crate) unsafe fn uniform_4_u32(&self, location: Option<&UniformLocationID>, x: u32, y: u32, z: u32, w: u32) {
         if let Some(loc) = location {
-            self.cmds.lock().uniform_4_u32_slice(loc.0.get(), values);
+            self.cmds.lock().uniform_4_u32(loc.0.get(), x, y, z, w);
+        }
+    }
+
+    pub(crate) unsafe fn uniform_4_f32_slice(&self, location: Option<&UniformLocationID>, values: &[f32]) {
+        if let Some(loc) = location {
+            self.cmds.lock().uniform_4_f32_slice(loc.0.get(), values);
         }
     }
 

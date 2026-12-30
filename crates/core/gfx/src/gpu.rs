@@ -195,8 +195,9 @@ pub struct Caps {
     /// fragment shader rather than against per-tile stencil masks. WebGPU sets
     /// this so consecutive tile draws share stencil state and can be recorded
     /// into `RenderBundle`s (`GPURenderBundleEncoder` cannot change stencil
-    /// reference values); native backends and OpenGL/WebGL keep hardware
-    /// stencil clipping so TBDR GPUs retain full early-Z/HSR.
+    /// reference values), and browser WebGL2 sets it to eliminate per-tile
+    /// clip-mask draws and `stencilFunc` call overhead; native backends keep
+    /// hardware stencil clipping so mobile TBDR GPUs retain full early-Z/HSR.
     pub shader_tile_clip: bool,
     /// MSAA sample counts supported for color and depth-stencil render targets.
     pub sample_counts: SampleCounts,

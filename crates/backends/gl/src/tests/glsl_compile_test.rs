@@ -90,20 +90,31 @@ struct Variant {
 /// variant, with every property read per vertex and with every one read
 /// from its uniform, and with every property per vertex and each of its
 /// variant defines.
-fn variants(program: &'static Program) -> Vec<Variant> {
+fn variants(program: &'static Program, source: &GlslEsSource) -> Vec<Variant> {
     let mut property_sets = vec![&[][..]];
     if !program.properties.is_empty() {
         property_sets.push(program.properties);
     }
+    let has_tile_clip = [source.vertex, source.fragment].into_iter().any(|text| text.contains("TILE_CLIP"));
     let mut variants = Vec::new();
     for &variant in projection_variants(program) {
         for (i, &property_set) in property_sets.iter().enumerate() {
+            let key = program.variant_key(property_set, variant);
+            let label = ["attributes", "uniforms"][i];
             variants.push(Variant {
-                what: format!("{} ({variant:?}, {})", program.name, ["attributes", "uniforms"][i]),
-                key: program.variant_key(property_set, variant),
+                what: format!("{} ({variant:?}, {label})", program.name),
+                key: key.clone(),
                 uniforms: i == 1,
                 flat: !variant.stands() && stands(program),
             });
+            if has_tile_clip && !variant.is_globe() {
+                variants.push(Variant {
+                    what: format!("{} ({variant:?}, {label}, TILE_CLIP)", program.name),
+                    key: key.with_define(program.define("TILE_CLIP")),
+                    uniforms: i == 1,
+                    flat: !variant.stands() && stands(program),
+                });
+            }
         }
         for define in program.variant_defines() {
             variants.push(Variant {
@@ -157,7 +168,7 @@ fn uniform_blocks(source: &GlslEsSource, key: &ShaderKey, alignment: usize) -> V
 #[test]
 fn every_declared_uniform_block_has_a_buffer() {
     for (program, source) in programs() {
-        for variant in variants(program) {
+        for variant in variants(program, source) {
             for (block, info) in uniform_blocks(source, &variant.key, ALIGNMENT) {
                 assert!(info.is_some(), "{}: uniform block {block} has no buffer", variant.what);
             }
@@ -171,7 +182,7 @@ fn every_declared_uniform_block_has_a_buffer() {
 #[test]
 fn fragment_shaders_declare_shared_uniform_blocks_first() {
     for (program, source) in programs() {
-        for variant in variants(program) {
+        for variant in variants(program, source) {
             let [vertex, fragment] =
                 stages(source, &variant.key, StorageWindows::Single).map(|glsl| declared_blocks(&glsl));
             let shared: Vec<&String> = vertex.iter().filter(|block| fragment.contains(block)).collect();
@@ -250,7 +261,7 @@ fn every_program_links_with_default_uniforms_on_desktop_open_gl() {
 fn every_program_links_with_default_uniforms(backend: &mut RendererBackend) {
     backend.gpu().set_storage_windows(StorageWindows::DefaultUniforms);
     for (program, source) in programs() {
-        for variant in variants(program) {
+        for variant in variants(program, source) {
             for glsl in stages(source, &variant.key, StorageWindows::DefaultUniforms) {
                 assert!(
                     declared_blocks(&glsl).is_empty(),
@@ -282,7 +293,7 @@ fn every_program_links_and_matches_its_tables(backend: &mut RendererBackend, win
 
     let mut linked = 0;
     for (program, source) in programs() {
-        for Variant { what, key, uniforms, flat } in variants(program) {
+        for Variant { what, key, uniforms, flat } in variants(program, source) {
             // Fragment shaders default to mediump on a GPU and to highp on a
             // CPU rasterizer, so both must link wherever this runs.
             let mut compile = |highp_fragment| {

@@ -279,7 +279,7 @@ mod tests {
 
     /// Defines that are internal to one shading language or graphics API rather
     /// than shared program variant defines across all backends. `TILE_CLIP` is
-    /// WGSL-only (`Caps::shader_tile_clip`).
+    /// only enabled on backends with `Caps::shader_tile_clip` (WebGPU / WebGL2).
     const BACKEND_INTERNAL_DEFINES: &[&str] = &["GL_ES", "MLN_GL", "TILE_CLIP", "MLN_PER_VERTEX"];
 
     /// Extracts every preprocessor symbol tested by `#ifdef`, `#ifndef`,

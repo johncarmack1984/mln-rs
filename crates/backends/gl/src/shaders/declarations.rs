@@ -12,9 +12,13 @@
 //   through `MLN_<buffer>_<member>` (or `MLN_<buffer>_<member>(i)` for
 //   `Vec4Array`).
 // - On single-element UBOs (native OpenGL / OpenGL ES), each per-field macro
-//   expands to `<buffer>.<member>`. On default-block uniforms (WebGL2), each
-//   storage buffer is a single-element `vec4`/`uvec4` uniform array with
-//   constant-indexed field macros, and each uniform block is a `uniform struct`.
+//   expands to `<buffer>.<member>` (or `<buffer>.<member>[mln_i]` for
+//   `Vec4Array`) reading from a `std140` uniform block. On default-block
+//   uniforms (WebGL2), projection and storage blocks emit one top-level
+//   uniform per member (`mln_u_<buffer>_<member>`) so the GLSL linker
+//   eliminates every unused field (such as globe projection fields in Mercator
+//   or pattern fields on solid layers), while non-storage uniform blocks use a
+//   `uniform struct` to preserve `<buffer>.<member>` access.
 // - The blocks that both stages read come first, in both stages: SwiftShader
 //   misreads a fragment stage whose blocks shared with the vertex stage
 //   don't come first, in the vertex stage's order
@@ -33,7 +37,7 @@ use mln_gfx::shaders::block::{Block, Member, MemberType, UniformBlock};
 use mln_gfx::shaders::layer_ubo::ProjectionUBO;
 pub(crate) use mln_gfx::shaders::program::Stage;
 use mln_gfx::shaders::program::{
-    Attribute, BufferKind, PAINT_PARAMS, PROJECTION, Program, ProgramBuffer, Projection, Stages, write_conditional,
+    Attribute, BufferKind, PAINT_PARAMS, Program, ProgramBuffer, Projection, Stages, write_conditional,
 };
 use mln_gfx::shaders::source::GlslEsDeclarations;
 
@@ -41,20 +45,10 @@ use super::precision;
 use super::shader_source::StorageWindows;
 use crate::enums::attribute_format;
 
-/// The default-block uniform array that holds one element of the storage
-/// buffer `buffer` when [`StorageWindows::DefaultUniforms`] is active.
-pub(crate) fn default_storage_uniform(buffer: &str) -> String {
-    format!("mln_ub_{buffer}")
-}
-
-/// Whether `block` has any non-padding integer member, requiring `uvec4`
-/// packing and `uintBitsToFloat` so small integers are never flushed as
-/// subnormal floats on FTZ hardware.
-pub(crate) fn block_has_integers(block: &Block) -> bool {
-    block
-        .members
-        .iter()
-        .any(|m| !precision::is_pad(m) && matches!(m.ty, MemberType::Int | MemberType::Uint | MemberType::UVec4))
+/// Top-level default-block uniform name for `member` of projection or storage
+/// block `buffer` under [`StorageWindows::DefaultUniforms`].
+pub(crate) fn default_flat_uniform(buffer: &str, member: &str) -> String {
+    format!("mln_u_{buffer}_{member}")
 }
 
 /// The engine's declarations that `stage`'s prelude reads: in the vertex stage
@@ -67,13 +61,8 @@ pub(crate) fn engine(program: &Program, stage: Stage, windows: StorageWindows) -
         let declarations = &GlslEsDeclarations::DEFAULT;
         match program.projection {
             Projection::None => {}
-            Projection::Own if windows.uses_default_uniforms() => {
-                declare_default_uniform_struct(&mut out, declarations, block, "projection");
-                out.push_str("#define MLN_PROJECTION\n");
-                declare_direct_member_macros(&mut out, "MLN_PROJECTION", "projection", block);
-            }
-            Projection::PerDraw if windows.uses_default_uniforms() => {
-                declare_default_storage(&mut out, block, PROJECTION.name, "MLN_PROJECTION");
+            Projection::Own | Projection::PerDraw if windows.uses_default_uniforms() => {
+                declare_default_flat_uniforms(&mut out, declarations, block, "projection", "MLN_PROJECTION");
                 out.push_str("#define MLN_PROJECTION\n");
             }
             Projection::Own | Projection::PerDraw => {
@@ -120,7 +109,7 @@ pub(crate) fn program(
             let prefix = format!("MLN_{}", buffer.name);
             if windows.uses_default_uniforms() {
                 if is_storage {
-                    declare_default_storage(out, block, buffer.name, &prefix);
+                    declare_default_flat_uniforms(out, declarations, block, buffer.name, &prefix);
                 } else {
                     declare_default_uniform_struct(out, declarations, block, buffer.name);
                 }
@@ -186,6 +175,40 @@ fn declare_direct_member_macros(out: &mut String, prefix: &str, instance: &str, 
     }
 }
 
+/// Declares each non-padding member of `block` as an independent top-level
+/// default-block uniform (`mln_u_<name>_<member>`) with per-field macros
+/// (`{prefix}_{member}`), so GLSL linkers (including ANGLE) dead-code-eliminate
+/// individual unused fields instead of retaining an entire uniform struct.
+fn declare_default_flat_uniforms(
+    out: &mut String,
+    declarations: &GlslEsDeclarations,
+    block: &Block,
+    name: &str,
+    prefix: &str,
+) {
+    for member in block.members.iter().filter(|member| !precision::is_pad(member)) {
+        let uniform_name = default_flat_uniform(name, member.name);
+        let precision = precision::member(declarations, block, member).qualifier();
+        let _ = match member.ty {
+            MemberType::Float => writeln!(out, "uniform {precision} float {uniform_name};"),
+            MemberType::Int => writeln!(out, "uniform {precision} int {uniform_name};"),
+            MemberType::Uint => writeln!(out, "uniform {precision} uint {uniform_name};"),
+            MemberType::Vec2 => writeln!(out, "uniform {precision} vec2 {uniform_name};"),
+            MemberType::Vec3 => writeln!(out, "uniform {precision} vec3 {uniform_name};"),
+            MemberType::Vec4 => writeln!(out, "uniform {precision} vec4 {uniform_name};"),
+            MemberType::UVec4 => writeln!(out, "uniform {precision} uvec4 {uniform_name};"),
+            MemberType::Mat4 => writeln!(out, "uniform {precision} mat4 {uniform_name};"),
+            MemberType::Vec4Array(count) => writeln!(out, "uniform {precision} vec4 {uniform_name}[{count}];"),
+        };
+        let field = member.name;
+        if matches!(member.ty, MemberType::Vec4Array(_)) {
+            let _ = writeln!(out, "#define {prefix}_{field}(mln_i) {uniform_name}[mln_i]");
+        } else {
+            let _ = writeln!(out, "#define {prefix}_{field} {uniform_name}");
+        }
+    }
+}
+
 /// Declares a non-storage uniform block as a default-block `uniform struct`,
 /// preserving `<name>.<member>` access in shader sources without any UBO.
 fn declare_default_uniform_struct(out: &mut String, declarations: &GlslEsDeclarations, block: &Block, name: &str) {
@@ -199,77 +222,6 @@ fn declare_default_uniform_struct(out: &mut String, declarations: &GlslEsDeclara
     }
     let _ = writeln!(out, "}};");
     let _ = writeln!(out, "uniform {} {name};", block.name);
-}
-
-/// Declares a single element of storage buffer `name` as a default-block
-/// `vec4`/`uvec4` uniform array with direct constant-indexed field macros.
-fn declare_default_storage(out: &mut String, block: &Block, name: &str, prefix: &str) {
-    let has_integers = block_has_integers(block);
-    let vec_ty = if has_integers { "uvec4" } else { "vec4" };
-    let vecs = block.size.div_ceil(16).max(1);
-    let array_name = default_storage_uniform(name);
-
-    let _ = writeln!(out, "uniform highp {vec_ty} {array_name}[{vecs}];");
-    for member in block.members.iter().filter(|member| !precision::is_pad(member)) {
-        declare_packed_member_macro(out, &array_name, prefix, member, has_integers);
-    }
-}
-
-/// Emits a macro reading `member` directly from the constant slot(s) of
-/// `array_expr`.
-fn declare_packed_member_macro(out: &mut String, array_expr: &str, prefix: &str, member: &Member, has_integers: bool) {
-    let slot = member.offset / 16;
-    let lane = (member.offset % 16) / 4;
-    let swizzle = match lane {
-        0 => "x",
-        1 => "y",
-        2 => "z",
-        _ => "w",
-    };
-    // `Vec2` is 8-byte aligned, so `lane` is always 0 or 2.
-    let pair = if lane == 0 { "xy" } else { "zw" };
-    let field = member.name;
-    let float_expr = |raw: &str| {
-        if has_integers { format!("uintBitsToFloat({raw})") } else { raw.to_owned() }
-    };
-    let vec_at = |index_expr: String| format!("{array_expr}[{index_expr}]");
-    let slot_idx = slot.to_string();
-    match member.ty {
-        MemberType::Float => {
-            let expr = float_expr(&format!("{}.{swizzle}", vec_at(slot_idx)));
-            let _ = writeln!(out, "#define {prefix}_{field} {expr}");
-        }
-        MemberType::Int => {
-            let _ = writeln!(out, "#define {prefix}_{field} int({}.{swizzle})", vec_at(slot_idx));
-        }
-        MemberType::Uint => {
-            let _ = writeln!(out, "#define {prefix}_{field} {}.{swizzle}", vec_at(slot_idx));
-        }
-        MemberType::Vec2 => {
-            let expr = float_expr(&format!("{}.{pair}", vec_at(slot_idx)));
-            let _ = writeln!(out, "#define {prefix}_{field} {expr}");
-        }
-        MemberType::Vec3 => {
-            let expr = float_expr(&format!("{}.xyz", vec_at(slot_idx)));
-            let _ = writeln!(out, "#define {prefix}_{field} {expr}");
-        }
-        MemberType::Vec4 => {
-            let expr = float_expr(&vec_at(slot_idx));
-            let _ = writeln!(out, "#define {prefix}_{field} {expr}");
-        }
-        MemberType::UVec4 => {
-            let _ = writeln!(out, "#define {prefix}_{field} {}", vec_at(slot_idx));
-        }
-        MemberType::Vec4Array(_) => {
-            let expr = float_expr(&vec_at(format!("{slot_idx} + int(mln_i)")));
-            let _ = writeln!(out, "#define {prefix}_{field}(mln_i) {expr}");
-        }
-        MemberType::Mat4 => {
-            let col = |c: usize| float_expr(&vec_at((slot + c).to_string()));
-            let (c0, c1, c2, c3) = (col(0), col(1), col(2), col(3));
-            let _ = writeln!(out, "#define {prefix}_{field} mat4({c0}, {c1}, {c2}, {c3})");
-        }
-    }
 }
 
 /// Writes the declaration of `member` of `block`, of a program of

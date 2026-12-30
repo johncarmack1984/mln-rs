@@ -57,9 +57,10 @@ pub(crate) mod op {
     pub(crate) const UNIFORM_2F: u32 = 42;
     pub(crate) const UNIFORM_3F: u32 = 43;
     pub(crate) const UNIFORM_4FV: u32 = 44;
-    pub(crate) const UNIFORM_4UIV: u32 = 45;
+    pub(crate) const UNIFORM_4UI: u32 = 45;
     pub(crate) const UNIFORM_MAT4: u32 = 46;
     pub(crate) const BUFFER_DATA: u32 = 47;
+    pub(crate) const UNIFORM_4F: u32 = 48;
 }
 
 /// Largest single `bufferSubData` payload copied into the inline byte buffer;
@@ -72,7 +73,7 @@ pub(crate) const MAX_DATA_BUF_BYTES: usize = 512 * 1024;
 /// Command-word threshold at which draw calls flush mid-pass so the browser's
 /// GPU process overlaps rasterization with the rest of CPU pass encoding.
 #[cfg(target_family = "wasm")]
-pub(crate) const FLUSH_WORDS_THRESHOLD: usize = 2048;
+pub(crate) const FLUSH_WORDS_THRESHOLD: usize = 4096;
 
 /// Queued WebGL2 draw/state/upload commands awaiting a single Wasm->JS flush.
 #[derive(Default)]
@@ -134,6 +135,9 @@ impl CmdBuf {
         uniform_1_f32(slot: u32, x: f32) => [op::UNIFORM_1F, slot, x.to_bits()];
         uniform_2_f32(slot: u32, x: f32, y: f32) => [op::UNIFORM_2F, slot, x.to_bits(), y.to_bits()];
         uniform_3_f32(slot: u32, x: f32, y: f32, z: f32) => [op::UNIFORM_3F, slot, x.to_bits(), y.to_bits(), z.to_bits()];
+        uniform_4_f32(slot: u32, x: f32, y: f32, z: f32, w: f32) =>
+            [op::UNIFORM_4F, slot, x.to_bits(), y.to_bits(), z.to_bits(), w.to_bits()];
+        uniform_4_u32(slot: u32, x: u32, y: u32, z: u32, w: u32) => [op::UNIFORM_4UI, slot, x, y, z, w];
         bind_sampler(unit: u32, slot: u32) => [op::BIND_SAMPLER, unit, slot];
         draw_elements(mode: u32, count: i32, ty: u32, offset: i32) =>
             [op::DRAW_ELEMENTS, mode, count as u32, ty, offset as u32];
@@ -244,27 +248,17 @@ impl CmdBuf {
         self.last_active_tex_pos = None;
         self.cmds.reserve(3 + values.len());
         self.cmds.extend_from_slice(&[op::UNIFORM_4FV, slot, values.len() as u32]);
-        self.cmds.extend(values.iter().map(|v| v.to_bits()));
-    }
-
-    pub(crate) fn uniform_4_u32_slice(&mut self, slot: u32, values: &[u32]) {
-        if values.is_empty() {
-            return;
-        }
-        self.last_active_tex_pos = None;
-        self.cmds.reserve(3 + values.len());
-        self.cmds.extend_from_slice(&[op::UNIFORM_4UIV, slot, values.len() as u32]);
-        self.cmds.extend_from_slice(values);
+        self.cmds.extend_from_slice(bytemuck::cast_slice::<f32, u32>(values));
     }
 
     pub(crate) fn uniform_matrix_4_f32_slice(&mut self, slot: u32, values: &[f32]) {
-        if values.len() < 16 {
+        let Some(mat) = values.get(..16) else {
             return;
-        }
+        };
         self.last_active_tex_pos = None;
         self.cmds.reserve(2 + 16);
         self.cmds.extend_from_slice(&[op::UNIFORM_MAT4, slot]);
-        self.cmds.extend(values[..16].iter().map(|v| v.to_bits()));
+        self.cmds.extend_from_slice(bytemuck::cast_slice::<f32, u32>(mat));
     }
 
     pub(crate) fn invalidate_framebuffer(&mut self, target: u32, attachments: &[u32]) {
@@ -312,8 +306,9 @@ mod tests {
         buf.uniform_1_f32(6, 1.5);
         buf.uniform_2_f32(7, 2.0, -3.0);
         buf.uniform_3_f32(8, 0.5, 0.25, 0.75);
+        buf.uniform_4_f32(12, 1.0, 2.0, 3.0, 4.0);
         buf.uniform_4_f32_slice(9, &[1.0, 2.0, 3.0, 4.0]);
-        buf.uniform_4_u32_slice(10, &[10, 20, 30, 40]);
+        buf.uniform_4_u32(10, 10, 20, 30, 40);
         buf.uniform_matrix_4_f32_slice(11, &[1.0; 16]);
         buf.viewport(-10, -20, 640, 480);
         buf.depth_range(0.125, 0.875);
@@ -340,6 +335,12 @@ mod tests {
             0.5f32.to_bits(),
             0.25f32.to_bits(),
             0.75f32.to_bits(),
+            op::UNIFORM_4F,
+            12,
+            1.0f32.to_bits(),
+            2.0f32.to_bits(),
+            3.0f32.to_bits(),
+            4.0f32.to_bits(),
             op::UNIFORM_4FV,
             9,
             4,
@@ -347,9 +348,8 @@ mod tests {
             2.0f32.to_bits(),
             3.0f32.to_bits(),
             4.0f32.to_bits(),
-            op::UNIFORM_4UIV,
+            op::UNIFORM_4UI,
             10,
-            4,
             10,
             20,
             30,

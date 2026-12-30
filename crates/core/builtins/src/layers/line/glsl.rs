@@ -105,6 +105,16 @@ macro_rules! finish_raised_line {
     () => {
         concat!(
             r"
+#if defined(TILE_CLIP) && !defined(PROJECTION_GLOBE)
+    // Shift the half-open tile box [0, 8192) by 0.01 px via fwidth so pixel
+    // centers on a tile seam land on the right/bottom tile rather than both
+    // tiles discarding on f32 interpolation noise.
+    highp vec4 tile_clip_eps = fwidth(v_tile_clip) * 0.01;
+    if (v_tile_clip.x < -tile_clip_eps.x || v_tile_clip.y <= tile_clip_eps.y
+        || v_tile_clip.z < -tile_clip_eps.z || v_tile_clip.w <= tile_clip_eps.w) {
+        discard;
+    }
+#endif
 #ifdef LINE_HEIGHT",
             crate::layers::tile_coverage::clip_glsl!(),
             r"
@@ -209,6 +219,10 @@ vec3 line_right(vec4 at, vec4 before, vec4 after, vec2 units, float side, float 
 #else
     vec4 clip_pos = applyLayerDepth(MLN_PROJECTION_matrix * vec4(pos + offset2 / ratio, 0.0, 1.0) + projected_extrude);
 #endif
+#ifdef TILE_CLIP
+    highp vec2 d_clip = (offset2 + dist) / ratio + MLN_PROJECTION_translate;
+    v_tile_clip = vec4(pos.x + d_clip.x, (8192.0 - pos.x) - d_clip.x, pos.y + d_clip.y, (8192.0 - pos.y) - d_clip.y);
+#endif
 #endif
 "
     };
@@ -230,6 +244,8 @@ vec3 line_right(vec4 at, vec4 before, vec4 after, vec2 units, float side, float 
 #ifdef PROJECTION_GLOBE
     v_tile_x = antimeridianClipX(pos);
     v_globe_normal = globeSurfaceNormal(pos, vec2(0.0, 0.0));
+#elif defined(TILE_CLIP)
+    v_tile_clip = vec4(4096.0);
 #endif
 "
     };
@@ -326,6 +342,8 @@ MLN_LOC(5) out lowp float v_opacity;
 #ifdef PROJECTION_GLOBE
 MLN_LOC(6) out highp float v_tile_x;
 MLN_LOC(7) out highp vec3 v_globe_normal;
+#elif defined(TILE_CLIP)
+MLN_LOC(6) out highp vec4 v_tile_clip;
 #endif
 
 #ifdef LINE_HEIGHT
@@ -411,6 +429,8 @@ MLN_LOC(5) in lowp float v_opacity;
 #ifdef PROJECTION_GLOBE
 MLN_LOC(6) in highp float v_tile_x;
 MLN_LOC(7) in highp vec3 v_globe_normal;
+#elif defined(TILE_CLIP)
+MLN_LOC(6) in highp vec4 v_tile_clip;
 #endif
 
 #ifdef LINE_HEIGHT
@@ -528,6 +548,8 @@ MLN_LOC(8) out float v_floorwidth;
 #ifdef PROJECTION_GLOBE
 MLN_LOC(9) out highp float v_tile_x;
 MLN_LOC(10) out highp vec3 v_globe_normal;
+#elif defined(TILE_CLIP)
+MLN_LOC(9) out highp vec4 v_tile_clip;
 #endif
 
 #ifdef LINE_HEIGHT
@@ -627,6 +649,8 @@ MLN_LOC(8) in float v_floorwidth;
 #ifdef PROJECTION_GLOBE
 MLN_LOC(9) in highp float v_tile_x;
 MLN_LOC(10) in highp vec3 v_globe_normal;
+#elif defined(TILE_CLIP)
+MLN_LOC(9) in highp vec4 v_tile_clip;
 #endif
 
 #ifdef LINE_HEIGHT
@@ -787,6 +811,8 @@ MLN_LOC(8) out lowp float v_floorwidth;
 #ifdef PROJECTION_GLOBE
 MLN_LOC(9) out highp float v_tile_x;
 MLN_LOC(11) out highp vec3 v_globe_normal;
+#elif defined(TILE_CLIP)
+MLN_LOC(9) out highp vec4 v_tile_clip;
 #endif
 
 #ifdef LINE_HEIGHT
@@ -915,6 +941,8 @@ MLN_LOC(8) in lowp float v_floorwidth;
 #ifdef PROJECTION_GLOBE
 MLN_LOC(9) in highp float v_tile_x;
 MLN_LOC(11) in highp vec3 v_globe_normal;
+#elif defined(TILE_CLIP)
+MLN_LOC(9) in highp vec4 v_tile_clip;
 #endif
 
 #ifdef LINE_HEIGHT

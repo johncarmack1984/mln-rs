@@ -308,8 +308,8 @@ fn draws_read_the_element_at_their_global_index() {
 
 mln_gfx::uniform_block! {
     /// A storage block mixing signed/unsigned integers, floats, vectors, a
-    /// matrix, a `Vec4Array`, and a trailing pad to exercise `uvec4` +
-    /// `uintBitsToFloat` + `int(...)` per-field macro unpacking.
+    /// matrix, a `Vec4Array`, and a trailing pad to exercise every member type
+    /// across UBO and flat default-block uniform lowering.
     struct MixedStorageUBO {
         pub matrix: [f32; 16],
         pub color: [f32; 3],
@@ -366,12 +366,12 @@ void main() {
     }),
 };
 
-/// A packed storage block with integer and float members unpacks `Int`
-/// (including negative values), `Uint`, `Float`, `Vec2`, `Vec3`, `Mat4`, and
-/// `Vec4Array` accurately through `uvec4` + `uintBitsToFloat` + `int(...)` at
-/// non-zero global indices across window boundaries.
+/// A storage block with integer and float members uploads `Int` (including
+/// negative values), `Uint`, `Float`, `Vec2`, `Vec3`, `Mat4`, `Vec4Array`, and
+/// `UVec4` accurately at non-zero global indices under both UBOs and flat
+/// default-block uniforms.
 #[test]
-fn packed_uvec4_storage_windows_unpack_integers_and_floats_accurately() {
+fn storage_blocks_upload_integers_and_floats_accurately() {
     // Maps `[0, 2] x [0, 2]` to `[-1, 1] x [-1, 1]` and puts `0.5` in column 2
     // so all four `Mat4` columns are verified.
     const MATRIX: [f32; 16] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.5, 0.0, -1.0, -1.0, 0.0, 1.0];

@@ -52,9 +52,9 @@ export function init_extensions(ctx) {
 
 export function exec_cmds(ctx, w, data) {
   const gl = objects[ctx];
-  let floats = null;
-  const f32 = () =>
-    (floats ??= new Float32Array(w.buffer, w.byteOffset, w.length));
+  // Scoped view matching `w` rather than the entire Wasm memory buffer: Firefox
+  // validates/copies large ArrayBuffer views more slowly in `uniform*fv`.
+  const f = new Float32Array(w.buffer, w.byteOffset, w.length);
   for (let i = 0; i < w.length;) {
     switch (w[i++]) {
       case 0:
@@ -115,11 +115,9 @@ export function exec_cmds(ctx, w, data) {
       case 14:
         gl.depthMask(w[i++] !== 0);
         break;
-      case 15: {
-        const f = f32();
+      case 15:
         gl.depthRange(f[i++], f[i++]);
         break;
-      }
       case 16:
         gl.stencilFunc(w[i++], w[i++] | 0, w[i++]);
         break;
@@ -129,11 +127,9 @@ export function exec_cmds(ctx, w, data) {
       case 18:
         gl.stencilMask(w[i++]);
         break;
-      case 19: {
-        const f = f32();
+      case 19:
         gl.blendColor(f[i++], f[i++], f[i++], f[i++]);
         break;
-      }
       case 20:
         gl.blendEquation(w[i++]);
         break;
@@ -157,7 +153,7 @@ export function exec_cmds(ctx, w, data) {
         gl.frontFace(w[i++]);
         break;
       case 25:
-        gl.lineWidth(f32()[i++]);
+        gl.lineWidth(f[i++]);
         break;
       case 26:
         gl.viewport(w[i++] | 0, w[i++] | 0, w[i++] | 0, w[i++] | 0);
@@ -168,13 +164,11 @@ export function exec_cmds(ctx, w, data) {
       case 28:
         gl.bindFramebuffer(w[i++], objects[w[i++]]);
         break;
-      case 29: {
-        const f = f32();
+      case 29:
         gl.clearColor(f[i++], f[i++], f[i++], f[i++]);
         break;
-      }
       case 30:
-        gl.clearDepth(f32()[i++]);
+        gl.clearDepth(f[i++]);
         break;
       case 31:
         gl.clearStencil(w[i++] | 0);
@@ -230,42 +224,35 @@ export function exec_cmds(ctx, w, data) {
         gl.uniform1ui(objects[w[i++]], w[i++]);
         break;
       case 41:
-        gl.uniform1f(objects[w[i++]], f32()[i++]);
+        gl.uniform1f(objects[w[i++]], f[i++]);
         break;
-      case 42: {
-        const loc = objects[w[i++]];
-        const f = f32();
-        gl.uniform2f(loc, f[i++], f[i++]);
+      case 42:
+        gl.uniform2f(objects[w[i++]], f[i++], f[i++]);
         break;
-      }
-      case 43: {
-        const loc = objects[w[i++]];
-        const f = f32();
-        gl.uniform3f(loc, f[i++], f[i++], f[i++]);
+      case 43:
+        gl.uniform3f(objects[w[i++]], f[i++], f[i++], f[i++]);
         break;
-      }
       case 44: {
         const loc = objects[w[i++]];
         const n = w[i++];
-        gl.uniform4fv(loc, f32(), i, n);
+        gl.uniform4fv(loc, f, i, n);
         i += n;
         break;
       }
-      case 45: {
-        const loc = objects[w[i++]];
-        const n = w[i++];
-        gl.uniform4uiv(loc, w, i, n);
-        i += n;
+      case 45:
+        gl.uniform4ui(objects[w[i++]], w[i++], w[i++], w[i++], w[i++]);
         break;
-      }
       case 46: {
         const loc = objects[w[i++]];
-        gl.uniformMatrix4fv(loc, false, f32(), i, 16);
+        gl.uniformMatrix4fv(loc, false, f, i, 16);
         i += 16;
         break;
       }
       case 47:
         gl.bufferData(w[i++], data, w[i++], w[i++], w[i++]);
+        break;
+      case 48:
+        gl.uniform4f(objects[w[i++]], f[i++], f[i++], f[i++], f[i++]);
         break;
     }
   }
