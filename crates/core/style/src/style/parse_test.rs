@@ -229,7 +229,7 @@ fn font_options_require_the_experimental_registry_and_prefix() {
                       "org.maplibre.mlnrs:font-variation-settings": {
                           "wght": 550, "slnt": -7.5, "FILL": 1, "longer": 1, "a\tbz": 1, "GRAD": "2", "opsz": 1e50
                       },
-                      "org.maplibre.mlnrs:override-colors": {"2": "#00ff00", "65535": "#ffaa00", "0": "rgba(255, 0, 0, 0.5)"}}],
+                      "org.maplibre.mlnrs:override-colors": {"2": "#00ff00", "65535": "#ffaa00", "01": "red", "+3": "blue", "0": "rgba(255, 0, 0, 0.5)"}}],
             "Index": [{"url": "a.ttf", "org.maplibre.mlnrs:base-palette": 3}],
             "Plain": [{"url": "a.ttf", "font-variation-settings": {"wght": 700}, "font-feature-settings": {"zero": 1},
                        "base-palette": 1, "override-colors": {"0": "red"}}],

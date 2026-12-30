@@ -1,0 +1,32 @@
+{
+  "version": 8,
+  "metadata": {
+    "test": {
+      "width": 240,
+      "height": 96,
+      "description": "Halfway from blue to red, a purple stop colors both the lower rectangle and the right edge of the gradient.",
+      "operations": [
+        ["wait", 0],
+        ["wait", 300],
+        ["setPaintProperty", "label", "org.maplibre.mlnrs:text-override-colors", {"1": "#ff0000"}],
+        ["wait", 0],
+        ["wait", 150]
+      ]
+    }
+  },
+  "font-faces": {"Color": [{"url": "local://glyphs/color.ttf"}]},
+  "sources": {"points": {"type": "geojson", "data": {"type": "Point", "coordinates": [0, 0]}}},
+  "layers": [
+    {
+      "id": "label",
+      "type": "symbol",
+      "source": "points",
+      "layout": {"text-field": "XYZ", "text-font": ["Color"], "text-size": 60},
+      "paint": {
+        "text-color": "rgba(0,255,0,0.5)",
+        "org.maplibre.mlnrs:text-override-colors": {"1": "#0000ff"},
+        "org.maplibre.mlnrs:text-override-colors-transition": {"duration": 300}
+      }
+    }
+  ]
+}

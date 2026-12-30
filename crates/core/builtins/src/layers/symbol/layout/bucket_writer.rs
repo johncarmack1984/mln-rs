@@ -40,6 +40,9 @@ fn section_options_to_value(section: &Section) -> Value {
     if let Some(text_color) = section.options().and_then(|options| options.text_color) {
         result.insert(K_FORMATTED_SECTION_TEXT_COLOR.to_owned(), Value::Color(text_color));
     }
+    if let Some(colors) = section.options().and_then(|options| options.override_colors.as_ref()) {
+        result.extend(colors.iter().map(|(key, color)| (key.clone(), Value::Color(*color))));
+    }
     Value::Object(result)
 }
 
@@ -73,7 +76,15 @@ fn push_tile_distances(pool: &mut Vec<f32>, line: &[GeometryCoordinate], anchor:
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct TextPaintKey {
     feature: usize,
-    color: Option<[u32; 4]>,
+    paint: SectionPaint,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum SectionPaint {
+    Plain,
+    Foreground([u32; 4]),
+    // Vertical shaping can split the same label into different sections.
+    Palette { index: usize, vertical: bool },
 }
 
 /// Adds laid-out symbols' quads to a bucket's buffers, as runs.
@@ -226,11 +237,17 @@ impl BucketWriter<'_> {
                         return Some(vertex);
                     }
                     let section = index.and_then(|i| sections.get(i));
-                    let color = section.and_then(Section::options).and_then(|options| options.text_color);
-                    let key = TextPaintKey {
-                        feature: feature.index,
-                        color: color.map(|c| c.straight_rgba().map(f32::to_bits)),
+                    let paint = match section.and_then(Section::options) {
+                        Some(s) if s.override_colors.is_some() => SectionPaint::Palette {
+                            index: quad.section_index,
+                            vertical: writing_modes == WritingMode::Vertical,
+                        },
+                        Some(s) => s.text_color.map_or(SectionPaint::Plain, |c| {
+                            SectionPaint::Foreground(c.straight_rgba().map(f32::to_bits))
+                        }),
+                        None => SectionPaint::Plain,
                     };
+                    let key = TextPaintKey { feature: feature.index, paint };
                     let next = rows.len() as u32;
                     let row = *rows.entry(key).or_insert_with(|| {
                         let section = section.map_or_else(

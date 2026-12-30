@@ -1,0 +1,60 @@
+{
+  "version": 8,
+  "metadata": {
+    "test": {
+      "width": 240,
+      "height": 96,
+      "description": "An immediate layer edit turns the first base blue. The two sections with their own paint stay yellow and red.",
+      "operations": [
+        ["wait", 0],
+        ["wait", 300],
+        ["setPaintProperty", "label", "org.maplibre.mlnrs:text-override-colors", {"1": "#0088ff"}],
+        ["wait", 0],
+        ["wait", 0]
+      ]
+    }
+  },
+  "font-faces": {
+    "Color": [
+      {
+        "url": "local://glyphs/color.ttf",
+        "org.maplibre.mlnrs:override-colors": {"0": "#ff8800", "1": "#e900a0"}
+      }
+    ]
+  },
+  "sources": {
+    "points": {
+      "type": "geojson",
+      "data": {
+        "type": "Feature",
+        "properties": {"ink": "#6026bb"},
+        "geometry": {"type": "Point", "coordinates": [0, 0]}
+      }
+    }
+  },
+  "layers": [
+    {
+      "id": "label",
+      "type": "symbol",
+      "source": "points",
+      "layout": {
+        "text-field": [
+          "format",
+          "X",
+          {},
+          "X",
+          {"org.maplibre.mlnrs:text-override-colors": {"0": ["get", "ink"], "1": "#ffee00"}},
+          "X",
+          {"org.maplibre.mlnrs:text-override-colors": {"0": "#12d49a", "1": "#db1a4b"}}
+        ],
+        "text-font": ["Color"],
+        "text-size": 60
+      },
+      "paint": {
+        "text-color": "rgba(0,255,0,0.5)",
+        "org.maplibre.mlnrs:text-override-colors": {"1": "#ff0000"},
+        "org.maplibre.mlnrs:text-override-colors-transition": {"duration": 0}
+      }
+    }
+  ]
+}

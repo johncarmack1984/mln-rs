@@ -155,7 +155,14 @@ pub static SYMBOL_TEXT_AND_ICON: Program = Program {
     ],
     instance_attributes: &[],
     textures: &[SYMBOL_TEXTURE, ProgramTexture::new("texture_icon", Stages::Fragment), GROUND_DEPTH, ROW_TEXTURE],
-    properties: SYMBOL_SDF_PROPERTIES,
+    properties: &[
+        SYMBOL_SDF_PROPERTIES[0],
+        SYMBOL_SDF_PROPERTIES[1],
+        SYMBOL_SDF_PROPERTIES[2],
+        SYMBOL_SDF_PROPERTIES[3],
+        SYMBOL_SDF_PROPERTIES[4],
+        Property::new("palette"),
+    ],
     defines: DEFINES,
     sources: Sources::NONE
         .vertex_prelude(&rows::TEXTURE)

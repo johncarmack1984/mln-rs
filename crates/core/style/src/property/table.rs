@@ -338,6 +338,43 @@ impl<V: StyleValue> StyleValueField for V {
     }
 }
 
+impl<T> StyleValueField for crate::property::map::PropertyMapValue<T>
+where
+    crate::property::value::PropertyValue<T>: StyleValue<Type = T>,
+    T: Clone + std::fmt::Debug + Default + crate::expression::ValueConverter + PartialEq + 'static,
+{
+    fn style_property(&self) -> StyleProperty {
+        self.style_property()
+    }
+    fn differs(&self, other: &dyn Any, checks: ValueChecks) -> bool {
+        other.downcast_ref::<Self>().is_some_and(|other| {
+            ((checks.any || (checks.data_driven && checks.constant)) && self != other)
+                || (checks.data_driven && self.has_data_driven_property_difference(other))
+        })
+    }
+    fn parse_if_changed(
+        &self,
+        value: &Convertible<'_>,
+        info: &PropertyInfo,
+        functions: &Arc<Functions>,
+        error: &mut Option<Error>,
+    ) -> Option<Box<dyn Any>> {
+        match Self::convert(value, info, functions) {
+            Ok(parsed) if *self != parsed => Some(Box::new(parsed)),
+            Ok(_) => None,
+            Err(e) => {
+                *error = Some(e);
+                None
+            }
+        }
+    }
+    fn apply(&mut self, value: Box<dyn Any>) {
+        if let Ok(value) = value.downcast::<Self>() {
+            *self = *value;
+        }
+    }
+}
+
 /// A type that holds the paint and layout property sets in a table.
 pub(crate) trait Properties: Clone + 'static {
     type Paint: PaintSet;

@@ -49,7 +49,7 @@ impl WireGlyph {
 
 /// A rasterized glyph's metrics and its bitmap's size: `[width, height,
 /// left, top, advance, texture_scale_x, texture_scale_y, color_planes,
-/// bitmap width, bitmap height]` as `f64`. An outline field uses -1 for color planes.
+/// bitmap width, bitmap height]` as `f64`.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct WireMetrics {
     pub metrics: GlyphMetrics,
@@ -71,7 +71,7 @@ impl WireMetrics {
             f64::from(m.advance),
             f64::from(sx),
             f64::from(sy),
-            if m.paint == GlyphPaint::OUTLINE { -1.0 } else { f64::from(m.paint.planes()) },
+            f64::from(m.paint.wire()),
             f64::from(self.bitmap.width),
             f64::from(self.bitmap.height),
         ]
@@ -99,11 +99,7 @@ impl WireMetrics {
                 top: top as f32,
                 advance: advance as u32,
                 texture_scale: [texture_scale_x as f32, texture_scale_y as f32],
-                paint: if color_planes < 0.0 {
-                    GlyphPaint::OUTLINE
-                } else {
-                    GlyphPaint::from_planes(color_planes as u32)
-                },
+                paint: GlyphPaint::from_planes(color_planes as u32),
             },
             bitmap: Size::new(bitmap_width as u32, bitmap_height as u32),
         }

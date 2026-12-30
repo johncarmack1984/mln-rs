@@ -26,7 +26,7 @@ where
     }
     let convert_default =
         |value: &Convertible<'_>, error: &mut Error| convert::<T>(value, error).map(|d| d.to_expression_value());
-    let parsed = parse_property_value(value, T::expression_type, convert_default, options, functions, error)?;
+    let parsed = parse_property_value(value, T::expression_type, convert_default, options, functions, false, error)?;
     parsed.into_property(value, false, error)
 }
 
@@ -96,14 +96,22 @@ pub(crate) fn parse_property_for_info(
     convert_default: fn(&Convertible<'_>, &mut Error) -> Option<Value>,
     info: &PropertyInfo,
     functions: &Arc<Functions>,
+    experimental: bool,
 ) -> Result<Parsed, Error> {
     if value.is_undefined() {
         return Ok(Parsed::Undefined);
     }
     let mut error = Error::default();
-    let parsed =
-        parse_property_value(value, expected, convert_default, ParseOptions::from(info), functions, &mut error)
-            .ok_or(error)?;
+    let parsed = parse_property_value(
+        value,
+        expected,
+        convert_default,
+        ParseOptions::from(info),
+        functions,
+        experimental && info.name == "text-field",
+        &mut error,
+    )
+    .ok_or(error)?;
     if let Parsed::Expression(ref base, _) = parsed {
         let deps = base.dependencies();
         check_elevation(deps, info.elevation)?;
@@ -128,11 +136,13 @@ fn parse_property_value(
     convert_default: fn(&Convertible<'_>, &mut Error) -> Option<Value>,
     options: ParseOptions,
     functions: &Arc<Functions>,
+    allow_section_palette: bool,
     error: &mut Error,
 ) -> Option<Parsed> {
     let mut default_value = None;
     let parsed = if is_expression(value, functions) {
         let mut ctx = ParsingContext::with_expected(functions, expected());
+        ctx.allow_section_palette = allow_section_palette;
         let parsed = ctx.parse_layer_property_expression(value);
         if parsed.is_none() {
             error.message = ctx.combined_errors();

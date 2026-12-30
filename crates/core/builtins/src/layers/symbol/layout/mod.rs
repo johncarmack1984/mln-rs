@@ -287,6 +287,13 @@ impl SymbolLayout {
         let tile_id = cx.tile();
         let global_state = cx.global_state();
         let leader = &*layers[0].style;
+        // Only the indices determine what is baked into the atlas. The
+        // evaluated colors and transitions stay in the layer's paint rows.
+        let mut channels = [(u16::MAX, None); 3];
+        let layer_colors = &leader.paint.text_override_colors.value;
+        for (channel, key) in channels.iter_mut().zip(layers[0].paint.text_override_colors.entries.keys()) {
+            *channel = (key.parse().unwrap_or(u16::MAX), layer_colors.get(key).is_none().then_some(key.as_str()));
+        }
         let overscaling = tile_id.overscale_factor() as f32;
         let zoom = f64::from(tile_id.overscaled_z);
         let tile_size = (TILE_SIZE_D * f64::from(overscaling)) as u32;
@@ -462,6 +469,16 @@ impl SymbolLayout {
                     let section_font_stack = section.font_stack.as_deref().unwrap_or(base_font_stack);
                     let color_scale = color_scale_bucket(feature_text_size * section_scale as f32 * this.pixel_ratio);
 
+                    let mut palette = mln_engine::text::glyph::PaletteIndices::default();
+                    if channels[0].0 != u16::MAX {
+                        for (slot, (index, section_key)) in palette.0.iter_mut().zip(channels) {
+                            if section_key
+                                .is_none_or(|key| section.override_colors.as_ref().is_some_and(|m| m.contains_key(key)))
+                            {
+                                *slot = index;
+                            }
+                        }
+                    }
                     let mut add_sub_string =
                         |sub_string: &[char],
                          sub_string_type: GlyphFont,
@@ -481,6 +498,7 @@ impl SymbolLayout {
                                 sub_string_type,
                                 section.text_color,
                             );
+                            options.set_palette(palette, section.override_colors.clone());
                             options.key_section = key_section;
                             options.vertical_align = section.vertical_align.unwrap_or_default();
                             options.color_scale = color_scale;
@@ -496,16 +514,15 @@ impl SymbolLayout {
                                 // are chosen later for each cluster.
                                 if sub_string_type != GlyphFont::SYSTEM {
                                     let file = GlyphID::with_type(0, sub_string_type);
-                                    cx.glyphs().record_section_glyphs(&mut options, None, [file]);
+                                    cx.glyphs().record_pbf_glyphs(section_font_stack, 0, [file]);
                                 }
-                                *cx.glyphs()
-                                    .shapes
-                                    .entry(section_font_stack.to_vec())
-                                    .or_default()
-                                    .entry((sub_string_type, TextOrientation::Horizontal, ft.text_language.clone()))
-                                    .or_default()
-                                    .entry(shaped.as_ref().to_vec())
-                                    .or_default() |= color_scale;
+                                cx.glyphs().record_shape(
+                                    section_font_stack.to_vec(),
+                                    (sub_string_type, TextOrientation::Horizontal, ft.text_language.clone()),
+                                    shaped.as_ref().to_vec(),
+                                    palette,
+                                    color_scale,
+                                );
                             }
                             formatted_text.add_text_section(shaped.as_ref(), options);
                         };
@@ -546,14 +563,13 @@ impl SymbolLayout {
                         if let Some(section) = formatted_text.sections()[usize::from(section_index)].options()
                             && section.font != GlyphFont::FontPBF
                         {
-                            *cx.glyphs()
-                                .shapes
-                                .entry(section.font_stack.clone())
-                                .or_default()
-                                .entry((section.font, orientation, ft.text_language.clone()))
-                                .or_default()
-                                .entry(formatted_text.text()[range].to_vec())
-                                .or_default() |= section.color_scale;
+                            cx.glyphs().record_shape(
+                                section.font_stack.clone(),
+                                (section.font, orientation, ft.text_language.clone()),
+                                formatted_text.text()[range].to_vec(),
+                                section.palette,
+                                section.color_scale,
+                            );
                         }
                     }
                     ft.vertical_text = Some(Box::new(VerticalText::Upright(upright)));

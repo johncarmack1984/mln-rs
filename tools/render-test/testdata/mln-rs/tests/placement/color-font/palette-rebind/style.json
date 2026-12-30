@@ -1,0 +1,26 @@
+{
+  "version": 8,
+  "metadata": {
+    "test": {
+      "width": 240,
+      "height": 96,
+      "description": "The old index is removed and blue is restored. Entry zero is now green, identical to a static override.",
+      "operations": [
+        ["wait"],
+        ["setPaintProperty", "label", "org.maplibre.mlnrs:text-override-colors", {"0": "#00ff00"}],
+        ["wait"]
+      ]
+    }
+  },
+  "font-faces": {"Color": "local://glyphs/color.ttf"},
+  "sources": {"points": {"type": "geojson", "data": {"type": "Point", "coordinates": [0, 0]}}},
+  "layers": [
+    {
+      "id": "label",
+      "type": "symbol",
+      "source": "points",
+      "layout": {"text-field": "XYZ", "text-font": ["Color"], "text-size": 60},
+      "paint": {"text-color": "rgba(0,255,0,0.5)", "org.maplibre.mlnrs:text-override-colors": {"1": "#ffff00"}}
+    }
+  ]
+}

@@ -110,20 +110,23 @@ impl Dependencies {
             request.ids.iter().all(|(&id, &mask)| positions.has_glyph(id, mask))
         });
         let shapes = self.glyphs.shapes.iter().all(|(font_stack, types)| {
-            let positions = resolved.glyphs.for_stack(font_stack_hash(font_stack));
+            let hash = font_stack_hash(font_stack);
             let shaped = resolved.shaping.get(font_stack);
             types.iter().all(|(key, texts)| {
                 let shaped = shaped.and_then(|shaped| shaped.get(key));
-                texts.iter().all(|(text, &scale_mask)| {
+                texts.iter().all(|(text, demand)| {
                     let Some(result) = shaped.and_then(|shaped| shaped.get(text)) else {
                         return false;
                     };
-                    result.glyphs.iter().all(|glyph| {
-                        let glyph_id = glyph.id;
-                        if glyph_id.code == 0 && glyph_id.font != crate::text::glyph::GlyphFont::FontPBF {
-                            return true;
-                        }
-                        positions.has_glyph(glyph_id, scale_mask)
+                    demand.requests().iter().all(|&(palette, scale_mask)| {
+                        let positions = resolved.glyphs.for_stack(palette.stack(hash));
+                        result.glyphs.iter().all(|glyph| {
+                            let glyph_id = glyph.id;
+                            if glyph_id.code == 0 && glyph_id.font != crate::text::glyph::GlyphFont::FontPBF {
+                                return true;
+                            }
+                            positions.has_glyph(glyph_id, scale_mask)
+                        })
                     })
                 })
             })

@@ -1,6 +1,6 @@
 //! `format-section-override`: a property's value that a section of a
-//! `formatted` value can override. The style installs it on a symbol layer's
-//! `text-color`; it has no style JSON of its own.
+//! `formatted` value can override. The style installs it on the foreground
+//! and palette colors of a symbol layer. It has no style JSON of its own.
 
 use std::sync::Arc;
 
@@ -12,6 +12,8 @@ use crate::feature::Value as FeatureValue;
 /// The value a property takes where no section overrides it.
 #[derive(Clone, PartialEq, mln_wire::Wire)]
 pub enum OverrideDefault {
+    /// Only sections supply this entry. There is no layer value to interpolate.
+    Undefined,
     Constant(Color),
     /// The property's expression, and the global state captured for it,
     /// which stands in when an evaluation carries none.
@@ -70,6 +72,7 @@ impl FormatSectionOverride {
                 }
                 expression.eval_color(context)
             }
+            OverrideDefault::Undefined => Ok(Color::black()),
             OverrideDefault::Constant(color) => Ok(*color),
         }
     }

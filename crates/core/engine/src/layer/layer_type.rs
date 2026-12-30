@@ -173,6 +173,10 @@ impl<T: StyleLayerType> ErasedEvaluatedLayer for EvaluatedLayer<T> {
         T::PaintProperties::has_feature_transition(&self.paint)
     }
 
+    fn has_same_constants(&self, other: &dyn ErasedEvaluatedLayer) -> bool {
+        other.paint().downcast_ref().is_some_and(|paint| T::PaintProperties::has_same_constants(&self.paint, paint))
+    }
+
     fn constants_mask(&self) -> u64 {
         T::PaintProperties::constants_mask(&self.paint)
     }

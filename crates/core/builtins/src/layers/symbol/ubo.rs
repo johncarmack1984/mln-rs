@@ -34,6 +34,10 @@ uniform_block! {
         /// Whether the draw's first instance draws the halos, before the
         /// next draws the fills.
         pub draws_halo: i32,
+        pub palette_layout: u32,
+        pub palette_1_t: f32,
+        pub palette_2_t: f32,
+        pub palette_3_t: f32,
     }
 }
 
@@ -53,5 +57,9 @@ uniform_block! {
         pub icon_halo_width: f32,
         pub icon_halo_blur: f32,
         pub pad2: f32,
+        // Palette colors are linear for compositing inside a glyph.
+        pub palette_1: [f32; 4],
+        pub palette_2: [f32; 4],
+        pub palette_3: [f32; 4],
     }
 }

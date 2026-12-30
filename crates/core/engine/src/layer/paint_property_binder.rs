@@ -1393,6 +1393,8 @@ impl<P: PaintBinders> LayerBinders<P> {
 /// Use `[fixed_rows]` when the entire layout fits in a single texel.
 #[macro_export]
 macro_rules! paint_property_binders {
+    (@value $paint:ident, $field:ident) => { &$paint.$field };
+    (@value $paint:ident, $field:ident = $getter:ident($index:literal)) => { $paint.$getter($index) };
     (@layout $result:ident, $properties:ident, [$($field:ident),+]) => {
         $($crate::layer::binders::PaintPropertyBinderBase::set_interleaved(
             &mut $result.$field, &mut $result.interleaved_vertex_buffer);)+
@@ -1408,22 +1410,22 @@ macro_rules! paint_property_binders {
             $result.interleaved_vertex_buffer.extend_vertex_format(0, $crate::draw::rows::ROW_ALIGNMENT);
         }
     };
-    (@methods $props:path, [$($field:ident),+], fixed_rows) => {};
-    (@methods $props:path, [$($field:ident),+]) => {};
-    (@methods $props:path, [$($field:ident),+], rows) => {
+    (@methods $props:path, [$($field:ident $(= $getter:ident($index:literal))?),+], fixed_rows) => {};
+    (@methods $props:path, [$($field:ident $(= $getter:ident($index:literal))?),+]) => {};
+    (@methods $props:path, [$($field:ident $(= $getter:ident($index:literal))?),+], rows) => {
         pub(crate) fn source_rows(&self) -> bool {
             $(!self.$field.is_interpolated()) && +
         }
 
         pub(crate) fn source_rows_for(paint: &$props) -> bool {
-            $( (paint.$field.transition_progress().is_some() || paint.$field.expression().is_none_or(|expression| expression.is_zoom_constant())) ) && +
+            $( (($crate::paint_property_binders!(@value paint, $field $(= $getter($index))?)).transition_progress().is_some() || ($crate::paint_property_binders!(@value paint, $field $(= $getter($index))?)).expression().is_none_or(|expression| expression.is_zoom_constant())) ) && +
         }
     };
     (
         $([$format:ident])?
         $(#[$meta:meta])*
         pub struct $name:ident for $props:path {
-            $($field:ident: $binder:ty => [$($attribute:expr),+]),+ $(,)?
+            $($field:ident $(= $getter:ident($index:literal))?: $binder:ty => [$($attribute:expr),+]),+ $(,)?
         }
     ) => {
         $(#[$meta])*
@@ -1442,7 +1444,7 @@ macro_rules! paint_property_binders {
                 let mut result = $name {
                     features: Default::default(),
                     interleaved_vertex_buffer: Default::default(),
-                    $($field: <$binder>::create(&properties.$field, z),)+
+                    $($field: <$binder>::create($crate::paint_property_binders!(@value properties, $field $(= $getter($index))?), z),)+
                 };
                 $crate::paint_property_binders!(@layout result, properties, [$($field),+] $(, $format)?);
                 result
@@ -1455,7 +1457,7 @@ macro_rules! paint_property_binders {
             fn step(&mut self, paint: &$props) -> $crate::layer::binders::PaintStep {
                 let mut step = $crate::layer::binders::PaintStep::Unchanged;
                 $(step = step.max($crate::layer::binders::PaintTransition::step(
-                    &mut self.$field, &paint.$field, &mut self.interleaved_vertex_buffer));)+
+                    &mut self.$field, $crate::paint_property_binders!(@value paint, $field $(= $getter($index))?), &mut self.interleaved_vertex_buffer));)+
                 step
             }
 
@@ -1526,7 +1528,7 @@ macro_rules! paint_property_binders {
                 // The render thread copies the vector when it builds draws.
             }
 
-            $crate::paint_property_binders!(@methods $props, [$($field),+] $(, $format)?);
+            $crate::paint_property_binders!(@methods $props, [$($field $(= $getter($index))?),+] $(, $format)?);
 
             /// The properties of `evaluated` that a program reads from
             /// uniforms where every data-driven one has values per vertex,
@@ -1535,7 +1537,7 @@ macro_rules! paint_property_binders {
             /// as far as its values tell before it has tiles.
             pub(crate) fn uniforms(evaluated: &$props) -> $crate::draw::Uniforms {
                 let mut uniforms = $crate::draw::Uniforms::default();
-                $(if evaluated.$field.is_constant() {
+                $(if ($crate::paint_property_binders!(@value evaluated, $field $(= $getter($index))?)).is_constant() {
                     $(uniforms.insert($attribute);)+
                 })+
                 uniforms
@@ -1546,7 +1548,7 @@ macro_rules! paint_property_binders {
             /// descriptions for values that the shader fetches by index.
             pub(crate) fn row_uniforms(&self, evaluated: &$props) -> $crate::draw::Uniforms {
                 let mut uniforms = $crate::draw::Uniforms::default();
-                $(if evaluated.$field.is_constant()
+                $(if ($crate::paint_property_binders!(@value evaluated, $field $(= $getter($index))?)).is_constant()
                     || $crate::layer::binders::PaintPropertyBinderBase::binder_vertex_count(
                         &self.$field, &self.interleaved_vertex_buffer,
                     ) == 0
@@ -1570,7 +1572,7 @@ macro_rules! paint_property_binders {
                     &self.$field,
                     &self.interleaved_vertex_buffer,
                     &[$($attribute),+],
-                    evaluated.$field.is_constant(),
+                    ($crate::paint_property_binders!(@value evaluated, $field $(= $getter($index))?)).is_constant(),
                     &mut read,
                     &mut uniforms,
                 );)+

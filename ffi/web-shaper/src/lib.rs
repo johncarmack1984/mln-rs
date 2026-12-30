@@ -12,7 +12,7 @@
 use std::num::NonZeroU16;
 
 use mln_engine::text::font_face_wire::{WireGlyph, WireMetrics};
-use mln_engine::text::glyph::{DEFAULT_COLOR_SCALE, FontData, Glyph, GlyphFont, GlyphID};
+use mln_engine::text::glyph::{DEFAULT_COLOR_SCALE, FontData, Glyph, GlyphFont, GlyphID, PaletteIndices};
 use mln_engine::text::{ShapeDirection, ShapedText, Shaper};
 use wasm_bindgen::prelude::*;
 
@@ -142,13 +142,13 @@ impl Face {
     /// buckets (`1`, `2`, `4`, or `8`). Any glyph that falls back to a
     /// monochrome outline is SDF-transformed.
     #[wasm_bindgen(js_name = rasterizeColorBatch)]
-    pub fn rasterize_color_batch(&self, codes: &[u16], scales: &[u8]) -> js_sys::Array {
-        encode_batch(
-            codes
-                .iter()
-                .zip(scales)
-                .map(|(&code, &scale)| self.shaper.atlas_glyph(GlyphID::with_type(code, self.font), scale)),
-        )
+    pub fn rasterize_color_batch(&self, codes: &[u16], scales: &[u8], palettes: &[u16]) -> js_sys::Array {
+        // A single batch per face. An empty array means no palette overrides.
+        let mut indices = palettes.as_chunks::<3>().0.iter();
+        encode_batch(codes.iter().zip(scales).map(|(&code, &scale)| {
+            let palette = indices.next().copied().map_or_default(PaletteIndices);
+            self.shaper.palette_glyph(GlyphID::with_type(code, self.font), scale, palette)
+        }))
     }
 }
 

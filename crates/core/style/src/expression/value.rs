@@ -386,6 +386,10 @@ pub fn to_feature_value(value: &Value) -> FeatureValue {
                     options.insert("text-color".to_owned(), to_feature_value(&Value::Color(*text_color)));
                 }
 
+                if let Some(colors) = &section.override_colors {
+                    let colors = colors.iter().map(|(k, c)| (k.clone(), to_feature_value(&Value::Color(*c)))).collect();
+                    options.insert(super::formatted::TEXT_OVERRIDE_COLORS.to_owned(), FeatureValue::Object(colors));
+                }
                 serialized.push(FeatureValue::Object(options));
             }
             FeatureValue::Array(serialized)

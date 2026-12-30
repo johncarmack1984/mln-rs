@@ -425,23 +425,29 @@ macro_rules! text_and_icon_branch {
         r"    if (input.planes != 0u) {
         float4 texel = texture_icon_texture.SampleLevel(texture_icon_sampler, uv, 0.0);
         float4 shaded = input.planes == 2u ? float4(fill_color) * texel.a : texel;
-        if (input.planes > 2u) {
+        if (input.planes > 2u || (input.planes == 2u && (texel.r + texel.g + texel.b) > 0.0)) {
             // Compose the glyph in linear light before fading it as a unit.
-            float3 fg = float4(fill_color).rgb / max(float(fill_color.a), 0.000001);
-            float3 fgLinear = lerp(fg / 12.92, pow(max((fg + 0.055) / 1.055, 0.0), 2.4), step(0.04045, fg));
-            float4 tint = float4(fgLinear * float(fill_color.a), float(fill_color.a));
+            float4 tint = linear_paint(float4(fill_color));
             float4 result = 0.0;
             float4 gradient = 0.0;
             float2 coord = uv;
             uint planes = input.planes;
             for (;;) {
                 uint kind = planes & 3u;
-                // Filtering the two planes independently can round their sum above one.
-                float4 src = tint * min(texel.a, 1.0 - gradient.a);
-                if (kind != 2u) {
-                    float3 c = texel.rgb / max(texel.a, 0.000001);
-                    float3 rgb = lerp(c / 12.92, pow((c + 0.055) / 1.055, 2.4), step(0.04045, c));
-                    src = float4(rgb * texel.a, texel.a);
+                float4 src;
+                if (kind == 2u) {
+                    // Alpha includes foreground. Filtering and byte rounding
+                    // can make the weights exceed the remaining opacity.
+                    float sum = texel.r + texel.g + texel.b;
+                    float coverage = min(texel.a, 1.0 - gradient.a);
+#ifdef HAS_UNIFORM_u_palette
+                    src = props.palette_1 * texel.r + props.palette_2 * texel.g + props.palette_3 * texel.b;
+#else
+                    src = input.palette_1 * texel.r + input.palette_2 * texel.g + input.palette_3 * texel.b;
+#endif
+                    src = src * min(1.0, coverage / max(sum, 0.000001)) + tint * max(0.0, coverage - sum);
+                } else {
+                    src = linear_paint(texel);
                 }
                 if (kind == 3u) {
                     gradient = src;
@@ -472,8 +478,23 @@ macro_rules! text_and_icon_branch {
 }
 
 pub(crate) const SYMBOL_TEXT_AND_ICON: HlslSource = HlslSource {
-    shared: symbol_sdf_varyings!(
-        "    nointerpolation uint planes : TEXCOORD10;\n    nointerpolation float plane_step : TEXCOORD6;\n"
+    shared: concat!(
+        r"float4 linear_paint(float4 color) {
+    float3 fg = float4(color).rgb / max(float(color.a), 0.000001);
+    float3 fgLinear = lerp(fg / 12.92, pow(max((fg + 0.055) / 1.055, 0.0), 2.4), step(0.04045, fg));
+    return float4(fgLinear * float(color.a), float(color.a));
+}
+",
+        symbol_sdf_varyings!(
+            r"    nointerpolation uint planes : TEXCOORD10;
+    nointerpolation float plane_step : TEXCOORD6;
+#ifndef HAS_UNIFORM_u_palette
+    nointerpolation float4 palette_1 : TEXCOORD13;
+    nointerpolation float4 palette_2 : TEXCOORD14;
+    nointerpolation float4 palette_3 : TEXCOORD15;
+#endif
+"
+        )
     ),
     vertex: &[
         UNPACK_OPACITY,
@@ -484,7 +505,17 @@ pub(crate) const SYMBOL_TEXT_AND_ICON: HlslSource = HlslSource {
             early_cull: text_and_icon_cull!(),
             pos_offset: symbol_sdf_offset!(),
             texsize: "is_icon ? drawableVector[ubo_index].texsize_icon : drawableVector[ubo_index].texsize",
-            tail: symbol_sdf_vertex_tail!("    output.planes = is_icon ? max(1u, uint(input.a_pixeloffset.x) | (uint(input.a_pixeloffset.y) << 15u)) : 0u;\n    output.plane_step = float(input.a_pixeloffset.z) / texsize.y;\n"),
+            tail: symbol_sdf_vertex_tail!(r"    output.planes = is_icon ? max(1u, uint(input.a_pixeloffset.x) | (uint(input.a_pixeloffset.y) << 15u)) : 0u;
+    output.plane_step = float(input.a_pixeloffset.z) / texsize.y;
+#ifndef HAS_UNIFORM_u_palette
+    output.palette_1 = (is_icon && (drawableVector[ubo_index].palette_layout & 65536u) != 0u)
+            ? linear_paint(row_color(ROW_DATA, input.a_feature, drawableVector[ubo_index].palette_layout, 4u, drawableVector[ubo_index].palette_1_t)) : props.palette_1;
+    output.palette_2 = (is_icon && (drawableVector[ubo_index].palette_layout & 131072u) != 0u)
+            ? linear_paint(row_color(ROW_DATA, input.a_feature, drawableVector[ubo_index].palette_layout, 8u, drawableVector[ubo_index].palette_2_t)) : props.palette_2;
+    output.palette_3 = (is_icon && (drawableVector[ubo_index].palette_layout & 262144u) != 0u)
+            ? linear_paint(row_color(ROW_DATA, input.a_feature, drawableVector[ubo_index].palette_layout, 12u, drawableVector[ubo_index].palette_3_t)) : props.palette_3;
+#endif
+"),
         },
     ],
     fragment: &[symbol_sdf_fragment!(text_and_icon_branch!())],

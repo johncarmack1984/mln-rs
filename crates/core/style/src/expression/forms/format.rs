@@ -1,8 +1,9 @@
+use crate::collections::VecMap;
 use crate::color::Color;
 use crate::conversion::Convertible;
 use crate::expression::formatted::{
     FontStack, Formatted, FormattedSection, K_FORMATTED_SECTION_FONT_SCALE, K_FORMATTED_SECTION_TEXT_COLOR,
-    K_FORMATTED_SECTION_TEXT_FONT, K_FORMATTED_SECTION_VERTICAL_ALIGN,
+    K_FORMATTED_SECTION_TEXT_FONT, K_FORMATTED_SECTION_VERTICAL_ALIGN, TEXT_OVERRIDE_COLORS,
 };
 use crate::expression::parse::{ParseResult, ParsingContext};
 use crate::expression::type_::Type;
@@ -21,6 +22,7 @@ pub struct FormatExpressionSection {
     pub(crate) font_scale: Option<Expr>,
     pub(crate) text_font: Option<Expr>,
     pub text_color: Option<Expr>,
+    pub(crate) override_colors: VecMap<String, Expr>,
 
     /// A string expression, for text and image sections.
     pub(crate) vertical_align: Option<Expr>,
@@ -29,7 +31,14 @@ pub struct FormatExpressionSection {
 impl FormatExpressionSection {
     #[must_use]
     pub fn new(content: Expr) -> Self {
-        FormatExpressionSection { content, font_scale: None, text_font: None, text_color: None, vertical_align: None }
+        FormatExpressionSection {
+            content,
+            font_scale: None,
+            text_font: None,
+            text_color: None,
+            override_colors: VecMap::new(),
+            vertical_align: None,
+        }
     }
 
     pub fn set_text_section_options(
@@ -139,6 +148,33 @@ impl FormatExpression {
                 };
                 section.set_text_section_options(font_scale, text_font, text_color);
                 section.vertical_align = vertical_align;
+                if let Some(colors) = arg.object_member(TEXT_OVERRIDE_COLORS) {
+                    if !ctx.allow_section_palette {
+                        ctx.error(format!(
+                            "'{TEXT_OVERRIDE_COLORS}' requires experimental style and a symbol text-field"
+                        ));
+                        return None;
+                    }
+                    if section.content.has_type(&Type::Image) {
+                        ctx.error(format!("'{TEXT_OVERRIDE_COLORS}' only applies to text sections"));
+                        return None;
+                    }
+                    if !colors.is_object() {
+                        ctx.error(format!("'{TEXT_OVERRIDE_COLORS}' expects a map of palette indices to colors"));
+                        return None;
+                    }
+                    colors.each_member(|key, value| {
+                        if let Err(error) = crate::font_face::palette_index(key) {
+                            ctx.error(error.message);
+                        } else if let Some(expr) = ctx.parse(value, i, Some(Type::Color), None) {
+                            section.override_colors.insert(key.to_owned(), expr);
+                        }
+                        None
+                    });
+                    if ctx.has_errors() {
+                        return None;
+                    }
+                }
             } else {
                 let Some(parsed_arg) = ctx.parse(&arg, 1, Some(Type::Value), None) else {
                     ctx.error("Cannot parse formatted section.".to_owned());
@@ -208,7 +244,17 @@ impl FormatExpression {
                 }
                 None => None,
             };
+            let override_colors = if section.override_colors.is_empty() {
+                None
+            } else {
+                let mut colors = VecMap::new();
+                for (key, expr) in &section.override_colors {
+                    colors.insert(key.clone(), expr.eval_color(params)?);
+                }
+                Some(colors.into())
+            };
             evaluated_sections.push(FormattedSection {
+                override_colors,
                 vertical_align: evaluate_vertical_align(section.vertical_align.as_ref(), params)?,
                 ..FormattedSection::new(evaluated_text, evaluated_font_scale, evaluated_text_font, evaluated_text_color)
             });
@@ -227,6 +273,9 @@ impl FormatExpression {
             }
             if let Some(text_color) = &section.text_color {
                 visit(text_color);
+            }
+            for color in section.override_colors.values() {
+                visit(color);
             }
             if let Some(vertical_align) = &section.vertical_align {
                 visit(vertical_align);
@@ -250,6 +299,10 @@ impl FormatExpression {
             }
             if let Some(vertical_align) = &section.vertical_align {
                 options.insert(K_FORMATTED_SECTION_VERTICAL_ALIGN.to_owned(), vertical_align.serialize());
+            }
+            if !section.override_colors.is_empty() {
+                let colors = section.override_colors.iter().map(|(k, e)| (k.clone(), e.serialize())).collect();
+                options.insert(TEXT_OVERRIDE_COLORS.to_owned(), FeatureValue::Object(colors));
             }
             serialized.push(FeatureValue::Object(options));
         }

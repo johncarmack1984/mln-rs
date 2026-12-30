@@ -9,25 +9,21 @@ use crate::conversion::Convertible;
 use crate::expression::dsl::{get_str, string, to_color};
 use crate::expression::formatted::{Formatted, FormattedSection};
 use crate::expression::value::{ObjectType, Value};
-use crate::expression::{Dependency, EvaluationContext, Expr, Functions, GlobalStateMap, ParsingContext, Type};
+use crate::expression::{Dependency, EvaluationContext, Functions, GlobalStateMap, ParsingContext, Type};
 use crate::feature::Value as FeatureValue;
-use crate::layer::LayerStyle;
-use crate::layers::symbol_layer::{SymbolLayerPaintPropertyOverrides, format_section_override, set_overrides};
-use crate::layers::{Symbol, SymbolLayoutProperties, SymbolPaintProperties};
+use crate::layer::{LayerStyle, StyleLayerType};
+use crate::layers::symbol_layer::{SymbolLayerPaintPropertyOverrides, format_section_override};
+use crate::layers::{Symbol, SymbolLayoutProperties};
 use crate::property::convert::{ParseOptions, convert_property_value};
 use crate::property::evaluated::Evaluated;
 use crate::property::expression::PropertyExpression;
-use crate::property::set::{TransitionableValue, TransitioningValue};
-use crate::property::stage::{PossiblyEvaluated, Transitioning, Unevaluated};
+use crate::property::set::TransitionableValue;
+use crate::property::stage::Unevaluated;
 use crate::property::table::layout_properties_differ;
 use crate::property::value::PropertyValue;
 
-fn per_feature(expression: PropertyExpression<Color>) -> Evaluated<Color> {
-    Evaluated::PerFeature { expression, default: Color::default() }
-}
-
-fn text_color_override(default: Evaluated<Color>) -> PropertyExpression<Color> {
-    PropertyExpression::new(Arc::new(format_section_override(default, "text-color".to_owned())))
+fn text_color_override(default: &PropertyValue<Color>) -> PropertyExpression<Color> {
+    format_section_override(default, "text-color".to_owned()).as_expression().unwrap().clone()
 }
 
 fn label_color_state() -> Arc<GlobalStateMap> {
@@ -40,8 +36,8 @@ fn label_color_expression() -> PropertyExpression<Color> {
     PropertyExpression::from_expr(ctx.parse_expression(&Convertible::from(&json), None).unwrap())
 }
 
-fn feature_color() -> Evaluated<Color> {
-    per_feature(PropertyExpression::from_expr(to_color(string(get_str("color"), None), None)))
+fn feature_color() -> PropertyValue<Color> {
+    PropertyValue::Expression(PropertyExpression::from_expr(to_color(string(get_str("color"), None), None)))
 }
 
 /// A section's `text-color` wins; elsewhere the layer's own value shows,
@@ -56,29 +52,30 @@ fn a_section_overrides_the_layers_text_color() {
     let mut captured = label_color_expression();
     captured.capture_global_state(Some(label_color_state()));
     for (default, plain_color) in [
-        (Evaluated::Constant(Color::green()), Color::green()),
+        (PropertyValue::Constant(Color::green()), Color::green()),
         (feature_color(), Color::red()),
-        (per_feature(captured), Color::red()),
+        (PropertyValue::Expression(captured), Color::red()),
     ] {
-        let expression = text_color_override(default);
+        let expression = text_color_override(&default);
         assert_eq!(expression.evaluate(&plain, Color::default()), plain_color);
         assert_eq!(expression.evaluate(&in_section, Color::default()), Color::blue());
     }
 
     // An override reads each feature's section, even over a constant.
-    let constant = text_color_override(Evaluated::Constant(Color::green()));
+    let constant = text_color_override(&PropertyValue::Constant(Color::green()));
     assert_eq!(constant.dependencies(), Dependency::OVERRIDE | Dependency::FEATURE);
 }
 
 #[test]
 fn overrides_differ_by_their_default_and_property() {
-    let override_of = |default: Evaluated<Color>, property: &str| format_section_override(default, property.to_owned());
-    let red_text: Expr = override_of(Evaluated::Constant(Color::red()), "text-color");
-    let green_text = override_of(Evaluated::Constant(Color::green()), "text-color");
+    let override_of =
+        |default: PropertyValue<Color>, property: &str| format_section_override(&default, property.to_owned());
+    let red_text = override_of(PropertyValue::Constant(Color::red()), "text-color");
+    let green_text = override_of(PropertyValue::Constant(Color::green()), "text-color");
     assert_ne!(red_text, green_text);
-    assert_ne!(green_text, override_of(Evaluated::Constant(Color::green()), "text-halo-color"));
+    assert_ne!(green_text, override_of(PropertyValue::Constant(Color::green()), "text-halo-color"));
     assert_ne!(red_text, override_of(feature_color(), "text-color"));
-    assert_eq!(red_text, override_of(Evaluated::Constant(Color::red()), "text-color"));
+    assert_eq!(red_text, override_of(PropertyValue::Constant(Color::red()), "text-color"));
 }
 
 /// A `text-field` whose section overrides `text-color`.
@@ -153,15 +150,12 @@ fn an_overridable_text_color_change_is_a_layout_change() {
 /// keeps that dependency, its keys and the state under the override.
 #[test]
 fn an_overridden_global_state_text_color_keeps_its_state() {
-    let mut paint = SymbolPaintProperties::<PossiblyEvaluated> {
-        text_color: Evaluated::Constant(Color::red()),
-        ..SymbolPaintProperties::<PossiblyEvaluated>::default()
-    };
-    let transitioning = SymbolPaintProperties::<Transitioning> {
-        text_color: TransitioningValue::new(PropertyValue::Expression(label_color_expression())),
-        ..SymbolPaintProperties::<Transitioning>::default()
-    };
-    set_overrides(&overridden_text_field(), &mut paint, &transitioning, Some(&label_color_state()));
+    let mut style = LayerStyle::<Symbol>::new(String::new(), String::new());
+    style.layout = overridden_text_field();
+    style.paint.text_color.value = PropertyValue::Expression(label_color_expression());
+    let mut parameters = crate::property::evaluation::PropertyEvaluationParameters::new(0.0);
+    parameters.global_state = Some(label_color_state());
+    let paint = Symbol::paint_for_evaluation(&style).untransitioned().evaluate(&parameters);
 
     let Evaluated::PerFeature { expression, .. } = &paint.text_color else {
         panic!("not per feature: {:?}", paint.text_color);

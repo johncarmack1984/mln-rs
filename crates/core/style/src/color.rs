@@ -382,6 +382,14 @@ impl Color {
         [r * a, g * a, b * a, a]
     }
 
+    /// Premultiplied linear sRGB, clipped to the sRGB gamut before conversion.
+    #[must_use]
+    pub fn to_linear_premultiplied(self) -> [f32; 4] {
+        let [r, g, b, a] = self.to_srgb();
+        let [r, g, b] = [r, g, b].map(|c| srgb_to_linear(f64::from(c)) as f32 * a);
+        [r, g, b, a]
+    }
+
     /// Whether every RGB channel lies within the sRGB gamut (`0..=1`).
     fn is_in_srgb(self) -> bool {
         [self.r, self.g, self.b].iter().all(|c| (0.0..=1.0).contains(c))

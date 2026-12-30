@@ -73,7 +73,7 @@ use crate::text::font_stack::FontStack;
 pub(crate) use crate::text::glyph::ShapeResults;
 use crate::text::glyph::{
     ColorGlyphMap, FontData, FontFace, FontFaces, Glyph, GlyphDependencies, GlyphFont, GlyphID, GlyphMap, GlyphRange,
-    GlyphRequest, ShapeKey, ShapeRequests, TextOrientation, color_scales, glyph_range, same_font_faces,
+    GlyphRequest, PaletteIndices, ShapeKey, ShapeRequests, TextOrientation, color_scales, glyph_range, same_font_faces,
 };
 use crate::text::glyph_cache::{GlyphCache, GlyphCacheRange};
 use crate::text::glyph_pbf::parse_glyph_pbf;
@@ -120,6 +120,7 @@ enum RangeState {
 }
 
 struct ColorRequest {
+    palette: PaletteIndices,
     stack: u64,
     id: GlyphID,
     face_id: GlyphID,
@@ -402,7 +403,7 @@ impl<K: Copy + Eq + std::hash::Hash> BitmapCache<K> {
     }
 }
 
-type ColorGlyphCache = BitmapCache<(GlyphID, u8)>;
+type ColorGlyphCache = BitmapCache<(GlyphID, u8, PaletteIndices)>;
 
 impl BitmapCache<usize> {
     // The entry holds the Arc, so the address cannot be reused for a different
@@ -824,7 +825,7 @@ impl GlyphStore {
                 } else {
                     match local.and_then(|cache| cache.glyphs.get(&id)).map(|glyph| &glyph.source) {
                         Some(GlyphSource::Color(face_id)) => {
-                            colors.push(ColorRequest { stack, id, face_id: *face_id, mask });
+                            colors.push(ColorRequest { stack, id, face_id: *face_id, mask, palette: group.palette });
                             continue;
                         }
                         Some(GlyphSource::Monochrome(glyph)) => self.monochrome.lookup(glyph).or_else(|| entry.pbf(id)),
@@ -1075,10 +1076,10 @@ impl GlyphStore {
     /// glyph evicts it from the LRU. All aliases share its atlas allocation.
     fn resolve_colors(&mut self, requests: Vec<ColorRequest>) -> ColorGlyphMap {
         let mut pinned = HashMap::default();
-        let mut missing: VecMap<GlyphFont, Vec<(GlyphID, u8)>> = VecMap::new();
+        let mut missing: VecMap<GlyphFont, Vec<(GlyphID, u8, PaletteIndices)>> = VecMap::new();
         for request in &requests {
             for scale in color_scales(request.mask) {
-                let key = (request.face_id, scale);
+                let key = (request.face_id, scale, request.palette);
                 pinned.entry(key).or_insert_with(|| {
                     let hit = self.color_glyphs.get(key);
                     if hit.is_none() {
@@ -1090,7 +1091,7 @@ impl GlyphStore {
         }
         for (font, keys) in missing {
             if let Some(shaper) = self.shapers.get(&font) {
-                for (key, glyph) in keys.iter().copied().zip(shaper.rasterize_color_batch(&keys)) {
+                for (key, glyph) in keys.iter().copied().zip(shaper.rasterize_palette_batch(&keys)) {
                     let glyph = Arc::new(glyph);
                     self.color_glyphs.insert(key, Arc::clone(&glyph));
                     pinned.insert(key, Some(glyph));
@@ -1100,7 +1101,7 @@ impl GlyphStore {
         let mut colors = ColorGlyphMap::new();
         for request in requests {
             for scale in color_scales(request.mask) {
-                if let Some(Some(glyph)) = pinned.get(&(request.face_id, scale)) {
+                if let Some(Some(glyph)) = pinned.get(&(request.face_id, scale, request.palette)) {
                     colors.entry(request.stack).or_default().insert((request.id, scale), Arc::clone(glyph));
                 }
             }
@@ -1275,14 +1276,16 @@ impl GlyphStore {
         glyphs: &mut GlyphMap,
         colors: &mut Vec<ColorRequest>,
     ) {
-        let mut requested: VecMap<u64, BTreeMap<GlyphID, u8>> = VecMap::new();
+        let mut requested: VecMap<(u64, PaletteIndices), BTreeMap<GlyphID, u8>> = VecMap::new();
         for (font_stack, font_types) in requests {
-            let ids = requested.entry(font_stack_hash(font_stack)).or_default();
+            let hash = font_stack_hash(font_stack);
             let Some(stack_results) = shaping.get(font_stack) else { continue };
             for (key, strs) in font_types {
                 let Some(shaped_map) = stack_results.get(key) else { continue };
-                for (str_, &scale_mask) in strs {
-                    if let Some(shaped) = shaped_map.get(str_) {
+                for (str_, demand) in strs {
+                    let Some(shaped) = shaped_map.get(str_) else { continue };
+                    for &(palette, scale_mask) in demand.requests() {
+                        let ids = requested.entry((palette.stack(hash), palette)).or_default();
                         for glyph in &shaped.glyphs {
                             *ids.entry(glyph.id).or_default() |= scale_mask;
                         }
@@ -1316,12 +1319,12 @@ impl GlyphStore {
                 }
             }
         }
-        for (stack, ids) in requested {
+        for ((stack, palette), ids) in requested {
             let mono = glyphs.entry(stack).or_default();
             for (id, mask) in ids {
                 match self.face_glyphs.get(&id) {
                     Some(GlyphSource::Color(face_id)) => {
-                        colors.push(ColorRequest { stack, id, face_id: *face_id, mask });
+                        colors.push(ColorRequest { stack, id, face_id: *face_id, mask, palette });
                     }
                     glyph => {
                         mono.entry(id).or_insert_with(|| glyph?.bitmap(&mut self.monochrome));
@@ -1751,7 +1754,7 @@ impl GlyphStore {
             let is_device = |font: GlyphFont| device_faces.iter().any(|face| face.font == font);
             self.shapers.retain(|font, _| is_device(*font));
             self.face_glyphs.retain(|id, _| is_device(id.font));
-            self.color_glyphs.retain(|(id, _), _| is_device(id.font));
+            self.color_glyphs.retain(|(id, _, _), _| is_device(id.font));
             self.forget_resolved();
         }
         self.font_faces = faces;

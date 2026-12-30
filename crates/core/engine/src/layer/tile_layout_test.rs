@@ -245,7 +245,10 @@ fn dependencies_are_satisfied_once_each_is_answered() {
     glyphs.record_pbf_glyphs(&stack, 0, [a]);
     glyphs.shapes = VecMap::from([(
         stack.clone(),
-        VecMap::from([((GlyphFont::SYSTEM, TextOrientation::Horizontal, None), BTreeMap::from([(text.clone(), 0)]))]),
+        VecMap::from([(
+            (GlyphFont::SYSTEM, TextOrientation::Horizontal, None),
+            BTreeMap::from([(text.clone(), 0.into())]),
+        )]),
     )]);
     let dependencies = Dependencies {
         glyphs,

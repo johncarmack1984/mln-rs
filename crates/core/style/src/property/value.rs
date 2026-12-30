@@ -203,7 +203,8 @@ impl<T: Converter + ValueConverter> PropertyValue<T> {
     ) -> Result<Self, Error> {
         let convert_default =
             |value: &Convertible<'_>, error: &mut Error| convert::<T>(value, error).map(|d| d.to_expression_value());
-        let parsed = parse_property_for_info(value, T::expression_type, convert_default, info, functions)?;
+        let parsed =
+            parse_property_for_info(value, T::expression_type, convert_default, info, functions, experimental_style)?;
         let mut error = Error::default();
         parsed.into_property(value, experimental_style, &mut error).ok_or(error)
     }

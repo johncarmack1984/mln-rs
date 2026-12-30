@@ -1,0 +1,56 @@
+{
+  "version": 8,
+  "metadata": {
+    "test": {
+      "width": 240,
+      "height": 120,
+      "description": "The hovered left shield has a golden cap. Each route has a different border. Both use the same face and cream digits.",
+      "operations": [
+        ["wait"],
+        ["setFeatureState", {"source": "points", "id": 1}, {"hover": true}],
+        ["setFeatureState", {"source": "points", "id": 2}, {"hover": true}],
+        ["wait"],
+        ["removeFeatureState", {"source": "points", "id": 2}, "hover"]
+      ]
+    }
+  },
+  "font-faces": {"Shields": [{"url": "local://glyphs/shields.ttf"}]},
+  "sources": {
+    "points": {
+      "type": "geojson",
+      "data": {
+        "type": "FeatureCollection",
+        "features": [
+          {
+            "type": "Feature",
+            "properties": {"route": "#12", "color": "#1854ad"},
+            "geometry": {"type": "Point", "coordinates": [-40, 0]},
+            "id": 1
+          },
+          {
+            "type": "Feature",
+            "properties": {"route": "#34", "color": "#00805e"},
+            "geometry": {"type": "Point", "coordinates": [40, 0]},
+            "id": 2
+          }
+        ]
+      }
+    }
+  },
+  "layers": [
+    {
+      "id": "label",
+      "type": "symbol",
+      "source": "points",
+      "layout": {"text-field": ["get", "route"], "text-font": ["Shields"], "text-size": 80},
+      "paint": {
+        "text-color": "#1b2448",
+        "org.maplibre.mlnrs:text-override-colors": {
+          "0": "#fffbd2",
+          "1": ["case", ["boolean", ["feature-state", "hover"], false], "#ffb321", "#e0375c"],
+          "2": ["get", "color"]
+        }
+      }
+    }
+  ]
+}

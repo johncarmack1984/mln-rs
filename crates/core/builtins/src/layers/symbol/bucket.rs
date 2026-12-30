@@ -7,8 +7,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use glam::Vec2;
-use mln_engine::draw::DrawRange;
 use mln_engine::draw::rows::FeatureRowVertex;
+use mln_engine::draw::{DrawRange, Uniforms};
 use mln_engine::layer::binders::{PaintBinders as _, PaintPropertyBinder};
 use mln_engine::layer::{Bucket, EvaluatedLayer, GeometryVec, Upload};
 use mln_engine::text::glyph::{GlyphPaint, TextImages};
@@ -63,6 +63,9 @@ impl SymbolIconBinders {
 mln_engine::paint_property_binders!(
     [rows]
     pub struct SymbolTextBinders for SymbolPaintProperties<PossiblyEvaluated> {
+        palette_1 = palette_color(0): PaintPropertyBinder<Color> => ["palette_1"],
+        palette_2 = palette_color(1): PaintPropertyBinder<Color> => ["palette_2"],
+        palette_3 = palette_color(2): PaintPropertyBinder<Color> => ["palette_3"],
         text_color: PaintPropertyBinder<Color> => ["fill_color"],
         text_halo_color: PaintPropertyBinder<Color> => ["halo_color"],
         text_opacity: PaintPropertyBinder<f32> => ["opacity"],
@@ -72,6 +75,30 @@ mln_engine::paint_property_binders!(
 );
 
 impl SymbolTextBinders {
+    // The mixed shader has one palette variant. A bit per slot selects
+    // rows inside that variant, avoiding eight combinations of uniforms.
+    pub(crate) fn palette_uniforms(mut uniforms: Uniforms) -> Uniforms {
+        if uniforms.contains("palette_1") && uniforms.contains("palette_2") && uniforms.contains("palette_3") {
+            uniforms.insert("palette");
+        }
+        uniforms
+    }
+
+    pub(crate) fn palette_layout(&self, uniforms: Uniforms) -> u32 {
+        if uniforms.contains("palette") {
+            return 0;
+        }
+        let layout = crate::layers::rows::layout(
+            &self.interleaved_vertex_buffer,
+            self.source_rows(),
+            &[(&self.palette_1, 0), (&self.palette_2, 0), (&self.palette_3, 0)],
+        );
+        layout
+            | (u32::from(!uniforms.contains("palette_1")) << 16)
+            | (u32::from(!uniforms.contains("palette_2")) << 17)
+            | (u32::from(!uniforms.contains("palette_3")) << 18)
+    }
+
     pub(crate) fn row_layout(&self) -> u32 {
         crate::layers::rows::layout(
             &self.interleaved_vertex_buffer,

@@ -258,6 +258,20 @@ pub(crate) fn load(text: &str) -> Result<Value, String> {
         });
     }
 
+    spec["paint_symbol"]["org.maplibre.mlnrs:text-override-colors"] = json!({
+        "type": "color",
+        "keyed": true,
+        "overridable": true,
+        "default": "#000000",
+        "property-type": "data-driven",
+        "expression": {
+            "interpolated": true,
+            "parameters": ["zoom", "feature", "feature-state"]
+        },
+        "transition": true,
+        "doc": "Overrides by CPAL entry index. Each entry accepts a color or color expression."
+    });
+
     Ok(spec)
 }
 

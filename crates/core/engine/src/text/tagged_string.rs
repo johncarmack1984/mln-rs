@@ -2,13 +2,14 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 use std::sync::Arc;
 
+use mln_style::collections::VecMap;
 use mln_style::color::Color;
 use mln_style::i18n;
 use mln_style::types::VerticalAlign;
 
 use crate::log_target;
 use crate::text::font_stack::FontStack;
-use crate::text::glyph::{DEFAULT_COLOR_SCALE, GlyphFont};
+use crate::text::glyph::{DEFAULT_COLOR_SCALE, GlyphFont, PaletteIndices};
 use crate::text::shaper::{ShapeDirection, ShapedText};
 
 /// The index of a section of a [`TaggedString`]. A label in the device's
@@ -60,6 +61,8 @@ pub struct SectionOptions {
     /// `format` expression, rather than one of the runs it splits into.
     pub key_section: bool,
     pub text_color: Option<Color>,
+    pub override_colors: Option<Arc<VecMap<String, Color>>>,
+    pub palette: PaletteIndices,
     /// Where the section sits in a horizontal line that's taller than it.
     pub vertical_align: VerticalAlign,
     /// Target physical scale bucket (`1`, `2`, `4`, or `8`) for any color
@@ -68,6 +71,14 @@ pub struct SectionOptions {
 }
 
 impl SectionOptions {
+    pub fn set_palette(&mut self, indices: PaletteIndices, colors: Option<Arc<VecMap<String, Color>>>) {
+        if self.palette != indices {
+            self.font_stack_hash = indices.stack(font_stack_hash(&self.font_stack));
+        }
+        self.palette = indices;
+        self.override_colors = colors;
+    }
+
     /// The options of a key section of text, aligned to the bottom of its
     /// line.
     #[must_use]
@@ -79,6 +90,8 @@ impl SectionOptions {
             font,
             key_section: true,
             text_color,
+            override_colors: None,
+            palette: PaletteIndices::default(),
             vertical_align: VerticalAlign::Bottom,
             color_scale: DEFAULT_COLOR_SCALE,
         }

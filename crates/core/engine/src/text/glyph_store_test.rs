@@ -27,8 +27,8 @@ use crate::storage::{FileSource, Kind, Resource, Response};
 use crate::text::font_face_engine::{FontFaceEngine, FontFaceShaper};
 use crate::text::font_stack::FontStack;
 use crate::text::glyph::{
-    FontData, FontFace, Glyph, GlyphDependencies, GlyphFont, GlyphID, GlyphMetrics, GlyphPaint, GlyphRange, ShapeKey,
-    TextOrientation, face_type, glyph_range,
+    FontData, FontFace, Glyph, GlyphDependencies, GlyphFont, GlyphID, GlyphMetrics, GlyphPaint, GlyphRange,
+    PaletteIndices, ShapeKey, TextOrientation, face_type, glyph_range,
 };
 use crate::text::glyph_cache::GlyphCache;
 use crate::text::local_fonts::{FontChooser, LocalGlyphRasterizer, LocalGlyphs};
@@ -372,8 +372,10 @@ fn horizontal(font: GlyphFont) -> ShapeKey {
 /// The dependencies of `text`, shaped with the device's fonts.
 fn system_text(text: &str) -> GlyphDependencies {
     let text: Vec<char> = text.chars().collect();
-    let shapes =
-        VecMap::from([(test_stack(), VecMap::from([(horizontal(GlyphFont::SYSTEM), BTreeMap::from([(text, 0)]))]))]);
+    let shapes = VecMap::from([(
+        test_stack(),
+        VecMap::from([(horizontal(GlyphFont::SYSTEM), BTreeMap::from([(text, 0.into())]))]),
+    )]);
     GlyphDependencies { shapes, ..Default::default() }
 }
 
@@ -734,7 +736,7 @@ fn font_face_dependencies() -> GlyphDependencies {
         .or_default()
         .entry(horizontal(font_face()))
         .or_default()
-        .insert(FACE_TEXT.to_vec(), 0);
+        .insert(FACE_TEXT.to_vec(), 0.into());
     deps
 }
 
@@ -1419,7 +1421,12 @@ fn aliases_in_one_tile_share_the_font_file_and_glyphs() {
     for face in &faces {
         let stack = vec![face.name.clone()];
         deps.record_pbf_glyphs(&stack, 0, [GlyphID::with_type(0, face.font)]);
-        deps.shapes.entry(stack).or_default().entry(horizontal(face.font)).or_default().insert(FACE_TEXT.to_vec(), 0);
+        deps.shapes
+            .entry(stack)
+            .or_default()
+            .entry(horizontal(face.font))
+            .or_default()
+            .insert(FACE_TEXT.to_vec(), 0.into());
     }
     let [heading, label] = faces.each_ref().map(|face| font_stack_hash(&vec![face.name.clone()]));
     let id = GlyphID::with_type(5, faces[0].font);
@@ -1692,9 +1699,9 @@ fn font_face_batch_preserves_shaping_when_shape_cache_clears_mid_batch() {
     assert_ne!(first.shaping[&test_stack()][&horizontal(font_face())][&FACE_TEXT.to_vec()].glyphs, []);
 
     let mut texts = BTreeMap::new();
-    texts.insert(FACE_TEXT.to_vec(), 0);
+    texts.insert(FACE_TEXT.to_vec(), 0.into());
     for i in 0..8200u32 {
-        texts.insert(format!("l{i}").chars().collect(), 0);
+        texts.insert(format!("l{i}").chars().collect(), 0.into());
     }
     let mut deps = font_face_dependencies();
     deps.shapes = VecMap::from([(test_stack(), VecMap::from([(horizontal(font_face()), texts)]))]);
@@ -1933,8 +1940,28 @@ fn color_fixture(engine: impl FontFaceEngine + 'static, stack: &str, response: R
 fn color_dependencies(scales: u8) -> GlyphDependencies {
     let mut deps = GlyphDependencies::default();
     deps.record_pbf_glyphs(&test_stack(), 0, [GlyphID::with_type(0, font_face())]);
-    deps.shapes.entry(test_stack()).or_default().entry(horizontal(font_face())).or_default().insert(vec!['a'], scales);
+    deps.record_shape(test_stack(), horizontal(font_face()), vec!['a'], PaletteIndices::default(), scales);
     deps
+}
+
+#[test]
+fn a_shaped_run_returns_each_palette_at_its_requested_scales() {
+    let fixture = color_fixture(ColorEngine { outline_fallback: false }, "Test Stack", ResponseType::Synchronous);
+    let mut deps = color_dependencies(1);
+    let palette = PaletteIndices([2, u16::MAX, u16::MAX]);
+    for scale in [2, 4] {
+        deps.record_shape(test_stack(), horizontal(font_face()), vec!['a'], palette, scale);
+    }
+    let answer = fixture.answered(deps);
+    let stack = font_stack_hash(&test_stack());
+    let id = GlyphID::with_type(u16::from(b'a'), font_face());
+    let plain = &answer.color_glyphs[&stack];
+    let tinted = &answer.color_glyphs[&palette.stack(stack)];
+    assert!(plain.contains_key(&(id, 1)));
+    assert!(!plain.contains_key(&(id, 2)));
+    assert!(!tinted.contains_key(&(id, 1)));
+    assert!(tinted.contains_key(&(id, 2)));
+    assert!(tinted.contains_key(&(id, 4)));
 }
 
 #[test]
@@ -2041,9 +2068,9 @@ fn color_glyph_cache_evicts_least_recently_used_entries_within_byte_budget() {
             metrics: GlyphMetrics { paint: GlyphPaint::FIXED, ..Default::default() },
         })
     };
-    let k1 = (GlyphID::with_type(1, font_face()), 1u8);
-    let k2 = (GlyphID::with_type(1, font_face()), 2u8);
-    let k3 = (GlyphID::with_type(1, font_face()), 4u8);
+    let k1 = (GlyphID::with_type(1, font_face()), 1u8, PaletteIndices::default());
+    let k2 = (GlyphID::with_type(1, font_face()), 2u8, PaletteIndices::default());
+    let k3 = (GlyphID::with_type(1, font_face()), 4u8, PaletteIndices::default());
 
     // Each glyph bitmap is 200 bytes (50 RGBA pixels). Budget = 400 bytes -> holds 2 entries.
     cache.insert(k1, make_glyph(1, 50));
@@ -2221,7 +2248,7 @@ fn missing_mark_in_primary_face_falls_back_whole_cluster_per_font_stack() {
             .or_default()
             .entry(horizontal(primary_font))
             .or_default()
-            .insert(text.clone(), 0);
+            .insert(text.clone(), 0.into());
         deps
     };
 

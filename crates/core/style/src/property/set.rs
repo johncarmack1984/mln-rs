@@ -297,24 +297,6 @@ impl<V: StyleValue> TransitionableValue<V> {
     }
 }
 
-/// What an overridable property's override reads: whether a formatted
-/// section sets a text color.
-pub trait OverridableSection {
-    fn has_text_color(&self) -> bool;
-}
-
-impl OverridableSection for crate::expression::formatted::FormattedSection {
-    fn has_text_color(&self) -> bool {
-        self.text_color.is_some()
-    }
-}
-
-impl OverridableSection for crate::expression::forms::format::FormatExpressionSection {
-    fn has_text_color(&self) -> bool {
-        self.text_color.is_some()
-    }
-}
-
 #[cfg(test)]
 #[path = "set_test.rs"]
 mod tests;

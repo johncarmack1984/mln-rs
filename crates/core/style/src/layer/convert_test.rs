@@ -1,6 +1,10 @@
+use std::sync::Arc;
 use std::time::Duration;
 
+use rstest::rstest;
+
 use super::*;
+use crate::expression::formatted::TEXT_OVERRIDE_COLORS;
 use crate::feature::Value;
 use crate::layers::{Background, Symbol};
 use crate::property::evaluation::PropertyEvaluationParameters;
@@ -194,5 +198,94 @@ fn symbol_height_anchor_defaults_to_the_ground() {
         (step, 13.0, SymbolHeightAnchorType::Absolute),
     ] {
         assert_eq!(expected, evaluate(layout, zoom), "{layout} at {zoom}");
+    }
+}
+
+fn layer_with_section_palette() -> Layer {
+    let field = r##"["format", "a", {"org.maplibre.mlnrs:text-override-colors":{"4":"#afa"}}, "b", {}]"##;
+    let json = symbol(&format!(r#""text-field":{field}"#));
+    let registry = StyleRegistry::experimental_builtins();
+    let mut layer = convert_layer(&registry, &Convertible::from(&parse_json(&json)), &mut Error::default()).unwrap();
+    let palette = parse_json(r#"{"4":"blue", "0":["get","cap"], "42":"white"}"#);
+    assert!(
+        layer.set_property(TEXT_OVERRIDE_COLORS, &Convertible::from(&palette), Some(PropertyScope::Paint)).is_none()
+    );
+    layer
+}
+
+#[rstest]
+#[case::fourth_index(r#"{"1":"red", "2":"blue", "3":"white"}"#)]
+#[case::foreground(r#"{"65535":"red"}"#)]
+#[case::leading_zero(r#"{"02":"red"}"#)]
+#[case::invalid_key_even_when_null(r#"{"00":null}"#)]
+#[case::invalid_color(r#"{"0":4}"#)]
+#[case::array("[]")]
+fn an_invalid_palette_edit_leaves_the_layer_unchanged(#[case] json: &str) {
+    let mut layer = layer_with_section_palette();
+    let before = layer.serialize();
+    let value = parse_json(json);
+    assert!(layer.set_property(TEXT_OVERRIDE_COLORS, &Convertible::from(&value), Some(PropertyScope::Paint)).is_some());
+    assert_eq!(layer.serialize(), before);
+}
+
+#[rstest]
+#[case::fourth_index(r#"["format", "X", {"org.maplibre.mlnrs:text-override-colors":{"5":"red"}}]"#)]
+#[case::leading_zero(r#"["format", "X", {"org.maplibre.mlnrs:text-override-colors":{"00":"red"}}]"#)]
+#[case::image(r#"["format", ["image", "X"], {"org.maplibre.mlnrs:text-override-colors":{"4":"red"}}]"#)]
+fn an_invalid_section_palette_leaves_the_layer_unchanged(#[case] json: &str) {
+    let mut layer = layer_with_section_palette();
+    let before = layer.serialize();
+    assert!(
+        layer.set_property("text-field", &Convertible::from(&parse_json(json)), Some(PropertyScope::Layout)).is_some()
+    );
+    assert_eq!(layer.serialize(), before);
+}
+
+#[test]
+fn a_palette_round_trip_preserves_layer_and_section_overrides() {
+    let before = layer_with_section_palette().serialize();
+    let registry = StyleRegistry::experimental_builtins();
+    let copy = convert_layer(&registry, &Convertible::from(&before), &mut Error::default()).unwrap();
+    assert_eq!(copy.serialize(), before);
+}
+
+#[test]
+fn changing_palette_values_reuses_layout_but_removing_an_index_invalidates_it() {
+    let mut layer = layer_with_section_palette();
+    let before = Arc::clone(layer.style());
+    let mut needs_layout = |json: &str| {
+        let value = parse_json(json);
+        assert!(
+            layer.set_property(TEXT_OVERRIDE_COLORS, &Convertible::from(&value), Some(PropertyScope::Paint)).is_none()
+        );
+        layer.style().relayout_difference(before.as_ref())
+    };
+    assert!(!needs_layout(r#"{"0":"green","42":"red","4":"pink"}"#));
+    assert!(needs_layout(r#"{"0":"green"}"#));
+}
+
+#[test]
+fn a_section_palette_requires_experimental_style() {
+    let field = r#"["format", "a", {"org.maplibre.mlnrs:text-override-colors":{"4":"red"}}]"#;
+    assert!(convert(&symbol(&format!(r#""text-field":{field}"#))).is_err());
+}
+
+#[test]
+fn palette_paint_and_its_transition_require_experimental_style() {
+    for (suffix, value) in [("", r#"{"0":"green"}"#), ("-transition", r#"{"duration":120}"#)] {
+        let json = format!(
+            r#"{{"id":"color","type":"symbol","source":"s","paint":{{"org.maplibre.mlnrs:text-override-colors{suffix}":{value}}}}}"#
+        );
+        assert!(convert(&json).is_err());
+        let layer = convert_layer(
+            &StyleRegistry::experimental_builtins(),
+            &Convertible::from(&parse_json(&json)),
+            &mut Error::default(),
+        )
+        .unwrap();
+        assert!(matches!(
+            layer.property(&format!("org.maplibre.mlnrs:text-override-colors{suffix}")).value(),
+            Value::Object(_)
+        ));
     }
 }

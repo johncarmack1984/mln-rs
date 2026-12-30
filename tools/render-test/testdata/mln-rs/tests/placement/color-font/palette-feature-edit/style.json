@@ -1,0 +1,57 @@
+{
+  "version": 8,
+  "metadata": {
+    "test": {
+      "width": 240,
+      "height": 120,
+      "description": "After the edit the cap varies by feature, the digits settle on cream, and the border still follows each route.",
+      "operations": [
+        ["wait", 0],
+        ["wait", 300],
+        [
+          "setPaintProperty",
+          "label",
+          "org.maplibre.mlnrs:text-override-colors",
+          {"0": "#fffbd2", "1": ["get", "cap"], "2": ["get", "color"]}
+        ],
+        ["wait", 0],
+        ["wait", 150],
+        ["wait", 150]
+      ]
+    }
+  },
+  "font-faces": {"Shields": [{"url": "local://glyphs/shields.ttf"}]},
+  "sources": {
+    "points": {
+      "type": "geojson",
+      "data": {
+        "type": "FeatureCollection",
+        "features": [
+          {
+            "type": "Feature",
+            "properties": {"route": "#12", "color": "#1854ad", "cap": "#ffb321"},
+            "geometry": {"type": "Point", "coordinates": [-40, 0]}
+          },
+          {
+            "type": "Feature",
+            "properties": {"route": "#34", "color": "#00805e", "cap": "#e0375c"},
+            "geometry": {"type": "Point", "coordinates": [40, 0]}
+          }
+        ]
+      }
+    }
+  },
+  "layers": [
+    {
+      "id": "label",
+      "type": "symbol",
+      "source": "points",
+      "layout": {"text-field": ["get", "route"], "text-font": ["Shields"], "text-size": 80},
+      "paint": {
+        "text-color": "#1b2448",
+        "org.maplibre.mlnrs:text-override-colors": {"0": ["get", "color"], "1": "#009900", "2": ["get", "color"]},
+        "org.maplibre.mlnrs:text-override-colors-transition": {"duration": 300}
+      }
+    }
+  ]
+}

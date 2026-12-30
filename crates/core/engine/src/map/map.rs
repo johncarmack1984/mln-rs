@@ -211,7 +211,7 @@ impl Map {
         }
         crate::map::validate_scale_factor(options.scale_factor)?;
         #[cfg(feature = "system-fonts")]
-        if options.system_fonts {
+        if options.system_fonts && options.fallback_font_faces.is_none() {
             crate::text::system_fonts::prefetch();
         }
         let file_source = context.file_source();

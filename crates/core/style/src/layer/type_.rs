@@ -137,6 +137,11 @@ pub trait PaintSet: Clone + Default + PartialEq + std::fmt::Debug + Wire + Send 
     /// the same for every feature.
     fn constants_mask(evaluated: &Self::PossiblyEvaluated) -> u64;
 
+    /// Whether each property, including individual map entries, has the same row layout.
+    fn has_same_constants(a: &Self::PossiblyEvaluated, b: &Self::PossiblyEvaluated) -> bool {
+        Self::constants_mask(a) == Self::constants_mask(b)
+    }
+
     /// Whether any field currently interpolates per-feature values.
     fn has_feature_transition(_evaluated: &Self::PossiblyEvaluated) -> bool {
         false
@@ -257,6 +262,12 @@ pub trait StyleLayerType: Sized + Send + Sync + 'static {
 
     type LayoutProperties: LayoutSet;
     type PaintProperties: PaintSet;
+
+    /// The paint input for transitions. Section overrides depend on the layout
+    /// and must apply to each endpoint before constant folding.
+    fn paint_for_evaluation(style: &LayerStyle<Self>) -> Cow<'_, Self::PaintProperties> {
+        Cow::Borrowed(&style.paint)
+    }
 
     /// Data of a layer that isn't a property.
     type Extra: Clone + Default + Send + Sync + 'static;
@@ -423,6 +434,10 @@ impl<T: StyleLayerType> std::fmt::Debug for LayerStyle<T> {
 }
 
 impl<T: StyleLayerType> LayerStyle<T> {
+    pub(crate) fn slot(style: &mut Arc<dyn ErasedLayerStyle>) -> impl OwnerSlot<Self> {
+        ErasedSlot::<T>(style, PhantomData)
+    }
+
     /// A layer named `layer_id` of the source `source_id`, with every
     /// property undefined.
     #[must_use]
@@ -768,7 +783,7 @@ impl<T: StyleLayerType> ErasedStyleLayerType for LayerTypeEntry<T> {
         value: &Convertible<'_>,
         functions: &Arc<Functions>,
     ) -> Result<(), SetPropertyError> {
-        let mut slot = ErasedSlot::<T>(style, PhantomData);
+        let mut slot = LayerStyle::<T>::slot(style);
         if slot.get().is_none() {
             return Err(SetPropertyError::Unknown);
         }
@@ -776,7 +791,7 @@ impl<T: StyleLayerType> ErasedStyleLayerType for LayerTypeEntry<T> {
     }
 
     fn mutate_base(&self, style: &mut Arc<dyn ErasedLayerStyle>, f: &mut dyn FnMut(&mut LayerBase)) {
-        if let Some(style) = ErasedSlot::<T>(style, PhantomData).make_mut() {
+        if let Some(style) = LayerStyle::<T>::slot(style).make_mut() {
             f(&mut style.base);
         }
     }
@@ -796,7 +811,7 @@ pub(super) fn set_experimental_roof_shape(
 ) -> Option<Result<(), crate::conversion::Error>> {
     use crate::layers::FillExtrusion;
 
-    let mut slot = ErasedSlot::<FillExtrusion>(style, PhantomData);
+    let mut slot = LayerStyle::<FillExtrusion>::slot(style);
     let current = slot.get()?;
     let table = LayerStyle::<FillExtrusion>::TABLE;
     let info = table.info(table.find(name, scope)?);

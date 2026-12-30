@@ -1,0 +1,21 @@
+{
+  "version": 8,
+  "metadata": {
+    "test": {
+      "width": 240,
+      "height": 96,
+      "description": "P has 15 layers and takes the blue override and pink foreground. Q has 16 and keeps the orange face override and black foreground. The clipped group K keeps its green fill."
+    }
+  },
+  "font-faces": {"Color": [{"url": "local://glyphs/color.ttf", "org.maplibre.mlnrs:override-colors": {"0": "#ff8800"}}]},
+  "sources": {"points": {"type": "geojson", "data": {"type": "Point", "coordinates": [0, 0]}}},
+  "layers": [
+    {
+      "id": "label",
+      "type": "symbol",
+      "source": "points",
+      "layout": {"text-field": "PQK", "text-font": ["Color"], "text-size": 60},
+      "paint": {"text-color": "#ff2288", "org.maplibre.mlnrs:text-override-colors": {"0": "#0066ff", "4": "#9900ff"}}
+    }
+  ]
+}

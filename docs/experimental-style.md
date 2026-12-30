@@ -38,11 +38,76 @@ and variation tags are case-sensitive and four characters long. Set a feature to
 `0` to disable it or omit it to keep its default. For variable fonts, the
 renderer clamps each axis to the font's range and ignores unsupported axes.
 
-For a color font, `org.maplibre.mlnrs:base-palette` selects a palette by
-zero-based index (default `0`) or by background (`"light"` or `"dark"`). Set
-`org.maplibre.mlnrs:override-colors` to an object such as `{"0": "#ff8800"}` to
-replace individual palette entries by index. The foreground uses the layer's
-`text-color`.
+For color fonts, `org.maplibre.mlnrs:base-palette` selects a palette by
+zero-based index (default `0`) or by background (`"light"` or `"dark"`). Use
+`org.maplibre.mlnrs:override-colors` on a font face to set static defaults.
+`text-color` supplies the OpenType foreground (`0xFFFF`, opaque black by
+default). It affects only the parts of a color glyph that use that foreground.
+
+A symbol layer can override individual CPAL entries with color expressions in
+`org.maplibre.mlnrs:text-override-colors`. A `format` section can replace an
+entry for its own text. Omitted entries inherit from the layer, then the face,
+then the selected palette. In this example the route determines the border,
+hover changes the cap, and the second shield has a gold border.
+
+```json
+{
+  "font-faces": {
+    "Shields": [
+      {
+        "url": "https://example.com/shields.ttf",
+        "org.maplibre.mlnrs:override-colors": { "0": "#fffbd2" }
+      }
+    ]
+  },
+  "layers": [
+    {
+      "id": "routes",
+      "type": "symbol",
+      "source": "routes",
+      "layout": {
+        "text-font": ["Shields"],
+        "text-field": [
+          "format",
+          ["get", "route"],
+          {},
+          ["get", "connection"],
+          { "org.maplibre.mlnrs:text-override-colors": { "2": "#ffb321" } }
+        ]
+      },
+      "paint": {
+        "text-color": "#1b2448",
+        "org.maplibre.mlnrs:text-override-colors": {
+          "1": [
+            "case",
+            ["boolean", ["feature-state", "hover"], false],
+            "#ffb321",
+            "#e0375c"
+          ],
+          "2": ["get", "route_color"]
+        },
+        "org.maplibre.mlnrs:text-override-colors-transition": {
+          "duration": 300
+        }
+      }
+    }
+  ]
+}
+```
+
+Keys are zero-based entries in the selected palette. Use decimal `0` through
+`65534` without leading zeros on faces, layers and sections. A layer and all its
+sections can override up to three distinct indices in total, excluding static
+face defaults and the foreground. A fourth index invalidates the property being
+set. Loading a style skips that property with a warning. A live edit returns an
+error and keeps the previous value. Section expressions evaluate with
+`text-field` during layout. Layer paint supports feature state and transitions.
+Changing a color reuses rasterized coverage. Adding or removing a key changes
+layout immediately. Only keys present on both sides of a paint edit interpolate.
+
+COLR glyphs that need more than 15 image planes or isolated compositing of
+dynamic colors retain the selected palette, static face overrides and a black
+foreground. Embedded bitmap strikes keep their own colors.
 
 ## Label language
 

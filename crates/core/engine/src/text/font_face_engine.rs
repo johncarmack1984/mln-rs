@@ -10,7 +10,7 @@
 
 use std::sync::Arc;
 
-use crate::text::glyph::{FontData, FontPalette, Glyph, GlyphFont, GlyphID};
+use crate::text::glyph::{FontData, FontPalette, Glyph, GlyphFont, GlyphID, PaletteIndices};
 use crate::text::{ShapeDirection, ShapedText};
 
 /// Settings shared by all text shaped and drawn with a font face.
@@ -64,6 +64,12 @@ pub trait FontFaceShaper {
     /// SDF-transformed so the caller can route it directly to the alpha atlas.
     fn rasterize_color_batch(&self, requests: &[(GlyphID, u8)]) -> Vec<Glyph> {
         self.rasterize_sdf_batch(&requests.iter().map(|&(id, _)| id).collect::<Vec<_>>())
+    }
+
+    /// Hosts with COLR support can retain coverage for selected CPAL entries.
+    /// Other hosts keep the font's fixed colors.
+    fn rasterize_palette_batch(&self, requests: &[(GlyphID, u8, PaletteIndices)]) -> Vec<Glyph> {
+        self.rasterize_color_batch(&requests.iter().map(|&(id, scale, _)| (id, scale)).collect::<Vec<_>>())
     }
 
     /// Shapes a batch of `(text, direction)` runs in `language` in one call,
@@ -178,7 +184,7 @@ mod in_process {
     use std::sync::Arc;
 
     use super::{FontFaceEngine, FontFaceLoadOptions, FontFaceShaper};
-    use crate::text::glyph::{DEFAULT_COLOR_SCALE, FontData, Glyph, GlyphFont, GlyphID};
+    use crate::text::glyph::{DEFAULT_COLOR_SCALE, FontData, Glyph, GlyphFont, GlyphID, PaletteIndices};
     use crate::text::{ShapeDirection, ShapedText, Shaper};
 
     /// `Shaper` in this thread.
@@ -250,6 +256,10 @@ mod in_process {
 
         fn rasterize_color_batch(&self, requests: &[(GlyphID, u8)]) -> Vec<Glyph> {
             requests.iter().map(|&(id, scale)| self.atlas_glyph(id, scale)).collect()
+        }
+
+        fn rasterize_palette_batch(&self, requests: &[(GlyphID, u8, PaletteIndices)]) -> Vec<Glyph> {
+            requests.iter().map(|&(id, scale, palette)| self.palette_glyph(id, scale, palette)).collect()
         }
     }
 }

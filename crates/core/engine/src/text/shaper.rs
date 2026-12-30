@@ -34,7 +34,7 @@ use crate::text::face::{Face, SDF_FONT_SIZE};
 use crate::text::font_face_engine::FontFaceLoadOptions;
 use crate::text::glyph::GlyphID;
 #[cfg(feature = "font-face-shaper")]
-use crate::text::glyph::{FontData, FontPalette, Glyph, GlyphFont};
+use crate::text::glyph::{FontData, FontPalette, Glyph, GlyphFont, PaletteIndices};
 
 /// Where a shaped glyph goes, in pixels at 24 px: its offset from the pen,
 /// and how far it moves the pen. A glyph shaped top to bottom has no offset,
@@ -291,7 +291,13 @@ impl Shaper {
     /// requested scale. Outlines always produce a 32 px/em distance field.
     #[must_use]
     pub fn atlas_glyph(&self, glyph: GlyphID, color_scale: u8) -> Glyph {
-        crate::text::rasterize::atlas_glyph(&self.face, glyph, color_scale)
+        self.palette_glyph(glyph, color_scale, PaletteIndices::default())
+    }
+
+    /// Rasterize with coverage channels for the requested palette entries.
+    #[must_use]
+    pub fn palette_glyph(&self, glyph: GlyphID, color_scale: u8, palette: PaletteIndices) -> Glyph {
+        crate::text::rasterize::atlas_glyph(&self.face, glyph, color_scale, palette)
     }
 
     fn plan(

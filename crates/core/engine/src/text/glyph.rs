@@ -207,6 +207,19 @@ impl GlyphPaint {
     /// A single RGBA bitmap with its own colors.
     pub const FIXED: Self = Self(NonZeroU32::MIN);
 
+    // Plane codes occupy bits 0..29. A palette mask can be visible even
+    // with transparent text, just like a plane of fixed color.
+    const PALETTE: u32 = 1 << 31;
+
+    #[cfg(feature = "font-face-shaper")]
+    pub(crate) fn with_palette(planes: u32) -> Self {
+        Self::from_planes(planes | Self::PALETTE)
+    }
+
+    pub(crate) fn wire(self) -> u32 {
+        if self == Self::SDF { 0 } else { self.0.get() }
+    }
+
     pub(crate) fn from_planes(planes: u32) -> Self {
         NonZeroU32::new(planes).map_or(Self::SDF, Self)
     }
@@ -223,19 +236,20 @@ impl GlyphPaint {
         (self.planes().max(1).ilog2() / 2 + 1) as u16
     }
 
-    /// Whether any plane can draw even with a transparent text color.
+    /// Whether any plane can draw even with a transparent text color,
+    /// including a color supplied by a palette paint property.
     #[must_use]
     pub fn has_fixed_color(self) -> bool {
-        self.planes() & 0x5555_5555 != 0
+        self.is_color() && self.0.get() & (Self::PALETTE | 0x1555_5555) != 0
     }
 
     /// Zero for an SDF. Color glyphs have two bits per RGBA atlas plane,
-    /// bottom paint first. 1 is fixed color, 2 is foreground coverage,
-    /// 3 adds the next plane's foreground weight to a gradient's fixed
+    /// bottom paint first. 1 is fixed color, 2 is paint coverage,
+    /// 3 adds the next plane's paint weights to a gradient's fixed
     /// contribution before compositing.
     #[must_use]
     pub const fn planes(self) -> u32 {
-        if self.0.get() >= Self::OUTLINE.0.get() { 0 } else { self.0.get() }
+        if self.0.get() & Self::OUTLINE.0.get() != 0 { 0 } else { self.0.get() & !Self::PALETTE }
     }
 }
 
@@ -822,13 +836,72 @@ pub enum TextOrientation {
     Upright,
 }
 
+/// CPAL indices represented by the RGB coverage channels. The reserved
+/// foreground index marks an unused channel, including a section-only
+/// override absent from this section.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, mln_wire::Wire)]
+pub struct PaletteIndices(pub [u16; 3]);
+
+impl Default for PaletteIndices {
+    fn default() -> Self {
+        Self([u16::MAX; 3])
+    }
+}
+
+impl PaletteIndices {
+    pub(crate) fn stack(self, stack: FontStackHash) -> FontStackHash {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        if self == Self::default() {
+            return stack;
+        }
+        let mut h = DefaultHasher::new();
+        (stack, self).hash(&mut h);
+        h.finish()
+    }
+}
+
 /// Runs with the same face, orientation and language override shape together.
 /// Without an override they use the map's language.
 pub type ShapeKey = (GlyphFont, TextOrientation, Option<Arc<str>>);
 
-/// The texts to shape in each font stack, along with a bitmask of requested color scale buckets
-/// (`1 | 2 | 4 | 8`) for any color glyphs those strings produce.
-pub(crate) type ShapeRequests = VecMap<FontStack, VecMap<ShapeKey, BTreeMap<Vec<char>, u8>>>;
+/// Shaping depends on the text, never its paint. A shaped run normally
+/// needs just one set of color scales, even across many features.
+#[derive(Clone, Debug, PartialEq, mln_wire::Wire)]
+pub enum RasterDemand {
+    One((PaletteIndices, u8)),
+    Several(Vec<(PaletteIndices, u8)>),
+}
+
+impl From<u8> for RasterDemand {
+    fn from(scales: u8) -> Self {
+        Self::One((PaletteIndices::default(), scales))
+    }
+}
+
+impl RasterDemand {
+    fn add(&mut self, palette: PaletteIndices, scale: u8) {
+        match self {
+            Self::One((p, scales)) if *p == palette => *scales |= scale,
+            Self::One(first) => *self = Self::Several(vec![*first, (palette, scale)]),
+            Self::Several(requests) => {
+                if let Some((_, scales)) = requests.iter_mut().find(|(p, _)| *p == palette) {
+                    *scales |= scale;
+                } else {
+                    requests.push((palette, scale));
+                }
+            }
+        }
+    }
+
+    pub(crate) fn requests(&self) -> &[(PaletteIndices, u8)] {
+        match self {
+            Self::One(first) => std::slice::from_ref(first),
+            Self::Several(requests) => requests,
+        }
+    }
+}
+
+pub(crate) type ShapeRequests = VecMap<FontStack, VecMap<ShapeKey, BTreeMap<Vec<char>, RasterDemand>>>;
 
 /// The shaped texts that `ShapeRequests` resolve to.
 pub type ShapeResults = VecMap<FontStack, VecMap<ShapeKey, BTreeMap<Vec<char>, Arc<crate::text::ShapedText>>>>;
@@ -836,6 +909,7 @@ pub type ShapeResults = VecMap<FontStack, VecMap<ShapeKey, BTreeMap<Vec<char>, A
 /// Individual glyphs requested for one font stack and language override.
 #[derive(Clone, Debug, PartialEq, mln_wire::Wire)]
 pub struct GlyphRequest {
+    pub palette: PaletteIndices,
     pub fonts: FontStack,
     pub language: Option<Arc<str>>,
     pub ids: GlyphIDs,
@@ -850,6 +924,25 @@ pub struct GlyphDependencies {
 }
 
 impl GlyphDependencies {
+    /// Request one shaping of the text and all the color rasters its uses need.
+    pub fn record_shape(
+        &mut self,
+        stack: FontStack,
+        key: ShapeKey,
+        text: Vec<char>,
+        palette: PaletteIndices,
+        scale: u8,
+    ) {
+        self.shapes
+            .entry(stack)
+            .or_default()
+            .entry(key)
+            .or_default()
+            .entry(text)
+            .and_modify(|demand| demand.add(palette, scale))
+            .or_insert(RasterDemand::One((palette, scale)));
+    }
+
     /// Request a section's glyphs and give the section the same atlas key.
     /// Only individual glyphs need language in their key. Shaping already
     /// selects distinct glyph IDs for localized forms.
@@ -861,18 +954,25 @@ impl GlyphDependencies {
     ) {
         let (language, scale) = if section.font == GlyphFont::FontPBF {
             if let Some(language) = language {
-                section.font_stack_hash = glyph_stack_hash(&section.font_stack, Some(language));
+                section.font_stack_hash = section.palette.stack(glyph_stack_hash(&section.font_stack, Some(language)));
             }
             (language, section.color_scale)
         } else {
             (None, 0)
         };
-        self.record_glyphs(section.font_stack_hash, &section.font_stack, language, scale, gids);
+        self.record_glyphs(section.font_stack_hash, &section.font_stack, language, section.palette, scale, gids);
     }
 
     /// Request individual glyphs in the map's default language.
     pub fn record_pbf_glyphs(&mut self, font_stack: &[String], scale: u8, gids: impl IntoIterator<Item = GlyphID>) {
-        self.record_glyphs(glyph_stack_hash(font_stack, None), font_stack, None, scale, gids);
+        self.record_glyphs(
+            glyph_stack_hash(font_stack, None),
+            font_stack,
+            None,
+            PaletteIndices::default(),
+            scale,
+            gids,
+        );
     }
 
     fn record_glyphs(
@@ -880,10 +980,12 @@ impl GlyphDependencies {
         key: FontStackHash,
         font_stack: &[String],
         language: Option<&Arc<str>>,
+        palette: PaletteIndices,
         scale: u8,
         gids: impl IntoIterator<Item = GlyphID>,
     ) {
         let request = self.glyphs.get_or_insert_with(&key, || GlyphRequest {
+            palette,
             fonts: font_stack.to_vec(),
             language: language.cloned(),
             ids: GlyphIDs::new(),

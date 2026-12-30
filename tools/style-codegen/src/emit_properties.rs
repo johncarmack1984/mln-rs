@@ -117,8 +117,9 @@ fn field(property: &Property, scope: Scope) -> TokenStream {
         (quote! { S::ColorRamp }, quote! { Color::default() })
     } else {
         let t = tokens(&t);
-        let stage_ty = if scope == Scope::Layout && UNEVALUATED_LAYOUT.contains(&unqualified.unwrap_or(&property.name))
-        {
+        let stage_ty = if property.flag("keyed") {
+            quote! { S::MapOf<#t> }
+        } else if scope == Scope::Layout && UNEVALUATED_LAYOUT.contains(&unqualified.unwrap_or(&property.name)) {
             quote! { S::Unevaluated<#t> }
         } else {
             quote! { S::Of<#t> }

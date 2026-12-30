@@ -172,6 +172,7 @@ impl Kind {
 
 enum FieldType {
     Of(Type),
+    MapOf(Type),
     Unevaluated(Type),
     ColorRamp,
     Derived(Type),
@@ -372,7 +373,7 @@ fn property(field: Ident, input: &syn::Field, stage: &Ident, scope: Scope) -> sy
         (FieldType::Derived(_), None) => {
             return Err(Error::new_spanned(&field, "an `S::Derived<T>` field needs `#[property(derived_from = ..)]`"));
         }
-        (FieldType::Of(_) | FieldType::Unevaluated(_) | FieldType::ColorRamp, Some(source)) => {
+        (FieldType::Of(_) | FieldType::MapOf(_) | FieldType::Unevaluated(_) | FieldType::ColorRamp, Some(source)) => {
             return Err(Error::new_spanned(source, "only an `S::Derived<T>` field is derived from another"));
         }
         (FieldType::Derived(_), Some(_)) => {
@@ -386,6 +387,9 @@ fn property(field: Ident, input: &syn::Field, stage: &Ident, scope: Scope) -> sy
         _ => {}
     }
     match (scope, &field_type) {
+        (Scope::Layout, FieldType::MapOf(_)) => {
+            return Err(Error::new_spanned(&input.ty, "a keyed map requires paint"));
+        }
         (Scope::Layout, FieldType::ColorRamp) => {
             return Err(Error::new_spanned(&input.ty, "a layout set has no `S::ColorRamp` field"));
         }
@@ -432,6 +436,8 @@ fn field_type(ty: &Type, stage: &Ident) -> syn::Result<FieldType> {
     };
     if last.ident == "Of" {
         Ok(FieldType::Of(argument()?))
+    } else if last.ident == "MapOf" {
+        Ok(FieldType::MapOf(argument()?))
     } else if last.ident == "Unevaluated" {
         Ok(FieldType::Unevaluated(argument()?))
     } else if last.ident == "Derived" {
@@ -504,7 +510,9 @@ fn expand(set: &PropertySet) -> TokenStream2 {
 /// The type of a property's values.
 fn value_type(krate: &TokenStream2, property: &Property) -> TokenStream2 {
     match &property.field_type {
-        FieldType::Of(ty) | FieldType::Unevaluated(ty) | FieldType::Derived(ty) => quote! { #ty },
+        FieldType::Of(ty) | FieldType::MapOf(ty) | FieldType::Unevaluated(ty) | FieldType::Derived(ty) => {
+            quote! { #ty }
+        }
         FieldType::ColorRamp => quote! { #krate::color::Color },
     }
 }
@@ -537,16 +545,20 @@ fn defaults(krate: &TokenStream2, properties: &[Property]) -> TokenStream2 {
 /// The methods of a stage whose fields each evaluate to a value or one per
 /// feature: `value` reads that from a field.
 fn evaluated_methods(krate: &TokenStream2, properties: &[&Property], value: &TokenStream2) -> TokenStream2 {
-    let fields: Vec<_> = properties.iter().map(|property| &property.field).collect();
-    let refs = if fields.is_empty() { format_ident!("_refs") } else { format_ident!("refs") };
+    let (maps, fields): (Vec<&Property>, Vec<&Property>) =
+        properties.iter().copied().partition(|p| matches!(p.field_type, FieldType::MapOf(_)));
+    let fields: Vec<_> = fields.iter().map(|p| &p.field).collect();
+    let maps: Vec<_> = maps.iter().map(|p| &p.field).collect();
+    let refs = if fields.is_empty() && maps.is_empty() { format_ident!("_refs") } else { format_ident!("refs") };
     quote! {
         /// The combined dependencies of the values.
         pub fn dependencies(&self) -> #krate::expression::Dependency {
-            #krate::expression::Dependency::NONE #(| self.#fields #value.dependencies())*
+            #krate::expression::Dependency::NONE #(| self.#fields #value.dependencies())* #(| self.#maps.dependencies())*
         }
 
         /// Adds the global-state keys that the values read to `refs`.
         pub fn collect_global_state_refs(&self, #refs: &mut #krate::collections::VecSet<::std::string::String>) {
+            #(self.#maps.collect_global_state_refs(#refs);)*
             #(if let ::core::option::Option::Some(property_refs) = self.#fields #value.global_state_refs() {
                 #refs.extend(property_refs.iter().cloned());
             })*
@@ -554,6 +566,7 @@ fn evaluated_methods(krate: &TokenStream2, properties: &[&Property], value: &Tok
 
         /// Adds the host functions that the values call to `refs`.
         pub fn collect_host_function_refs(&self, #refs: &mut #krate::collections::VecSet<::std::string::String>) {
+            #(self.#maps.collect_host_function_refs(#refs);)*
             #(if let ::core::option::Option::Some(property_refs) = self.#fields #value.host_function_refs() {
                 #refs.extend(property_refs.iter().cloned());
             })*
@@ -734,6 +747,24 @@ fn expand_paint(set: &PropertySet) -> TokenStream2 {
     let (krate, name, properties) = (&set.krate, &set.name, set.properties.as_slice());
     let Paths { stage, dependency, refs, parameters } = Paths::new(krate);
     let PerProperty { fields, evaluations, default_fns } = PerProperty::new(krate, properties);
+    let evaluate_fields =
+        |reuse: bool| {
+            properties.iter().zip(&evaluations).zip(&default_fns).map(|((p, evaluation), default_fn)| {
+            let field = &p.field;
+            let default = quote! { #name::<#stage::Transitionable>::#default_fn() };
+            let value = if matches!(p.field_type, FieldType::MapOf(_)) {
+                let previous = if reuse { quote! { Some(&previous.#field) } } else { quote! { None } };
+                quote! { self.#field.evaluate_rows(#evaluation, parameters, &#default, #previous) }
+            } else if reuse {
+                quote! { self.#field.evaluate_with_previous(#evaluation, parameters, #default, &previous.#field) }
+            } else {
+                quote! { self.#field.evaluate(#evaluation, parameters, #default) }
+            };
+            quote! { #field: #value }
+        }).collect::<Vec<_>>()
+        };
+    let evaluated = evaluate_fields(false);
+    let reused = evaluate_fields(true);
     let transition_parameters = quote! { #krate::property::transition::TransitionParameters };
     let transitioning = quote! { #krate::property::set::TransitioningValue };
 
@@ -742,6 +773,9 @@ fn expand_paint(set: &PropertySet) -> TokenStream2 {
 
     let transitioned = properties.iter().map(|property| {
         let field = &property.field;
+        if matches!(property.field_type, FieldType::MapOf(_)) {
+            return quote! { #field: self.#field.transition_rows(parameters, prior.#field) };
+        }
         match &property.source {
             None => quote! { #field: self.#field.transition(parameters, prior.#field) },
             Some(source) => quote_spanned! {source.span()=>
@@ -751,6 +785,9 @@ fn expand_paint(set: &PropertySet) -> TokenStream2 {
     });
     let untransitioned = properties.iter().map(|property| {
         let field = &property.field;
+        if matches!(property.field_type, FieldType::MapOf(_)) {
+            return quote! { #field: self.#field.untransitioned() };
+        }
         let source = property.source.as_ref().unwrap_or(field);
         quote_spanned! {source.span()=> #field: #transitioning::new(self.#source.value.clone()) }
     });
@@ -760,7 +797,15 @@ fn expand_paint(set: &PropertySet) -> TokenStream2 {
     let transitioning_methods = evaluated_methods(krate, &all, &quote! { .value() });
     let possibly_evaluated_methods = evaluated_methods(krate, &all, &quote! {});
     let constants_mask = constants_mask(&all);
-    let row_fields = properties.iter().filter(|p| p.kind.data_driven()).map(|p| &p.field);
+    let maps = properties.iter().filter(|p| matches!(p.field_type, FieldType::MapOf(_))).map(|p| &p.field);
+    let row_transitions = properties.iter().filter(|p| p.kind.data_driven()).map(|p| {
+        let field = &p.field;
+        if matches!(p.field_type, FieldType::MapOf(_)) {
+            quote! { _evaluated.#field.entries.values().any(|v| v.transition_progress().is_some()) }
+        } else {
+            quote! { _evaluated.#field.transition_progress().is_some() }
+        }
+    });
     let layout_checks: Vec<_> = properties
         .iter()
         .filter(|p| p.kind.data_driven())
@@ -835,8 +880,12 @@ fn expand_paint(set: &PropertySet) -> TokenStream2 {
                 evaluated.constants_mask()
             }
 
+            fn has_same_constants(a: &Self::PossiblyEvaluated, b: &Self::PossiblyEvaluated) -> bool {
+                a.constants_mask() == b.constants_mask() #(&& a.#maps.non_constant_keys_eq(&b.#maps))*
+            }
+
             fn has_feature_transition(_evaluated: &Self::PossiblyEvaluated) -> bool {
-                false #(|| _evaluated.#row_fields.transition_progress().is_some())*
+                false #(|| #row_transitions)*
             }
 
             fn same_for_layout(_a: &Self::PossiblyEvaluated, _b: &Self::PossiblyEvaluated) -> bool {
@@ -860,20 +909,13 @@ fn expand_paint(set: &PropertySet) -> TokenStream2 {
 
             /// Evaluates each property at a zoom.
             pub fn evaluate(&mut self, parameters: &#parameters) -> #name<#stage::PossiblyEvaluated> {
-                #name { #(#fields: self.#fields.evaluate(#evaluations, parameters, #name::<#stage::Transitionable>::#default_fns()),)* }
+                #name { #(#evaluated,)* }
             }
 
             /// Evaluates each property, or copies its value from
             /// `previous` where it can't have changed.
             pub fn evaluate_with_previous(&mut self, parameters: &#parameters, previous: &#name<#stage::PossiblyEvaluated>) -> #name<#stage::PossiblyEvaluated> {
-                #name {
-                    #(#fields: self.#fields.evaluate_with_previous(
-                        #evaluations,
-                        parameters,
-                        #name::<#stage::Transitionable>::#default_fns(),
-                        &previous.#fields,
-                    ),)*
-                }
+                #name { #(#reused,)* }
             }
 
             #transitioning_methods

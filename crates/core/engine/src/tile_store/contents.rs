@@ -354,12 +354,15 @@ impl Answer {
                 let Some(shaped) = shaped.get(key) else {
                     continue;
                 };
-                for (text, &scale_mask) in texts {
+                for (text, demand) in texts {
                     if let Some(result) = shaped.get(text) {
                         let kept = shaping.entry(font_stack.clone()).or_default().entry(key.clone()).or_default();
                         kept.insert(text.clone(), Arc::clone(result));
-                        for glyph in &result.glyphs {
-                            keep(stack_hash, glyph.id, scale_mask);
+                        for &(palette, scale_mask) in demand.requests() {
+                            let stack = palette.stack(stack_hash);
+                            for glyph in &result.glyphs {
+                                keep(stack, glyph.id, scale_mask);
+                            }
                         }
                     }
                 }

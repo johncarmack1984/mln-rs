@@ -2,7 +2,7 @@ use crate::expression::forms::interpolate::Interpolate;
 use crate::expression::forms::step::Step;
 use crate::expression::functions::Role;
 use crate::expression::parse::ParsingError;
-use crate::expression::{Dependency, Expr, Node};
+use crate::expression::{Dependency, Expr, Node, OverrideDefault};
 use crate::log_target;
 
 /// The zoom curve of an expression: the top-level interpolate or step whose
@@ -45,6 +45,10 @@ fn zoom_input(input: &Expr) -> bool {
 /// interpolate item, or the error if the expression represents an error.
 pub(crate) fn find_zoom_curve(e: &Expr) -> ZoomCurveResult<'_> {
     let found = match e.node() {
+        Node::FormatSectionOverride(section) => match section.default_value() {
+            OverrideDefault::Expression { expression, .. } => return find_zoom_curve(expression),
+            OverrideDefault::Undefined | OverrideDefault::Constant(_) => None,
+        },
         Node::Let(let_) => find_zoom_curve(let_.result())?,
         Node::Coalesce(coalesce) => {
             let mut found = None;

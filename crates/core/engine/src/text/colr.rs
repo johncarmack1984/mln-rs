@@ -20,7 +20,7 @@ use vello_common::strip_generator::{StripGenerator, StripStorage};
 use vello_common::tile::Tile;
 
 use crate::text::face::{Face, SDF_FONT_SIZE};
-use crate::text::glyph::{Glyph, GlyphBitmap, GlyphID, GlyphMetrics, GlyphPaint};
+use crate::text::glyph::{Glyph, GlyphBitmap, GlyphID, GlyphMetrics, GlyphPaint, PaletteIndices};
 
 /// OpenType `CPAL` sentinel index meaning the application foreground color.
 const FOREGROUND_PALETTE_INDEX: u16 = 0xFFFF;
@@ -137,33 +137,49 @@ const FIXED: u32 = GlyphPaint::FIXED.planes();
 const MASK: u32 = 2;
 const GRADIENT: u32 = 3;
 
-fn ink(brush: &Brush<'_>) -> u32 {
-    match brush {
-        Brush::Solid { palette_index, .. } => {
-            if *palette_index == FOREGROUND_PALETTE_INDEX {
-                MASK
-            } else {
-                FIXED
-            }
+/// Dynamic coefficients occupy a single premultiplied texel. RGB carries
+/// the three palette weights. Alpha is the total, including foreground.
+impl PaletteIndices {
+    fn channel(self, index: u16) -> Option<usize> {
+        if index == FOREGROUND_PALETTE_INDEX {
+            return Some(3);
         }
-        Brush::LinearGradient { color_stops, .. }
-        | Brush::RadialGradient { color_stops, .. }
-        | Brush::SweepGradient { color_stops, .. } => color_stops
-            .iter()
-            .fold(0, |bits, stop| bits | if stop.palette_index == FOREGROUND_PALETTE_INDEX { MASK } else { FIXED })
-            .max(FIXED),
+        self.0.iter().position(|&i| i == index)
+    }
+
+    fn ink(self, brush: &Brush<'_>) -> (u32, bool) {
+        let mut uses_palette = false;
+        let mut kind = |index| match self.channel(index) {
+            None => FIXED,
+            Some(3) => MASK,
+            Some(_) => {
+                uses_palette = true;
+                MASK
+            }
+        };
+        let planes = match brush {
+            Brush::Solid { palette_index, .. } => kind(*palette_index),
+            Brush::LinearGradient { color_stops, .. }
+            | Brush::RadialGradient { color_stops, .. }
+            | Brush::SweepGradient { color_stops, .. } => {
+                color_stops.iter().fold(0, |bits, stop| bits | kind(stop.palette_index)).max(FIXED)
+            }
+        };
+        (planes, uses_palette)
     }
 }
 
 #[derive(Default)]
 struct PaintPlan {
+    bindings: PaletteIndices,
     planes: u32,
     count: u32,
     last_fixed: bool,
     clip_depth: usize,
     group_depth: usize,
     needs_isolation: bool,
-    grouped_foreground: bool,
+    grouped_mask: bool,
+    uses_palette: bool,
 }
 
 impl PaintPlan {
@@ -175,13 +191,14 @@ impl PaintPlan {
         self.count = self.count.saturating_add(1);
     }
 
-    fn for_glyph(glyph: &ColorGlyph<'_>) -> Option<Self> {
-        let mut plan = Self::default();
+    fn for_glyph(glyph: &ColorGlyph<'_>, bindings: PaletteIndices) -> Option<Self> {
+        let mut plan = Self { bindings, ..Self::default() };
         glyph.paint(&mut plan).ok()?;
         // A clipped group applies its outer clip once to the composite.
         // A stack of individual source-over planes cannot represent that
-        // or an arbitrary blend mode that uses the foreground.
-        if plan.count > 15 || (plan.needs_isolation && plan.grouped_foreground) || plan.planes <= FIXED {
+        // or an arbitrary blend mode that uses a paint mask. In those cases
+        // retain the source palette and bake the default foreground.
+        if plan.count > 15 || (plan.needs_isolation && plan.grouped_mask) || plan.planes <= FIXED {
             return Some(Self { planes: FIXED, count: 1, ..Self::default() });
         }
         Some(plan)
@@ -209,8 +226,9 @@ impl PaintSink for PaintPlan {
     }
 
     fn fill(&mut self, brush: Brush<'_>) {
-        let kind = ink(&brush);
-        self.grouped_foreground |= kind != FIXED && self.group_depth != 0;
+        let (kind, uses_palette) = self.bindings.ink(&brush);
+        self.uses_palette |= uses_palette;
+        self.grouped_mask |= kind != FIXED && self.group_depth != 0;
         if kind != FIXED || !self.last_fixed {
             self.push(kind);
             if kind == GRADIENT {
@@ -262,7 +280,7 @@ pub(crate) fn select_color_bitmap<'a>(
 /// Returns `None` if the font has no `COLR`/`CPAL` definition for `glyph` or
 /// if painting fails (for example, on a malformed paint cycle), so the caller
 /// can fall back to bitmap strikes or monochrome outlines.
-pub(crate) fn rasterize_color_glyph(face: &Face, glyph: GlyphID, scale: u8) -> Option<Glyph> {
+pub(crate) fn rasterize_color_glyph(face: &Face, glyph: GlyphID, scale: u8, bindings: PaletteIndices) -> Option<Glyph> {
     let font = face.font()?;
     let palette = face.resolved_palette();
     if palette.is_empty() {
@@ -278,7 +296,7 @@ pub(crate) fn rasterize_color_glyph(face: &Face, glyph: GlyphID, scale: u8) -> O
     let advance_1x = face.scaler().map_or(0.0, |scaler| scaler.linear_glyph_metrics().h_advance(id));
     let advance = advance_1x.round().max(0.0) as u32;
 
-    let plan = PaintPlan::for_glyph(&color_glyph)?;
+    let plan = PaintPlan::for_glyph(&color_glyph, bindings)?;
     let extents = color_glyph.extents().ok()?;
     let bounds = |texture_scale: f64| {
         let s = f64::from(SDF_FONT_SIZE) * texture_scale / f64::from(upem);
@@ -340,7 +358,11 @@ pub(crate) fn rasterize_color_glyph(face: &Face, glyph: GlyphID, scale: u8) -> O
         top: top_px as f32 / scale_1x - (SDF_FONT_SIZE as f32 + f32::from(Glyph::BORDER_SIZE)),
         advance,
         texture_scale: [scale_1x, scale_1x],
-        paint: GlyphPaint::from_planes(plan.planes),
+        paint: if plan.uses_palette {
+            GlyphPaint::with_palette(plan.planes)
+        } else {
+            GlyphPaint::from_planes(plan.planes)
+        },
     };
 
     Some(Glyph { id: glyph, bitmap: GlyphBitmap::Color(painted), metrics })
@@ -589,6 +611,7 @@ struct PremulStop {
 }
 
 struct SoftwarePainter<'a> {
+    bindings: PaletteIndices,
     outlines: OutlineGlyphs<'a>,
     palette: &'a [[u8; 4]],
     dynamic: bool,
@@ -620,6 +643,7 @@ impl<'a> SoftwarePainter<'a> {
         scratch: &'a mut ColrScratch,
     ) -> Self {
         SoftwarePainter {
+            bindings: plan.bindings,
             outlines,
             palette,
             dynamic: plan.planes != FIXED,
@@ -657,13 +681,21 @@ impl<'a> SoftwarePainter<'a> {
     /// gradient interpolation and blending.
     fn resolve_color(&self, palette_index: u16, alpha_multiplier: f32) -> Rgba {
         let a_mul = alpha_multiplier.clamp(0.0, 1.0);
-        if self.plane == MASK {
-            return if palette_index == FOREGROUND_PALETTE_INDEX { [a_mul; 4] } else { [0.0; 4] };
-        }
-        let [red, green, blue, alpha] = if palette_index == FOREGROUND_PALETTE_INDEX {
-            if self.dynamic {
+        if self.dynamic {
+            let paint = self.bindings.channel(palette_index);
+            if self.plane == MASK {
+                let mut weight = [0.0; 4];
+                if let Some(channel) = paint {
+                    weight[channel] = a_mul;
+                    weight[3] = a_mul;
+                }
+                return weight;
+            }
+            if paint.is_some() {
                 return [0.0; 4];
             }
+        }
+        let [red, green, blue, alpha] = if palette_index == FOREGROUND_PALETTE_INDEX {
             [0, 0, 0, 255]
         } else if let Some(&rgba) = self.palette.get(usize::from(palette_index)) {
             rgba
@@ -799,7 +831,7 @@ impl<'a> SoftwarePainter<'a> {
             for (dst, src) in self.output[start..].as_chunks_mut::<4>().0.iter_mut().zip(bottom) {
                 let src = std::mem::take(src);
                 if self.plane == MASK {
-                    *dst = [to_u8(src[3]); 4];
+                    *dst = src.map(to_u8);
                     continue;
                 }
                 let a_f = src[3].clamp(0.0, 1.0);
@@ -875,15 +907,15 @@ impl PaintSink for SoftwarePainter<'_> {
 
     fn fill(&mut self, brush: Brush<'_>) {
         if self.dynamic {
-            let kind = ink(&brush);
+            let (kind, _) = self.bindings.ink(&brush);
             if self.plane != 0 && (kind != FIXED || self.plane != FIXED) {
                 self.flush();
             }
             self.plane = kind;
             if kind == GRADIENT {
                 // Gradient stops interpolate in premultiplied linear RGB.
-                // Split the same brush into a fixed part and a foreground
-                // weight, reusing the outline's clip mask for both.
+                // Split the same brush into a fixed part and paint
+                // weights, reusing the outline's clip mask for both.
                 self.paint_brush(&brush);
                 self.flush();
                 self.plane = MASK;

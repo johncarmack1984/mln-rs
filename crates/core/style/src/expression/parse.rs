@@ -103,6 +103,7 @@ pub enum TypeAnnotationOption {
 /// against, where in the expression it is, what type is expected there, the
 /// `let` bindings in scope and the errors so far.
 pub struct ParsingContext {
+    pub(crate) allow_section_palette: bool,
     key: String,
     expected: Option<Type>,
     scope: Option<Rc<Scope>>,
@@ -204,6 +205,7 @@ impl ParsingContext {
     #[must_use]
     pub fn new(functions: &Arc<Functions>) -> Self {
         ParsingContext {
+            allow_section_palette: false,
             key: String::new(),
             expected: None,
             scope: None,

@@ -3,6 +3,19 @@
 
 use crate::color::Color;
 
+/// CPAL entries have one decimal spelling. The reserved foreground uses `text-color`.
+pub(crate) fn palette_index(key: &str) -> Result<u16, crate::conversion::Error> {
+    if !key.starts_with('+')
+        && (key == "0" || !key.starts_with('0'))
+        && let Ok(index @ 0..=65534) = key.parse::<u16>()
+    {
+        return Ok(index);
+    }
+    Err(crate::conversion::Error::new(format!(
+        "invalid CPAL index '{key}' (expected 0 through 65534, foreground uses text-color)"
+    )))
+}
+
 /// The first and last code points of a range that a font face draws.
 pub type FontFaceRange = (u32, u32);
 

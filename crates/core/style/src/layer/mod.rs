@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use crate::collections::VecSet;
 use crate::conversion::{Converter, Convertible, Error, convert};
+use crate::expression::formatted::TEXT_OVERRIDE_COLORS;
 use crate::expression::{
     Dependency, EvaluationContext, Expr, Functions, GlobalStateMap, ParsingContext, Type, from_expression_value,
 };
@@ -234,16 +235,29 @@ impl Layer {
                     || (name == "org.maplibre.mlnrs:fill-extrusion-roof-orientation"
                         && layer_kind == "fill-extrusion"));
             let blocked_paint = scope != Some(PropertyScope::Layout)
-                && base
-                    .strip_prefix("org.maplibre.mlnrs:")
-                    .and_then(|rest| rest.strip_suffix("-lighting-mix"))
-                    .is_some_and(|kind| kind == layer_kind && kind != "fill-extrusion");
+                && ((base == TEXT_OVERRIDE_COLORS && layer_kind == "symbol")
+                    || base
+                        .strip_prefix("org.maplibre.mlnrs:")
+                        .and_then(|rest| rest.strip_suffix("-lighting-mix"))
+                        .is_some_and(|kind| kind == layer_kind && kind != "fill-extrusion"));
             if blocked_layout || blocked_paint {
                 return Some(Err(Error::new(format!(
                     "layer '{}': enable experimental style features to use '{name}'",
                     self.id()
                 ))));
             }
+        }
+        if self.parser.experimental_style
+            && matches!(name, TEXT_OVERRIDE_COLORS | "text-field")
+            && let Some(result) = crate::layers::symbol_layer::set_palette_property(
+                &mut LayerStyle::slot(&mut self.style),
+                name,
+                scope,
+                value,
+                &self.parser.functions,
+            )
+        {
+            return Some(result);
         }
         match self.layer_type.set_property(&mut self.style, name, scope, value, &self.parser.functions) {
             Ok(()) => Some(Ok(())),

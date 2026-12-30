@@ -30,7 +30,6 @@ use mln_style::StyleValue as _;
 use mln_style::color::Color;
 use mln_style::layer::ErasedLayerStyle as _;
 use mln_style::layers::Symbol;
-use mln_style::layers::symbol_layer::SymbolLayerPaintPropertyOverrides;
 use mln_style::layers::symbol_layer_properties::{SymbolLayoutProperties, SymbolPaintProperties};
 use mln_style::property::stage::PossiblyEvaluated;
 use mln_style::types::{IconTextFitType, SymbolPlacementType, TextRotationAlignmentType};
@@ -111,6 +110,7 @@ struct SymbolDrawData {
     fill: bool,
     bucket_variable_placement: bool,
     row_layout: u32,
+    palette_layout: u32,
     symbol_type: SymbolType,
     alignment: LabelAlignment,
     along_line: bool,
@@ -334,6 +334,7 @@ struct SharedVertices {
     vertices: SymbolVertices,
     shader: ShaderKey,
     row_layout: u32,
+    palette_layout: u32,
     /// Visible triangles in draw order, separately for each alignment.
     indexes: [Option<SymbolIndexes>; 2],
     /// Counts the changes to what `vertices` bind, which a draw binds again
@@ -672,6 +673,7 @@ impl RenderSymbolLayer {
             )
         };
 
+        let palette = &paint_properties.text_binders;
         let drawable = SymbolDrawableUBO {
             label_plane_matrix: label_plane_matrix.as_mat4().to_cols_array(),
             coord_matrix: gl_coord_matrix.as_mat4().to_cols_array(),
@@ -688,6 +690,10 @@ impl RenderSymbolLayer {
                 2
             },
             row_layout: data.row_layout,
+            palette_layout: data.palette_layout,
+            palette_1_t: palette.palette_1.interpolation_factor(zoom),
+            palette_2_t: palette.palette_2.interpolation_factor(zoom),
+            palette_3_t: palette.palette_3.interpolation_factor(zoom),
             is_offset: i32::from(data.is_offset),
             size_t: size.size_t,
             size: size.size,
@@ -731,9 +737,19 @@ impl RenderSymbolLayer {
             let Some(cached) = cx.tiles.get(&tile_id) else {
                 continue;
             };
+            // Until replacement tiles arrive, a channel can point at a different
+            // index or still read a uniform that has moved to a feature row.
+            let stale_palette = tile.data().is_some_and(|data| {
+                if data.bucket.text_images != TextImages::FixedColor || std::ptr::eq(data.layer, layer) {
+                    return false;
+                }
+                let old = &data.layer.paint.text_override_colors;
+                let new = &layer.paint.text_override_colors;
+                old.entries.keys().ne(new.entries.keys()) || !old.non_constant_keys_eq(new)
+            });
             let unwrapped = tile.render_tile().id();
             for (draw_index, draw) in cached.draws.iter().enumerate() {
-                if !draw.visible {
+                if !draw.visible || (stale_palette && draw.data.symbol_type == SymbolType::Text) {
                     continue;
                 }
                 self.ordered_draws.push(OrderedDraw {
@@ -783,6 +799,9 @@ impl RenderSymbolLayer {
 /// `evaluated` share.
 fn props(evaluated: &SymbolPaintProperties<PossiblyEvaluated>) -> SymbolEvaluatedPropsUBO {
     SymbolEvaluatedPropsUBO {
+        palette_1: evaluated.palette_color(0).uniform().to_linear_premultiplied(),
+        palette_2: evaluated.palette_color(1).uniform().to_linear_premultiplied(),
+        palette_3: evaluated.palette_color(2).uniform().to_linear_premultiplied(),
         text_fill_color: evaluated.text_color.uniform().to_premultiplied(),
         text_halo_color: evaluated.text_halo_color.uniform().to_premultiplied(),
         text_opacity: *evaluated.text_opacity.uniform(),
@@ -823,15 +842,6 @@ impl Layer for RenderSymbolLayer {
     }
 
     fn evaluate(&mut self, cx: EvaluateCx<'_, Self>) -> Evaluation {
-        let parameters = cx.parameters;
-        if SymbolLayerPaintPropertyOverrides::has_overrides(&cx.values.style.layout.text_field) {
-            mln_style::layers::symbol_layer::set_overrides(
-                &cx.values.style.layout,
-                &mut cx.evaluated.paint,
-                &cx.values.transitioning,
-                parameters.global_state.as_ref(),
-            );
-        }
         let evaluated = &cx.evaluated.paint;
         let has_icon_opacity = evaluated.icon_color.constant_or(&SymbolPaintProperties::default_icon_color()).alpha()
             > 0.0
@@ -862,7 +872,7 @@ impl Layer for RenderSymbolLayer {
         let paint = &cx.values.evaluated.paint;
         let buffer = cx.res.caps().binds_vertex_buffers;
         if has_text {
-            let uniforms = SymbolTextBinders::uniforms(paint);
+            let uniforms = SymbolTextBinders::palette_uniforms(SymbolTextBinders::uniforms(paint));
             let source_only = SymbolTextBinders::source_rows_for(paint);
             for mixed in [false, true] {
                 let program = SymbolType::Text.program(mixed, buffer);
@@ -1051,12 +1061,19 @@ impl Layer for RenderSymbolLayer {
                 } else {
                     let program =
                         kind.program(bucket.text_images != TextImages::None, cx.res.caps().binds_vertex_buffers);
-                    let (uniforms, source_only, row_layout, values) = if is_text {
+                    let (uniforms, source_only, row_layout, palette_layout, values) = if is_text {
                         let b = &bucket_paint_properties.text_binders;
-                        (b.row_uniforms(evaluated), b.source_rows(), b.row_layout(), &b.interleaved_vertex_buffer)
+                        let uniforms = SymbolTextBinders::palette_uniforms(b.row_uniforms(evaluated));
+                        (
+                            uniforms,
+                            b.source_rows(),
+                            b.row_layout(),
+                            b.palette_layout(uniforms),
+                            &b.interleaved_vertex_buffer,
+                        )
                     } else {
                         let b = &bucket_paint_properties.icon_binders;
-                        (b.row_uniforms(evaluated), b.source_rows(), b.row_layout(), &b.interleaved_vertex_buffer)
+                        (b.row_uniforms(evaluated), b.source_rows(), b.row_layout(), 0, &b.interleaved_vertex_buffer)
                     };
                     let shader = row_shader(cx.res.shader_key(program, uniforms, projection), source_only);
                     let indexed = shader.includes(Variants::PerVertex);
@@ -1072,7 +1089,14 @@ impl Layer for RenderSymbolLayer {
                     else {
                         continue;
                     };
-                    slot.insert(SharedVertices { vertices, shader, row_layout, indexes: [None, None], revision: 0 })
+                    slot.insert(SharedVertices {
+                        vertices,
+                        shader,
+                        row_layout,
+                        palette_layout,
+                        indexes: [None, None],
+                        revision: 0,
+                    })
                 };
 
                 let draw_atlases = if is_text {
@@ -1115,6 +1139,7 @@ impl Layer for RenderSymbolLayer {
                         fill,
                         bucket_variable_placement: has_variable_placement,
                         row_layout: shared.row_layout,
+                        palette_layout: shared.palette_layout,
                         symbol_type: kind,
                         alignment: values.alignment,
                         along_line: values.along_line,

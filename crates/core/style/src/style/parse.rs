@@ -594,7 +594,7 @@ fn parse_font_file(
         if let Some(map) = overrides.as_object() {
             let mut colors = Vec::new();
             for (key, value) in members(map) {
-                let Ok(index @ 0..=65534) = key.parse::<u16>() else {
+                let Ok(index) = crate::font_face::palette_index(key) else {
                     warnings.push(format!("Invalid override-colors index in font-face: {key}"));
                     continue;
                 };

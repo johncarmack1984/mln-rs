@@ -13,7 +13,7 @@ use wasm_bindgen_futures::JsFuture;
 use crate::log_target;
 use crate::text::font_face_engine::{FontFaceEngine, FontFaceLoadOptions, FontFaceShaper};
 use crate::text::font_face_wire::{WireGlyph, WireMetrics};
-use crate::text::glyph::{FontData, Glyph, GlyphBitmap, GlyphFont, GlyphID};
+use crate::text::glyph::{FontData, Glyph, GlyphBitmap, GlyphFont, GlyphID, PaletteIndices};
 use crate::text::{ShapeDirection, ShapedGlyph, ShapedText};
 
 // A panic in the shaper traps its instance, and the trap is a JavaScript
@@ -61,7 +61,12 @@ extern "C" {
     fn rasterize_sdf_batch(this: &Face, codes: &[u16]) -> Result<js_sys::Array, JsValue>;
 
     #[wasm_bindgen(method, catch, js_name = rasterizeColorBatch)]
-    fn rasterize_color_batch(this: &Face, codes: &[u16], scales: &[u8]) -> Result<js_sys::Array, JsValue>;
+    fn rasterize_color_batch(
+        this: &Face,
+        codes: &[u16],
+        scales: &[u8],
+        palette: &[u16],
+    ) -> Result<js_sys::Array, JsValue>;
 
     #[wasm_bindgen(method, catch)]
     fn free(this: &Face) -> Result<(), JsValue>;
@@ -317,12 +322,22 @@ impl FontFaceShaper for ShaperFace {
     }
 
     fn rasterize_color_batch(&self, requests: &[(GlyphID, u8)]) -> Vec<Glyph> {
+        let requests: Vec<_> = requests.iter().map(|&(id, scale)| (id, scale, PaletteIndices::default())).collect();
+        self.rasterize_palette_batch(&requests)
+    }
+
+    fn rasterize_palette_batch(&self, requests: &[(GlyphID, u8, PaletteIndices)]) -> Vec<Glyph> {
         if requests.is_empty() {
             return Vec::new();
         }
-        let codes: Vec<u16> = requests.iter().map(|(g, _)| g.code).collect();
-        let scales: Vec<u8> = requests.iter().map(|&(_, scale)| scale).collect();
-        decode_batch(requests.iter().map(|&(id, _)| id), self.face.rasterize_color_batch(&codes, &scales))
+        let codes: Vec<u16> = requests.iter().map(|(g, ..)| g.code).collect();
+        let scales: Vec<u8> = requests.iter().map(|&(_, scale, _)| scale).collect();
+        let palettes: Vec<u16> = if requests.iter().all(|r| r.2 == PaletteIndices::default()) {
+            Vec::new()
+        } else {
+            requests.iter().flat_map(|&(_, _, indices)| indices.0).collect()
+        };
+        decode_batch(requests.iter().map(|&(id, ..)| id), self.face.rasterize_color_batch(&codes, &scales, &palettes))
     }
 }
 

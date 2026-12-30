@@ -1,5 +1,7 @@
 use std::fmt;
+use std::sync::Arc;
 
+use crate::collections::VecMap;
 use crate::color::Color;
 use crate::conversion::{Convertible, Error};
 use crate::expression::image::Image;
@@ -7,6 +9,7 @@ use crate::types::VerticalAlign;
 
 pub(crate) const K_FORMATTED_SECTION_FONT_SCALE: &str = "font-scale";
 pub(crate) const K_FORMATTED_SECTION_TEXT_FONT: &str = "text-font";
+pub const TEXT_OVERRIDE_COLORS: &str = "org.maplibre.mlnrs:text-override-colors";
 pub const K_FORMATTED_SECTION_TEXT_COLOR: &str = "text-color";
 pub(crate) const K_FORMATTED_SECTION_VERTICAL_ALIGN: &str = "vertical-align";
 
@@ -20,6 +23,7 @@ pub struct FormattedSection {
     pub font_scale: Option<f64>,
     pub font_stack: Option<FontStack>,
     pub text_color: Option<Color>,
+    pub override_colors: Option<Arc<VecMap<String, Color>>>,
     /// Where the text or image sits in its line. `None` is
     /// [`VerticalAlign::Bottom`].
     pub vertical_align: Option<VerticalAlign>,
@@ -33,7 +37,15 @@ impl FormattedSection {
         font_stack: Option<FontStack>,
         text_color: Option<Color>,
     ) -> Self {
-        FormattedSection { text, image: None, font_scale, font_stack, text_color, vertical_align: None }
+        FormattedSection {
+            text,
+            image: None,
+            font_scale,
+            font_stack,
+            text_color,
+            override_colors: None,
+            vertical_align: None,
+        }
     }
 
     #[must_use]

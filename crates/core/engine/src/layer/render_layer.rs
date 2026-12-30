@@ -446,7 +446,7 @@ impl<T: StyleLayerType> LayerValues<T> {
         style: Arc<LayerStyle<T>>,
         layer_type: Arc<dyn crate::layer::layer_type::ErasedLayerType>,
     ) -> (RenderLayerBase, Self) {
-        let transitioning = style.paint.untransitioned();
+        let transitioning = T::paint_for_evaluation(&style).untransitioned();
         let evaluated = Arc::new(EvaluatedLayer::new(Arc::clone(&style), layer_type));
         let mut base = RenderLayerBase::new(Arc::<EvaluatedLayer<T>>::clone(&evaluated));
         base.style_dependencies = T::PaintProperties::dependencies(&transitioning);
@@ -1798,7 +1798,7 @@ impl<L: Layer> RenderLayer for Hosted<L> {
     fn transition(&mut self, parameters: &TransitionParameters) {
         let values = &mut self.values;
         let prior = std::mem::take(&mut values.transitioning);
-        values.transitioning = values.style.paint.transitioned(parameters, prior);
+        values.transitioning = L::Style::paint_for_evaluation(&values.style).transitioned(parameters, prior);
         self.base.style_dependencies =
             <L::Style as StyleLayerType>::PaintProperties::dependencies(&values.transitioning);
     }

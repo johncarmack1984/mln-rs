@@ -275,8 +275,13 @@ fn draw(face: &Face, glyph: u16, outline: &mut Outline) -> Option<f32> {
     Some(metrics.h_advance.unwrap_or(0.0))
 }
 
-pub(super) fn atlas_glyph(face: &Face, glyph: GlyphID, scale: u8) -> Glyph {
-    if let Some(color) = crate::text::colr::rasterize_color_glyph(face, glyph, scale) {
+pub(super) fn atlas_glyph(
+    face: &Face,
+    glyph: GlyphID,
+    scale: u8,
+    palette: crate::text::glyph::PaletteIndices,
+) -> Glyph {
+    if let Some(color) = crate::text::colr::rasterize_color_glyph(face, glyph, scale, palette) {
         return color;
     }
     if let Some(bitmap) = crate::text::colr::rasterize_bitmap_glyph(face, glyph, scale) {
