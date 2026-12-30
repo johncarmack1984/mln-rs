@@ -14,6 +14,8 @@
 //!   Android and `OpenHarmony`, and through WGL on Windows.
 
 fn main() {
+    println!("cargo::rerun-if-changed=build.rs");
+
     let feature = |name: &str| std::env::var_os(format!("CARGO_FEATURE_{}", name.to_uppercase())).is_some();
     let cfg = |name: &str| std::env::var(format!("CARGO_CFG_{}", name.to_uppercase())).unwrap_or_default();
     let family = cfg("target_family");
