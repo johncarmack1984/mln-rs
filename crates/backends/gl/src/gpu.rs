@@ -2454,12 +2454,13 @@ impl Gpu for GlGpu {
         Ok(self.textures.insert(Texture { object, size, format, usage, mipmapped, sample_count }))
     }
 
-    fn write_texture_from_gpu(
+    fn copy_texture(
         &mut self,
         texture: TextureId,
-        source: &mln_gfx::gpu::GpuImage,
+        source: mln_gfx::gpu::CopySource<'_>,
         regions: &[mln_gfx::gpu::TextureCopy],
     ) -> Result<(), GpuError> {
+        use mln_gfx::gpu::CopySource;
         if self.pass.is_some() {
             return Err(open_pass("copying an image"));
         }
@@ -2474,6 +2475,57 @@ impl Gpu for GlGpu {
             return Err(GpuError::Invalid("incompatible GL image destination".into()));
         }
 
+        let source = match source {
+            CopySource::External(source) => source,
+            CopySource::Texture(id) => {
+                let src = self.textures.get(id).ok_or(GpuError::UnknownId("source texture"))?;
+                if !src.usage.copy_src
+                    || src.format != TextureFormat::Rgba8Unorm
+                    || src.sample_count != 1
+                    || id == texture
+                    || src.object.name() == Some(dest)
+                {
+                    return Err(GpuError::Invalid("incompatible GL source".into()));
+                }
+                let size = src.size;
+                let flip = src.usage.render_target;
+                for copy in regions {
+                    copy.validate(size, dst_size)?;
+                }
+                return self.current(|gpu| {
+                    let read = gpu.framebuffer_of(Some(id), None, "copy source")?;
+                    let draw = gpu.framebuffer_of(Some(texture), None, "copy destination")?;
+                    let (gl, state) = gpu.context.parts();
+                    state.set_scissor(gl, None);
+                    // SAFETY: both framebuffers are complete, single-sample RGBA8
+                    // and the rectangles were validated against their attachments.
+                    unsafe {
+                        gl.bind_framebuffer(glow::READ_FRAMEBUFFER, read);
+                        gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, draw);
+                        for copy in regions {
+                            let r = copy.source;
+                            // A rendered image has its first row at the top of the
+                            // framebuffer. Sampled images store that row at texel 0.
+                            let y = |row: u32| if flip { (size.height - row) as i32 } else { row as i32 };
+                            gl.blit_framebuffer(
+                                r.x as i32,
+                                y(r.y),
+                                (r.x + r.size.width) as i32,
+                                y(r.y + r.size.height),
+                                copy.x as i32,
+                                copy.y as i32,
+                                (copy.x + r.size.width) as i32,
+                                (copy.y + r.size.height) as i32,
+                                glow::COLOR_BUFFER_BIT,
+                                glow::NEAREST,
+                            );
+                        }
+                    }
+                    state.dirty_framebuffer();
+                    Ok(())
+                });
+            }
+        };
         #[cfg(target_os = "android")]
         if let Some(ahb) = source.downcast_ref::<mln_gfx::gpu::AndroidHardwareBufferImage>() {
             for copy in regions {

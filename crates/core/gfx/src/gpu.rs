@@ -538,6 +538,14 @@ impl fmt::Debug for WeakGpuImage {
     }
 }
 
+/// A renderer-owned texture or a native allocation with its producer's synchronization.
+#[derive(Clone, Copy)]
+pub enum CopySource<'a> {
+    /// Render targets are read top-first into texture row zero.
+    Texture(TextureId),
+    External(&'a GpuImage),
+}
+
 /// One unscaled level-zero copy between textures.
 #[derive(Clone, Copy, Debug)]
 pub struct TextureCopy {
@@ -1322,8 +1330,19 @@ pub trait Gpu {
     /// row order as `write_texture`. Keep the source alive until completion.
     fn write_texture_from_gpu(
         &mut self,
+        texture: TextureId,
+        source: &GpuImage,
+        regions: &[TextureCopy],
+    ) -> Result<(), GpuError> {
+        self.copy_texture(texture, CopySource::External(source), regions)
+    }
+
+    /// Copies level-zero RGBA8 regions outside a pass. Copies from a local
+    /// texture execute after preceding passes and before subsequent draws.
+    fn copy_texture(
+        &mut self,
         _texture: TextureId,
-        _source: &GpuImage,
+        _source: CopySource<'_>,
         _regions: &[TextureCopy],
     ) -> Result<(), GpuError> {
         Err(GpuError::Unsupported("GPU image import".to_owned()))

@@ -2023,6 +2023,79 @@ impl Gpu for VulkanGpu {
         }))
     }
 
+    fn copy_texture(
+        &mut self,
+        texture: TextureId,
+        source: mln_gfx::gpu::CopySource<'_>,
+        regions: &[mln_gfx::gpu::TextureCopy],
+    ) -> Result<(), GpuError> {
+        use mln_gfx::gpu::CopySource;
+        if self.pass.is_some() {
+            return Err(open_pass("copying an image"));
+        }
+        let id = match source {
+            CopySource::Texture(id) => id,
+            CopySource::External(image) => return self.write_texture_from_gpu(texture, image, regions),
+        };
+        let src = self.textures.get(id).ok_or(GpuError::UnknownId("source texture"))?;
+        let dst = self.textures.get(texture).ok_or(GpuError::UnknownId("texture"))?;
+        if src.image.image() == dst.image.image()
+            || !src.usage.copy_src
+            || !dst.usage.sampled
+            || src.format != TextureFormat::Rgba8Unorm
+            || dst.format != TextureFormat::Rgba8Unorm
+        {
+            return Err(GpuError::Invalid("incompatible Vulkan texture copy".into()));
+        }
+        #[cfg(unix)]
+        if matches!(dst.image, Image::Video { .. }) {
+            return Err(GpuError::Invalid("a write to a video frame's plane".into()));
+        }
+        let color = vk::ImageAspectFlags::COLOR;
+        let range = levels(color, 0, 1);
+        let layer =
+            vk::ImageSubresourceLayers { aspect_mask: color, mip_level: 0, base_array_layer: 0, layer_count: 1 };
+        let mut copies = Vec::with_capacity(regions.len());
+        for copy in regions {
+            copy.validate(src.size, dst.size)?;
+            let r = copy.source;
+            copies.push(
+                vk::ImageCopy::default()
+                    .src_subresource(layer)
+                    .dst_subresource(layer)
+                    .src_offset(vk::Offset3D { x: r.x as i32, y: r.y as i32, z: 0 })
+                    .dst_offset(vk::Offset3D { x: copy.x as i32, y: copy.y as i32, z: 0 })
+                    .extent(vk::Extent3D { width: r.size.width, height: r.size.height, depth: 1 }),
+            );
+        }
+        if copies.is_empty() {
+            return Ok(());
+        }
+
+        let (from, to) = (src.image.image(), dst.image.image());
+        let (old_src, old_dst) = (src.layout, dst.layout);
+        let frame = self.frame()?;
+        let acquired = self.acquire(frame, [(id, true)]);
+        self.take_waits([id], acquired);
+        let device = self.device.shared.device();
+        let all = vk::PipelineStageFlags::ALL_COMMANDS;
+        let transfer = vk::PipelineStageFlags::TRANSFER;
+        let read = vk::AccessFlags::TRANSFER_READ;
+        let write = vk::AccessFlags::TRANSFER_WRITE;
+        let from_layout = vk::ImageLayout::TRANSFER_SRC_OPTIMAL;
+        let to_layout = vk::ImageLayout::TRANSFER_DST_OPTIMAL;
+        let memory = vk::AccessFlags::MEMORY_READ | vk::AccessFlags::MEMORY_WRITE;
+        transition_image(device, frame, from, range, (old_src, from_layout), (memory, read), (all, transfer));
+        transition_image(device, frame, to, range, (old_dst, to_layout), (memory, write), (all, transfer));
+        // SAFETY: distinct live images in transfer layouts with validated regions.
+        unsafe {
+            device.cmd_copy_image(frame, from, from_layout, to, to_layout, &copies);
+        }
+        transition_image(device, frame, from, range, (from_layout, old_src), (read, memory), (transfer, all));
+        transition_image(device, frame, to, range, (to_layout, old_dst), (write, memory), (transfer, all));
+        Ok(())
+    }
+
     fn write_texture_from_gpu(
         &mut self,
         texture: TextureId,

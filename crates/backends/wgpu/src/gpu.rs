@@ -1147,23 +1147,31 @@ impl Gpu for WebGpu {
         }))
     }
 
-    fn write_texture_from_gpu(
+    fn copy_texture(
         &mut self,
         texture: TextureId,
-        source: &mln_gfx::gpu::GpuImage,
+        source: mln_gfx::gpu::CopySource<'_>,
         regions: &[mln_gfx::gpu::TextureCopy],
     ) -> Result<(), GpuError> {
+        use mln_gfx::gpu::CopySource;
         if self.pass.is_some() {
             return Err(open_pass("copying an image"));
         }
-        let image = source
-            .downcast_ref::<crate::WebGpuImage>()
-            .ok_or_else(|| GpuError::Unsupported("expected a WebGPU image".into()))?;
-        let src = image.texture();
+        let src = match source {
+            CopySource::Texture(id) => &self.textures.get(id).ok_or(GpuError::UnknownId("source texture"))?.texture,
+            CopySource::External(image) => {
+                let image = image
+                    .downcast_ref::<crate::WebGpuImage>()
+                    .ok_or_else(|| GpuError::Unsupported("expected a WebGPU image".into()))?;
+                if self.device.device() != &image.device {
+                    return Err(GpuError::Invalid("wrong WebGPU device".into()));
+                }
+                image.texture()
+            }
+        };
         let dst = &self.textures.get(texture).ok_or(GpuError::UnknownId("texture"))?.texture;
         let device = self.device.device();
-        if device != &image.device
-            || src == dst
+        if src == dst
             || src.format() != wgpu::TextureFormat::Rgba8Unorm
             || src.format() != dst.format()
             || src.dimension() != wgpu::TextureDimension::D2
@@ -1193,7 +1201,9 @@ impl Gpu for WebGpu {
                 wgpu::Extent3d { width: r.size.width, height: r.size.height, depth_or_array_layers: 1 },
             );
         }
-        self.image_sources.push(source.clone());
+        if let CopySource::External(source) = source {
+            self.image_sources.push(source.clone());
+        }
         Ok(())
     }
 

@@ -1161,19 +1161,32 @@ impl Gpu for D3d12Gpu {
         Ok(id)
     }
 
-    fn write_texture_from_gpu(
+    fn copy_texture(
         &mut self,
         texture: TextureId,
-        source: &mln_gfx::gpu::GpuImage,
+        source: mln_gfx::gpu::CopySource<'_>,
         regions: &[mln_gfx::gpu::TextureCopy],
     ) -> Result<(), GpuError> {
+        use mln_gfx::gpu::CopySource;
         if self.pass.is_some() {
             return Err(open_pass("copying an image"));
         }
-        let image = source
-            .downcast_ref::<crate::D3d12Image>()
-            .ok_or_else(|| GpuError::Unsupported("expected a D3D12 image".into()))?;
-        let src = &image.resource;
+        let (src, src_state, ready) = match source {
+            CopySource::Texture(id) => {
+                let src = self.textures.get(id).ok_or(GpuError::UnknownId("source texture"))?;
+                if !src.info.usage.copy_src {
+                    return Err(GpuError::Invalid("incompatible D3D12 source".into()));
+                }
+                (src.memory.resource.clone(), src.rest, None)
+            }
+            CopySource::External(image) => {
+                let image = image
+                    .downcast_ref::<crate::D3d12Image>()
+                    .ok_or_else(|| GpuError::Unsupported("expected a D3D12 image".into()))?;
+                (image.resource.clone(), image.state, image.ready.as_ref())
+            }
+        };
+        let src = &src;
         let entry = self.textures.get(texture).ok_or(GpuError::UnknownId("texture"))?;
         if entry.memory.is_video_plane() {
             return Err(GpuError::Invalid("a write to a video frame's plane".to_owned()));
@@ -1203,12 +1216,14 @@ impl Gpu for D3d12Gpu {
         if regions.is_empty() {
             return Ok(());
         }
-        if let Some((fence, value)) = &image.ready {
+        if let Some((fence, value)) = ready {
             self.waits.push((fence.clone(), *value));
         }
-        let src_state = image.state;
         let (dest, rest) = (entry.memory.resource.clone(), entry.rest);
-        let list = self.copy_list()?;
+        let list = match source {
+            CopySource::Texture(_) => self.frame_list()?,
+            CopySource::External(_) => self.copy_list()?,
+        };
         let location = |resource: &ID3D12Resource| D3D12_TEXTURE_COPY_LOCATION {
             // SAFETY: these borrowed pointers stay valid through command recording.
             pResource: unsafe { std::mem::transmute_copy(resource) },
@@ -1248,7 +1263,9 @@ impl Gpu for D3d12Gpu {
                 ]);
             }
         }
-        self.destroy_later(Box::new(source.clone()));
+        if let CopySource::External(source) = source {
+            self.destroy_later(Box::new(source.clone()));
+        }
         Ok(())
     }
 

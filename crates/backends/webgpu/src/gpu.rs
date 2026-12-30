@@ -1196,29 +1196,45 @@ impl Gpu for WebGpu {
         Ok(())
     }
 
-    fn write_texture_from_gpu(
+    fn copy_texture(
         &mut self,
         texture: TextureId,
-        source: &mln_gfx::gpu::GpuImage,
+        source: mln_gfx::gpu::CopySource<'_>,
         regions: &[mln_gfx::gpu::TextureCopy],
     ) -> Result<(), GpuError> {
+        use mln_gfx::gpu::CopySource;
         if self.pass.is_some() {
             return Err(open_pass("copying an image"));
         }
-        let image = source
-            .downcast_ref::<crate::WebGpuImage>()
-            .ok_or_else(|| GpuError::Unsupported("expected a WebGPU image".into()))?;
+        let (src, size) = match source {
+            CopySource::Texture(id) => {
+                let entry = self.textures.get(id).ok_or(GpuError::UnknownId("source texture"))?;
+                if !entry.usage.copy_src || entry.format != Some(TextureFormat::Rgba8Unorm) {
+                    return Err(GpuError::Invalid("incompatible WebGPU source".into()));
+                }
+                (entry.texture, entry.size)
+            }
+            CopySource::External(source) => {
+                let image = source
+                    .downcast_ref::<crate::WebGpuImage>()
+                    .ok_or_else(|| GpuError::Unsupported("expected a WebGPU image".into()))?;
+                if image.device().id() != self.device.id() && !js::same_object(image.device().id(), self.device.id()) {
+                    return Err(GpuError::Invalid("wrong WebGPU device".into()));
+                }
+                (image.slot(), image.size())
+            }
+        };
         let entry = self.textures.get(texture).ok_or(GpuError::UnknownId("texture"))?;
-        if (image.device().id() != self.device.id() && !js::same_object(image.device().id(), self.device.id()))
-            || !entry.usage.sampled
+        if !entry.usage.sampled
             || entry.format != Some(TextureFormat::Rgba8Unorm)
-            || js::same_object(image.slot(), entry.texture)
+            || src == entry.texture
+            || (matches!(source, CopySource::External(_)) && js::same_object(src, entry.texture))
         {
             return Err(GpuError::Invalid("incompatible WebGPU image".into()));
         }
         let mut packed = Vec::with_capacity(regions.len() * 6);
         for copy in regions {
-            copy.validate(image.size(), entry.size)?;
+            copy.validate(size, entry.size)?;
             let r = copy.source;
             packed.extend_from_slice(&[r.x, r.y, copy.x, copy.y, r.size.width, r.size.height]);
         }
@@ -1227,8 +1243,10 @@ impl Gpu for WebGpu {
         }
         let dev = self.device.id();
         let enc = *self.encoder.get_or_insert_with(|| js::create_command_encoder(dev));
-        js::copy_texture_regions(enc, image.slot(), entry.texture, &packed);
-        self.image_sources.push(source.clone());
+        js::copy_texture_regions(enc, src, entry.texture, &packed);
+        if let CopySource::External(source) = source {
+            self.image_sources.push(source.clone());
+        }
         Ok(())
     }
 

@@ -1222,28 +1222,40 @@ impl Gpu for MetalGpu {
         Ok(())
     }
 
-    fn write_texture_from_gpu(
+    fn copy_texture(
         &mut self,
         texture: TextureId,
-        source: &mln_gfx::gpu::GpuImage,
+        source: mln_gfx::gpu::CopySource<'_>,
         regions: &[mln_gfx::gpu::TextureCopy],
     ) -> Result<(), GpuError> {
+        use mln_gfx::gpu::CopySource;
         if self.pass.is_some() {
             return Err(open_pass("copying an image"));
         }
-        let (src, ready) = if let Some(image) = source.downcast_ref::<crate::MetalImage>() {
-            (image.texture.clone(), image.ready.clone())
-        } else if let Some(io) = source.downcast_ref::<crate::IoSurfaceImage>() {
-            let descriptor = texture_descriptor(MTLPixelFormat::RGBA8Unorm, io.size);
-            descriptor.setUsage(MTLTextureUsage::ShaderRead);
-            let texture = self
-                .device
-                .device()
-                .newTextureWithDescriptor_iosurface_plane(&descriptor, &io.surface, 0)
-                .ok_or_else(|| GpuError::Invalid("Metal could not wrap IOSurface".to_owned()))?;
-            (texture, io.ready.clone())
-        } else {
-            return Err(GpuError::Unsupported("expected a Metal image or IOSurface".to_owned()));
+        let (src, ready) = match source {
+            CopySource::Texture(id) => {
+                let entry = self.texture(id)?;
+                if !entry.copy_src || entry.format != TextureFormat::Rgba8Unorm || entry.texture.sampleCount() != 1 {
+                    return Err(GpuError::Invalid("incompatible Metal source".into()));
+                }
+                (entry.texture.clone(), None)
+            }
+            CopySource::External(source) => {
+                if let Some(image) = source.downcast_ref::<crate::MetalImage>() {
+                    (image.texture.clone(), image.ready.clone())
+                } else if let Some(io) = source.downcast_ref::<crate::IoSurfaceImage>() {
+                    let descriptor = texture_descriptor(MTLPixelFormat::RGBA8Unorm, io.size);
+                    descriptor.setUsage(MTLTextureUsage::ShaderRead);
+                    let texture = self
+                        .device
+                        .device()
+                        .newTextureWithDescriptor_iosurface_plane(&descriptor, &io.surface, 0)
+                        .ok_or_else(|| GpuError::Invalid("Metal could not wrap IOSurface".to_owned()))?;
+                    (texture, io.ready.clone())
+                } else {
+                    return Err(GpuError::Unsupported("expected a Metal image or IOSurface".to_owned()));
+                }
+            }
         };
         let entry = self.texture(texture)?;
         if entry.keep_alive.is_some() {
@@ -1286,7 +1298,9 @@ impl Gpu for MetalGpu {
                 }
             }
             blit.endEncoding();
-            self.frame_leases.push(source.clone());
+            if let CopySource::External(source) = source {
+                self.frame_leases.push(source.clone());
+            }
             Ok(())
         })
     }

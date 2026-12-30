@@ -373,6 +373,32 @@ fn blit_queued(
     }
 }
 
+pub(super) fn copy_regions(
+    copies: &mut Vec<TextureCopy>,
+    rect: RectU16,
+    region: &TextureRegion,
+    padding: u16,
+    pattern: bool,
+) {
+    let (x, y) = (u32::from(rect.x + padding), u32::from(rect.y + padding));
+    copies.reserve(if pattern { 5 } else { 1 });
+    copies.push(TextureCopy { source: *region, x, y });
+    if pattern {
+        let (w, h) = (region.size.width, region.size.height);
+        let mut edge = |sx: u32, sy: u32, width, height, x, y| {
+            copies.push(TextureCopy {
+                source: TextureRegion { x: region.x + sx, y: region.y + sy, size: mln_gfx::Size::new(width, height) },
+                x,
+                y,
+            });
+        };
+        edge(0, h - 1, w, 1, x, y - 1);
+        edge(0, 0, w, 1, x, y + h);
+        edge(w - 1, 0, 1, h, x - 1, y);
+        edge(0, 0, 1, h, x + w, y);
+    }
+}
+
 fn clear_rect(
     context: &mut Context,
     gpu: &mut dyn Gpu,
@@ -549,27 +575,8 @@ impl DynamicTexture {
         if matches!(self.images_to_upload.get(&id), Some((_, QueuedPixels::Bytes(_)))) {
             self.images_to_upload.remove(&id);
         }
-        let (x, y) = (u32::from(rect.x + padding), u32::from(rect.y + padding));
-        let mut copies = Vec::with_capacity(if pattern { 5 } else { 1 });
-        copies.push(TextureCopy { source: *region, x, y });
-        if pattern {
-            let (w, h) = (region.size.width, region.size.height);
-            let mut edge = |sx: u32, sy: u32, width, height, x, y| {
-                copies.push(TextureCopy {
-                    source: TextureRegion {
-                        x: region.x + sx,
-                        y: region.y + sy,
-                        size: mln_gfx::Size::new(width, height),
-                    },
-                    x,
-                    y,
-                });
-            };
-            edge(0, h - 1, w, 1, x, y - 1);
-            edge(0, 0, w, 1, x, y + h);
-            edge(w - 1, 0, 1, h, x - 1, y);
-            edge(0, 0, 1, h, x + w, y);
-        }
+        let mut copies = Vec::new();
+        copy_regions(&mut copies, rect, region, padding, pattern);
         self.copies.insert(id, (Arc::clone(frame), copies));
     }
 
