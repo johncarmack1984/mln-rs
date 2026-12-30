@@ -3,6 +3,7 @@
 
 mod draws;
 mod query;
+mod sprites;
 mod style;
 
 use std::sync::{Arc, Weak};
@@ -87,6 +88,7 @@ pub(crate) struct RenderOrchestrator {
     /// The sources' tiles, with the glyph and image stores their layouts
     /// resolve through and the atlas they pack them into.
     tile_store: TileStore,
+    sprites: sprites::Frames,
     /// The tiles the frame's layers draw, as their updates found them, each
     /// layer's in a range of its own.
     found_tiles: Vec<FoundTile>,
@@ -241,6 +243,7 @@ impl RenderOrchestrator {
             still_image: None,
             view: View::default(),
             tile_store,
+            sprites: sprites::Frames::default(),
             placements,
             found_tiles: Vec::new(),
             style: None,
@@ -350,6 +353,9 @@ impl RenderOrchestrator {
         let previous_sources_by_id =
             sources_changed.then(|| std::mem::replace(&mut self.sources_by_id, sources_by_id(style.sources())));
         let style_changed = self.style.as_ref().is_none_or(|previous| !Arc::ptr_eq(previous, style));
+        if style_changed && self.style.as_ref().is_none_or(|old| old.sprites() != style.sprites()) {
+            self.tile_store.set_sprites(style.sprites());
+        }
         self.style = Some(Arc::clone(style));
         let layers = Arc::clone(style.layer_list());
 
@@ -359,9 +365,9 @@ impl RenderOrchestrator {
         }
         self.tile_store.images_mut().set_frames(&update_parameters.image_frames);
         // The drapes' keys don't tell what the style's images draw.
-        if !(image_diff.added.is_empty() && image_diff.removed.is_empty() && image_diff.changed.is_empty()) {
+        if self.draw_epochs.images != self.tile_store.images().images_version() {
             self.terrain.redraw_drapes();
-            self.draw_epochs.images = self.draw_epochs.images.wrapping_add(1);
+            self.draw_epochs.images = self.tile_store.images().images_version();
         }
 
         self.apply_layer_changes(&layer_changes, &layers, &clock);
@@ -502,7 +508,7 @@ impl RenderOrchestrator {
             && grounded
             && paint_resources_settled
             && self.is_loaded();
-        if frame.loaded {
+        if frame.loaded && !self.tile_store.waiting_for_layer_images() {
             self.initial_load_complete = true;
         }
         if !clock.continuous && !frame.loaded {
@@ -530,12 +536,14 @@ impl RenderOrchestrator {
 
         // The buckets of the layers that place, and of those that draw
         // buckets other layers place, follow the placement.
+        self.sprites.active.clear();
         self.placements.update(
             &frame.transform.view,
             update_parameters.mode,
             placed,
             &self.tile_store,
             &mut changed_buckets,
+            &mut self.sprites.active,
         );
         if !changed_buckets.is_empty() {
             for layer in &mut self.layers {
@@ -559,6 +567,7 @@ impl RenderOrchestrator {
 
         self.render_sources.clear();
         self.tile_store.clear();
+        self.sprites = sprites::Frames::default();
         self.leave_layers();
 
         self.placements.forget_buckets();
@@ -708,6 +717,7 @@ impl RenderOrchestrator {
 
     /// Drops retained dynamic image frames and queued GPU copies on context loss.
     pub(crate) fn clear_gpu_frames(&mut self) {
+        self.sprites = sprites::Frames::default();
         self.tile_store.atlas().clear_frames();
         self.tile_store.images_mut().clear_frames();
         for source in self.render_sources.iter_mut().flatten() {
@@ -894,6 +904,7 @@ impl RenderOrchestrator {
         self.tile_store.reduce_memory_use();
         let used = self.tile_store.images_used();
         self.tile_store.images_mut().reduce_memory_use(&used);
+        self.prune_sprites();
         self.events.extend(self.tile_store.take_resource_events());
         self.events.push(RendererEvent::Invalidate);
     }
@@ -1016,6 +1027,7 @@ impl Drop for RenderOrchestrator {
         // their data drops on the thread pool.
         self.render_sources.clear();
         self.tile_store.clear();
+        self.sprites = sprites::Frames::default();
         self.thread_pool.wait();
         self.drops.wait();
     }

@@ -7,7 +7,6 @@ use std::sync::Arc;
 
 use mln_engine::text::TaggedString;
 use mln_engine::tile::cut::AncestorFeature;
-use mln_style::expression::image::Image;
 use mln_style::feature::{GeometryCollection, GeometryTileFeature, Identifier, PropertyMap, ValueRef};
 use mln_style::geometry::FeatureType;
 
@@ -45,6 +44,15 @@ pub(crate) enum VerticalText {
 }
 
 #[derive(Clone, Debug)]
+pub(crate) struct SymbolIcon {
+    pub(crate) id: String,
+    /// Size one zoom above the tile, used for layout and collision boxes.
+    pub(crate) size: f32,
+    /// Maximum physical scale over the tile's zoom interval for raster demand.
+    pub(crate) scale: f32,
+}
+
+#[derive(Clone, Debug)]
 pub(crate) struct SymbolFeature {
     feature_type: FeatureType,
     /// The geometry to lay out, which `merge_lines` merges, or `None` when
@@ -58,7 +66,7 @@ pub(crate) struct SymbolFeature {
     /// What laying out `formatted_text` vertically takes, for a label that
     /// font faces shape and that may be laid out vertically.
     pub(crate) vertical_text: Option<Box<VerticalText>>,
-    pub(crate) icon: Option<Image>,
+    pub(crate) icon: Option<SymbolIcon>,
     pub(crate) sort_key: f32,
     pub(crate) index: usize,
     /// Whether [`Self::geometry`] is in an overzoomed ancestor tile's units

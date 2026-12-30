@@ -296,6 +296,7 @@ impl OneTile {
             mode: self.mode,
             pixel_ratio: 1.0,
             subdivision_granularity: mln_style::subdivision_granularity::SubdivisionGranularitySetting::none(),
+            has_sprite_providers: false,
             first_load: true,
         }
     }

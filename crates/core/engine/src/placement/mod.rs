@@ -271,6 +271,8 @@ pub struct UpdateCx<'a> {
     /// The buckets whose vertices changed, which the draws that copied them
     /// copy again.
     pub changed: &'a mut ChangedBuckets,
+    /// Dynamic atlas images visible in the current placement.
+    pub visible_images: &'a mut mln_style::hash::HashSet<String>,
 }
 
 /// What a [`Placement::prepare`] says of the participant's own inputs: the

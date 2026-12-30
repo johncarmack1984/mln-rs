@@ -221,7 +221,12 @@ pub(crate) fn place_feature(
         || !index.is_inside_grid(&collision_bounds)
         || index.collides(&projected_collision_box, part.overlap_mode, part.collision_group)
     {
-        return PlacedFeatureResult { placed: false, offscreen: false, occluded, stands_at };
+        return PlacedFeatureResult {
+            placed: false,
+            offscreen: index.is_offscreen(&collision_bounds),
+            occluded,
+            stands_at,
+        };
     }
     PlacedFeatureResult { placed: true, offscreen: index.is_offscreen(&collision_bounds), occluded: false, stands_at }
 }

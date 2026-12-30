@@ -372,7 +372,6 @@ impl RenderTerrain {
     }
 
     /// The drapes of the last frame.
-    #[cfg(test)]
     pub(crate) fn drapes(&self) -> &Drapes {
         &self.drapes
     }

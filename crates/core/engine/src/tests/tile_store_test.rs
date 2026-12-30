@@ -158,7 +158,7 @@ fn data_reply(key: crate::worker::job::SourceKey, id: DataTileID, load: u64, dat
 fn job_style(run: &Run) -> &Arc<crate::worker::job::SourceStyle> {
     match &run.job {
         Job::Layout(job) => &job.style,
-        Job::Raster { .. } | Job::Dem { .. } | Job::Resource { .. } => panic!("not a layout job"),
+        Job::Raster { .. } | Job::Dem { .. } | Job::Sprite(_) | Job::Resource { .. } => panic!("not a layout job"),
     }
 }
 

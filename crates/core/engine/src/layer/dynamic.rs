@@ -991,6 +991,7 @@ pub struct DynamicPrepareCx<'a, 'f> {
     pub(crate) targets: Option<&'a mut SharedTargets>,
     /// The paint resources held for this layer.
     pub paint_resources: &'a PaintResources,
+    style_image_version: u64,
 }
 
 impl DynamicPrepareCx<'_, '_> {
@@ -999,7 +1000,25 @@ impl DynamicPrepareCx<'_, '_> {
         self.base.projection_variant
     }
 
+    #[must_use]
+    pub fn style_image_version(&self) -> u64 {
+        self.style_image_version
+    }
+
+    /// Records a style-image lookup so on-demand sprite providers resolve and
+    /// upgrade it for this layer.
+    pub fn record_image_dependency(&mut self, name: &str) {
+        if self.images.owns_sprite(name) {
+            self.base
+                .image_dependencies
+                .entry(name.to_owned())
+                .and_modify(|want| want.merge(ImageType::Icon.into()))
+                .or_insert(ImageType::Icon.into());
+        }
+    }
+
     pub fn style_image_texture(&mut self, name: &str) -> Option<Texture> {
+        self.record_image_dependency(name);
         self.res.context.style_image_texture(self.res.gpu, self.images, name)
     }
 
@@ -1217,7 +1236,7 @@ impl<'a> DynamicBuildCx<'a> {
     /// `StyleImageMissing` when absent and relayout when added or updated.
     pub fn depend_on_image(&mut self, name: &str) {
         if let Some(deps) = self.image_dependencies.as_deref_mut() {
-            deps.entry(name.to_owned()).or_insert(ImageType::Icon);
+            deps.entry(name.to_owned()).or_insert(ImageType::Icon.into());
         }
     }
 
@@ -1732,6 +1751,16 @@ pub(crate) struct DynamicHosted {
     /// The revision of `paint_resources` that the tiles' values were made
     /// with.
     paint_revision: (u64, u64),
+    /// The effective style-image version at which `base.image_dependencies`
+    /// was collected. Keeping dependencies across frames of the same version
+    /// lets plugins cache misses and lets cached terrain drapes skip
+    /// `prepare()` without cancelling in-flight sprite fetches.
+    image_dependencies_version: Option<u64>,
+    /// Per-layer offset added to `ImageStore::images_version()` when a style
+    /// or evaluated paint change clears `base.image_dependencies`, prompting
+    /// miss-caching plugins to re-declare their active images on the next
+    /// `prepare()`.
+    image_dependencies_epoch: u64,
 }
 
 impl DynamicHosted {
@@ -1748,6 +1777,16 @@ impl DynamicHosted {
             instance,
             paint_resources: PaintResources::default(),
             paint_revision: (0, 0),
+            image_dependencies_version: None,
+            image_dependencies_epoch: 0,
+        }
+    }
+
+    fn reset_image_dependencies(&mut self) {
+        if !self.base.image_dependencies.is_empty() {
+            self.base.image_dependencies.clear();
+            self.image_dependencies_version = None;
+            self.image_dependencies_epoch = self.image_dependencies_epoch.wrapping_add(1);
         }
     }
 
@@ -1824,6 +1863,11 @@ impl DynamicHosted {
         }
         let frame = parameters.frame();
         self.ready_tiles(gpu, parameters.context, &frame, tiles);
+        let style_image_version = images.images_version().wrapping_add(self.image_dependencies_epoch);
+        if self.image_dependencies_version != Some(style_image_version) {
+            self.base.image_dependencies.clear();
+            self.image_dependencies_version = Some(style_image_version);
+        }
         let DynamicHosted { base, values, tiles: map, picked, draws, instance, paint_resources, .. } = self;
         let (draws, picked, targets) = match into {
             DynamicDrawsFor::Map(targets) => (draws, &picked[..], Some(targets)),
@@ -1831,8 +1875,18 @@ impl DynamicHosted {
         };
         draws.begin();
         let res = Resources::new(&mut *gpu, &mut *parameters.context);
-        let mut cx =
-            DynamicPrepareCx { base, values, tiles: map, picked, res, frame: &frame, images, targets, paint_resources };
+        let mut cx = DynamicPrepareCx {
+            base,
+            values,
+            tiles: map,
+            picked,
+            res,
+            frame: &frame,
+            images,
+            targets,
+            paint_resources,
+            style_image_version,
+        };
         instance.prepare(&mut cx, tiles, draws);
         crate::layer::render_layer::finish_layer_draws(
             draws,
@@ -1868,6 +1922,7 @@ impl RenderLayer for DynamicHosted {
 
     fn restyle(&mut self, parameters: &TransitionParameters, style: &Arc<dyn ErasedLayerStyle>) {
         self.retire_draws();
+        self.reset_image_dependencies();
         if let Some(recovered) = DynamicLayerStyle::recover(style)
             && DynamicStyleLayerType::ptr_eq(recovered.dynamic_type(), self.layer_type.style_type())
         {
@@ -1888,6 +1943,9 @@ impl RenderLayer for DynamicHosted {
         let mut evaluated = self.values.evaluate(parameters);
         let mut cx = DynamicEvaluateCx { values: &self.values, parameters, evaluated: &mut evaluated };
         let evaluation = self.instance.evaluate(&mut cx);
+        if !self.base.image_dependencies.is_empty() && evaluated.paint != self.values.evaluated.paint {
+            self.reset_image_dependencies();
+        }
         self.base.passes = evaluation.passes();
         self.base.evaluation = evaluation;
         self.values.set_evaluated(&mut self.base, evaluated);
@@ -2182,16 +2240,8 @@ impl RenderLayer for DynamicHosted {
         self.draws.main()
     }
 
-    fn visit_draw_groups<'a>(&'a self, visit: &mut dyn FnMut(&'a crate::draw::draws::Group)) {
-        if self.base.is_renderable {
-            self.draws.visit_groups(visit);
-        }
-    }
-
-    fn visit_shadow_group<'a>(&'a self, visit: &mut dyn FnMut(&'a crate::draw::draws::Group)) {
-        if self.base.is_renderable {
-            self.draws.visit_shadow_group(visit);
-        }
+    fn frame_draws(&self) -> Option<&Draws> {
+        self.base.is_renderable.then_some(&self.draws)
     }
 
     fn upload(

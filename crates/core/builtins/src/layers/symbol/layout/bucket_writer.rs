@@ -3,6 +3,7 @@ use std::sync::Arc;
 use glam::Vec2;
 use mln_engine::MapMode;
 use mln_engine::draw::rows::FeatureRowVertex;
+use mln_engine::layer::BuildCx;
 use mln_engine::layer::binders::{PaintBinders as _, PopulateContext};
 use mln_engine::text::atlas::ImagePositions;
 use mln_engine::text::glyph::GlyphPositions;
@@ -16,6 +17,7 @@ use mln_style::expression::Value;
 use mln_style::expression::formatted::K_FORMATTED_SECTION_TEXT_COLOR;
 use mln_style::feature::GeometryCoordinate;
 use mln_style::hash::HashMap;
+use mln_style::layers::Symbol;
 use mln_style::range::Range;
 use mln_style::tile_id::CanonicalTileID;
 
@@ -88,7 +90,8 @@ enum SectionPaint {
 }
 
 /// Adds laid-out symbols' quads to a bucket's buffers, as runs.
-pub(super) struct BucketWriter<'a> {
+pub(super) struct BucketWriter<'a, 'cx> {
+    pub(super) cx: &'a mut BuildCx<'cx, Symbol>,
     text: &'a mut Buffer,
     icon: &'a mut Buffer,
     sdf_icon: &'a mut Buffer,
@@ -127,7 +130,7 @@ struct RunInfo {
     map_aligned: bool,
 }
 
-impl BucketWriter<'_> {
+impl BucketWriter<'_, '_> {
     /// Current number of emitted symbols (used as each feature's `sort_index`).
     pub(super) fn symbol_count(&self) -> usize {
         self.symbol_instances.len()
@@ -173,7 +176,7 @@ impl BucketWriter<'_> {
 
         // Icons go first, so that a text's runs follow its icon's.
         if let Some(icon) = &mut symbol.icon {
-            let size = self.icon_size.vertex_size_data(tile_feature, self.canonical);
+            let size = self.icon_size.vertex_size_data(tile_feature, self.canonical, symbols.shaped.icon_size);
             let buffer = if icon.sdf { &mut *self.sdf_icon } else { &mut *self.icon };
             let map_aligned = icon.rotation == Alignment::Map;
             let mut add = |run_quads: &[SymbolQuad], writing_modes| {
@@ -210,7 +213,7 @@ impl BucketWriter<'_> {
         if let Some(text) = &mut symbol.text
             && let Some(formatted_text) = &feature.formatted_text
         {
-            let size = self.text_size.vertex_size_data(tile_feature, self.canonical);
+            let size = self.text_size.vertex_size_data(tile_feature, self.canonical, feature.text_sizes[1]);
             let BucketWriter { text: buffer, paint_properties, canonical, world, section_overrides, text_rows, .. } =
                 self;
             // The text's runs share its line and the distances along it.
@@ -290,6 +293,7 @@ impl BucketWriter<'_> {
             }
         }
 
+        symbols.record_images(self.symbol_instances.len(), self.symbol_instance_pools);
         self.symbol_instances.push(symbol);
         if self.sort_features_by_key {
             let len = self.symbol_instances.len();
@@ -380,10 +384,10 @@ impl SymbolLayout {
         source_layer: &TileLayer<'_>,
         glyphs: &GlyphPositions,
         icons: &ImagePositions,
-        first_load: bool,
-        canonical: &CanonicalTileID,
-        world: &WorldMapping,
+        cx: &mut BuildCx<'_, Symbol>,
     ) -> Result<Option<SymbolBucket>, Error> {
+        let canonical = cx.canonical();
+        let world = cx.world();
         let style = SymbolBucketStyle {
             layout: Arc::clone(&self.layout),
             paint_properties: &self.layer_paint_properties,
@@ -416,6 +420,7 @@ impl SymbolLayout {
             .any(|p| p.text_binders.interleaved_vertex_buffer.stride != 0)
             .then(HashMap::default);
         let mut writer = BucketWriter {
+            cx,
             icon_rows,
             text_rows,
             text: &mut bucket.text,
@@ -443,7 +448,7 @@ impl SymbolLayout {
         bucket.icons_need_linear |= self.icons_need_linear;
         bucket.text_images = self.text_images;
         bucket.max_height_offset = max_height_offset(&bucket.symbol_instances);
-        bucket.just_reloaded = JustReloaded::new(!first_load);
+        bucket.just_reloaded = JustReloaded::new(!cx.first_load());
         Ok(Some(bucket))
     }
 }

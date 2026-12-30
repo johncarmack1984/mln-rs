@@ -233,6 +233,7 @@ impl Jobs {
             JobResult::Laid(_)
             | JobResult::Raster(_)
             | JobResult::Dem(_)
+            | JobResult::Sprite(_)
             | JobResult::Resource(_)
             | JobResult::Failed(_) => {}
         }

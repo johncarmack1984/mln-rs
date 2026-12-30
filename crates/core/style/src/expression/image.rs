@@ -31,6 +31,11 @@ impl Image {
     }
 
     #[must_use]
+    pub fn into_id(self) -> String {
+        self.image_id
+    }
+
+    #[must_use]
     pub fn is_available(&self) -> bool {
         self.available
     }

@@ -17,6 +17,11 @@ pub struct ImagePosition {
     pub padded_rect: RectU16,
     pub pixel_ratio: f32,
     pub sdf: bool,
+    /// The image can change while this allocation stays in place.
+    pub dynamic: bool,
+    /// Largest raster demand this answer can satisfy. Fixed images
+    /// including SDFs are independent of the display scale.
+    pub(crate) max_scale: u8,
     pub stretch_x: ImageStretches,
     pub stretch_y: ImageStretches,
     pub content: Option<ImageContent>,
@@ -35,6 +40,8 @@ impl ImagePosition {
             padded_rect: rect,
             pixel_ratio: image.pixel_ratio,
             sdf: image.sdf,
+            dynamic: image.is_dynamic(),
+            max_scale: u8::MAX,
             stretch_x: image.stretch_x.clone(),
             stretch_y: image.stretch_y.clone(),
             content: image.content,
@@ -68,6 +75,12 @@ impl ImagePosition {
         let tl = self.tl();
         let br = self.br();
         [tl[0], tl[1], br[0], br[1]]
+    }
+
+    /// Whether a sprite provider can supply a denser raster for this image.
+    #[must_use]
+    pub fn is_scalable(&self) -> bool {
+        self.max_scale != u8::MAX
     }
 
     /// The image's size in pixels: its texels inside the padding, over its

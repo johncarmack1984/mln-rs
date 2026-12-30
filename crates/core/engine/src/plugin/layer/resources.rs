@@ -122,8 +122,8 @@ impl ResourceBuilderBackend for EngineResourceBuilder<'_> {
     }
 }
 
-pub(super) struct EngineResources<'r, 'a> {
-    pub(super) inner: &'r mut Resources<'a>,
+pub(crate) struct EngineResources<'r, 'a> {
+    pub(crate) inner: &'r mut Resources<'a>,
 }
 
 impl ResourcesBackend for EngineResources<'_, '_> {

@@ -1,0 +1,98 @@
+# Sprite providers
+
+Register a sprite plugin to use its collections in a style.
+
+A name identifies one image with one layout box. A thousand features using
+`status:live` share a picture and animation phase. Adding an image with that
+name overrides the collection. Removing the override reveals the collection
+again.
+
+For cameras, video and other externally clocked sources, use the
+[map's image frame API](../crates/core/engine/src/map/map.rs). It accepts CPU
+pixels and native GPU image regions and can publish images and geographic
+sources together. Only dynamic images registered by the app accept these
+updates.
+
+## Style
+
+Ordinary sheets and typed collections share the same list. Use unqualified names
+for the `default` collection. This example assumes the app has registered the
+`svg` and `pulse` plugins.
+
+```json
+{
+  "sprite": [
+    { "id": "default", "url": "https://example.org/sheet" },
+    {
+      "id": "places",
+      "org.maplibre.mlnrs:type": "svg",
+      "url": "https://example.org/icons/{name}.svg",
+      "org.maplibre.mlnrs:assets": {
+        "park": { "url": "https://example.org/tree.svg" }
+      }
+    },
+    {
+      "id": "status",
+      "org.maplibre.mlnrs:type": "pulse",
+      "org.maplibre.mlnrs:assets": { "live": { "period-ms": 1200 } }
+    }
+  ]
+}
+```
+
+Use `"icon-image": "places:park"`, `["image", "status:live"]` or a data-driven
+name as usual. A collection ID has one owner. An unknown type produces a
+diagnostic and the entry is skipped. Its URL is never tried as a sheet.
+
+The host indexes the names once. For plugin entries, each named asset is an
+object with an optional `url` and provider-specific options. A named entry
+completely replaces the template. An unmatched name can use the collection URL
+with `{name}` escaped as one safe path component. The host rejects traversal
+components. No URL means no fetch. This gives the host enough information to
+apply resource policy, share downloads and enumerate explicit URLs for offline
+use. Template expansions require actual names.
+
+## Writing a provider
+
+Register a [`SpritePlugin`](../crates/plugin-sdk/src/sprite.rs) with
+`RegistryBuilder::add_sprite_plugin`.
+
+`prepare` runs on a worker. It receives the local name, JSON options without the
+URL, optional file bytes and the requested density. The renderer uses display
+scale and drawn size, including fitted icons. A provider can cap density. Return
+the actual pixel ratio and keep the logical dimensions (physical size divided by
+pixel ratio) and SDF mode stable across densities. The host keeps the higher
+resolution until eviction. File inputs and options are limited to 4 MiB each.
+Outputs must be nonempty, at most 4096 pixels on each side, with at most 64 MiB
+of pixels or recipe bytes.
+
+- `PreparedSprite::Pixels` supplies top-first premultiplied RGBA8 with distance
+  in alpha for an SDF.
+- `PreparedSprite::Render` supplies a portable recipe for `create_instance`. The
+  worker and renderer may be separate Wasm instances. The host can recreate the
+  renderer instance from this recipe after device loss.
+
+A `SpriteInstance` lives on one renderer. Each successful `render` records draws
+or writes one complete pixel buffer. Use `cx.resources()` to create programs,
+buffers, textures and meshes. `cx.draw` draws in image-local clip space (+Y up),
+in order over transparent black, with depth and clipping off. Use interpolated
+coordinates for effects. The private single-sample RGBA8 target feeds all atlas
+pages and standalone bindings by GPU copies. `cx.write_pixels` supplies the CPU
+equivalent.
+
+Use `cx.time_point_ns().unwrap_or(0)` to sample the map clock. Call
+`request_repaint()` for the next display frame or `request_repaint_after_ns` for
+a deadline. The earliest request wins. A still capture ignores future wakeups.
+Offscreen sprites stop scheduling frames. The renderer samples overdue
+animations when they return. With no repaint request, the last picture remains
+available to new consumers. A failed render stops the animation and keeps the
+last good picture, or resolves as missing if there is none.
+
+A layer's `style_image_info`, `style_image_pixels` and `style_image_texture`
+lookups create demand and return `None` while loading. The host remembers a
+layer's requested images across frames until `style_image_version` changes or
+the layer is hidden or removed, so layers may cache both missing lookups and
+resolved textures keyed by `(name, style_image_version)`. Reacquire a cached
+texture when `style_image_version` changes. Frame updates preserve the
+registration and version. `style_image_pixels` returns `None` for dynamic images
+even while paused.

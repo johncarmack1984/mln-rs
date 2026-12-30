@@ -151,6 +151,8 @@ impl Placer<'_> {
             text: (place_text || ctx.always_show_text) && !text_result.occluded,
             icon: (place_icon || ctx.always_show_icon) && !icon_result.occluded,
             skip_fade: offscreen || ctx.just_reloaded,
+            icon_offscreen: icon_result.offscreen,
+            text_offscreen: text_result.offscreen,
         };
         self.run.next.placements.insert(id, placement);
         self.symbol_placed(symbol, ctx, placement);

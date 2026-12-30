@@ -200,6 +200,7 @@ impl CoverStorage for CoverTileStorage<'_, '_> {
                 mode: self.parameters.mode,
                 pixel_ratio: self.parameters.pixel_ratio,
                 subdivision_granularity: self.parameters.subdivision_granularity,
+                has_sprite_providers: false,
                 first_load: true,
             };
             self.source.add_tile(*id, params, self.ctx)?;

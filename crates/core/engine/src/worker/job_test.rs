@@ -28,6 +28,7 @@ fn params() -> LayoutParams {
         mode: MapMode::Static,
         pixel_ratio: 1.0,
         subdivision_granularity: SubdivisionGranularitySetting::none(),
+        has_sprite_providers: false,
         first_load: true,
     }
 }

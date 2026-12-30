@@ -24,6 +24,7 @@ use mln_style::error::Error;
 use mln_style::hash::HashMap;
 use mln_style::layer::dynamic::UrlOrigin;
 
+use crate::image::provider::{Prepare, Reply};
 use crate::layer::dynamic::DynamicLayerType;
 use crate::layer::layer_resource::{
     DrawResourceRef, HeldResources, LayerResource, LayoutResource, LayoutResourceKey, ResourceState, reads_local_files,
@@ -106,6 +107,7 @@ pub(crate) struct LayerResourceStore {
     /// Counts the changes of resources' states.
     revision: u64,
     events: Vec<RendererEvent>,
+    pub(crate) sprites: Vec<Reply>,
 }
 
 struct Load {
@@ -113,11 +115,46 @@ struct Load {
     /// Dropping it cancels the load.
     _request: Request,
     /// The resources waiting for this URL.
-    waiters: Vec<Weak<LayerResource>>,
+    waiters: Vec<Consumer>,
+}
+
+/// Load and decode share scheduling and cancellation across both plugin kinds.
+enum Consumer {
+    Layer(Weak<LayerResource>),
+    Sprite(Weak<Prepare>),
+}
+
+impl Consumer {
+    fn alive(&self) -> bool {
+        match self {
+            Self::Layer(r) => r.strong_count() > 0,
+            Self::Sprite(r) => r.strong_count() > 0,
+        }
+    }
+    fn addr(&self) -> usize {
+        match self {
+            Self::Layer(r) => r.as_ptr().addr(),
+            Self::Sprite(r) => r.as_ptr().addr(),
+        }
+    }
+    fn job(&self, bytes: &Arc<Vec<u8>>) -> Option<Job> {
+        Some(match self {
+            Self::Layer(r) => {
+                let r = r.upgrade()?;
+                Job::Resource {
+                    layer_type: r.layer_type().clone(),
+                    kind: r.kind(),
+                    url: r.url().to_owned(),
+                    bytes: Arc::clone(bytes),
+                }
+            }
+            Self::Sprite(r) => Job::Sprite(r.upgrade()?.with_data(bytes)),
+        })
+    }
 }
 
 struct DecodeState {
-    resource: Weak<LayerResource>,
+    resource: Consumer,
     bytes: Arc<Vec<u8>>,
     in_flight: Option<(u64, Lane)>,
 }
@@ -286,14 +323,32 @@ impl LayerResourceStore {
         self.remove_decode(addr);
         self.set_state(resource, ResourceState::Loading);
         let url = resource.url().to_owned();
-        if !self.start_fetch(&url, Arc::downgrade(resource), cx) {
+        if !self.start_fetch(&url, Consumer::Layer(Arc::downgrade(resource)), cx) {
             self.fail(resource, &Error::failed("the map has no file source"), false);
         }
     }
 
+    pub(crate) fn prepare_sprite(&mut self, input: &Arc<Prepare>, url: Option<&str>, cx: &LoadCx<'_>) -> bool {
+        let consumer = Consumer::Sprite(Arc::downgrade(input));
+        if let Some(url) = url
+            && input.data.is_none()
+        {
+            return self.start_fetch(url, consumer, cx);
+        }
+        self.enqueue(consumer, input.data.clone().unwrap_or_default());
+        true
+    }
+
+    fn enqueue(&mut self, resource: Consumer, bytes: Arc<Vec<u8>>) {
+        let addr = resource.addr();
+        self.remove_decode(addr);
+        self.decodes.insert(addr, DecodeState { resource, bytes, in_flight: None });
+        self.queued_decodes.push_back(addr);
+    }
+
     /// Starts (or joins) a `FileSource` fetch for `url` with `waiter`.
     /// Returns `false` when the map has no file source.
-    fn start_fetch(&mut self, url: &str, waiter: Weak<LayerResource>, cx: &LoadCx<'_>) -> bool {
+    fn start_fetch(&mut self, url: &str, waiter: Consumer, cx: &LoadCx<'_>) -> bool {
         if let Some(load) = self.loads.get_mut(url) {
             load.waiters.push(waiter);
             return true;
@@ -331,22 +386,41 @@ impl LayerResourceStore {
         match result {
             Ok(bytes) => {
                 for waiter in load.waiters {
-                    let Some(resource) = waiter.upgrade() else { continue };
-                    let addr = Arc::as_ptr(&resource).addr();
-                    self.remove_decode(addr);
-                    self.decodes.insert(
-                        addr,
-                        DecodeState { resource: Arc::downgrade(&resource), bytes: Arc::clone(&bytes), in_flight: None },
-                    );
-                    self.queued_decodes.push_back(addr);
+                    if let Consumer::Sprite(input) = &waiter
+                        && bytes.len() > crate::image::provider::MAX_INPUT_BYTES
+                    {
+                        if let Some(input) = input.upgrade() {
+                            self.sprites.push(Reply {
+                                input,
+                                result: Err(Error::invalid_argument("sprite input too large")),
+                                retry: false,
+                                data: None,
+                            });
+                            settled = true;
+                        }
+                    } else if waiter.alive() {
+                        self.enqueue(waiter, Arc::clone(&bytes));
+                    }
                 }
             }
             Err(failure) => {
                 for waiter in load.waiters {
-                    let Some(resource) = waiter.upgrade() else { continue };
-                    let addr = Arc::as_ptr(&resource).addr();
-                    self.remove_decode(addr);
-                    self.fail(&resource, &failure.error, failure.retry);
+                    match waiter {
+                        Consumer::Layer(w) => {
+                            let Some(resource) = w.upgrade() else { continue };
+                            self.remove_decode(Arc::as_ptr(&resource).addr());
+                            self.fail(&resource, &failure.error, failure.retry);
+                        }
+                        Consumer::Sprite(w) => {
+                            let Some(input) = w.upgrade() else { continue };
+                            self.sprites.push(Reply {
+                                input,
+                                result: Err(failure.error.clone()),
+                                retry: failure.retry,
+                                data: None,
+                            });
+                        }
+                    }
                     settled = true;
                 }
             }
@@ -365,33 +439,18 @@ impl LayerResourceStore {
                 self.queued_decodes.pop_front();
                 continue;
             }
-            let Some(resource) = state.resource.upgrade() else {
-                self.queued_decodes.pop_front();
+            let Some(lane) = jobs.lane() else { break };
+            self.queued_decodes.pop_front();
+            let Some(job) = state.resource.job(&state.bytes) else {
                 self.decodes.remove(&addr);
                 continue;
             };
-            let Some(lane) = jobs.lane() else {
-                break;
-            };
-            self.queued_decodes.pop_front();
             self.next_job_id += 1;
             let job_id = self.next_job_id;
-            let bytes = {
-                let Some(state) = self.decodes.get_mut(&addr) else { continue };
-                state.in_flight = Some((job_id, lane));
-                Arc::clone(&state.bytes)
-            };
+            let Some(state) = self.decodes.get_mut(&addr) else { continue };
+            state.in_flight = Some((job_id, lane));
             self.in_flight_jobs.insert(job_id, addr);
-            let run = Run {
-                id: JobId::Resource(job_id),
-                job: Job::Resource {
-                    layer_type: resource.layer_type().clone(),
-                    kind: resource.kind(),
-                    url: resource.url().to_owned(),
-                    bytes,
-                },
-                superseded: Arc::new(AtomicBool::new(false)),
-            };
+            let run = Run { id: JobId::Resource(job_id), job, superseded: Arc::new(AtomicBool::new(false)) };
             jobs.submit(lane, run, inbox);
         }
     }
@@ -409,13 +468,24 @@ impl LayerResourceStore {
         if state.in_flight.is_none_or(|(id, _)| id != job_id) {
             return false;
         }
-        state.in_flight = None;
-        let Some(resource) = state.resource.upgrade() else {
-            self.decodes.remove(&addr);
-            return false;
+        let Some(state) = self.decodes.remove(&addr) else { return false };
+        let resource = match state.resource {
+            Consumer::Layer(w) => {
+                let Some(resource) = w.upgrade() else { return false };
+                resource
+            }
+            Consumer::Sprite(w) => {
+                let Some(input) = w.upgrade() else { return false };
+                let result = match result {
+                    JobResult::Sprite(output) => Ok(output),
+                    JobResult::Failed(e) => Err(e),
+                    _ => Err(Error::failed("unexpected sprite worker reply")),
+                };
+                let data = input.file.then_some(state.bytes);
+                self.sprites.push(Reply { input, result, retry: false, data });
+                return true;
+            }
         };
-
-        self.decodes.remove(&addr);
         match result {
             JobResult::Resource(mut decoded) => {
                 let key =
@@ -433,7 +503,8 @@ impl LayerResourceStore {
                 self.fail(&resource, &error, false);
                 true
             }
-            JobResult::Laid(_)
+            JobResult::Sprite(_)
+            | JobResult::Laid(_)
             | JobResult::NeedsDeps(_)
             | JobResult::NeedsData
             | JobResult::Raster(_)
@@ -458,7 +529,7 @@ impl LayerResourceStore {
             self.in_flight_jobs.remove(&job_id);
             if let Some(state) = self.decodes.get_mut(&addr) {
                 state.in_flight = None;
-                if state.resource.strong_count() > 0 {
+                if state.resource.alive() {
                     self.queued_decodes.push_back(addr);
                 }
             }
@@ -472,7 +543,7 @@ impl LayerResourceStore {
         for (_, addr) in jobs {
             if let Some(state) = self.decodes.get_mut(&addr) {
                 state.in_flight = None;
-                if state.resource.strong_count() > 0 {
+                if state.resource.alive() {
                     self.queued_decodes.push_back(addr);
                 }
             }
@@ -491,14 +562,11 @@ impl LayerResourceStore {
     /// the resources no tile holds.
     pub(crate) fn sweep(&mut self) {
         self.loads.retain(|_, load| {
-            load.waiters.retain(|waiter| waiter.strong_count() > 0);
+            load.waiters.retain(Consumer::alive);
             !load.waiters.is_empty()
         });
-        let dead_decodes: Vec<usize> = self
-            .decodes
-            .iter()
-            .filter_map(|(&addr, state)| (state.resource.strong_count() == 0).then_some(addr))
-            .collect();
+        let dead_decodes: Vec<usize> =
+            self.decodes.iter().filter_map(|(&addr, state)| (!state.resource.alive()).then_some(addr)).collect();
         for addr in dead_decodes {
             self.remove_decode(addr);
         }

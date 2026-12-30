@@ -548,7 +548,8 @@ impl StyleLoader {
         self.document_loaded = true;
         self.edited = false;
         self.sprites.clear();
-        self.sprite_list = parsed.sprites().to_vec();
+        // Plugin assets load with the tiles that ask for them.
+        self.sprite_list = parsed.sprites().iter().filter(|s| s.sheet_url().is_some()).cloned().collect();
         let mut sprite_events = Vec::new();
         if self.file_source.is_none() {
             self.sprites.push(SpriteLoad::new(None, 0));
@@ -580,6 +581,7 @@ impl StyleLoader {
     /// Requests `sprite`'s index and image, replacing an earlier load of it.
     fn request_sprite(&mut self, sprite: Sprite, events: &mut Vec<LoadEvent>) {
         let Some(file_source) = self.file_source.clone() else { return };
+        let Some(sprite_url) = sprite.sheet_url() else { return };
         events.push(LoadEvent::SpriteRequested(Some(sprite.clone())));
 
         let load = self.next_load();
@@ -591,8 +593,8 @@ impl StyleLoader {
             })
         };
         let requests = vec![
-            request(SpritePart::Json, Resource::sprite_json(&sprite.sprite_url, self.pixel_ratio)),
-            request(SpritePart::Image, Resource::sprite_image(&sprite.sprite_url, self.pixel_ratio)),
+            request(SpritePart::Json, Resource::sprite_json(sprite_url, self.pixel_ratio)),
+            request(SpritePart::Image, Resource::sprite_image(sprite_url, self.pixel_ratio)),
         ];
         let mut entry = SpriteLoad::new(Some(sprite), load);
         entry.requests = requests;

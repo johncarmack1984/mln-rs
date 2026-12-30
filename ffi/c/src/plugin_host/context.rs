@@ -873,7 +873,8 @@ pub(crate) fn prepare_cx_info(handle: u64) -> Result<HostReply, Error> {
     let picked_tiles: Vec<WireTileId> = cx.picked.iter().copied().map(from_overscaled_tile_id).collect();
     // SAFETY: `cx.raw_cx` lives for the enclosing synchronous `prepare` call.
     let (size, kind) = unsafe { (*cx.raw_cx).destination_info() };
-    let style_image_version = cx.images.images_version();
+    // SAFETY: `cx.raw_cx` lives for the enclosing synchronous `prepare` call.
+    let style_image_version = unsafe { (*cx.raw_cx).style_image_version() };
     HostReply::wire(&PrepareCxInfoReply {
         resources_handle,
         tile_handles,
@@ -923,6 +924,8 @@ pub(crate) fn prepare_cx_take_tile_changes(handle: u64, req: &[u8]) -> Result<Ho
 pub(crate) fn prepare_cx_style_image(handle: u64, req: &[u8]) -> Result<HostReply, Error> {
     let cx = borrow_prepare_cx(handle)?;
     let StyleImageReq { name, include_pixels } = decode_wire(req).map_err(abi_error)?;
+    // SAFETY: `cx.raw_cx` lives for the enclosing synchronous `prepare` call.
+    unsafe { (*cx.raw_cx).record_image_dependency(&name) };
     let Some(img) = cx.images.image(&name).filter(|img| !include_pixels || !img.is_dynamic()) else {
         return HostReply::wire(&Option::<WireStyleImageInfo>::None);
     };

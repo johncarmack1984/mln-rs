@@ -175,7 +175,10 @@ pub const COLOR_SCALE_BUCKETS: [u8; 4] = [1, 2, 4, 8];
 /// multiplier (`1, 2, 4, 8`) relative to `ONE_EM` (`24 px`).
 #[must_use]
 pub fn color_scale_bucket(physical_em_px: f32) -> u8 {
-    let ratio = physical_em_px / 24.0;
+    raster_scale_bucket(physical_em_px / 24.0)
+}
+
+pub(crate) fn raster_scale_bucket(ratio: f32) -> u8 {
     if ratio <= 1.0 {
         1
     } else if ratio <= 2.0 {

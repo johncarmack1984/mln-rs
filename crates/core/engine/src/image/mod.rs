@@ -13,6 +13,7 @@ pub(crate) mod decoder;
 mod frame;
 #[expect(clippy::module_inception, reason = "`image::image` holds `decode_image`")]
 mod image;
+pub(crate) mod provider;
 pub use frame::{DynamicImageTarget, GpuImage, GpuImageSource, ImageFrame, ImageFrames, WeakGpuImage};
 pub(crate) mod image_store;
 #[cfg(not(target_family = "wasm"))]

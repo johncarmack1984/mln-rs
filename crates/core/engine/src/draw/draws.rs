@@ -1008,7 +1008,6 @@ impl Group {
     }
 
     /// The meshes of the draws, in drawing order.
-    #[cfg(test)]
     pub(crate) fn meshes(&self) -> impl Iterator<Item = &Mesh> {
         self.draws.iter().map(|draw| &draw.mesh)
     }
@@ -1558,6 +1557,15 @@ impl Draws {
             group.finish(gpu, context, paint_params, []);
             context.declare_target(target);
         }
+    }
+
+    pub(crate) fn uses_texture(&self, context: &Context, texture: &crate::draw::store::Texture) -> bool {
+        let uses =
+            |group: &Group| group.meshes().any(|mesh| context.mesh(mesh).is_some_and(|obj| obj.uses_texture(texture)));
+        self.started
+            && (uses(&self.main)
+                || self.shadow.as_deref().is_some_and(uses)
+                || self.targets[..self.frame_targets].iter().any(|(_, group)| uses(group)))
     }
 
     /// Visits the groups that take a place in the layers' order and depth,

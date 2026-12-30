@@ -10,7 +10,6 @@ use mln_engine::text::{ShapeResults, ShapedText, TaggedString, TextOrientation, 
 use mln_engine::tile::TileLayer;
 use mln_style::error::Error;
 use mln_style::feature::GeometryTileFeature;
-use mln_style::layers::symbol_layer_properties::SymbolLayoutProperties;
 use mln_style::types::{
     AnchorOffsetPair, SymbolAnchorType, SymbolPlacementType, TextJustifyType, TextRotationAlignmentType,
     TextVariableAnchorType, TextWritingModeType, VariableAnchorOffsetCollection,
@@ -19,7 +18,7 @@ use mln_style::{StyleValue as _, i18n};
 use smallvec::SmallVec;
 
 use super::bucket_writer::BucketWriter;
-use super::{SymbolBuildScratch, SymbolLayout, evaluate_size, feature_context};
+use super::{SymbolBuildScratch, SymbolLayout, feature_context};
 use crate::layers::symbol::feature::VerticalText;
 use crate::layers::symbol::instance::{Justification, ShapedTextOrientations};
 
@@ -197,7 +196,7 @@ impl SymbolLayout {
         source_layer: &TileLayer<'_>,
         glyphs: &GlyphPositions,
         icons: &ImagePositions,
-        writer: &mut BucketWriter<'_>,
+        writer: &mut BucketWriter<'_, '_>,
         scratch: &mut SymbolBuildScratch,
     ) -> Result<(), Error> {
         let layout = Arc::clone(&self.layout);
@@ -221,11 +220,6 @@ impl SymbolLayout {
             let mut icon_offset = [0.0_f32, 0.0_f32];
             let mut variable_anchors = None;
             let [bucket_size, layout_size] = layout_feature.text_sizes;
-            let layout_icon_size = evaluate_size(
-                &self.icon_size,
-                &feature_context(zoom + 1.0, &feature, &canonical, &world),
-                SymbolLayoutProperties::default_icon_size(),
-            );
             let shaping_text_size = if layout_size > 0.0 { layout_size } else { bucket_size };
             let shaping_bucket_text_size = if bucket_size > 0.0 { bucket_size } else { shaping_text_size };
 
@@ -381,7 +375,7 @@ impl SymbolLayout {
             }
 
             if let Some(icon) = &layout_feature.icon
-                && let Some(image) = icons.get(icon.id())
+                && let Some(image) = icons.get(&icon.id)
             {
                 let context = feature_context(zoom, &feature, &canonical, &world);
                 icon_offset = layout.icon_offset.evaluate(&context);
@@ -404,7 +398,7 @@ impl SymbolLayout {
                     icon_offset,
                     variable_anchors,
                     text_size: shaping_text_size,
-                    icon_size: layout_icon_size,
+                    icon_size: layout_feature.icon.as_ref().map_or(1.0, |icon| icon.size),
                 };
                 self.add_feature(layout_feature, &feature, shaped, icons, writer, scratch)?;
             }

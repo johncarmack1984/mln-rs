@@ -360,9 +360,9 @@ impl Layer for RenderBackgroundLayer {
         let evaluated = &cx.values.evaluated.paint;
         let faded = evaluated.background_pattern.faded();
         let next_images = (!faded.to.is_empty()).then(|| {
-            let from = cx.parameters.images.image(faded.from.id())?;
-            let to = cx.parameters.images.image(faded.to.id())?;
-            Some((Arc::clone(from), Arc::clone(to)))
+            let from = cx.style_image(faded.from.id(), mln_engine::image::ImageType::Pattern).cloned();
+            let to = cx.style_image(faded.to.id(), mln_engine::image::ImageType::Pattern).cloned();
+            from.zip(to)
         });
         match next_images.flatten() {
             Some((from, to)) => {

@@ -19,6 +19,8 @@ pub mod program;
 pub mod projection;
 pub mod shaders;
 pub mod source;
+pub mod sprite;
+pub use sprite::{PreparedSprite, SpriteInstance, SpritePlugin, SpriteRenderCx, SpriteRequest};
 pub mod transform;
 pub mod types;
 

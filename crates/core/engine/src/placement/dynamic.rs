@@ -923,6 +923,7 @@ mod tests {
             index: &mut index,
             buckets: &*buckets,
             changed: &mut changed,
+            visible_images: &mut HashSet::default(),
         };
         placement.update(&mut update_cx);
         placed

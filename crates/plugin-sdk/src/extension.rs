@@ -188,6 +188,12 @@ impl<'a> StyleView<'a> {
 /// (`mln_engine::RegistryBuilder`) and C ABI (`mln_plugin_c::RegistryBuilder`)
 /// registry builders.
 pub trait PluginRegistrar {
+    /// Registers a sprite type, unique within this registry.
+    fn add_sprite_plugin<P: crate::SpritePlugin>(&mut self, plugin: P) -> Result<()> {
+        let _ = plugin;
+        Err(crate::Error::unsupported("sprite plugins are unavailable"))
+    }
+
     /// Registers a custom [`LayerPlugin`].
     fn add_layer_plugin<P: LayerPlugin>(&mut self, plugin: P) -> Result<()>;
 

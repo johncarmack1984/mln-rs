@@ -179,8 +179,9 @@ impl Shown<'_> {
             text: shows_early && text_always && (icon_always || !has_icons || *layout.icon_optional.uniform()),
             icon: shows_early && icon_always && (text_always || !has_text || *layout.text_optional.uniform()),
             skip_fade: true,
+            ..JointPlacement::UNPLACED
         });
-        let duplicate_opacity = JointOpacityState::new(JointPlacement { text: false, icon: false, skip_fade: true });
+        let duplicate_opacity = JointOpacityState::new(JointPlacement { skip_fade: true, ..JointPlacement::UNPLACED });
         // When neither this nor any later bucket in the layer can show an
         // unplaced symbol early, an id absent from `self.symbols.opacities`
         // evaluates to `duplicate_opacity` everywhere in this layer, so we can
@@ -1073,7 +1074,7 @@ mod tests {
         let mut symbols = Symbols::default();
         symbols.opacities.insert(
             NonZeroU32::MIN,
-            JointOpacityState::new(JointPlacement { text: true, icon: false, skip_fade: true }),
+            JointOpacityState::new(JointPlacement { text: true, skip_fade: true, ..JointPlacement::UNPLACED }),
         );
 
         let view = view_at(-76.0);

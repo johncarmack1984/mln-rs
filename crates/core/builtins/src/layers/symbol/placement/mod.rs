@@ -105,10 +105,13 @@ pub(crate) struct JointPlacement {
     /// skip the "fade in" animation, and if a subsequent viewport change
     /// brings them into view, they'll be fully visible right away.
     pub(crate) skip_fade: bool,
+    pub(crate) icon_offscreen: bool,
+    pub(crate) text_offscreen: bool,
 }
 
 impl JointPlacement {
-    pub(crate) const UNPLACED: JointPlacement = JointPlacement { text: false, icon: false, skip_fade: false };
+    pub(crate) const UNPLACED: JointPlacement =
+        JointPlacement { text: false, icon: false, skip_fade: false, icon_offscreen: false, text_offscreen: false };
 
     #[must_use]
     pub(crate) fn placed(self) -> bool {
@@ -896,6 +899,22 @@ impl Placement for SymbolPlacement {
                 } else {
                     BucketChanges::default()
                 };
+                for image in &bucket.symbol_instance_pools.images {
+                    if cx.visible_images.contains(&image.name) {
+                        continue;
+                    }
+                    let Some(id) = state.cross_tile_id(image.symbol) else { continue };
+                    let Some(opacity) = shown.symbols.opacities.get(&id) else { continue };
+                    let placement = shown.symbols.placements.get(&id);
+                    let visible = if image.inline {
+                        !opacity.text.is_hidden() && !placement.is_some_and(|p| p.text_offscreen)
+                    } else {
+                        !opacity.icon.is_hidden() && !placement.is_some_and(|p| p.icon_offscreen)
+                    };
+                    if visible {
+                        cx.visible_images.insert(image.name.clone());
+                    }
+                }
                 let translates = (&data.text_translate, &data.icon_translate);
                 changes.dynamic = shown.update_bucket_positions(bucket, state, cx.view, &data.tile, translates, None);
                 cx.changed.mark_wrap(id, wrap, changes);
@@ -1135,7 +1154,7 @@ mod tests {
     #[test]
     fn a_placement_settles_once_its_symbols_fade_in() {
         let id = NonZeroU32::MIN;
-        let shown = JointPlacement { text: true, icon: true, skip_fade: false };
+        let shown = JointPlacement { text: true, icon: true, ..JointPlacement::UNPLACED };
         let place = |prev: Symbols, fade| {
             let mut next = Symbols::default();
             next.placements.insert(id, shown);

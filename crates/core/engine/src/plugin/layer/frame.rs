@@ -2,6 +2,7 @@
 
 use std::any::Any;
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -43,7 +44,7 @@ use crate::draw::draws::{Draws, Group, LayerFrame};
 use crate::draw::projection::{
     TileMatrix, TileTransform, camera_relative_projection, globe_extrude_scale, tile_projection_ubo_with_depth,
 };
-use crate::image::image_store::ImageStore;
+use crate::image::image_store::{ImageDependencies, ImageStore, ImageType};
 use crate::layer::bucket_geometry::{bucket_indexes, bucket_vertices};
 use crate::layer::dynamic::{DynamicBucket, DynamicFrameTile, DynamicTileData, DynamicUpdateCx, PaintVertexCache};
 use crate::layer::layer_drawing::TileMap;
@@ -608,6 +609,18 @@ pub(super) struct EnginePrepareCxRo<'a, 't> {
     pub(super) destination: SharedTargetInfo,
     pub(super) paint_resources: &'a PaintResources,
     pub(super) images: &'a ImageStore,
+    pub(super) style_image_version: u64,
+    pub(super) looked_up: Cell<Vec<String>>,
+}
+
+impl EnginePrepareCxRo<'_, '_> {
+    fn record_lookup(&self, name: &str) {
+        if self.images.owns_sprite(name) {
+            let mut names = self.looked_up.take();
+            names.push(name.to_owned());
+            self.looked_up.set(names);
+        }
+    }
 }
 
 impl PaintResourcesBackend for EnginePrepareCxRo<'_, '_> {
@@ -634,10 +647,11 @@ impl PrepareCxReadBackend for EnginePrepareCxRo<'_, '_> {
     }
 
     fn style_image_version(&self) -> u64 {
-        self.images.images_version()
+        self.style_image_version
     }
 
     fn style_image_info(&self, name: &str) -> Option<StyleImageInfo> {
+        self.record_lookup(name);
         let img = self.images.image(name)?;
         Some(StyleImageInfo {
             width: img.size().width,
@@ -648,6 +662,7 @@ impl PrepareCxReadBackend for EnginePrepareCxRo<'_, '_> {
     }
 
     fn style_image_pixels(&self, name: &str) -> Option<&[u8]> {
+        self.record_lookup(name);
         self.images.image(name)?.pixels().map(|pixels| pixels.data.as_slice())
     }
 }
@@ -659,6 +674,7 @@ pub(super) struct EnginePrepareCxRw<'r, 'a> {
     pub(super) res: EngineResources<'r, 'a>,
     pub(super) targets: Option<&'r mut SharedTargets>,
     pub(super) evaluation: &'r mut Evaluation,
+    pub(super) image_dependencies: &'r mut ImageDependencies,
     pub(super) time_point: Option<Instant>,
 }
 
@@ -704,6 +720,12 @@ impl PrepareCxMutBackend for EnginePrepareCxRw<'_, '_> {
     }
 
     fn style_image_texture(&mut self, name: &str) -> Option<PluginTexture> {
+        if self.images.owns_sprite(name) {
+            self.image_dependencies
+                .entry(name.to_owned())
+                .and_modify(|want| want.merge(ImageType::Icon.into()))
+                .or_insert(ImageType::Icon.into());
+        }
         let inner = self.res.inner.context.style_image_texture(self.res.inner.gpu, self.images, name)?;
         Some(PluginTexture::from_handle(Box::new(EngineTexture { inner })))
     }

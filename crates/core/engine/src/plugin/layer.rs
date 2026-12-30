@@ -28,7 +28,7 @@ pub(super) mod build;
 pub(super) mod convert;
 mod frame;
 pub(super) mod query;
-mod resources;
+pub(crate) mod resources;
 mod validate;
 
 use self::build::{EngineTileBuildCx, EngineTileGeometryBuilder};
@@ -203,6 +203,8 @@ impl<I: LayerInstance> DynamicLayerInstance for PluginLayerInstance<I> {
             },
             paint_resources: cx.paint_resources,
             images: cx.images,
+            style_image_version: cx.style_image_version(),
+            looked_up: std::cell::Cell::new(Vec::new()),
         };
         let mut rw = EnginePrepareCxRw {
             images: cx.images,
@@ -211,6 +213,7 @@ impl<I: LayerInstance> DynamicLayerInstance for PluginLayerInstance<I> {
             res: EngineResources { inner: &mut cx.res },
             targets: cx.targets.as_deref_mut(),
             evaluation: &mut cx.base.evaluation,
+            image_dependencies: &mut cx.base.image_dependencies,
             time_point: cx.frame.time_point(),
         };
         let mut api_cx = PrepareCx::<I::TileResources>::new(
@@ -223,6 +226,9 @@ impl<I: LayerInstance> DynamicLayerInstance for PluginLayerInstance<I> {
         let mut draws_backend = EngineDraws { inner: out, invalid: InvalidTargetGroup };
         let mut api_draws = PluginDraws::from_backend(&mut draws_backend);
         self.instance.prepare(&mut api_cx, &mut api_draws);
+        for name in ro.looked_up.into_inner() {
+            cx.record_image_dependency(&name);
+        }
     }
 
     fn hit(

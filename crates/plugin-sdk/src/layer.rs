@@ -1308,7 +1308,9 @@ impl<'a, T: 'static> PrepareCx<'a, T> {
     }
 
     /// Monotonic version that increments whenever a style image is added,
-    /// updated, removed, or cleared. Publishing a frame leaves this unchanged.
+    /// updated, removed, or cleared, or when this layer's style changes
+    /// require re-resolving on-demand sprites. Publishing a frame leaves this
+    /// unchanged.
     #[must_use]
     pub fn style_image_version(&self) -> u64 {
         self.ro.style_image_version()
@@ -1322,8 +1324,11 @@ impl<'a, T: 'static> PrepareCx<'a, T> {
 
     /// Read-only RGBA8 texture shared by consumers of this image. The
     /// renderer updates its contents in place as frames arrive. Reacquire
-    /// it when the style image version changes. A dynamic image starts
-    /// transparent until its first frame.
+    /// it when [`style_image_version`](Self::style_image_version) changes.
+    /// Pending sprite-provider lookups remain active while the layer is
+    /// rendered until the style image version changes, so callers may cache
+    /// both missing lookups and resolved textures keyed by name and version.
+    /// A dynamic image starts transparent until its first frame.
     #[must_use]
     pub fn style_image_texture(&mut self, name: &str) -> Option<Texture> {
         self.rw.style_image_texture(name)

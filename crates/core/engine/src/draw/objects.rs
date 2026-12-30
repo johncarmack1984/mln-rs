@@ -1052,6 +1052,10 @@ impl DrawObjects {
         self.instance_attributes.is_some()
     }
 
+    pub(crate) fn uses_texture(&self, texture: &Texture) -> bool {
+        self.textures.iter().any(|(_, bound)| bound.as_ref() == Some(texture))
+    }
+
     /// The texture it binds at its program's texture slot `slot`.
     #[must_use]
     pub(crate) fn texture(&self, slot: TextureSlot) -> Option<&Texture> {

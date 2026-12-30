@@ -447,10 +447,8 @@ impl OfflineDownload {
 
         result.required_resource_count = result.required_resource_count.saturating_add(font_urls(&parser).len() as u64);
 
-        if !parser.sprites.is_empty() {
-            result.required_resource_count =
-                result.required_resource_count.saturating_add(4 * parser.sprites.len() as u64);
-        }
+        result.required_resource_count =
+            result.required_resource_count.saturating_add(4 * sprite_sheets(&parser).count() as u64);
 
         result.required_resource_count = result
             .required_resource_count
@@ -553,15 +551,12 @@ impl OfflineDownload {
             self.queue_resource(Resource::font_face(url));
         }
 
-        if !parser.sprites.is_empty() {
-            // Always request 1x and @2x sprite images for portability.
-            for sprite in &parser.sprites {
-                let sprite_url = &sprite.sprite_url;
-                self.queue_resource(Resource::sprite_image(sprite_url, 1.0));
-                self.queue_resource(Resource::sprite_image(sprite_url, 2.0));
-                self.queue_resource(Resource::sprite_json(sprite_url, 1.0));
-                self.queue_resource(Resource::sprite_json(sprite_url, 2.0));
-            }
+        // Always request 1x and @2x sprite images for portability.
+        for url in sprite_sheets(&parser) {
+            self.queue_resource(Resource::sprite_image(url, 1.0));
+            self.queue_resource(Resource::sprite_image(url, 2.0));
+            self.queue_resource(Resource::sprite_json(url, 1.0));
+            self.queue_resource(Resource::sprite_json(url, 2.0));
         }
 
         // The files plugin layers load that the style alone names; those
@@ -889,6 +884,11 @@ impl OfflineDownload {
         let message = format!("Can't parse {}: {error}", resource.url);
         self.observer.response_error(ResourceError::new(Reason::Other, message));
     }
+}
+
+/// Only sheet sprites have JSON and PNG resources at both pixel ratios.
+fn sprite_sheets(parser: &Parser) -> impl Iterator<Item = &str> {
+    parser.sprites.iter().filter_map(mln_style::sprite::Sprite::sheet_url)
 }
 
 /// A font file can serve several faces and any number of glyph ranges.

@@ -112,6 +112,7 @@ fn job(style: &Arc<SourceStyle>, data: DataInput, resolved: Resolved) -> Run {
             mode: MapMode::Static,
             pixel_ratio: 1.0,
             subdivision_granularity: SubdivisionGranularitySetting::none(),
+            has_sprite_providers: false,
             first_load: true,
         },
         resolved: Arc::new(resolved),
@@ -146,11 +147,9 @@ fn answer(dependencies: &Dependencies) -> Resolved {
     .unwrap();
     let (mut icon_map, mut pattern_map) = (ImageMap::new(), ImageMap::new());
     for image in sprite {
-        match dependencies.images.get(&image.id) {
-            Some(ImageType::Icon) => icon_map.insert(image.id.clone(), image),
-            Some(ImageType::Pattern) => pattern_map.insert(image.id.clone(), image),
-            None => None,
-        };
+        if let Some(request) = dependencies.images.get(&image.id) {
+            request.insert(&image, &mut icon_map, &mut pattern_map);
+        }
     }
     let mut atlas = DynamicTextureAtlas::default();
     let (glyph_page, image_page) =
@@ -180,7 +179,7 @@ fn lay_out(style: &Arc<SourceStyle>, data: &TileData, mut run: impl FnMut(Run) -
             JobResult::Laid(output) => return output,
             JobResult::NeedsDeps(needs) => resolved = answer(&needs),
             JobResult::NeedsData => panic!("the job carried its data"),
-            JobResult::Raster(_) | JobResult::Dem(_) | JobResult::Resource(_) => {
+            JobResult::Raster(_) | JobResult::Dem(_) | JobResult::Sprite(_) | JobResult::Resource(_) => {
                 panic!("a decode's result")
             }
             JobResult::Failed(error) => panic!("{error}"),
@@ -639,7 +638,7 @@ fn answers_cross_without_pixels() {
     glyphs.record_pbf_glyphs(&["Open Sans Regular".to_owned()], 0, (0..256).map(crate::text::glyph::GlyphID::new));
     let dependencies = Dependencies {
         glyphs,
-        images: [("interstate_1".to_owned(), ImageType::Icon)].into_iter().collect(),
+        images: [("interstate_1".to_owned(), ImageType::Icon.into())].into_iter().collect(),
         unavailable_images: VecSet::new(),
         layer_resources: VecSet::new(),
     };

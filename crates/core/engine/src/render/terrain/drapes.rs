@@ -629,6 +629,15 @@ pub(crate) struct Drapes {
 }
 
 impl Drapes {
+    /// Cached drapes keep sampling their layers' last pictures until redrawn.
+    pub(crate) fn uses_texture(&self, context: &Context, texture: &Texture) -> bool {
+        self.drapes
+            .iter()
+            .flat_map(|d| &d.stacks)
+            .flat_map(|s| &s.layers)
+            .any(|layer| layer.draws.uses_texture(context, texture))
+    }
+
     /// Starts a frame's update of the drapes, those of `cover`'s tiles in
     /// `view`, and of `stacks` stacks: keeps the drapes of the tiles and stacks
     /// it had, with what they keep of their layers and what they were drawn

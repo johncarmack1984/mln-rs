@@ -321,7 +321,7 @@ fn glyphs(font_stack: &[String], range: GlyphRange, builder: &mut Builder) -> ml
 }
 
 fn sprite(sprite: Option<&Sprite>, builder: &mut Builder) -> mln_runtime_event_sprite {
-    let (id, url) = sprite.map_or(("", ""), |sprite| (sprite.id.as_str(), sprite.sprite_url.as_str()));
+    let (id, url) = sprite.map_or(("", ""), |sprite| (sprite.id.as_str(), sprite.sheet_url().unwrap_or("")));
     mln_runtime_event_sprite { id: builder.text(id), url: builder.text(url) }
 }
 

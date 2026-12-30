@@ -217,10 +217,7 @@ pub(crate) enum SymbolSizeBinder {
         default_value: f32,
         canonical: Option<CanonicalTileID>,
     },
-    SourceFunction {
-        expression: PropertyExpression<f32>,
-        default_value: f32,
-    },
+    SourceFunction,
     CompositeFunction {
         expression: PropertyExpression<f32>,
         default_value: f32,
@@ -256,7 +253,7 @@ impl SymbolSizeBinder {
                     canonical: None,
                 };
             }
-            PropertyValue::Expression(expression) => expression.clone(),
+            PropertyValue::Expression(expression) => expression,
         };
         if expression.is_feature_constant() {
             let layout_size = expression.evaluate(
@@ -286,16 +283,16 @@ impl SymbolSizeBinder {
             SymbolSizeBinder::Constant {
                 layout_size,
                 covering_ranges,
-                expression: Some(expression),
+                expression: Some(expression.clone()),
                 default_value,
                 canonical: Some(canonical),
             }
         } else if expression.is_zoom_constant() {
-            SymbolSizeBinder::SourceFunction { expression, default_value }
+            SymbolSizeBinder::SourceFunction
         } else {
             let covering_zoom_stops = expression.covering_stops(tile_zoom, tile_zoom + 1.0);
             SymbolSizeBinder::CompositeFunction {
-                expression,
+                expression: expression.clone(),
                 default_value,
                 layout_zoom: tile_zoom + 1.0,
                 covering_zoom_stops,
@@ -307,28 +304,24 @@ impl SymbolSizeBinder {
         &self,
         feature: &dyn GeometryTileFeature,
         canonical: &CanonicalTileID,
+        layout_size: f32,
     ) -> Range<f32> {
         match self {
             SymbolSizeBinder::Constant { .. } => Range { min: 0.0, max: 0.0 },
-            SymbolSizeBinder::SourceFunction { expression, default_value } => {
-                let size = expression.evaluate(
-                    &EvaluationContext::from_feature(Some(feature)).with_canonical_tile_id(Some(canonical)),
-                    *default_value,
-                );
-                Range { min: size, max: size }
+            SymbolSizeBinder::SourceFunction => Range { min: layout_size, max: layout_size },
+            SymbolSizeBinder::CompositeFunction { expression, default_value, covering_zoom_stops, layout_zoom } => {
+                let at = |zoom| {
+                    if zoom == *layout_zoom {
+                        return layout_size;
+                    }
+                    expression.evaluate(
+                        &EvaluationContext::with_zoom_feature(zoom, Some(feature))
+                            .with_canonical_tile_id(Some(canonical)),
+                        *default_value,
+                    )
+                };
+                Range { min: at(covering_zoom_stops.min), max: at(covering_zoom_stops.max) }
             }
-            SymbolSizeBinder::CompositeFunction { expression, default_value, covering_zoom_stops, .. } => Range {
-                min: expression.evaluate(
-                    &EvaluationContext::with_zoom_feature(covering_zoom_stops.min, Some(feature))
-                        .with_canonical_tile_id(Some(canonical)),
-                    *default_value,
-                ),
-                max: expression.evaluate(
-                    &EvaluationContext::with_zoom_feature(covering_zoom_stops.max, Some(feature))
-                        .with_canonical_tile_id(Some(canonical)),
-                    *default_value,
-                ),
-            },
         }
     }
 
@@ -364,7 +357,7 @@ impl SymbolSizeBinder {
                 }
                 ZoomEvaluatedSize { kind, size_t: unused, size }
             }
-            SymbolSizeBinder::SourceFunction { .. } => {
+            SymbolSizeBinder::SourceFunction => {
                 ZoomEvaluatedSize { kind: SizeKind::Source, size_t: unused, size: unused }
             }
             SymbolSizeBinder::CompositeFunction { expression, covering_zoom_stops, .. } => {

@@ -796,6 +796,7 @@ impl Encoder {
         // - UPLOAD --------------------------------------------------------
         // The tiles' atlas first, whose textures the tiles bind, then the
         // tiles' buckets.
+        orchestrator.begin_sprites(parameters.context, frame.time_point);
         orchestrator.upload_atlas(gpu, parameters.context);
         let sources_ready =
             orchestrator.upload_sources(gpu, parameters.context, update_parameters.still_image.is_some());
@@ -925,6 +926,12 @@ impl Encoder {
         let layers_uploaded = Instant::now();
 
         // - DRAW ----------------------------------------------------------
+        let continuous =
+            update_parameters.mode == crate::MapMode::Continuous && update_parameters.still_image.is_none();
+        let (sprite_repaint, sprites_changed) = orchestrator.draw_sprites(gpu, &mut parameters, frame.time_point);
+        if continuous {
+            prepare_repaint = prepare_repaint.merge(sprite_repaint);
+        }
         // The 3D layers draw into depth from 0 to the passes' depth range
         // size, which the draw groups' count sets, and the layers that the
         // frame lends its commands draw with the projection that the frame's
@@ -961,7 +968,14 @@ impl Encoder {
         self.timings.upload = (uploaded - start) + (layers_uploaded - layers_updated);
         self.frame_transform = Some(frame_transform);
         let repaint = frame.repaint.merge(orchestrator.terrain().drape_repaint()).merge(prepare_repaint);
-        let mode = if frame.loaded && sources_ready { RenderMode::Full } else { RenderMode::Partial };
+        if sprites_changed {
+            emit(events, pending, RendererEvent::Invalidate);
+        }
+        let mode = if frame.loaded && sources_ready && !sprites_changed && !orchestrator.waiting_for_sprites() {
+            RenderMode::Full
+        } else {
+            RenderMode::Partial
+        };
         let (placement_changed, started, symbols_started) =
             (frame.placement_changed, frame.started, frame.symbols_started);
         orchestrator.recycle_tile_projections(frame);
@@ -1027,6 +1041,7 @@ impl Encoder {
             orchestrator.invalidate_layer_draws();
         }
         if !submitted_ok || error.is_some() {
+            orchestrator.invalidate_sprites();
             orchestrator.invalidate_cached_passes();
         }
         {

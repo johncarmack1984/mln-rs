@@ -45,6 +45,15 @@ pub(crate) struct SymbolInstancePools {
     /// The symbols' texts in UTF-8.
     #[wire(with = "pod")]
     pub(crate) keys: Vec<u8>,
+    /// Only dynamic images need a link back to their symbol at placement.
+    pub(crate) images: Vec<PlacedImage>,
+}
+
+#[derive(Clone, Debug, mln_wire::Wire)]
+pub(crate) struct PlacedImage {
+    pub(crate) symbol: usize,
+    pub(crate) name: String,
+    pub(crate) inline: bool,
 }
 
 impl SymbolInstancePools {

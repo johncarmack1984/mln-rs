@@ -353,15 +353,33 @@ impl Parser {
         } else if let Some(array) = value.as_array() {
             let mut sprite_ids = HashSet::default();
             for sprite_value in array {
-                if !sprite_value.is_object() {
+                let Some(object) = sprite_value.as_object() else {
                     tracing::warn!(target: log_target::PARSE_STYLE, "sprite child must be an object");
                     continue;
-                }
+                };
 
-                let mut error = Error::default();
-                let Some(sprite) = convert::<Sprite>(&Convertible::from(sprite_value), &mut error) else {
-                    tracing::warn!(target: log_target::PARSE_STYLE, error = %error.message, "Style sprite is invalid");
-                    continue;
+                let sprite = if let Some(value) = member(object, "org.maplibre.mlnrs:type") {
+                    let Some(kind) = value.as_str().filter(|kind| !kind.is_empty()) else {
+                        tracing::warn!(target: log_target::PARSE_STYLE, "Invalid sprite type");
+                        continue;
+                    };
+                    let Some(id) = sprite_value.get("id").as_str().filter(|id| !id.is_empty() && !id.contains(':'))
+                    else {
+                        tracing::warn!(target: log_target::PARSE_STYLE, "Invalid typed sprite id");
+                        continue;
+                    };
+                    let Some(sprite) = sprite_collection(sprite_value, id, kind) else {
+                        tracing::warn!(target: log_target::PARSE_STYLE, id, kind, "Invalid sprite collection");
+                        continue;
+                    };
+                    sprite
+                } else {
+                    let mut error = Error::default();
+                    let Some(sprite) = convert::<Sprite>(&Convertible::from(sprite_value), &mut error) else {
+                        tracing::warn!(target: log_target::PARSE_STYLE, error = %error.message, "Style sprite is invalid");
+                        continue;
+                    };
+                    sprite
                 };
 
                 if sprite_ids.contains(&sprite.id) {
@@ -438,12 +456,58 @@ impl Parser {
         crate::layer::font_stacks(self.layers.iter().map(Layer::style))
     }
 
-    /// The URLs of the files that the layers' resource properties name in
-    /// the style alone.
+    /// File URLs declared by layer properties and named assets of registered
+    /// sprite plugins. Sprite templates need a concrete image name and are
+    /// excluded.
     #[must_use]
     pub fn resource_urls(&self) -> VecSet<String> {
-        crate::layer::resource_urls(self.layers.iter().map(Layer::style))
+        let mut urls = crate::layer::resource_urls(self.layers.iter().map(Layer::style));
+        for sprite in &self.sprites {
+            if let crate::sprite::SpriteSource::Plugin { kind, assets, .. } = sprite.source()
+                && self.registry.has_sprite_type(kind)
+            {
+                urls.extend(assets.values().filter_map(|a| a.url.clone()));
+            }
+        }
+        urls
     }
+}
+
+fn sprite_collection(value: &Json<'_>, id: &str, kind: &str) -> Option<Sprite> {
+    use crate::sprite::SpriteSource;
+    let object = value.as_object()?;
+    let template = match member(object, "url") {
+        Some(v) => Some(v.as_str().filter(|s| s.contains("{name}"))?.to_owned()),
+        None => None,
+    };
+    let items = member(object, "org.maplibre.mlnrs:assets");
+    let mut assets = HashMap::default();
+    if let Some(items) = items {
+        for (name, item) in members(items.as_object()?) {
+            if name.is_empty() {
+                tracing::warn!(target: log_target::PARSE_STYLE, sprite = id, "Invalid sprite asset name");
+                continue;
+            }
+            let Some(asset) = parse_plugin_sprite_asset(item) else {
+                tracing::warn!(target: log_target::PARSE_STYLE, sprite = id, asset = name, "Invalid sprite asset");
+                continue;
+            };
+            assets.insert(name.to_owned(), asset);
+        }
+    }
+    if assets.is_empty() && template.is_none() {
+        return None;
+    }
+    Some(Sprite::from_source(id, SpriteSource::Plugin { kind: kind.to_owned(), template, assets }))
+}
+
+fn parse_plugin_sprite_asset(item: &Json<'_>) -> Option<crate::sprite::SpriteAsset> {
+    let mut options = serde_json::to_value(item).ok()?;
+    let url = match options.as_object_mut()?.remove("url") {
+        Some(v) => Some(v.as_str().filter(|s| !s.is_empty())?.to_owned()),
+        None => None,
+    };
+    Some(crate::sprite::SpriteAsset { url, options: options.to_string() })
 }
 
 struct LayerEntry<'a> {

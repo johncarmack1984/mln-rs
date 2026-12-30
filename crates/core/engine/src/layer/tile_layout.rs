@@ -38,6 +38,7 @@ pub(crate) struct LayoutParams {
     pub(crate) mode: MapMode,
     pub(crate) pixel_ratio: f32,
     pub(crate) subdivision_granularity: SubdivisionGranularitySetting,
+    pub(crate) has_sprite_providers: bool,
     /// Whether the tile has had no layout yet.
     pub(crate) first_load: bool,
 }
@@ -132,11 +133,9 @@ impl Dependencies {
             })
         });
         let images = self.images.iter().all(|(id, kind)| {
-            let positions = match kind {
-                ImageType::Icon => &resolved.icons,
-                ImageType::Pattern => &resolved.patterns,
-            };
-            positions.contains_key(id) || resolved.missing_images.contains(id)
+            resolved.missing_images.contains(id)
+                || ((!kind.icon || resolved.icons.get(id).is_some_and(|p| p.max_scale >= kind.scale))
+                    && (!kind.pattern || resolved.patterns.get(id).is_some_and(|p| p.max_scale >= kind.scale)))
         });
         let layer_resources = self.layer_resources.iter().all(|key| resolved.layer_resources.contains_key(key));
         glyphs && shapes && images && layer_resources
@@ -360,6 +359,7 @@ pub(crate) fn discover(input: &LayoutInput<'_>) -> Result<Discovered, Error> {
                     tile_layers: source,
                     font_faces: input.font_faces,
                     glyph_pbfs: input.glyph_pbfs,
+                    has_sprite_providers: input.params.has_sprite_providers,
                     glyph_dependencies: &mut discovered.dependencies.glyphs,
                     image_dependencies: &mut discovered.dependencies.images,
                     layer_resource_dependencies: &mut discovered.dependencies.layer_resources,
@@ -378,7 +378,7 @@ pub(crate) fn discover(input: &LayoutInput<'_>) -> Result<Discovered, Error> {
     }
 
     for id in unavailable_images.into_inner() {
-        discovered.dependencies.images.entry(id.clone()).or_insert(ImageType::Icon);
+        discovered.dependencies.images.entry(id.clone()).or_insert(ImageType::Icon.into());
         discovered.dependencies.unavailable_images.insert(id);
     }
     Ok(discovered)
@@ -428,6 +428,7 @@ pub(crate) fn build(discovered: Discovered, input: &LayoutInput<'_>, resolved: &
                     tile_layers: source,
                     font_faces: input.font_faces,
                     glyph_pbfs: input.glyph_pbfs,
+                    has_sprite_providers: input.params.has_sprite_providers,
                     glyph_dependencies: &mut GlyphDependencies::default(),
                     image_dependencies: &mut ImageDependencies::default(),
                     layer_resource_dependencies: &mut VecSet::new(),

@@ -92,6 +92,18 @@ impl Context {
         updated
     }
 
+    pub(crate) fn live_style_textures(&self) -> impl Iterator<Item = &String> {
+        self.style_textures.iter().filter_map(|(name, sample)| sample.texture.upgrade().map(|_| name))
+    }
+
+    pub(crate) fn sprite_sample(&self, image: &Arc<StyleImage>) -> Option<Texture> {
+        let sample = self.style_textures.get(&image.id)?;
+        if !sample.matches(image) {
+            return None;
+        }
+        sample.texture.upgrade()
+    }
+
     /// Returns a read-only texture backed by the style image `name`, creating
     /// and populating it on first request.
     pub(crate) fn style_image_texture(

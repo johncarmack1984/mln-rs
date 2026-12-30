@@ -345,7 +345,7 @@ fn a_relayout_for_an_image_never_starts_with_the_outdated_answer() {
 
     let resolved = |run: &Run| match &run.job {
         Job::Layout(job) => Arc::clone(&job.resolved),
-        Job::Raster { .. } | Job::Dem { .. } | Job::Resource { .. } => panic!("not a layout job"),
+        Job::Raster { .. } | Job::Dem { .. } | Job::Sprite(_) | Job::Resource { .. } => panic!("not a layout job"),
     };
     test.tile.store.images_mut().update_image(image("a"));
     test.tile.store.images_changed(&HashSet::from_iter(["a".to_owned()]));
@@ -597,6 +597,7 @@ fn a_panicking_native_job_fails() {
             mode: MapMode::Static,
             pixel_ratio: 1.0,
             subdivision_granularity: SubdivisionGranularitySetting::none(),
+            has_sprite_providers: false,
             first_load: true,
         },
         resolved: Arc::default(),

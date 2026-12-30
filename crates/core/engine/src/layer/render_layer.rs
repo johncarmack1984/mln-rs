@@ -31,7 +31,7 @@ use crate::draw::resources::Resources;
 use crate::draw::store::Texture;
 use crate::draw::vertex_attribute::Uniforms;
 use crate::geo::ScreenCoordinate;
-use crate::image::image_store::ImageStore;
+use crate::image::image_store::{ImageDependencies, ImageStore, ImageType};
 use crate::layer::bucket::ErasedBucket;
 use crate::layer::dynamic::DynamicLayerType;
 use crate::layer::layer_drawing::{ChangedBuckets, TileMap};
@@ -437,6 +437,10 @@ pub struct RenderLayerBase {
     /// relative to ground, optionally reported by a layer during its update
     /// (for example once decoded draw resources such as 3D models are loaded).
     pub(crate) elevation_bounds: (f32, f32),
+
+    /// Style images requested directly by this layer (outside tile layouts),
+    /// for on-demand sprite provider resolution and animated pattern tracking.
+    pub(crate) image_dependencies: ImageDependencies,
 }
 
 impl RenderLayerBase {
@@ -471,6 +475,7 @@ impl RenderLayerBase {
             writes_late_depth: false,
             found: 0..0,
             elevation_bounds: (0.0, 0.0),
+            image_dependencies: ImageDependencies::default(),
         }
     }
 }
@@ -866,9 +871,22 @@ pub struct UpdateCx<'a, 'p, L: Layer> {
     pub parameters: &'a mut LayerUpdateParameters<'p>,
     picked: &'a mut Vec<OverscaledTileID>,
     draws_dirty: &'a mut bool,
+    image_dependencies: &'a mut ImageDependencies,
 }
 
 impl<L: Layer> UpdateCx<'_, '_, L> {
+    /// Looks up style image `id` and records a layer-level dependency on it as
+    /// `kind`, so on-demand sprite providers resolve and update it.
+    #[must_use]
+    pub fn style_image(&mut self, id: &str, kind: ImageType) -> Option<&Arc<mln_style::image::StyleImage>> {
+        if self.parameters.images.owns_sprite(id) {
+            self.image_dependencies
+                .entry(id.to_owned())
+                .and_modify(|want| want.merge(kind.into()))
+                .or_insert(kind.into());
+        }
+        self.parameters.images.image(id)
+    }
     /// The deepest zoom the layer's source has tiles of; `None` for a layer
     /// without a source or a source without tiles.
     #[must_use]
@@ -1737,14 +1755,24 @@ pub trait RenderLayer {
     /// The main draw group, where an isolated ground receiver takes its shadow.
     fn main_group(&mut self) -> &mut Group;
 
+    fn frame_draws(&self) -> Option<&Draws>;
+
     /// Visits the groups of the layer's draws of the frame that take a place
     /// in the layers' order and depth, in drawing order: none unless the
     /// frame draws the layer. They are the groups `upload` and `render`
     /// upload and draw.
-    fn visit_draw_groups<'a>(&'a self, visit: &mut dyn FnMut(&'a Group));
+    fn visit_draw_groups<'a>(&'a self, visit: &mut dyn FnMut(&'a Group)) {
+        if let Some(draws) = self.frame_draws() {
+            draws.visit_groups(visit);
+        }
+    }
 
     /// Visits the layer's shadow-caster draw group, if it has any shadow draws.
-    fn visit_shadow_group<'a>(&'a self, visit: &mut dyn FnMut(&'a Group));
+    fn visit_shadow_group<'a>(&'a self, visit: &mut dyn FnMut(&'a Group)) {
+        if let Some(draws) = self.frame_draws() {
+            draws.visit_shadow_group(visit);
+        }
+    }
 
     /// Uploads the meshes and per-draw projections of the layer's draws,
     /// before the frame draws them.
@@ -1890,8 +1918,12 @@ impl<L: Layer> RenderLayer for Hosted<L> {
     fn update(&mut self, parameters: &mut LayerUpdateParameters<'_>) {
         let casts_shadow = self.casts_shadow();
         let Hosted { base, values, tiles: map, picked, draws_dirty, layer, .. } = self;
+        base.image_dependencies.clear();
         if !has_tiles::<L>() {
-            layer.update(UpdateCx { values, parameters, picked, draws_dirty }, &[]);
+            layer.update(
+                UpdateCx { values, parameters, picked, draws_dirty, image_dependencies: &mut base.image_dependencies },
+                &[],
+            );
             return;
         }
         let start = parameters.found.len();
@@ -1937,7 +1969,16 @@ impl<L: Layer> RenderLayer for Hosted<L> {
                 *draws_dirty = true;
             }
             if !map.is_empty() {
-                layer.update(UpdateCx { values, parameters, picked, draws_dirty }, &[]);
+                layer.update(
+                    UpdateCx {
+                        values,
+                        parameters,
+                        picked,
+                        draws_dirty,
+                        image_dependencies: &mut base.image_dependencies,
+                    },
+                    &[],
+                );
                 map.set_tiles(std::iter::empty());
                 *draws_dirty = true;
             }
@@ -1949,7 +1990,10 @@ impl<L: Layer> RenderLayer for Hosted<L> {
         if base.passes != prev_passes {
             *draws_dirty = true;
         }
-        layer.update(UpdateCx { values, parameters, picked, draws_dirty }, &tiles);
+        layer.update(
+            UpdateCx { values, parameters, picked, draws_dirty, image_dependencies: &mut base.image_dependencies },
+            &tiles,
+        );
         if map.set_tiles(tiles.iter().map(|tile| tile.id())) {
             *draws_dirty = true;
         }
@@ -2138,6 +2182,7 @@ impl<L: Layer> RenderLayer for Hosted<L> {
         self.draws_dirty = true;
         self.prepared_epochs = None;
         if !renderable {
+            self.base.image_dependencies.clear();
             self.tiles.clear_tiles();
             self.draws.clear();
             self.clip_occluders.clear();
@@ -2169,16 +2214,8 @@ impl<L: Layer> RenderLayer for Hosted<L> {
         self.draws.main()
     }
 
-    fn visit_draw_groups<'a>(&'a self, visit: &mut dyn FnMut(&'a Group)) {
-        if self.base.is_renderable {
-            self.draws.visit_groups(visit);
-        }
-    }
-
-    fn visit_shadow_group<'a>(&'a self, visit: &mut dyn FnMut(&'a Group)) {
-        if self.base.is_renderable {
-            self.draws.visit_shadow_group(visit);
-        }
+    fn frame_draws(&self) -> Option<&Draws> {
+        self.base.is_renderable.then_some(&self.draws)
     }
 
     fn upload(&mut self, gpu: &mut dyn Gpu, context: &mut Context, clip_depth: Option<ClipLayerDepth>) {

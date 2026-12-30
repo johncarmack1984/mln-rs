@@ -127,6 +127,7 @@ pub(crate) enum Job {
     },
     /// Decodes a plugin layer resource on a worker, producing wire-native
     /// layout and draw data.
+    Sprite(crate::image::provider::Prepare),
     Resource {
         #[wire(with = "resource_layer_type")]
         layer_type: DynamicLayerType,
@@ -313,6 +314,7 @@ pub(crate) enum JobResult {
     Dem(DEMData),
     /// A decoded plugin layer resource.
     Resource(DecodedResource),
+    Sprite(crate::image::provider::Output),
     Failed(Error),
 }
 
@@ -361,6 +363,10 @@ pub(crate) fn run_job(
             let dem = image.and_then(|image| DEMData::new(&image, encoding).map_err(Error::failed));
             guard.finish(dem.map_or_else(JobResult::Failed, JobResult::Dem), JobTimes::default());
         }),
+        Job::Sprite(input) => {
+            let result = input.run().map_or_else(JobResult::Failed, JobResult::Sprite);
+            guard.finish(result, JobTimes::default());
+        }
         Job::Resource { layer_type, kind, url, bytes } => {
             decode_resource_job(&layer_type, kind, &url, &bytes, guard);
         }
@@ -547,13 +553,13 @@ fn layout(
         Ok(built) => {
             let mut missing_build_image = false;
             for (name, kind) in built.image_dependencies {
-                if !available_images.contains(&name)
-                    && !resolved.icons.contains_key(&name)
-                    && !resolved.missing_images.contains(&name)
-                {
+                if let Some(icon) = resolved.icons.get(&name) {
+                    missing_build_image |= icon.max_scale < kind.scale;
+                } else if !resolved.missing_images.contains(&name) {
                     missing_build_image = true;
                 }
-                deps.images.entry(name).or_insert(kind);
+                let request = deps.images.entry(name).or_insert(kind);
+                request.merge(kind);
             }
             for name in built.unavailable_images.into_inner() {
                 if !available_images.contains(&name)
@@ -562,7 +568,7 @@ fn layout(
                 {
                     missing_build_image = true;
                 }
-                deps.images.entry(name.clone()).or_insert(crate::image::image_store::ImageType::Icon);
+                deps.images.entry(name.clone()).or_insert(crate::image::image_store::ImageType::Icon.into());
                 deps.unavailable_images.insert(name);
             }
             if missing_build_image {

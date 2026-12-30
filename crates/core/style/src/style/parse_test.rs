@@ -131,9 +131,122 @@ fn sprite_is_a_url_or_an_array_of_them() {
         let mut parser = Parser::new(&StyleRegistry::with_builtins());
         parser.parse(&format!(r#"{{"version": 8, "sprite": {sprite}}}"#)).unwrap();
         let sprites: Vec<_> =
-            parser.sprites.iter().map(|sprite| (sprite.id.as_str(), sprite.sprite_url.as_str())).collect();
+            parser.sprites.iter().map(|sprite| (sprite.id.as_str(), sprite.sheet_url().unwrap_or(""))).collect();
         assert_eq!(expected, sprites, "{sprite}");
     }
+}
+
+#[test]
+fn typed_plugin_sprites_parse_without_experimental_style() {
+    use crate::sprite::SpriteSource;
+
+    let json = r#"{"version":8,"sprite":[
+        {"id":"bad","org.maplibre.mlnrs:type":false,"url":"invalid"},
+        {"id":"icons","org.maplibre.mlnrs:type":"test","url":"{name}"},
+        {"id":"map","url":"sheet"}
+    ]}"#;
+    let mut standard = Parser::new(&StyleRegistry::with_builtins());
+    standard.parse(json).unwrap();
+    assert_eq!(standard.sprites.len(), 2);
+    assert!(
+        matches!(standard.sprites[0].source(), SpriteSource::Plugin { kind, template, .. } if kind == "test" && template.as_deref() == Some("{name}"))
+    );
+    assert_eq!(standard.sprites[1], Sprite::new("map", "sheet"));
+}
+
+#[test]
+fn resource_urls_include_only_registered_sprite_plugin_assets() {
+    let json = r#"{"version":8,"sprite":[
+        {
+            "id":"known",
+            "org.maplibre.mlnrs:type":"svg",
+            "url":"https://example.org/icons/{name}.svg",
+            "org.maplibre.mlnrs:assets":{
+                "park":{"url":"https://example.org/tree.svg"},
+                "inline":{"inline":"<svg/>"}
+            }
+        },
+        {
+            "id":"unknown",
+            "org.maplibre.mlnrs:type":"unregistered",
+            "org.maplibre.mlnrs:assets":{
+                "other":{"url":"https://example.org/ignored.bin"}
+            }
+        }
+    ]}"#;
+
+    let mut without = Parser::new(&StyleRegistry::with_builtins());
+    without.parse(json).unwrap();
+    assert!(without.resource_urls().is_empty());
+
+    let mut registry = StyleRegistry::builtins();
+    registry.add_sprite_type("svg");
+    let mut with_svg = Parser::new(&Arc::new(registry));
+    with_svg.parse(json).unwrap();
+    assert_eq!(with_svg.resource_urls().iter().collect::<Vec<_>>(), ["https://example.org/tree.svg"]);
+}
+
+#[test]
+fn plugin_sprite_assets_are_validated_individually() {
+    use crate::sprite::SpriteSource;
+
+    let log = LogCapture::new();
+    let json = r#"{"version":8,"sprite":[
+        {
+            "id":"mixed",
+            "org.maplibre.mlnrs:type":"svg",
+            "org.maplibre.mlnrs:assets":{
+                "good":{"url":"https://example.org/good.svg","scale":2},
+                "empty_url":{"url":""},
+                "bad_url":{"url":42},
+                "not_object":"nope",
+                "":{"url":"https://example.org/unnamed.svg"}
+            }
+        },
+        {
+            "id":"template_survives",
+            "org.maplibre.mlnrs:type":"svg",
+            "url":"https://example.org/{name}.svg",
+            "org.maplibre.mlnrs:assets":{"broken":123}
+        },
+        {
+            "id":"all_bad",
+            "org.maplibre.mlnrs:type":"svg",
+            "org.maplibre.mlnrs:assets":{"broken":{"url":""}}
+        },
+        {
+            "id":"bad_template",
+            "org.maplibre.mlnrs:type":"svg",
+            "url":"https://example.org/no-placeholder.svg",
+            "org.maplibre.mlnrs:assets":{"good":{"url":"https://example.org/good.svg"}}
+        },
+        {
+            "id":"bad_assets_field",
+            "org.maplibre.mlnrs:type":"svg",
+            "url":"https://example.org/{name}.svg",
+            "org.maplibre.mlnrs:assets":[]
+        }
+    ]}"#;
+
+    let mut parser = Parser::new(&StyleRegistry::with_builtins());
+    parser.parse(json).unwrap();
+    let ids: Vec<_> = parser.sprites.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(ids, ["mixed", "template_survives"]);
+
+    let SpriteSource::Plugin { assets, template, .. } = parser.sprites[0].source() else {
+        panic!("expected plugin sprite");
+    };
+    assert_eq!(template.as_deref(), None);
+    assert_eq!(assets.len(), 1);
+    assert_eq!(assets["good"].url.as_deref(), Some("https://example.org/good.svg"));
+
+    let SpriteSource::Plugin { assets, template, .. } = parser.sprites[1].source() else {
+        panic!("expected plugin sprite");
+    };
+    assert_eq!(template.as_deref(), Some("https://example.org/{name}.svg"));
+    assert!(assets.is_empty());
+
+    assert!(log.messages().iter().any(|m| m.msg.contains("Invalid sprite asset")));
 }
 
 fn font_stacks(stacks: &[&[&str]]) -> VecSet<FontStack> {

@@ -41,6 +41,63 @@ fn visible_symbols(map: &mut Display, layer_id: Option<&str>) -> usize {
     map.query(&view, &options).len()
 }
 
+#[test]
+fn an_animated_icon_only_requests_frames_while_on_screen() {
+    use mln_plugin::{PreparedSprite, SpriteInstance, SpritePlugin, SpriteRenderCx, SpriteRequest, StyleImageInfo};
+
+    struct Marker;
+
+    impl SpritePlugin for Marker {
+        fn name(&self) -> &'static str {
+            "marker"
+        }
+
+        fn prepare(&self, _: SpriteRequest<'_>) -> mln_plugin::Result<PreparedSprite> {
+            let info = StyleImageInfo { width: 1, height: 1, pixel_ratio: 1., sdf: false };
+            Ok(PreparedSprite::Render { info, recipe: Vec::new() })
+        }
+
+        fn create_instance(&self, _: StyleImageInfo, _: &[u8]) -> mln_plugin::Result<Box<dyn SpriteInstance>> {
+            Ok(Box::new(Marker))
+        }
+    }
+
+    impl SpriteInstance for Marker {
+        fn render(&mut self, cx: &mut SpriteRenderCx<'_>) -> mln_plugin::Result<()> {
+            cx.request_repaint();
+            cx.write_pixels(&[255; 4])
+        }
+    }
+
+    let mut builder = mln_engine::RegistryBuilder::new();
+    mln_builtins::register_builtins(&mut builder).unwrap();
+    builder.add_sprite_plugin(Marker).unwrap();
+    let mut map = Display::new(StillOptions { registry: Some(builder.build()), ..StillOptions::default() });
+    map.load_json(
+        r#"{
+        "version": 8,
+        "sprite": [{"id":"status","org.maplibre.mlnrs:type":"marker","org.maplibre.mlnrs:assets":{"live":{}}}],
+        "sources": {"point":{"type":"geojson","data":{"type":"Point","coordinates":[120,0]}}},
+        "layers": [{"id":"icon","type":"symbol","source":"point",
+            "layout":{"icon-image":"status:live","icon-allow-overlap":true}}]
+    }"#,
+    );
+    // At zoom zero the same tile stays in view throughout.
+    map.frames_until(0, |_| false, |status| status.mode == RenderMode::Full);
+    for (longitude, animating) in [(0., false), (120., true), (0., false)] {
+        map.jump(CameraOptions { center: Some(lat_lng(0., longitude)), ..CameraOptions::default() });
+        // Let placement finish fading symbols before checking animation demand.
+        let repaint = loop {
+            map.advance(Duration::from_secs(1));
+            let (frame, status) = map.frame(DemandMode::Force);
+            if !status.unwrap().placement_changed && frame.mode == RenderMode::Full {
+                break frame.needs_repaint;
+            }
+        };
+        assert_eq!(repaint, animating, "center longitude {longitude}");
+    }
+}
+
 // MARK: - Collisions
 
 /// A continuous 256 by 256 map of `count` icons `spacing` degrees of

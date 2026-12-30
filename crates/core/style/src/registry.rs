@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use crate::collections::VecMap;
+use crate::collections::{VecMap, VecSet};
 use crate::conversion::{Convertible, Error};
 use crate::crs::WorldMapping;
 use crate::expression::{Dependency, Functions};
@@ -34,6 +34,7 @@ pub struct StyleRegistry {
     root_members: VecMap<Arc<str>, Arc<dyn ErasedMember>>,
     layer_members: VecMap<Arc<str>, Arc<dyn ErasedMember>>,
     projections: VecMap<String, MapProjection>,
+    sprite_types: VecSet<Arc<str>>,
 }
 
 /// A member's JSON value, and its parsed value + expression dependencies where
@@ -80,7 +81,20 @@ impl StyleRegistry {
             root_members,
             layer_members,
             projections: projections_by_name,
+            sprite_types: VecSet::new(),
         }
+    }
+
+    /// Registers a sprite provider type name so style parsing and offline
+    /// resource enumeration recognize its collections.
+    pub fn add_sprite_type(&mut self, name: impl Into<Arc<str>>) {
+        self.sprite_types.insert(name.into());
+    }
+
+    /// Whether a sprite provider type named `name` is registered.
+    #[must_use]
+    pub fn has_sprite_type(&self, name: &str) -> bool {
+        self.sprite_types.contains(name)
     }
 
     /// Allows experimental core style syntax when parsing styles and edits.
@@ -104,7 +118,7 @@ impl StyleRegistry {
     }
 
     #[cfg(test)]
-    fn builtins() -> Self {
+    pub(crate) fn builtins() -> Self {
         use crate::layer::style_entry;
         use crate::layers::{
             Background, Circle, ColorRelief, Fill, FillExtrusion, Heatmap, Hillshade, Line, Raster, Symbol,
@@ -274,6 +288,7 @@ impl std::fmt::Debug for StyleRegistry {
             .field("root_members", &self.root_members.keys().collect::<Vec<_>>())
             .field("layer_members", &self.layer_members.keys().collect::<Vec<_>>())
             .field("projections", &self.projections.keys().collect::<Vec<_>>())
+            .field("sprite_types", &self.sprite_types.iter().collect::<Vec<_>>())
             .finish_non_exhaustive()
     }
 }

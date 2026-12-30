@@ -140,6 +140,7 @@ pub(crate) fn outdated_by(result: &JobResult, then: &VecSet<String>, now: &VecSe
         | JobResult::Raster(_)
         | JobResult::Dem(_)
         | JobResult::Failed(_)
+        | JobResult::Sprite(_)
         | JobResult::Resource(_) => return false,
     };
     deps.unavailable_images.iter().any(|id| now.contains(id))

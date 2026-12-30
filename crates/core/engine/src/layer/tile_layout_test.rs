@@ -46,6 +46,7 @@ fn params() -> LayoutParams {
         mode: MapMode::Static,
         pixel_ratio: 1.0,
         subdivision_granularity: SubdivisionGranularitySetting::none(),
+        has_sprite_providers: false,
         first_load: true,
     }
 }
@@ -96,10 +97,11 @@ fn discover_records_what_the_layouts_need() {
         glyphs[&font_stack_hash(&stack)].ids.keys().copied().collect::<Vec<_>>(),
         [GlyphID::from(u16::from(b'a')), GlyphID::from(u16::from(b'b'))]
     );
-    let mut images: Vec<(&str, ImageType)> =
-        discovered.dependencies.images.iter().map(|(id, kind)| (id.as_str(), *kind)).collect();
-    images.sort_by_key(|(id, _)| *id);
-    assert_eq!(images, [("marker", ImageType::Icon), ("missing", ImageType::Icon), ("stripes", ImageType::Pattern)]);
+    let images = &discovered.dependencies.images;
+    assert_eq!(images.len(), 3);
+    assert_eq!(images["marker"], ImageType::Icon.into());
+    assert_eq!(images["missing"], ImageType::Icon.into());
+    assert_eq!(images["stripes"], ImageType::Pattern.into());
 }
 
 #[test]
@@ -252,7 +254,7 @@ fn dependencies_are_satisfied_once_each_is_answered() {
     )]);
     let dependencies = Dependencies {
         glyphs,
-        images: [("icon".to_owned(), ImageType::Icon), ("pattern".to_owned(), ImageType::Pattern)]
+        images: [("icon".to_owned(), ImageType::Icon.into()), ("pattern".to_owned(), ImageType::Pattern.into())]
             .into_iter()
             .collect(),
         unavailable_images: VecSet::new(),

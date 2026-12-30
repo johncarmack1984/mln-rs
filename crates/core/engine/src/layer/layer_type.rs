@@ -436,6 +436,7 @@ impl<T: StyleLayerType, L: Layout<T>> ErasedLayout for TypedLayout<T, L> {
             tile_layers,
             resolved,
             feature_index: &mut built.feature_index,
+            image_dependencies: &mut built.image_dependencies,
         };
         let Some(bucket) = layout.build(&mut cx)? else {
             return Ok(());

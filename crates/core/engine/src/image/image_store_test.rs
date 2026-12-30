@@ -16,7 +16,7 @@ fn image(id: &str, size: u32, pixel_ratio: f32, sdf: bool) -> Arc<StyleImage> {
 }
 
 fn icons_of(ids: &[&str]) -> ImageDependencies {
-    ids.iter().map(|id| ((*id).to_owned(), ImageType::Icon)).collect()
+    ids.iter().map(|id| ((*id).to_owned(), ImageType::Icon.into())).collect()
 }
 
 fn ids(ids: &[&str]) -> HashSet<String> {
@@ -153,7 +153,7 @@ fn missing_images_are_asked_for_once_the_sprite_loads() {
     assert_eq!(missing(&mut store), Vec::<String>::new());
 
     // A new wait for more images asks for all it lacks.
-    wants.insert("post".to_owned(), ImageType::Icon);
+    wants.insert("post".to_owned(), ImageType::Icon.into());
     let mut wait = ImageWait::default();
     assert!(store.resolve(&wants, &mut wait).is_none());
     assert_eq!(missing(&mut store), ["post", "pre"]);
@@ -242,7 +242,7 @@ fn requested_images_in_use_stay_past_the_cache_size() {
     store.set_loaded(true);
     store.add_image(image("sprite", 16, 1.0, false));
     let mut wants = icons_of(&["sprite"]);
-    wants.extend((0..COUNT).map(|i| (format!("a{i}"), ImageType::Icon)));
+    wants.extend((0..COUNT).map(|i| (format!("a{i}"), ImageType::Icon.into())));
 
     // One tile's wait: asks for the missing images, which the app adds, and
     // resolves with all of them in the next update.
@@ -261,7 +261,7 @@ fn requested_images_in_use_stay_past_the_cache_size() {
     request(&mut store, &wants);
     assert_eq!(unused(&mut store, &keys(&wants)), Vec::<String>::new());
 
-    wants.extend((0..COUNT).map(|i| (format!("b{i}"), ImageType::Icon)));
+    wants.extend((0..COUNT).map(|i| (format!("b{i}"), ImageType::Icon.into())));
     request(&mut store, &wants);
     assert!(store.exceeds_cache_size_limit());
     assert_eq!(unused(&mut store, &keys(&wants)), Vec::<String>::new());
@@ -292,4 +292,41 @@ fn images_version_tracks_mutations_only() {
 
     store.clear();
     assert_eq!(store.images_version(), 4);
+}
+
+#[test]
+fn needs_sprite_only_matches_owned_collections() {
+    use mln_plugin::{PreparedSprite, SpritePlugin, SpriteRequest, StyleImageInfo};
+    use mln_style::sprite::{Sprite, SpriteAsset, SpriteSource};
+
+    struct Dummy;
+    impl SpritePlugin for Dummy {
+        fn name(&self) -> &'static str {
+            "test.dummy"
+        }
+        fn prepare(&self, _: SpriteRequest<'_>) -> mln_plugin::Result<PreparedSprite> {
+            Ok(PreparedSprite::Pixels {
+                info: StyleImageInfo { width: 1, height: 1, pixel_ratio: 1.0, sdf: false },
+                rgba: vec![255; 4],
+            })
+        }
+    }
+
+    let mut builder = crate::RegistryBuilder::new();
+    builder.add_sprite_plugin(Dummy).unwrap();
+    let registry = builder.build();
+
+    let mut assets = mln_style::hash::HashMap::default();
+    assets.insert("a".to_owned(), SpriteAsset { url: None, options: "{}".to_owned() });
+    let sprites =
+        [Sprite::from_source("icons", SpriteSource::Plugin { kind: "test.dummy".to_owned(), template: None, assets })];
+
+    let mut store = ImageStore::default();
+    store.set_sprites(&sprites, &registry);
+    assert!(store.owns_sprite("icons:a"));
+    assert!(store.needs_sprite("icons:a", 1, true));
+    assert!(!store.owns_sprite("other:a"));
+    assert!(!store.needs_sprite("other:a", 1, true));
+    assert!(!store.owns_sprite("plain"));
+    assert!(!store.needs_sprite("plain", 1, true));
 }

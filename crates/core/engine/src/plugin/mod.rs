@@ -7,9 +7,10 @@
 
 mod expression;
 mod extension;
-mod layer;
+pub(crate) mod layer;
 mod program;
 mod projection;
+mod sprite;
 
 pub(crate) use expression::register_expression_plugin;
 pub(crate) use extension::{build_feature_transform_plugin, build_member_plugin};
@@ -35,6 +36,7 @@ pub mod host {
         validate_vertex_bytes,
     };
     pub use super::layer::query::{EngineHitCx, push_geojson_feature};
+    pub use super::sprite::{SpriteProvider, SpriteRenderer, SpriteResult};
 }
 
 /// Borrows an engine [`View`](crate::camera::View) as an [`mln_plugin::View`]

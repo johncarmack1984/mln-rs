@@ -27,6 +27,70 @@ use crate::log_target;
 use crate::text::atlas::{ImagePosition, ImagePositions, RectU16};
 use crate::text::glyph::{ColorGlyphMap, Glyph, GlyphID, GlyphMap, GlyphPosition, GlyphPositions};
 
+/// A renderer's private picture, shared by atlas and standalone consumers.
+pub(crate) enum SpriteFrame {
+    Pixels(PremultipliedImage),
+    Target(crate::draw::Target),
+}
+
+impl SpriteFrame {
+    pub(crate) fn write(
+        &self,
+        gpu: &mut dyn Gpu,
+        context: &mut Context,
+        texture: &Texture,
+        bins: &[(RectU16, ImageType)],
+    ) -> Result<(), mln_gfx::gpu::GpuError> {
+        use mln_gfx::gpu::{CopySource, GpuError, TextureCopy, TextureRegion};
+        match self {
+            Self::Pixels(pixels) => {
+                if bins.is_empty() {
+                    context.upload_texture_data(
+                        gpu,
+                        texture,
+                        &pixels.data,
+                        crate::draw::texture2d::texture_size(pixels.size),
+                    )
+                } else {
+                    for &(rect, kind) in bins {
+                        let padded = padded_image(pixels, rect, kind);
+                        context.upload_texture_region(
+                            gpu,
+                            texture,
+                            &padded.data,
+                            crate::draw::texture2d::texture_size(padded.size),
+                            rect.x.into(),
+                            rect.y.into(),
+                        )?;
+                    }
+                    Ok(())
+                }
+            }
+            Self::Target(target) => {
+                let src = context.gpu_texture(target.texture()).ok_or(GpuError::UnknownId("sprite target"))?;
+                let dest = context.gpu_texture(texture).ok_or(GpuError::UnknownId("sprite destination"))?;
+                let region = TextureRegion::whole(
+                    context.texture(target.texture()).ok_or(GpuError::UnknownId("sprite target"))?.size(),
+                );
+                let mut copies = Vec::new();
+                if bins.is_empty() {
+                    copies.push(TextureCopy { source: region, x: 0, y: 0 });
+                }
+                for &(rect, kind) in bins {
+                    super::dynamic_texture::copy_regions(
+                        &mut copies,
+                        rect,
+                        &region,
+                        PADDING,
+                        kind == ImageType::Pattern,
+                    );
+                }
+                gpu.copy_texture(dest.id(), CopySource::Texture(src.id()), &copies)
+            }
+        }
+    }
+}
+
 const EXTRA_PADDING: u16 = 1;
 const PADDING: u16 = ImagePosition::PADDING + EXTRA_PADDING;
 const START_SIZE: Size = Size { width: 512, height: 512 };
@@ -190,13 +254,10 @@ impl ImagePage {
     pub(crate) fn missing(&self, requested: &ImageDependencies) -> VecSet<String> {
         requested
             .iter()
-            .filter_map(|(id, kind)| {
-                let positions = match kind {
-                    ImageType::Icon => &self.icons,
-                    ImageType::Pattern => &self.patterns,
-                };
-                (!positions.contains_key(id)).then(|| id.clone())
+            .filter(|&(id, want)| {
+                (want.icon && !self.icons.contains_key(id)) || (want.pattern && !self.patterns.contains_key(id))
             })
+            .map(|(id, _)| id.clone())
             .collect()
     }
 }
@@ -243,6 +304,7 @@ struct ImageAllocation {
     // image while the bin exists, and gives a same-size update its id and
     // size.
     image: Arc<StyleImage>,
+    seeded: bool,
     bin_id: DynamicTextureBinId,
 }
 
@@ -630,7 +692,8 @@ impl DynamicTextureAtlas {
             && existing.is_none()
         {
             self.bins_by_name.entry(image.id.clone()).or_default().push(key);
-            self.image_allocations.insert(key, ImageAllocation { image: Arc::clone(image), bin_id: tex_handle.id() });
+            self.image_allocations
+                .insert(key, ImageAllocation { seeded: false, image: Arc::clone(image), bin_id: tex_handle.id() });
             self.image_allocation_keys.insert(BinKey { page: page.id, bin_id: tex_handle.id() }, key);
         }
         tex_handle
@@ -745,6 +808,38 @@ impl DynamicTextureAtlas {
         }
         self.frames = Arc::clone(frames);
         pattern
+    }
+
+    /// A paused sprite still seeds a new bin. A bin of a previous
+    /// registration can remain in use while the replacement lays out.
+    pub(crate) fn publish_sprite(
+        &mut self,
+        gpu: &mut dyn Gpu,
+        context: &mut Context,
+        image: &Arc<StyleImage>,
+        frame: &SpriteFrame,
+        changed: bool,
+    ) -> Result<(), mln_gfx::gpu::GpuError> {
+        let Some(keys) = self.bins_by_name.get(&image.id) else { return Ok(()) };
+        // A page can hold both an icon and a repeating pattern of one name.
+        for page in &self.pages {
+            let Some(texture) = page.texture.texture() else { continue };
+            let mut bins = smallvec::SmallVec::<[_; 2]>::new();
+            for key in keys.iter().filter(|key| key.page == page.id) {
+                let Some(allocation) = self.image_allocations.get_mut(key) else { continue };
+                if !Arc::ptr_eq(&allocation.image, image) || (!changed && allocation.seeded) {
+                    continue;
+                }
+                if let Some(bin) = page.texture.bin(allocation.bin_id) {
+                    bins.push((bin, key.kind));
+                    allocation.seeded = true;
+                }
+            }
+            if !bins.is_empty() {
+                frame.write(gpu, context, texture, &bins)?;
+            }
+        }
+        Ok(())
     }
 
     /// Releases every retained dynamic image frame and queued GPU copy.

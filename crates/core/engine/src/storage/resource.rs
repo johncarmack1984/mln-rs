@@ -285,9 +285,13 @@ fn sprite_url(base: &str, pixel_ratio: f32, extension: &str) -> String {
 }
 
 fn encode_font_stack(font_stack: &FontStack) -> String {
+    encode_component(&font_stack_to_string(font_stack))
+}
+
+pub(crate) fn encode_component(value: &str) -> String {
     let hex = b"0123456789abcdef";
     let mut encoded = String::new();
-    for byte in font_stack_to_string(font_stack).bytes() {
+    for byte in value.bytes() {
         if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
             encoded.push(byte as char);
         } else {

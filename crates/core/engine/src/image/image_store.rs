@@ -35,13 +35,71 @@ pub enum ImageType {
 pub(crate) type ImageMap = VecMap<String, Arc<StyleImage>>;
 
 /// The images that a layout uses, by id.
-pub(crate) type ImageDependencies = HashMap<String, ImageType>;
+#[derive(Clone, Copy, Debug, PartialEq, Eq, mln_wire::Wire)]
+pub(crate) struct ImageRequest {
+    pub(crate) icon: bool,
+    pub(crate) pattern: bool,
+    /// Only placement can say whether any of these uses are visible.
+    pub(crate) placement_only: bool,
+    /// Highest requested physical scale for this image in one tile.
+    pub(crate) scale: u8,
+}
+
+impl From<ImageType> for ImageRequest {
+    fn from(kind: ImageType) -> Self {
+        Self { icon: kind == ImageType::Icon, pattern: kind == ImageType::Pattern, placement_only: false, scale: 1 }
+    }
+}
+
+impl ImageRequest {
+    pub(crate) fn placed_icon(scale: u8) -> Self {
+        Self { icon: true, pattern: false, placement_only: true, scale }
+    }
+
+    pub(crate) fn covers(mut self, other: Self) -> bool {
+        let before = self;
+        self.merge(other);
+        self == before
+    }
+
+    pub(crate) fn merge(&mut self, other: Self) {
+        self.placement_only &= other.placement_only;
+        self.icon |= other.icon;
+        self.pattern |= other.pattern;
+        self.scale = self.scale.max(other.scale);
+    }
+
+    pub(crate) fn uses(self, kind: ImageType) -> bool {
+        match kind {
+            ImageType::Icon => self.icon,
+            ImageType::Pattern => self.pattern,
+        }
+    }
+
+    pub(crate) fn insert(self, image: &Arc<StyleImage>, icons: &mut ImageMap, patterns: &mut ImageMap) {
+        if self.icon {
+            icons.insert(image.id.clone(), Arc::clone(image));
+        }
+        if self.pattern {
+            patterns.insert(image.id.clone(), Arc::clone(image));
+        }
+    }
+}
+
+pub(crate) type ImageDependencies = HashMap<String, ImageRequest>;
 
 /// One wait for images, across the resolves it takes.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Default)]
 pub(crate) struct ImageWait {
     /// The update in which the wait found images missing and asked for them.
     asked: Option<u64>,
+    sprites: super::provider::Wait,
+}
+
+impl ImageWait {
+    pub(crate) fn retain(&mut self, wants: &ImageDependencies) {
+        self.sprites.retain(wants);
+    }
 }
 
 /// What a tile's image dependencies resolved to. A requested image absent
@@ -56,8 +114,9 @@ pub struct ImageStore {
     /// with it.
     loaded: bool,
     images: ImageMap,
+    sprites: Option<Box<super::provider::Sprites>>,
     pub(crate) frames: Arc<crate::image::ImageFrames>,
-    /// The keys of `images`.
+    changes: HashSet<String>,
     available_images: Arc<VecSet<String>>,
     /// The images asked for with `styleimagemissing`, which the app may add
     /// and the store asks it to remove once no tile uses them.
@@ -84,6 +143,8 @@ impl Default for ImageStore {
         ImageStore {
             loaded: false,
             images: ImageMap::new(),
+            sprites: None,
+            changes: HashSet::default(),
             frames: Arc::default(),
             available_images: Arc::default(),
             requested: VecSet::new(),
@@ -115,8 +176,14 @@ impl ImageStore {
         self.images_version
     }
 
-    /// Starts an update: the images asked for in the last one now resolve as
-    /// missing if the app didn't add them.
+    pub(crate) fn sweep_sprites(&mut self) {
+        if self.sprites.as_mut().is_some_and(|s| s.sweep()) {
+            self.revision += 1;
+        }
+    }
+
+    /// Images requested in the previous update now resolve as missing
+    /// if the app did not add them.
     pub(crate) fn begin_update(&mut self) {
         self.update += 1;
         if std::mem::take(&mut self.asked_this_update) {
@@ -149,7 +216,136 @@ impl ImageStore {
 
     #[must_use]
     pub fn image(&self, id: &str) -> Option<&Arc<StyleImage>> {
-        self.images.get(id)
+        self.images.get(id).or_else(|| self.sprites.as_ref()?.image(id))
+    }
+
+    pub(crate) fn owns_sprite(&self, id: &str) -> bool {
+        self.sprites.as_ref().is_some_and(|s| s.owns(id))
+    }
+
+    pub(crate) fn needs_sprite(&self, id: &str, scale: u8, new_demand: bool) -> bool {
+        let Some(sprites) = &self.sprites else { return false };
+        sprites.owns(id)
+            && !self.images.contains_key(id)
+            && (new_demand || !self.requested.contains(id))
+            && sprites.needs(id, scale)
+    }
+
+    pub(crate) fn retryable_sprite(&self, id: &str) -> bool {
+        !self.images.contains_key(id) && self.sprites.as_ref().is_some_and(|s| s.retryable(id))
+    }
+
+    pub(crate) fn reject_sprite(&mut self, id: &str) {
+        if let Some(sprites) = &mut self.sprites {
+            sprites.reject(id);
+            Arc::make_mut(&mut self.available_images).remove(id);
+            self.images_version += 1;
+            self.revision += 1;
+            self.changes.insert(id.to_owned());
+        }
+    }
+
+    pub(crate) fn set_sprites(
+        &mut self,
+        sprites: &[mln_style::sprite::Sprite],
+        registry: &crate::Registry,
+    ) -> HashSet<String> {
+        let mut changed = HashSet::default();
+        let typed = sprites.iter().any(mln_style::sprite::Sprite::is_on_demand);
+        if !typed && self.sprites.is_none() {
+            return changed;
+        }
+        if let Some(previous) = self.sprites.take() {
+            for id in previous.ids() {
+                if !self.images.contains_key(id) {
+                    Arc::make_mut(&mut self.available_images).remove(id);
+                    changed.insert(id.clone());
+                }
+            }
+        }
+        if typed {
+            self.sprites = Some(Box::new(super::provider::Sprites::new(sprites, registry)));
+            changed.extend(self.requested.iter().cloned());
+            self.requested = self.requested.iter().filter(|id| self.images.contains_key(*id)).cloned().collect();
+        }
+        self.revision += 1;
+        self.images_version += 1;
+        changed
+    }
+
+    pub(crate) fn has_sprite_providers(&self) -> bool {
+        self.sprites.is_some()
+    }
+
+    /// Requests any pending plugin sprite preparations. Returns whether all
+    /// sprite requests have settled.
+    pub(crate) fn request_sprites(
+        &mut self,
+        wants: &ImageDependencies,
+        wait: &mut ImageWait,
+        resources: &mut crate::tile_store::layer_resources::LayerResourceStore,
+        cx: &crate::tile_store::layer_resources::LoadCx<'_>,
+    ) -> bool {
+        let Some(sprites) = self.sprites.as_mut() else { return true };
+        !sprites.request(wants, &self.images, &mut wait.sprites, resources, cx)
+    }
+
+    /// Tell the worker which scales its atlas answer satisfies. A failed
+    /// upgrade may use the old pixels for this layout only.
+    pub(crate) fn record_scales(
+        &self,
+        wants: &ImageDependencies,
+        page: &mut crate::draw::dynamic_texture_atlas::ImagePage,
+    ) -> bool {
+        let Some(sprites) = &self.sprites else { return false };
+        let mut failed = false;
+        for (id, want) in wants {
+            let Some(scale) = sprites.scale(id) else { continue };
+            if self.images.contains_key(id) {
+                continue;
+            }
+            failed |= scale < want.scale;
+            for positions in [&mut page.icons, &mut page.patterns] {
+                if let Some(position) = positions.get_mut(id) {
+                    position.max_scale = scale.max(want.scale);
+                }
+            }
+        }
+        failed
+    }
+
+    pub(crate) fn producers(&self) -> Option<&HashSet<String>> {
+        self.sprites.as_ref().map(|s| &s.render).filter(|set| !set.is_empty())
+    }
+
+    pub(crate) fn recipe(&self, id: &str) -> Option<&super::provider::Recipe> {
+        if self.images.contains_key(id) {
+            return None;
+        }
+        self.sprites.as_ref()?.recipe(id)
+    }
+
+    pub(crate) fn take_changes(&mut self) -> HashSet<String> {
+        std::mem::take(&mut self.changes)
+    }
+
+    pub(crate) fn receive_sprite(&mut self, reply: super::provider::Reply) -> Option<()> {
+        let id = reply.input.id.clone();
+        let result = self.sprites.as_mut()?.receive(reply)?;
+        self.revision += 1;
+        if let Err(error) = result {
+            tracing::warn!(target: log_target::STYLE, %id, error = %error, "Failed to draw sprite image");
+            // Optional images use StyleImageMissing. A resource error would abort a still render.
+            return None;
+        }
+        if self.images.contains_key(&id) {
+            return None;
+        }
+        self.requested.remove(&id);
+        self.images_version += 1;
+        Arc::make_mut(&mut self.available_images).insert(id.clone());
+        self.changes.insert(id);
+        Some(())
     }
 
     pub(crate) fn available_images(&self) -> &Arc<VecSet<String>> {
@@ -158,6 +354,9 @@ impl ImageStore {
 
     pub(crate) fn add_image(&mut self, image: Arc<StyleImage>) {
         debug_assert!(!self.images.contains_key(&image.id));
+        if let Some(sprites) = &mut self.sprites {
+            sprites.cancel(&image.id);
+        }
         if self.requested.contains(&image.id) {
             self.requested_images_cache_size += image.pixels().map_or(0, mln_style::bitmap::PremultipliedImage::bytes);
         }
@@ -203,7 +402,9 @@ impl ImageStore {
         if self.requested.remove(id) {
             self.requested_images_cache_size -= image.pixels().map_or(0, mln_style::bitmap::PremultipliedImage::bytes);
         }
-        Arc::make_mut(&mut self.available_images).remove(id);
+        if self.image(id).is_none() {
+            Arc::make_mut(&mut self.available_images).remove(id);
+        }
         self.revision += 1;
         self.images_version += 1;
     }
@@ -213,7 +414,7 @@ impl ImageStore {
     /// with it; after, the store asks for it and waits an update for the app
     /// to add it.
     pub(crate) fn resolve(&mut self, wants: &ImageDependencies, wait: &mut ImageWait) -> Option<ResolvedImages> {
-        let mut missing: Vec<&String> = wants.keys().filter(|id| !self.images.contains_key(*id)).collect();
+        let mut missing: Vec<&String> = wants.keys().filter(|id| self.image(id).is_none()).collect();
         if !missing.is_empty() {
             if !self.loaded {
                 return None;
@@ -240,12 +441,8 @@ impl ImageStore {
 
         let mut resolved = ResolvedImages { icons: ImageMap::new(), patterns: ImageMap::new() };
         for (id, kind) in wants {
-            if let Some(image) = self.images.get(id) {
-                let images = match kind {
-                    ImageType::Icon => &mut resolved.icons,
-                    ImageType::Pattern => &mut resolved.patterns,
-                };
-                images.insert(id.clone(), Arc::clone(image));
+            if let Some(image) = self.image(id) {
+                kind.insert(image, &mut resolved.icons, &mut resolved.patterns);
             }
         }
         Some(resolved)
@@ -254,6 +451,19 @@ impl ImageStore {
     /// Asks the app to remove the requested images that it added and that
     /// no tile uses: none of `used`.
     pub(crate) fn reduce_memory_use(&mut self, used: &HashSet<String>) {
+        if let Some(sprites) = &mut self.sprites {
+            sprites.evict(used, |id| {
+                if self.images.contains_key(id) {
+                    return;
+                }
+                self.asked.remove(id);
+                self.requested.remove(id);
+                if Arc::make_mut(&mut self.available_images).remove(id) {
+                    self.revision += 1;
+                    self.images_version += 1;
+                }
+            });
+        }
         let unused: Vec<String> =
             self.requested.iter().filter(|id| self.images.contains_key(*id) && !used.contains(*id)).cloned().collect();
         if !unused.is_empty() {
@@ -265,11 +475,14 @@ impl ImageStore {
     /// `DEFAULT_ON_DEMAND_IMAGES_CACHE_SIZE` bytes, so that
     /// `reduce_memory_use` should run.
     pub(crate) fn exceeds_cache_size_limit(&self) -> bool {
-        self.requested_images_cache_size > DEFAULT_ON_DEMAND_IMAGES_CACHE_SIZE
+        self.requested_images_cache_size + self.sprites.as_ref().map_or(0, |s| s.bytes)
+            > DEFAULT_ON_DEMAND_IMAGES_CACHE_SIZE
     }
 
     pub(crate) fn clear(&mut self) {
         self.images.clear();
+        self.sprites = None;
+        self.changes.clear();
         self.frames = Arc::default();
         self.available_images = Arc::default();
         self.requested.clear();

@@ -348,9 +348,9 @@ impl<'a> TileMut<'a> {
         }
     }
 
-    /// Lays the tile out again if it lacked glyphs of a range that failed.
-    pub(crate) fn retry_failed_glyphs(&mut self) {
-        self.relayout_if_lacked(|answer| !answer.failed_glyphs.is_empty());
+    /// Lays the tile out again if it lacked a sprite or glyph range that failed.
+    pub(crate) fn retry_failed_images_and_glyphs(&mut self) {
+        self.relayout_if_lacked(|answer| answer.failed_sprite || !answer.failed_glyphs.is_empty());
     }
 
     /// Lays the tile out again if it lacked glyphs of a range in
@@ -634,7 +634,7 @@ impl<'a> TileMut<'a> {
                         let answer = shown
                             .filter(|shown| !shown.answer_outdated)
                             .and_then(|shown| shown.contents.geometry())
-                            .filter(|contents| !contents.answer.atlas_overflowed)
+                            .filter(|contents| !contents.answer.atlas_overflowed && !contents.answer.failed_sprite)
                             .map_or_default(|contents| contents.answer.clone());
                         (None, answer, Arc::clone(self.store.images.available_images()))
                     }
@@ -668,7 +668,11 @@ impl<'a> TileMut<'a> {
                     available_images: Arc::clone(&images),
                     data: input,
                     aux_tiles: job_aux_tiles,
-                    params: LayoutParams { first_load: shown.is_none(), ..layout.params },
+                    params: LayoutParams {
+                        first_load: shown.is_none(),
+                        has_sprite_providers: self.store.images.has_sprite_providers(),
+                        ..layout.params
+                    },
                     resolved: Arc::clone(&answer.resolved),
                 });
                 let id = JobId::Tile { tile, generation: layout.generation };
@@ -716,7 +720,11 @@ impl<'a> TileMut<'a> {
                         self.install(Some(Contents::Dem(DemContents::new(dem))));
                     }
                     JobResult::Failed(error) => self.fail_work(error),
-                    JobResult::Laid(_) | JobResult::NeedsDeps(_) | JobResult::NeedsData | JobResult::Resource(_) => {
+                    JobResult::Laid(_)
+                    | JobResult::NeedsDeps(_)
+                    | JobResult::NeedsData
+                    | JobResult::Sprite(_)
+                    | JobResult::Resource(_) => {
                         self.fail_work(Error::failed("a raster tile's decode answered as a layout"));
                     }
                 };
@@ -761,7 +769,7 @@ impl<'a> TileMut<'a> {
             }
             JobResult::NeedsDeps(needs)
                 if known.as_ref().is_none_or(|known| {
-                    needs.images.keys().any(|id| !known.images.contains_key(id))
+                    needs.images.iter().any(|(id, want)| known.images.get(id).is_none_or(|old| !old.covers(*want)))
                         || needs.unavailable_images.iter().any(|id| !known.unavailable_images.contains(id))
                 }) =>
             {
@@ -795,7 +803,7 @@ impl<'a> TileMut<'a> {
                 layout.work = LayoutWork::Idle;
                 self.fail_work(error);
             }
-            JobResult::Raster(_) | JobResult::Dem(_) | JobResult::Resource(_) => {
+            JobResult::Raster(_) | JobResult::Dem(_) | JobResult::Sprite(_) | JobResult::Resource(_) => {
                 layout.work = LayoutWork::Idle;
                 self.fail_work(Error::failed("a geometry tile's layout answered as a decode"));
             }

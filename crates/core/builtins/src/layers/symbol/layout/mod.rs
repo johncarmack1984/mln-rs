@@ -14,7 +14,6 @@ use std::sync::Arc;
 use glam::Vec2;
 use mln_engine::MapMode;
 use mln_engine::draw::{Pass, Passes};
-use mln_engine::image::ImageType;
 use mln_engine::layer::{BuildCx, EvaluatedLayer, Layout, LayoutCx, layers_by_id};
 use mln_engine::placement::Overlap;
 use mln_engine::text::glyph::{GlyphFont, GlyphID, TextImages, color_scale_bucket};
@@ -48,7 +47,7 @@ use crate::layers::sort_by_sort_key;
 use crate::layers::symbol::anchor::Anchor;
 use crate::layers::symbol::anchors::LineAnchor;
 use crate::layers::symbol::bucket::{CameraFilter, SymbolBucket};
-use crate::layers::symbol::feature::{JoiningLine, SymbolFeature, VerticalText};
+use crate::layers::symbol::feature::{JoiningLine, SymbolFeature, SymbolIcon, VerticalText};
 use crate::layers::symbol::instance::SymbolQuadSet;
 use crate::layers::symbol::merge_lines::merge_joined_lines;
 use crate::layers::symbol::placement::collision::{icon_overlap, text_overlap};
@@ -382,16 +381,32 @@ impl SymbolLayout {
         let font_faces = cx.font_faces();
         let available_images = cx.available_images();
         let unavailable_images = cx.unavailable_images();
-        let text_sizes = |feature: Option<&dyn GeometryTileFeature>| {
-            [zoom, zoom + 1.0].map(|z| {
+        let sizes = |property: &PropertyValue<f32>, default, both_zooms, feature: Option<&dyn GeometryTileFeature>| {
+            let at = |z| {
                 let context = EvaluationContext::with_zoom_feature(z, feature)
                     .with_canonical_tile_id(Some(&canonical_id))
                     .with_world(Some(world));
-                evaluate_size(&this.text_size, &context, SymbolLayoutProperties::default_text_size())
-            })
+                evaluate_size(property, &context, default)
+            };
+            let next = at(zoom + 1.0);
+            let current = if both_zooms && property.as_expression().is_some_and(|e| !e.is_zoom_constant()) {
+                at(zoom)
+            } else {
+                next
+            };
+            [current, next]
+        };
+        let text_sizes = |feature: Option<&dyn GeometryTileFeature>| {
+            sizes(&this.text_size, SymbolLayoutProperties::default_text_size(), true, feature)
+        };
+        let providers = cx.has_sprite_providers();
+        let icon_sizes = |feature: Option<&dyn GeometryTileFeature>| {
+            sizes(&this.icon_size, SymbolLayoutProperties::default_icon_size(), providers, feature)
         };
         let uniform_text_sizes =
             this.text_size.as_expression().is_none_or(|e| e.is_feature_constant()).then(|| text_sizes(None));
+        let uniform_icon_sizes = (has_icon && this.icon_size.as_expression().is_none_or(|e| e.is_feature_constant()))
+            .then(|| icon_sizes(None));
         let context = cx.filter_context().with_font_faces(font_faces.map(|faces| &**faces));
         let selection = cx.select(&geometry_layer, context);
         let mut glyph_type_tables = GlyphTypeTables::new(font_faces.cloned(), cx.has_glyphs());
@@ -449,7 +464,10 @@ impl SymbolLayout {
                         // An empty image name means no image, so it is not an image
                         // dependency.
                         if !image.is_empty() {
-                            cx.need_image(image.id(), ImageType::Icon);
+                            // An inline image starts at its intrinsic size at the bucket zoom.
+                            // Only the change in text size scales it over this zoom interval.
+                            let scale = if current > 0.0 { feature_text_size / current } else { 1.0 };
+                            cx.need_placed_icon(image.id(), scale * this.pixel_ratio);
                         }
                         formatted_text.add_image_section(image.id(), section.vertical_align.unwrap_or_default());
                         continue;
@@ -596,8 +614,10 @@ impl SymbolLayout {
                 // An empty icon name means no icon, so it is not an image
                 // dependency.
                 if !icon.is_empty() {
-                    cx.need_image(icon.id(), ImageType::Icon);
-                    ft.icon = Some(icon);
+                    let [current, size] = uniform_icon_sizes.unwrap_or_else(|| icon_sizes(Some(feature)));
+                    let scale = current.max(size) * this.pixel_ratio;
+                    cx.need_placed_icon(icon.id(), scale);
+                    ft.icon = Some(SymbolIcon { id: icon.into_id(), size, scale });
                 }
             }
 
@@ -699,14 +719,7 @@ impl Layout<Symbol> for SymbolLayout {
         if self.has_font_text {
             self.finalize_symbols(resolved.shaping());
         }
-        let bucket = self.build_bucket(
-            &source_layer,
-            resolved.glyphs(),
-            resolved.icons(),
-            cx.first_load(),
-            cx.canonical(),
-            cx.world(),
-        )?;
+        let bucket = self.build_bucket(&source_layer, resolved.glyphs(), resolved.icons(), cx)?;
         Ok(bucket.filter(SymbolBucket::has_data))
     }
 }

@@ -362,10 +362,20 @@ impl Placements {
         placed: bool,
         buckets: &dyn LaidBuckets,
         changed: &mut ChangedBuckets,
+        visible_images: &mut mln_style::hash::HashSet<String>,
     ) {
         let (index, ground) = self.controller.placement_mut().index_and_ground();
         for participant in &mut self.participants {
-            let mut cx = UpdateCx { view, mode, placed, ground, index: &mut *index, buckets, changed: &mut *changed };
+            let mut cx = UpdateCx {
+                view,
+                mode,
+                placed,
+                ground,
+                index: &mut *index,
+                buckets,
+                changed: &mut *changed,
+                visible_images,
+            };
             participant.update(&mut cx);
         }
     }

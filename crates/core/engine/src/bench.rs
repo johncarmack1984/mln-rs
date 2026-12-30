@@ -24,7 +24,7 @@ use crate::Registry;
 use crate::camera::View;
 use crate::draw::dynamic_texture_atlas::DynamicTextureAtlas;
 use crate::draw::identity::SimpleIdentity;
-use crate::image::image_store::{ImageMap, ImageType};
+use crate::image::image_store::ImageMap;
 use crate::layer::bucket::{Bucket, ErasedBucket, LayerFeatureStates};
 use crate::layer::layer_type::{ErasedEvaluatedLayer, EvaluatedLayer};
 use crate::layer::render_layer::{Hosted, Layer, RenderLayer};
@@ -98,9 +98,11 @@ impl TileLayout {
             JobResult::NeedsDeps(dependencies) => Ok(dependencies.glyphs),
             JobResult::Laid(output) => Ok(output.deps.glyphs),
             JobResult::Failed(error) => Err(error),
-            JobResult::NeedsData | JobResult::Raster(_) | JobResult::Dem(_) | JobResult::Resource(_) => {
-                Err(Error::failed("a layout job answered as no layout does"))
-            }
+            JobResult::NeedsData
+            | JobResult::Raster(_)
+            | JobResult::Dem(_)
+            | JobResult::Sprite(_)
+            | JobResult::Resource(_) => Err(Error::failed("a layout job answered as no layout does")),
         }
     }
 
@@ -124,7 +126,11 @@ impl TileLayout {
             JobResult::NeedsDeps(dependencies) => layout.resolved = Arc::new(resolve(&dependencies, style, &load)?),
             JobResult::Laid(_) => {}
             JobResult::Failed(error) => return Err(error),
-            JobResult::NeedsData | JobResult::Raster(_) | JobResult::Dem(_) | JobResult::Resource(_) => {
+            JobResult::NeedsData
+            | JobResult::Raster(_)
+            | JobResult::Dem(_)
+            | JobResult::Sprite(_)
+            | JobResult::Resource(_) => {
                 return Err(Error::failed("a layout job answered as no layout does"));
             }
         }
@@ -177,6 +183,7 @@ impl TileLayout {
                 mode: MapMode::Continuous,
                 pixel_ratio: 1.0,
                 subdivision_granularity: style.projection().subdivision_granularity(),
+                has_sprite_providers: false,
                 first_load: true,
             },
             resolved: Arc::default(),
@@ -193,6 +200,7 @@ impl TileLayout {
             | JobResult::NeedsData
             | JobResult::Raster(_)
             | JobResult::Dem(_)
+            | JobResult::Sprite(_)
             | JobResult::Resource(_) => Err(Error::failed("the layout needs what it didn't need before")),
         }
     }
@@ -434,6 +442,7 @@ impl Codec {
             | JobResult::NeedsData
             | JobResult::Raster(_)
             | JobResult::Dem(_)
+            | JobResult::Sprite(_)
             | JobResult::Resource(_) => Err(Error::failed("the reply isn't a layout")),
         }
     }
@@ -534,11 +543,7 @@ fn resolve(
     let (mut icons, mut patterns) = (ImageMap::new(), ImageMap::new());
     for (id, kind) in &dependencies.images {
         if let Some(image) = style.image(id) {
-            let map = match kind {
-                ImageType::Icon => &mut icons,
-                ImageType::Pattern => &mut patterns,
-            };
-            map.insert(id.clone(), Arc::clone(image));
+            kind.insert(image, &mut icons, &mut patterns);
         }
     }
     let missing_images = dependencies

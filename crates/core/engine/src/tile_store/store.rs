@@ -27,7 +27,7 @@ use crate::draw::context::Context;
 use crate::draw::dynamic_texture_atlas::DynamicTextureAtlas;
 use crate::draw::identity::SimpleIdentity;
 use crate::exec::pool::TaskGroup;
-use crate::image::image_store::ImageStore;
+use crate::image::image_store::{ImageDependencies, ImageStore, ImageWait};
 use crate::layer::bucket::ErasedBucket;
 use crate::layer::dynamic::DynamicLayerType;
 use crate::layer::layer_resource::{DrawResourceRef, HeldResources};
@@ -206,10 +206,12 @@ impl StoreContext {
             return None;
         }
         let glyphs = self.glyphs.resolve(&needs.glyphs, &mut wait.glyphs, self.file_source.as_ref(), &self.inbox);
-        self.collect_resource_events();
-        let images = self.images.resolve(&needs.images, &mut wait.images);
-        self.collect_resource_events();
         let cx = LoadCx { file_source: self.file_source.as_ref(), inbox: &self.inbox };
+        let images = self
+            .images
+            .request_sprites(&needs.images, &mut wait.images, &mut self.layer_resources, &cx)
+            .then(|| self.images.resolve(&needs.images, &mut wait.images))
+            .flatten();
         let layer_resources =
             self.layer_resources.resolve(&needs.layer_resources, &mut wait.layer_resources, &self.registry, &cx);
         self.collect_resource_events();
@@ -218,8 +220,9 @@ impl StoreContext {
             return None;
         };
 
-        let (glyph_page, image_page) =
+        let (glyph_page, mut image_page) =
             self.atlas.pack_tile(&glyphs.glyphs, &glyphs.color_glyphs, &images.icons, &images.patterns);
+        let failed_sprite = self.images.record_scales(&needs.images, &mut image_page);
         let missing_images = image_page.missing(&needs.images);
         let atlases = TileAtlases {
             glyphs: glyph_page.lease,
@@ -241,6 +244,7 @@ impl StoreContext {
             failed_layer_resources: layer_resources.failed,
             held_layer_resources: std::mem::take(&mut wait.layer_resources.held),
             atlas_overflowed: glyph_page.overflowed,
+            failed_sprite,
         };
         Some(Resume { known: std::mem::take(needs), answer, images: Arc::clone(seen) })
     }
@@ -327,7 +331,17 @@ fn find(
     source.tile(&key.id).is_some_and(is).then_some(source)
 }
 
+#[derive(Default)]
+struct LayerImages {
+    used: HashSet<String>,
+    pending: ImageDependencies,
+    /// A new still retries failed downloads just as it does for tiles.
+    failed: ImageDependencies,
+    images: ImageWait,
+}
+
 pub(crate) struct TileStore {
+    layer_images: LayerImages,
     sources: HashMap<SourceKey, SourceTiles>,
     /// The sources in the style's order, which orders the tiles' jobs within
     /// a load order.
@@ -367,6 +381,7 @@ impl TileStore {
             resource_events: Vec::new(),
         };
         TileStore {
+            layer_images: LayerImages::default(),
             sources: HashMap::default(),
             order: Vec::new(),
             next_source: 0,
@@ -384,6 +399,14 @@ impl TileStore {
 
     pub(crate) fn images(&self) -> &ImageStore {
         &self.ctx.images
+    }
+
+    pub(crate) fn set_sprites(&mut self, sprites: &[mln_style::sprite::Sprite]) {
+        self.layer_images = LayerImages::default();
+        let changed = self.ctx.images.set_sprites(sprites, &self.ctx.registry);
+        if !changed.is_empty() {
+            self.images_changed(&changed);
+        }
     }
 
     pub(crate) fn images_mut(&mut self) -> &mut ImageStore {
@@ -470,6 +493,7 @@ impl TileStore {
     }
 
     pub(crate) fn clear(&mut self) {
+        self.layer_images = LayerImages::default();
         self.drop_pending_replies();
         for key in std::mem::take(&mut self.order) {
             self.remove_source(key);
@@ -583,6 +607,13 @@ impl TileStore {
         self.ctx.collect_resource_events();
         while let Some(event) = self.inbox.next() {
             self.take(event);
+        }
+        for reply in self.ctx.layer_resources.sprites.drain(..) {
+            self.ctx.images.receive_sprite(reply);
+        }
+        let sprites = self.ctx.images.take_changes();
+        if !sprites.is_empty() {
+            self.images_changed(&sprites);
         }
         while !self.ingest_budget.exhausted()
             && let Some(reply) = self.pending_replies.pop_front()
@@ -802,10 +833,72 @@ impl TileStore {
         }
     }
 
+    /// Standalone textures and background patterns have no tile wait.
+    /// Reconcile their active per-layer dependencies after preparation and
+    /// resolve on the next update.
+    pub(crate) fn request_layer_images(&mut self, wants: &mut ImageDependencies, scale: u8) -> bool {
+        if !self.ctx.images.has_sprite_providers() {
+            wants.clear();
+            self.layer_images = LayerImages::default();
+            return false;
+        }
+        let layer = &mut self.layer_images;
+        let mut discovered = false;
+        for (id, want) in wants.iter() {
+            // A new consumer can retry an earlier miss, even one first
+            // reported by a tile. Continuous demand must not spin on it.
+            if self.ctx.images.needs_sprite(id, scale, !layer.used.contains(id)) {
+                let mut want = *want;
+                want.scale = scale;
+                discovered |= layer.pending.insert(id.clone(), want).is_none_or(|old| old.scale < scale);
+            }
+        }
+        layer.used.clear();
+        layer.used.extend(wants.drain().map(|(id, _)| id));
+        layer.failed.retain(|id, _| layer.used.contains(id));
+        let previous = layer.pending.len();
+        layer.pending.retain(|id, _| layer.used.contains(id));
+        if previous != layer.pending.len() {
+            if layer.pending.is_empty() {
+                layer.images = ImageWait::default();
+            } else {
+                layer.images.retain(&layer.pending);
+            }
+            self.ctx.layer_resources.sweep();
+        }
+        discovered
+    }
+
+    pub(crate) fn waiting_for_layer_images(&self) -> bool {
+        !self.layer_images.pending.is_empty()
+    }
+
+    fn resolve_layer_images(&mut self) {
+        let layer = &mut self.layer_images;
+        if layer.pending.is_empty() {
+            return;
+        }
+        let ctx = &mut self.ctx;
+        let cx = LoadCx { file_source: ctx.file_source.as_ref(), inbox: &ctx.inbox };
+        if ctx.images.request_sprites(&layer.pending, &mut layer.images, &mut ctx.layer_resources, &cx)
+            && ctx.images.resolve(&layer.pending, &mut layer.images).is_some()
+        {
+            for (id, request) in layer.pending.drain() {
+                if ctx.images.retryable_sprite(&id) {
+                    layer.failed.insert(id, request);
+                }
+            }
+            layer.images = ImageWait::default();
+            ctx.changed();
+        }
+    }
+
     /// Moves the tiles' work on, the view's first. Returns whether a tile of
     /// a synchronous source laid out.
     pub(crate) fn drive(&mut self) -> bool {
         self.reconcile_aux_dependents();
+        self.ctx.images.sweep_sprites();
+        self.resolve_layer_images();
         let StoreContext { layer_resources, jobs, inbox, .. } = &mut self.ctx;
         layer_resources.drive(jobs, inbox);
         let mut tiles: Vec<(TileLoadOrder, usize, DataTileID)> = Vec::new();
@@ -849,6 +942,12 @@ impl TileStore {
                 })
                 .unwrap_or(false);
         }
+        let StoreContext { layer_resources, jobs, inbox, .. } = &mut self.ctx;
+        layer_resources.drive(jobs, inbox);
+        let changed = self.ctx.images.take_changes();
+        if !changed.is_empty() {
+            self.images_changed(&changed);
+        }
         laid_out
     }
 
@@ -863,8 +962,9 @@ impl TileStore {
         }
     }
 
-    /// Retries the failed glyph ranges and tile loads.
+    /// Retries failed sprites, glyph ranges and tile loads.
     pub(crate) fn retry_failed(&mut self) {
+        self.layer_images.pending.extend(self.layer_images.failed.drain());
         for key in &self.order {
             if let Some(source) = self.sources.get_mut(key) {
                 // Not the methods' paths: those name one lifetime of `TileMut`.
@@ -872,7 +972,7 @@ impl TileStore {
                     &mut self.ctx,
                     |_| true,
                     |tile| {
-                        tile.retry_failed_glyphs();
+                        tile.retry_failed_images_and_glyphs();
                     },
                 );
                 source.update_each(
@@ -911,7 +1011,7 @@ impl TileStore {
     }
 
     pub(crate) fn images_used(&self) -> HashSet<String> {
-        let mut used = HashSet::default();
+        let mut used = self.layer_images.used.clone();
         for source in self.sources.values() {
             for slot in source.slots() {
                 slot.tile.dependencies(|deps| used.extend(deps.images.keys().cloned()));
