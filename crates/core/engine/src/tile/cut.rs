@@ -952,6 +952,21 @@ impl CutFeature<'_> {
         self.layer.geometries.to_geometry_collection(self.index)
     }
 
+    /// Writes this feature's geometry into `dst`, reusing ring allocations from
+    /// `dst` and `spares`.
+    pub(crate) fn copy_geometry_into(&self, dst: &mut GeometryCollection, spares: &mut Vec<GeometryCoordinates>) {
+        spares.extend(dst.drain(..));
+        for slice in self.layer.geometries.feature_rings(self.index) {
+            let mut ring = spares.pop().unwrap_or_default();
+            ring.clear();
+            ring.extend_from_slice(slice);
+            dst.push(ring);
+        }
+        if let Some((mode, meters)) = self.layer.geometries.feature_heights(self.index) {
+            let _ = dst.set_heights(Arc::new(Heights { mode, meters: meters.to_vec() }));
+        }
+    }
+
     pub(crate) fn whole_polygons(&self) -> Option<GeometryCollection> {
         self.layer.whole_polygons(self.index)
     }

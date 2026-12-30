@@ -430,6 +430,23 @@ pub enum Feature<'a> {
 }
 
 impl Feature<'_> {
+    /// Writes a cut feature's geometry into `dst`, reusing ring allocations
+    /// from `dst` and `spares`. Returns `false` for non-cut or edited features.
+    pub(crate) fn copy_cut_geometry_into(
+        &self,
+        dst: &mut GeometryCollection,
+        spares: &mut Vec<mln_style::feature::GeometryCoordinates>,
+    ) -> bool {
+        match self {
+            Feature::Cut(cut) => {
+                cut.copy_geometry_into(dst, spares);
+                true
+            }
+            Feature::Transformed(inner, None) => inner.copy_cut_geometry_into(dst, spares),
+            _ => false,
+        }
+    }
+
     /// The feature's lines or rings, decoded, or borrowed if it holds them
     /// decoded. Fails for a geometry that can't be decoded.
     pub fn geometry(&self) -> Result<Cow<'_, GeometryCollection>, TileError> {
