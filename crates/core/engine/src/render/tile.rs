@@ -280,6 +280,9 @@ pub(crate) struct TileStamp {
     pub(crate) source_wrap: i16,
     pub(crate) bucket: Option<SimpleIdentity>,
     pub(crate) generations: [u64; 2],
+    /// Whether the source tile has an active fade (e.g. a fading child tile
+    /// with no bucket of its own).
+    pub(crate) fading: bool,
 }
 
 /// A layer's tile of a frame, as the frame's update found it: its index

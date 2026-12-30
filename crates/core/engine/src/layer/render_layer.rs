@@ -17,6 +17,7 @@ use mln_gfx::types::TextureChannelDataType;
 use mln_style::color::Color;
 use mln_style::expression::Dependency;
 use mln_style::layer::{ErasedLayerStyle, LayerStyle, PaintSet, SourceKind, StyleLayerType};
+use mln_style::tile_id::CanonicalTileID;
 use mln_style::time::Instant;
 use mln_style::types::{LayerBlendType, TranslateAnchorType, VisibilityType};
 use mln_style::{PropertyEvaluationParameters, TransitionParameters};
@@ -51,6 +52,7 @@ use crate::shaders::programs;
 use crate::source::render_source::{RenderSource, TileOrder};
 use crate::tile::feature::Feature;
 use crate::tile::{OverscaledTileID, UnwrappedTileID};
+use crate::tile_store::tile_mask::TileMask;
 
 /// A layer's bucket in a layout, which the layers of its layout group
 /// share, with the layer's values it was laid out with, whichever the
@@ -266,7 +268,8 @@ impl<'a> FrameSourceTiles<'a> {
 
     /// What a layer draws of the tiles that
     /// [`overlapping`](Self::overlapping) gives, in its order, under the ids
-    /// it draws them in.
+    /// it draws them in, with each partial mask restricted to `tile`'s
+    /// footprint so edits to distant sub-tiles do not invalidate a drape key.
     pub(crate) fn stamps(
         self,
         found: Range<usize>,
@@ -275,21 +278,29 @@ impl<'a> FrameSourceTiles<'a> {
     ) -> impl Iterator<Item = TileStamp> {
         let found = self.found(found);
         self.overlaps(found, tile, globe)
-            .map(move |(&FoundTile { tile: index, view }, render_tile, wrap)| {
-                let stamp =
-                    self.content(index).zip(view).and_then(|(content, place)| content.stamp(place, &render_tile.mask));
-                TileStamp {
+            .filter_map(move |(&FoundTile { tile: index, view }, render_tile, wrap)| {
+                let restricted;
+                let mask = if render_tile.mask.is_whole() || render_tile.fade.is_some() {
+                    &render_tile.mask
+                } else {
+                    restricted = restrict_mask_to_drape(render_tile.id.canonical, &render_tile.mask, tile.canonical)?;
+                    &restricted
+                };
+                let stamp = self.content(index).zip(view).and_then(|(content, place)| content.stamp(place, mask));
+                Some(TileStamp {
                     tile: OverscaledTileID { wrap, ..render_tile.overscaled_tile_id() },
                     source_wrap: render_tile.id.wrap,
                     bucket: stamp.map(|(bucket, _)| bucket),
                     generations: stamp.map_or([0, 0], |(_, generations)| generations),
-                }
+                    fading: render_tile.fade.is_some(),
+                })
             })
             .chain(self.overlapping_occluders(tile, globe).map(|occ| TileStamp {
                 tile: occ.overscale_to(occ.canonical.z),
                 source_wrap: occ.wrap,
                 bucket: None,
                 generations: [0, 0],
+                fading: false,
             }))
     }
 
@@ -312,6 +323,39 @@ impl<'a> FrameSourceTiles<'a> {
                 .filter(move |&wrap| overlaps(&UnwrappedTileID::with_wrap(wrap, canonical), bounds, &tile))
                 .map(move |wrap| (found, render_tile, wrap))
         })
+    }
+}
+
+/// Restricts `mask` (relative to `tile`) to `drape`'s footprint: returns
+/// `None` when no unmasked part of `tile` overlaps `drape`, `Some(Whole)` when
+/// an unmasked part covers all of `drape`, or `Some(Parts(..))` containing
+/// only the parts intersecting `drape`.
+fn restrict_mask_to_drape(tile: CanonicalTileID, mask: &TileMask, drape: CanonicalTileID) -> Option<TileMask> {
+    match mask {
+        TileMask::Whole => Some(TileMask::Whole),
+        TileMask::Empty => None,
+        TileMask::Parts(parts) => {
+            let mut overlapping = SmallVec::<[CanonicalTileID; 4]>::new();
+            for &part in parts {
+                let Some(abs_z) = tile.z.checked_add(part.z) else {
+                    continue;
+                };
+                if part.z >= 32 || abs_z > 31 {
+                    continue;
+                }
+                let abs_x = (tile.x << part.z) + part.x;
+                let abs_y = (tile.y << part.z) + part.y;
+                let abs_part = CanonicalTileID::new(abs_z, abs_x, abs_y);
+                if abs_z <= drape.z {
+                    if drape.scaled_to(abs_z) == abs_part {
+                        return Some(TileMask::Whole);
+                    }
+                } else if abs_part.is_child_of(&drape) {
+                    overlapping.push(part);
+                }
+            }
+            (!overlapping.is_empty()).then(|| TileMask::from_parts(overlapping))
+        }
     }
 }
 

@@ -298,6 +298,12 @@ impl DrapedMap {
         self.renderer.renderer.terrain().drapes().sizes()
     }
 
+    /// The actual rendered texture sides of the drapes, by tile and stack, in
+    /// the cover's order.
+    fn texture_sides(&mut self) -> Vec<(OverscaledTileID, usize, u32)> {
+        self.renderer.renderer.terrain().drapes().texture_sides()
+    }
+
     fn edit(&mut self, edit: Edit) {
         let mut style = (*self.style).clone();
         style.apply(edit).unwrap();
@@ -1159,9 +1165,10 @@ fn surface_lit_hillshade_drapes_use_tile_resolution() {
     assert_eq!(stats.mem_drapes as u64, plain_bytes + lit_bytes + ds_bytes);
 }
 
-/// Pooled drape textures are counted in `mem_drapes` while retained during
-/// active motion, schedule a settle cleanup when motion pauses, and are
-/// released once the cleanup deadline passes so an idle map retains none.
+/// Off-screen cached drapes are counted in `mem_drapes`, reused with zero
+/// redraws when tiles re-enter the viewport, and released once the idle
+/// cleanup deadline passes; pooled textures recycled from invalidated or
+/// evicted drapes follow the shorter settle deadline.
 #[test]
 fn pooled_drape_textures_are_counted_and_released_when_idle() {
     let mut map = DrapedMap::new(Tiles::default());
@@ -1174,10 +1181,11 @@ fn pooled_drape_textures_are_counted_and_released_when_idle() {
     });
     map.settle();
     assert_eq!(0, map.renderer.renderer.terrain().drapes().pooled_count());
+    assert_eq!(0, map.renderer.renderer.terrain().drapes().cached_count());
 
     // Pan onto the interior of one of those 4 tiles while `camera_moving` stays
-    // true: 3 tiles leave the viewport into the pool, remain counted in
-    // `mem_drapes`, and schedule a settle cleanup deadline.
+    // true: 3 tiles leave the viewport into the off-screen LRU cache, remain
+    // counted in `mem_drapes`, and schedule the idle cache cleanup deadline.
     map.camera_moving = true;
     let pause_at = start + Duration::from_secs(1);
     map.time_point = Some(pause_at);
@@ -1188,23 +1196,24 @@ fn pooled_drape_textures_are_counted_and_released_when_idle() {
     });
     let (_, _, _, drawn_after_drop) = map.frame_info();
     assert!(drawn_after_drop.is_empty());
-    let pooled_now = map.renderer.renderer.terrain().drapes().pooled_count();
-    assert_eq!(3, pooled_now, "dropped tile textures enter the pool during motion");
-    let expected_deadline = pause_at + Duration::from_millis(100);
+    let cached_now = map.renderer.renderer.terrain().drapes().cached_count();
+    assert_eq!(3, cached_now, "dropped tile drapes enter the off-screen LRU cache");
+    let expected_cache_deadline = pause_at + Duration::from_secs(5);
     assert_eq!(
-        Repaint::At(expected_deadline),
+        Repaint::At(expected_cache_deadline),
         map.renderer.renderer.terrain().drapes().repaint(),
-        "drapes schedule idle cleanup rather than immediate repaint"
+        "cached drapes schedule idle cleanup rather than immediate repaint"
     );
-    let stats_pooled = map.renderer.renderer.rendering_stats().terrain;
-    assert_eq!(1, stats_pooled.drapes);
+    let stats_cached = map.renderer.renderer.rendering_stats().terrain;
+    assert_eq!(1, stats_cached.drapes);
     assert_eq!(
-        (stats_pooled.drapes + pooled_now) as u64 * DRAPE_BYTES + DEPTH_STENCIL_BYTES,
-        stats_pooled.mem_drapes as u64,
-        "mem_drapes includes pooled GPU textures"
+        (stats_cached.drapes + cached_now) as u64 * DRAPE_BYTES + DEPTH_STENCIL_BYTES,
+        stats_cached.mem_drapes as u64,
+        "mem_drapes includes cached off-screen GPU textures"
     );
 
-    // Moving back over all 4 tiles before the deadline reuses the 3 pooled textures.
+    // Moving back over all 4 tiles before the deadline restores the 3 cached
+    // drapes with zero redraws.
     map.time_point = Some(pause_at + Duration::from_millis(16));
     map.transform.jump_to(&CameraOptions {
         center: Some(LatLng::new(0.0, 90.0).unwrap()),
@@ -1212,13 +1221,12 @@ fn pooled_drape_textures_are_counted_and_released_when_idle() {
         ..Default::default()
     });
     let (_, _, _, drawn_reuse) = map.frame_info();
-    assert_eq!(3, drawn_reuse.len());
-    assert_eq!(0, map.renderer.renderer.terrain().drapes().pooled_count());
+    assert!(drawn_reuse.is_empty(), "re-entering cached tiles redraws nothing: {drawn_reuse:?}");
+    assert_eq!(0, map.renderer.renderer.terrain().drapes().cached_count());
 
-    // Dropping 3 tiles again schedules the cleanup deadline: once the dropped
-    // source tiles finish fading out while `camera_moving` stays true,
-    // `RenderFrameFinished` carries `Repaint::At(second_deadline)` directly,
-    // and advancing to the deadline releases the pool.
+    // Dropping 3 tiles again schedules the cache idle deadline: once any
+    // immediate repaints settle, `RenderFrameFinished` reports the deadline
+    // and advancing to it releases the cached textures.
     let second_pause = pause_at + Duration::from_millis(32);
     map.time_point = Some(second_pause);
     map.transform.jump_to(&CameraOptions {
@@ -1227,13 +1235,10 @@ fn pooled_drape_textures_are_counted_and_released_when_idle() {
         ..Default::default()
     });
     map.frame_info();
-    let second_deadline = second_pause + Duration::from_millis(100);
+    let second_deadline = second_pause + Duration::from_secs(5);
     assert_eq!(Repaint::At(second_deadline), map.renderer.renderer.terrain().drapes().repaint());
-    assert_eq!(3, map.renderer.renderer.terrain().drapes().pooled_count());
+    assert_eq!(3, map.renderer.renderer.terrain().drapes().cached_count());
 
-    // Drain any immediate repaints (such as dropped source tiles finishing fade)
-    // before the cleanup deadline; the settled frame must report the deadline
-    // on `RenderFrameFinished`.
     let mut now = second_pause;
     let repaint_at_settled = loop {
         now += Duration::from_millis(16);
@@ -1245,14 +1250,106 @@ fn pooled_drape_textures_are_counted_and_released_when_idle() {
         }
     };
     assert_eq!(Some(second_deadline), repaint_at_settled);
-    assert_eq!(3, map.renderer.renderer.terrain().drapes().pooled_count());
+    assert_eq!(3, map.renderer.renderer.terrain().drapes().cached_count());
 
     map.time_point = Some(second_deadline);
     let (_, repaint_done, repaint_at_done, _) = map.frame_info();
     assert!(!repaint_done);
     assert_eq!(Repaint::Idle, map.renderer.renderer.terrain().drapes().repaint());
     assert_eq!(None, repaint_at_done);
-    assert_eq!(0, map.renderer.renderer.terrain().drapes().pooled_count(), "pool cleared at deadline");
+    assert_eq!(0, map.renderer.renderer.terrain().drapes().cached_count(), "cache cleared at deadline");
+    assert_eq!(0, map.renderer.renderer.terrain().drapes().pooled_count());
+}
+
+/// Off-screen cached drapes evict before active drapes shrink under a memory
+/// limit, keeping `mem_drapes` within `drape_memory_limit`.
+#[test]
+fn off_screen_drape_cache_respects_byte_cap() {
+    let mut map = DrapedMap::new(Tiles::default());
+    let start = crate::tests::start_time();
+    map.time_point = Some(start);
+    map.transform.jump_to(&CameraOptions {
+        center: Some(LatLng::new(0.0, 90.0).unwrap()),
+        zoom: Some(3.0),
+        ..Default::default()
+    });
+    map.settle();
+
+    // Limit fits 2 full-res drapes + depth/stencil: when 3 of the 4 tiles leave
+    // the viewport, at most 1 off-screen tile may stay cached and total memory
+    // stays within the cap while the 1 active tile keeps full 1024 resolution.
+    let limit = 2 * DRAPE_BYTES + DEPTH_STENCIL_BYTES;
+    map.terrain.drape_memory_limit = Some(limit);
+    map.camera_moving = true;
+    map.time_point = Some(start + Duration::from_secs(1));
+    map.transform.jump_to(&CameraOptions {
+        center: Some(LatLng::new(21.0, 67.5).unwrap()),
+        zoom: Some(3.0),
+        ..Default::default()
+    });
+    map.frame_info();
+    let stats = map.renderer.renderer.rendering_stats().terrain;
+    assert_eq!(1, stats.drapes);
+    assert!(map.renderer.renderer.terrain().drapes().cached_count() <= 1);
+    assert!((stats.mem_drapes as u64) <= limit, "mem_drapes exceeded cap: {stats:?} > {limit}");
+    assert!(map.sides().iter().all(|&(_, side)| side == 1024), "active tile stays full resolution");
+}
+
+/// On a 2× display, active camera motion defers 1024 -> 2048 `HiDPI` drape
+/// upgrades so perspective/zoom oscillation does not thrash 2048² renders
+/// mid-motion, then refines every drape's actual texture to 2048 once motion
+/// settles.
+#[test]
+fn mid_motion_hidpi_drape_resize_defers_until_settled() {
+    let mut map = DrapedMap::new(Tiles::default());
+    let start = crate::tests::start_time();
+    map.time_point = Some(start);
+    map.pixel_ratio = 2.0;
+    map.renderer.renderer.set_pixel_ratio(2.0);
+    map.settle();
+    assert_eq!(4, map.texture_sides().len());
+    assert!(map.texture_sides().iter().all(|&(_, _, side)| side == 1024));
+
+    // Crossing the 1280 px threshold during active motion keeps the existing
+    // 1024 textures with zero redraws and schedules a settle refinement.
+    let mem_1024 = map.renderer.renderer.rendering_stats().terrain.mem_drapes;
+    map.camera_moving = true;
+    let move_at = start + Duration::from_millis(16);
+    map.time_point = Some(move_at);
+    map.transform.jump_to(&CameraOptions { zoom: Some(2.40), ..Default::default() });
+    let (_, _, _, drawn_moving) = map.frame_info();
+    assert!(drawn_moving.is_empty(), "mid-motion HiDPI upgrade should defer: {drawn_moving:?}");
+    assert!(
+        map.texture_sides().iter().all(|&(_, _, side)| side == 1024),
+        "actual textures must remain 1024 during active motion: {:?}",
+        map.texture_sides()
+    );
+    assert_eq!(mem_1024, map.renderer.renderer.rendering_stats().terrain.mem_drapes);
+    assert_ne!(Repaint::Idle, map.renderer.renderer.terrain().drapes().repaint());
+
+    // Once motion stops and the settle delay passes, pump frames until drapes
+    // reach `Repaint::Idle` and verify every rendered texture refined to 2048.
+    map.camera_moving = false;
+    let mut now = move_at + Duration::from_millis(150);
+    let mut refined = BTreeSet::new();
+    for _ in 0..8 {
+        map.time_point = Some(now);
+        let (_, repaint_now, _, drawn) = map.frame_info();
+        refined.extend(drawn);
+        if !repaint_now && map.renderer.renderer.terrain().drapes().repaint() == Repaint::Idle {
+            break;
+        }
+        now += Duration::from_millis(16);
+    }
+    assert_eq!(Repaint::Idle, map.renderer.renderer.terrain().drapes().repaint());
+    assert_eq!(4, refined.len(), "all 4 drapes should refine to 2048: {refined:?}");
+    assert!(map.renderer.renderer.rendering_stats().terrain.mem_drapes > mem_1024);
+    assert_eq!(4, map.texture_sides().len());
+    assert!(
+        map.texture_sides().iter().all(|&(_, _, side)| side == 2048),
+        "all rendered textures should be 2048 after settling: {:?}",
+        map.texture_sides()
+    );
 }
 
 /// Changing the screen's pixel ratio only redraws drapes whose target side
