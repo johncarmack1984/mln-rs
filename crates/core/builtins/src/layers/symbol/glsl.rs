@@ -30,9 +30,8 @@ macro_rules! symbol_sdf_varyings {
             "// the same over a quad but for the clip w, which interpolates linearly.\n",
             "MLN_LOC(2) ", $dir, " float v_gamma_scaled;\n",
             "MLN_LOC(3) ", $dir, " float v_halo_edge;\n",
-            "// Whether the quad is a halo's: the first instance's, where the draw draws\n",
-            "// halos, and the fill's otherwise.\n",
-            "MLN_LOC(7) flat ", $dir, " lowp int v_is_halo;\n",
+            "// Bit 0: halo pass (first instance when drawing halos); bit 1: text symbol.\n",
+            "MLN_LOC(7) flat ", $dir, " lowp uint v_flags;\n",
             "#if !defined(HAS_UNIFORM_u_fill_color)\n",
             "MLN_LOC(4) ", $dir, " highp vec4 v_fill_color;\n",
             "#endif\n",
@@ -304,7 +303,7 @@ macro_rules! symbol_sdf_vertex_tail {
     ($($extra:expr)?) => {
         concat!(
             r"
-    v_is_halo = is_halo ? 1 : 0;
+    v_flags = (is_halo ? 1u : 0u) | (is_text_prop != 0 ? 2u : 0u);
     float haloBlurGamma = is_halo ? halo_blur * 1.19 / SDF_PX : 0.0;
     v_gamma_scaled = (haloBlurGamma + EDGE_GAMMA) / (fontScale * MLN_drawableVector_gamma_scale) * pos.w;
     v_halo_edge = (6.0 - halo_width / fontScale) / SDF_PX;
@@ -332,24 +331,24 @@ macro_rules! symbol_sdf_fragment {
             $decls,
             r"
 void main() {
-    int is_text = MLN_drawableVector_is_text_prop;
-    int is_halo = v_is_halo;
+    bool is_halo = (v_flags & 1u) != 0u;
+    bool is_text = (v_flags & 2u) != 0u;
 
     highp vec4 fill_color;
 #if defined(HAS_UNIFORM_u_fill_color)
-    fill_color = is_text != 0 ? props.text_fill_color : props.icon_fill_color;
+    fill_color = is_text ? props.text_fill_color : props.icon_fill_color;
 #else
     fill_color = v_fill_color;
 #endif
     highp vec4 halo_color;
 #if defined(HAS_UNIFORM_u_halo_color)
-    halo_color = is_text != 0 ? props.text_halo_color : props.icon_halo_color;
+    halo_color = is_text ? props.text_halo_color : props.icon_halo_color;
 #else
     halo_color = v_halo_color;
 #endif
     lowp float opacity;
 #if defined(HAS_UNIFORM_u_opacity)
-    opacity = (is_text != 0 ? props.text_opacity : props.icon_opacity) * v_fade_opacity;
+    opacity = (is_text ? props.text_opacity : props.icon_opacity) * v_fade_opacity;
 #else
     opacity = v_fade_opacity;
 #endif
@@ -359,14 +358,14 @@ void main() {
             $icon_branch,
             r"
     float gammaScaled = v_gamma_scaled;
-    lowp vec4 color = is_halo != 0 ? halo_color : fill_color;
+    lowp vec4 color = is_halo ? halo_color : fill_color;
     // A halo's inner edge sits a gamma outside the fill's.
     lowp float fillInnerEdge = (256.0 - 64.0) / 256.0;
-    lowp float innerEdge = is_halo != 0 ? fillInnerEdge + gammaScaled : fillInnerEdge;
+    lowp float innerEdge = is_halo ? fillInnerEdge + gammaScaled : fillInnerEdge;
     lowp vec4 texel = texture(u_texture, uv);
-    lowp float dist = is_text != 0 ? texel.r : texel.a;
+    lowp float dist = is_text ? texel.r : texel.a;
     highp float alpha = smoothstep(innerEdge - gammaScaled, innerEdge + gammaScaled, dist);
-    if (is_halo != 0) {
+    if (is_halo) {
         // When drawing halos, if the fill is translucent we want
         // the inside of the halo to be translucent as well
         alpha = min(smoothstep(v_halo_edge - gammaScaled, v_halo_edge + gammaScaled, dist), 1.0 - alpha);
@@ -482,7 +481,7 @@ MLN_LOC(2) flat in highp vec2 v_tex_origin;
 void main() {
     lowp float opacity;
 #if defined(HAS_UNIFORM_u_opacity)
-    opacity = (MLN_drawableVector_is_text_prop != 0 ? props.text_opacity : props.icon_opacity) * v_fade_opacity;
+    opacity = props.icon_opacity * v_fade_opacity;
 #else
     opacity = v_fade_opacity; // fade_opacity is baked in for this case
 #endif

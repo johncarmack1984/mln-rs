@@ -12,7 +12,7 @@ use super::{glsl, hlsl, msl, wgsl};
 use crate::layers::rows;
 
 const SYMBOL_BUFFERS: &[ProgramBuffer] = &[
-    ProgramBuffer::storage::<SymbolDrawableUBO>("drawableVector", Stages::Both),
+    ProgramBuffer::storage::<SymbolDrawableUBO>("drawableVector", Stages::Vertex),
     ProgramBuffer::uniform::<SymbolEvaluatedPropsUBO>("props", 1, Stages::Both),
 ];
 

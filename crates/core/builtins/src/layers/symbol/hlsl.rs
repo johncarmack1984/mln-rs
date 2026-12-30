@@ -23,7 +23,7 @@ struct Varyings {
     float fade_opacity : TEXCOORD1;
     float gamma_scaled : TEXCOORD2;
     float halo_edge : TEXCOORD3;
-    nointerpolation int is_halo : TEXCOORD7;
+    nointerpolation uint flags : TEXCOORD7;
 #if !defined(HAS_UNIFORM_u_fill_color)
     float4 fill_color : TEXCOORD4;
 #endif
@@ -269,7 +269,7 @@ macro_rules! symbol_sdf_vertex_tail {
     ($($extra:expr)?) => {
         concat!(
             r"
-    output.is_halo = is_halo ? 1 : 0;
+    output.flags = (is_halo ? 1u : 0u) | (is_text_prop != 0 ? 2u : 0u);
     float haloBlurGamma = is_halo ? halo_blur * 1.19 / SDF_PX : 0.0;
     output.gamma_scaled = (haloBlurGamma + EDGE_GAMMA) / (fontScale * drawableVector[ubo_index].gamma_scale) * pos.w;
     output.halo_edge = (6.0 - halo_width / fontScale) / SDF_PX;
@@ -295,21 +295,21 @@ macro_rules! symbol_sdf_fragment {
 // atlas_pos adds back.
 
 float4 main(Varyings input) : SV_Target {
-    int is_text = drawableVector[ubo_index].is_text_prop;
-    int is_halo = input.is_halo;
+    bool is_halo = (input.flags & 1u) != 0u;
+    bool is_text = (input.flags & 2u) != 0u;
 
 #if defined(HAS_UNIFORM_u_fill_color)
-    float4 fill_color = is_text != 0 ? props.text_fill_color : props.icon_fill_color;
+    float4 fill_color = is_text ? props.text_fill_color : props.icon_fill_color;
 #else
     float4 fill_color = input.fill_color;
 #endif
 #if defined(HAS_UNIFORM_u_halo_color)
-    float4 halo_color = is_text != 0 ? props.text_halo_color : props.icon_halo_color;
+    float4 halo_color = is_text ? props.text_halo_color : props.icon_halo_color;
 #else
     float4 halo_color = input.halo_color;
 #endif
 #if defined(HAS_UNIFORM_u_opacity)
-    float opacity = (is_text != 0 ? props.text_opacity : props.icon_opacity) * input.fade_opacity;
+    float opacity = (is_text ? props.text_opacity : props.icon_opacity) * input.fade_opacity;
 #else
     float opacity = input.fade_opacity;
 #endif
@@ -319,14 +319,14 @@ float4 main(Varyings input) : SV_Target {
             $icon_branch,
             r"
     float gammaScaled = input.gamma_scaled;
-    float4 color = is_halo != 0 ? halo_color : fill_color;
+    float4 color = is_halo ? halo_color : fill_color;
     // A halo's inner edge sits a gamma outside the fill's.
     float fillInnerEdge = (256.0 - 64.0) / 256.0;
-    float innerEdge = is_halo != 0 ? fillInnerEdge + gammaScaled : fillInnerEdge;
+    float innerEdge = is_halo ? fillInnerEdge + gammaScaled : fillInnerEdge;
     float4 texel = texture_texture.Sample(texture_sampler, uv);
-    float dist = is_text != 0 ? texel.r : texel.a;
+    float dist = is_text ? texel.r : texel.a;
     float alpha = smoothstep(innerEdge - gammaScaled, innerEdge + gammaScaled, dist);
-    if (is_halo != 0) {
+    if (is_halo) {
         // When drawing halos, if the fill is translucent we want
         // the inside of the halo to be translucent as well
         alpha = min(smoothstep(input.halo_edge - gammaScaled, input.halo_edge + gammaScaled, dist), 1.0 - alpha);
@@ -375,7 +375,7 @@ struct Varyings {
 
 float4 main(Varyings input) : SV_Target {
 #if defined(HAS_UNIFORM_u_opacity)
-    float opacity = (drawableVector[ubo_index].is_text_prop != 0 ? props.text_opacity : props.icon_opacity) * input.fade_opacity;
+    float opacity = props.icon_opacity * input.fade_opacity;
 #else
     float opacity = input.fade_opacity; // fade_opacity is baked in for this case
 #endif
