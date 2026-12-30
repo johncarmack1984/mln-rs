@@ -10,6 +10,7 @@ use mln_engine::draw::ground::TerrainElevation;
 use mln_engine::layer::BucketChanges;
 use mln_engine::placement::Overlap;
 use mln_engine::text::constants::ONE_EM;
+use mln_engine::tile::OverscaledTileID;
 use mln_style::geometry::Point;
 use mln_style::hash::HashSet;
 use mln_style::types::{IconTextFitType, TextRotationAlignmentType, TextWritingModeType};
@@ -78,13 +79,18 @@ impl PositionsInputs {
     pub(crate) fn forget_placement(&mut self) {
         self.placement = self.placement.wrapping_add(1);
     }
+
+    /// The current placement revision stamp.
+    pub(crate) fn placement(&self) -> u64 {
+        self.placement
+    }
 }
 
 /// What one update lays out positions from ([`PositionsInputs`]): what
 /// placement shows, and the `(view, ground)` revision.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct UpdateStamps {
-    placement: u64,
+    pub(super) placement: u64,
     view: u64,
 }
 
@@ -98,10 +104,15 @@ pub(crate) struct PositionsStamp {
     /// The bucket's cross-tile id revision, so reindexing one bucket
     /// invalidates its own positions without invalidating other layers.
     cross_tile_ids_revision: u32,
+    /// The bucket's per-run hidden-state revision, so line-label reprojection
+    /// stays in-place across placement commits that don't change this bucket's
+    /// hidden runs.
+    hidden_revision: u32,
     /// For positions that follow the camera, such as those of labels along
-    /// lines or at variable anchors: the view, the tile as it drew under
-    /// it, and the text's and the icons' translations in tile units.
-    view: Option<(u64, PlacedTile, [Vec2; 2])>,
+    /// lines or at variable anchors: the view, the tile id (whose projection
+    /// is determined by `view` and `tile`), and the text's and the icons'
+    /// translations in tile units.
+    view: Option<(u64, OverscaledTileID, [Vec2; 2])>,
 }
 
 impl Shown<'_> {
@@ -141,11 +152,14 @@ impl Shown<'_> {
     /// their heights where they stand on its ground. Returns which vertex
     /// data changed, including any change in triangle order from sorting.
     /// A symbol seen in an earlier bucket of the layer hides as a duplicate.
+    #[expect(clippy::too_many_arguments, reason = "takes bucket, state, reload/sort flags, view, data, and seen set")]
     pub(crate) fn update_bucket_opacities(
         &self,
         bucket: &SymbolBucket,
         state: &mut SymbolPlacementState,
         just_reloaded: bool,
+        any_just_reloaded: bool,
+        resort: bool,
         view: &View,
         data: &BucketPlacementData,
         seen_cross_tile_ids: &mut HashSet<NonZeroU32>,
@@ -167,20 +181,36 @@ impl Shown<'_> {
             skip_fade: true,
         });
         let duplicate_opacity = JointOpacityState::new(JointPlacement { text: false, icon: false, skip_fade: true });
+        // When neither this nor any later bucket in the layer can show an
+        // unplaced symbol early, an id absent from `self.symbols.opacities`
+        // evaluates to `duplicate_opacity` everywhere in this layer, so we can
+        // skip inserting it into `seen_cross_tile_ids`.
+        let can_defer_seen = !any_just_reloaded && default_opacity.is_hidden();
 
         let heights = SymbolHeights::new(self.ground, data.tile.id, layout);
+        let on_ground = heights.on_ground();
         let mut changes = BucketChanges::default();
-        for (bucket_buf, state_buf) in
+        let mut was_all_hidden = [false; 3];
+        let mut any_was_empty = false;
+        for (i, (bucket_buf, state_buf)) in
             [(&bucket.text, &mut state.text), (&bucket.icon, &mut state.icon), (&bucket.sdf_icon, &mut state.sdf_icon)]
+                .into_iter()
+                .enumerate()
         {
             let vertices = bucket_buf.attribute_data.len();
-            let elevations = if heights.on_ground() { vertices } else { 0 };
+            let elevations = if on_ground { vertices } else { 0 };
+            let was_empty = vertices > 0 && state_buf.opacity_attribute_data.is_empty();
             let resized = state_buf.opacity_attribute_data.len() != vertices;
             changes.sort |= resized;
             changes.opacity |= resized || state_buf.elevation_attribute_data.len() != elevations;
             state_buf.opacity_attribute_data.resize(vertices, SymbolOpacityVertex::default());
             state_buf.elevation_attribute_data.resize(elevations, 0.0);
-            state_buf.hidden.resize(bucket_buf.placed_symbols.len(), false);
+            state_buf.hidden.resize(bucket_buf.placed_symbols.len(), true);
+            if was_empty {
+                state_buf.hidden.fill(true);
+                any_was_empty = true;
+            }
+            was_all_hidden[i] = vertices == 0 || was_empty || state_buf.all_hidden;
             state_buf.all_hidden = true;
         }
 
@@ -197,12 +227,57 @@ impl Shown<'_> {
         for (index, symbol) in bucket.symbol_instances.iter().enumerate() {
             let id = state.cross_tile_id(index);
             let opacity = match id {
+                Some(id) if can_defer_seen => match self.symbols.opacities.get(&id).copied() {
+                    Some(op) if seen_cross_tile_ids.insert(id) => op,
+                    _ => duplicate_opacity,
+                },
                 Some(id) if seen_cross_tile_ids.insert(id) => {
                     self.symbols.opacities.get(&id).copied().unwrap_or(default_opacity)
                 }
                 _ => duplicate_opacity,
             };
             let hidden = opacity.is_hidden();
+            if hidden && !on_ground {
+                // Hidden symbols always encode `SymbolOpacityVertex::default()`
+                // and `line_ids = None`; skip runs already in that state without
+                // touching `placed_symbols` or `opacity_attribute_data`.
+                if !was_all_hidden[0]
+                    && let Some(text) = &symbol.text
+                {
+                    let vertex = SymbolOpacityVertex::default();
+                    for (run, _) in text.runs.all() {
+                        if state.text.hidden.get(run) == Some(&true) {
+                            continue;
+                        }
+                        if let Some(slot) = state.text.line_ids.get_mut(run) {
+                            *slot = None;
+                        }
+                        hidden_changed |=
+                            set_run_opacity(&bucket.text, &mut state.text, run, true, vertex, heights, &mut changes);
+                    }
+                }
+                if let Some(icon) = &symbol.icon {
+                    let (idx, bucket_buf, state_buf) = if icon.sdf {
+                        (2, &bucket.sdf_icon, &mut state.sdf_icon)
+                    } else {
+                        (1, &bucket.icon, &mut state.icon)
+                    };
+                    if !was_all_hidden[idx] {
+                        let vertex = SymbolOpacityVertex::default();
+                        for (run, _) in icon.runs() {
+                            if state_buf.hidden.get(run) == Some(&true) {
+                                continue;
+                            }
+                            if let Some(slot) = state_buf.line_ids.get_mut(run) {
+                                *slot = None;
+                            }
+                            hidden_changed |=
+                                set_run_opacity(bucket_buf, state_buf, run, true, vertex, heights, &mut changes);
+                        }
+                    }
+                }
+                continue;
+            }
             if let Some(text) = &symbol.text {
                 let vertex = SymbolBucket::opacity_attributes(opacity.text.placed, opacity.text.opacity);
                 for (run, _) in text.runs.all() {
@@ -226,13 +301,31 @@ impl Shown<'_> {
                 }
             }
         }
+        if *layout.symbol_placement.uniform() != mln_style::types::SymbolPlacementType::Point {
+            for state_buf in [&mut state.text, &mut state.icon, &mut state.sdf_icon] {
+                state_buf.visible_runs.clear();
+                if !state_buf.all_hidden {
+                    for (run, &is_hidden) in state_buf.hidden.iter().enumerate() {
+                        if !is_hidden {
+                            state_buf.visible_runs.push(run as u32);
+                        }
+                    }
+                }
+            }
+        }
+        if hidden_changed || any_was_empty {
+            state.hidden_revision = state.hidden_revision.wrapping_add(1);
+        }
         if hidden_changed {
             // Reindexing another bucket in the same layer can flip duplicate
             // suppression here without changing this bucket's own revision.
             state.positions_stamp = None;
             state.layer_positions_stamps.clear();
         }
-        changes.sort |= state.sort_features(bucket, -view.bearing_rad() as f32);
+        if resort || state.sorted_angle == f32::MAX {
+            changes.sort |= state.sort_features(bucket, -view.bearing_rad() as f32);
+        }
+        state.opacities_placement = Some(self.stamps.placement);
         changes
     }
 
@@ -280,10 +373,12 @@ impl Shown<'_> {
         // the camera too.
         let follows_view = along_line || cpu_variable_anchors;
         let cross_tile_ids_revision = state.cross_tile_ids_revision;
+        let hidden_revision = state.hidden_revision;
         let stamp = PositionsStamp {
             placement: self.stamps.placement,
             cross_tile_ids_revision,
-            view: follows_view.then_some((self.stamps.view, *tile, [text_translation, icon_translation])),
+            hidden_revision,
+            view: follows_view.then_some((self.stamps.view, tile.overscaled_id, [text_translation, icon_translation])),
         };
         let laid_out_from = match layer_id {
             None => state.positions_stamp,
@@ -292,8 +387,9 @@ impl Shown<'_> {
         if laid_out_from == Some(stamp) {
             return false;
         }
-        let same_placement = laid_out_from.is_some_and(|prev| {
-            prev.placement == stamp.placement && prev.cross_tile_ids_revision == stamp.cross_tile_ids_revision
+        let same_hidden = laid_out_from.is_some_and(|prev| {
+            prev.hidden_revision == stamp.hidden_revision
+                && prev.cross_tile_ids_revision == stamp.cross_tile_ids_revision
         });
         let laid_out = self.lay_out_positions(
             bucket,
@@ -302,7 +398,7 @@ impl Shown<'_> {
             tile,
             layer_id,
             [text_translation, icon_translation],
-            same_placement,
+            same_hidden,
         );
         match layer_id {
             None => state.positions_stamp = Some(stamp),
@@ -369,13 +465,15 @@ impl Shown<'_> {
                         }
                     }
                 }
-                let (positions, hidden, ids) =
-                    buf_state.positions_and_hidden_mut(layer_id, buffer.attribute_data.len());
+                let vertex_count = buffer.attribute_data.len();
+                let line_pos = buf_state.line_positions_mut(layer_id);
+                let has_opacities = line_pos.has_opacities;
+                let visible_runs = (same_placement && has_opacities).then_some(line_pos.visible_runs);
                 let projection = LineLabelProjection {
                     projector: &tile_projector,
                     heights,
-                    history: (!ids.is_empty()).then_some(LineHistory {
-                        ids,
+                    history: (!line_pos.line_ids.is_empty()).then_some(LineHistory {
+                        ids: line_pos.line_ids,
                         orientations: &mut self.symbols.icon_line_orientations,
                         leader: layer_id.is_none(),
                     }),
@@ -383,29 +481,42 @@ impl Shown<'_> {
                     translation: icon_translation,
                     alignment,
                 };
-                reproject_line_labels(
-                    positions,
+                let result = reproject_line_labels(
+                    line_pos.positions,
+                    vertex_count,
                     &buffer.placed_symbols,
-                    hidden,
+                    line_pos.hidden,
+                    visible_runs,
                     &buffer.pools,
                     projection,
                     self.line_placer,
                     |run| follows.get(run).is_none_or(|&follows| follows),
                 );
-                laid_out = true;
+                let pure_line = buffer.triangles.segments.is_empty();
+                buf_state.set_all_clipped(layer_id, !result.any_line_drawn);
+                // When every line run in a pure-line buffer is clipped offscreen,
+                // `collect_visible_draws` skips the draw so uploading all-hidden
+                // vertices is unnecessary; once any run unclips,
+                // `result.any_line_drawn` becomes true and marks `changes.dynamic`
+                // so `SymbolTile::refresh` uploads it.
+                if result.changed && (result.any_line_drawn || !pure_line || !same_placement || !has_opacities) {
+                    laid_out = true;
+                }
             }
             let rotation_alignment = *layout.text_rotation_alignment.uniform();
             if has_text
                 && rotation_alignment != TextRotationAlignmentType::Viewport
                 && !(same_placement && text_state.all_hidden)
             {
-                let (positions, hidden, ids) =
-                    text_state.positions_and_hidden_mut(layer_id, bucket.text.attribute_data.len());
+                let vertex_count = bucket.text.attribute_data.len();
+                let line_pos = text_state.line_positions_mut(layer_id);
+                let has_opacities = line_pos.has_opacities;
+                let visible_runs = (same_placement && has_opacities).then_some(line_pos.visible_runs);
                 let projection = LineLabelProjection {
                     projector: &tile_projector,
                     heights,
-                    history: (!ids.is_empty()).then_some(LineHistory {
-                        ids,
+                    history: (!line_pos.line_ids.is_empty()).then_some(LineHistory {
+                        ids: line_pos.line_ids,
                         orientations: &mut self.symbols.text_line_orientations,
                         leader: layer_id.is_none(),
                     }),
@@ -416,16 +527,21 @@ impl Shown<'_> {
                         keep_upright: *layout.text_keep_upright.uniform(),
                     },
                 };
-                reproject_line_labels(
-                    positions,
+                let result = reproject_line_labels(
+                    line_pos.positions,
+                    vertex_count,
                     &bucket.text.placed_symbols,
-                    hidden,
+                    line_pos.hidden,
+                    visible_runs,
                     &bucket.text.pools,
                     projection,
                     self.line_placer,
                     |_| true,
                 );
-                laid_out = true;
+                text_state.set_all_clipped(layer_id, !result.any_line_drawn);
+                if result.changed && (result.any_line_drawn || !same_placement || !has_opacities) {
+                    laid_out = true;
+                }
             }
             laid_out
         } else if has_variable_anchors {
@@ -772,7 +888,6 @@ mod tests {
 
     use glam::DMat4;
     use mln_engine::camera::{ProjectionData, TransformState};
-    use mln_engine::tile::OverscaledTileID;
     use mln_style::collections::VecMap;
     use mln_style::geo::UnwrappedLatLng;
     use mln_style::layers::symbol_layer_properties::SymbolLayoutProperties;
@@ -905,5 +1020,104 @@ mod tests {
         assert!(!frames.update(false, &there, Some(2)));
         assert!(frames.update(false, &there, None), "the terrain gone");
         assert!(!frames.update(false, &there, None));
+    }
+
+    #[test]
+    fn text_only_bucket_keeps_hidden_revision_stable_on_unchanged_opacity_update() {
+        use mln_engine::placement::{BucketKey, SourceKey};
+        use mln_engine::tile::DataTileID;
+
+        use super::super::collision_feature::{CollisionFeature, LineCollision};
+        use crate::layers::symbol::anchor::Anchor;
+        use crate::layers::symbol::bucket::{PlacedSymbol, SymbolLayoutVertex};
+        use crate::layers::symbol::instance::{SymbolInstance, TextRuns, WritingMode};
+
+        let mut test_bucket = bucket(true);
+        test_bucket.text.attribute_data.get_mut().extend([SymbolLayoutVertex::default(); 4]);
+        test_bucket.text.pools.glyph_offsets.push(0.0);
+        test_bucket.text.placed_symbols.push(PlacedSymbol {
+            anchor_point: Vec2::ZERO,
+            segment: 0,
+            lower_size: 16.0,
+            upper_size: 16.0,
+            line_offset: [0.0, 0.0],
+            writing_modes: WritingMode::new(true, false),
+            line: PoolRange::default(),
+            tile_distances: PoolRange::default(),
+            glyph_offsets: PoolRange::from_range(0, 1),
+            glyph_span: [0.0, 1.0],
+            glyph_center_span: [0.0, 1.0],
+            start_index: 0,
+            angle: 0.0,
+            height_offset: 0.0,
+        });
+        test_bucket.symbol_instances.push(SymbolInstance {
+            anchor: Anchor::new(0.0, 0.0, 0.0, None),
+            key: PoolRange::default(),
+            data_feature_index: 0,
+            sort_index: 0,
+            height_offset: 0.0,
+            text: Some(TextPart {
+                runs: TextRuns { horizontal: [Some(0), None, None], vertical: None },
+                collision: CollisionFeature { boxes: PoolRange::default(), line_collision: LineCollision::None },
+                vertical_collision: None,
+                box_scale: 1.0,
+                variable_anchors: None,
+            }),
+            icon: None,
+        });
+
+        let mut state = SymbolPlacementState::new(&test_bucket);
+        state.cross_tile_ids = vec![Some(NonZeroU32::MIN)];
+
+        let mut symbols = Symbols::default();
+        symbols.opacities.insert(
+            NonZeroU32::MIN,
+            JointOpacityState::new(JointPlacement { text: true, icon: false, skip_fade: true }),
+        );
+
+        let view = view_at(-76.0);
+        let id = OverscaledTileID::with_zxy(6, 0, 6, 18, 24);
+        let data = BucketPlacementData {
+            bucket: BucketKey {
+                bucket: 0,
+                slot: None,
+                tile: DataTileID::from(id.canonical),
+                source: SourceKey::default(),
+            },
+            tile: PlacedTile {
+                id: id.to_unwrapped(),
+                overscaled_id: id,
+                hold_for_fade: false,
+                projection: ProjectionData::default(),
+                matrix: DMat4::IDENTITY,
+            },
+            feature_index: None,
+            source_id: Arc::from("test"),
+            sort_key_range: None,
+            text_translate: SymbolTranslate::default(),
+            icon_translate: SymbolTranslate::default(),
+        };
+
+        let mut line_placer = LinePlacerScratch::default();
+        let mut seen = HashSet::default();
+        let shown = Shown {
+            continuous: true,
+            symbols: &mut symbols,
+            ground: None,
+            stamps: UpdateStamps { placement: 1, view: 1 },
+            line_placer: &mut line_placer,
+        };
+
+        // First call initializes the text buffer and bumps `hidden_revision`.
+        shown.update_bucket_opacities(&test_bucket, &mut state, false, false, false, &view, &data, &mut seen);
+        let rev_after_first = state.hidden_revision;
+        assert_ne!(rev_after_first, 0);
+
+        // Second call with identical opacities must NOT bump `hidden_revision`
+        // despite the empty icon and sdf_icon buffers.
+        seen.clear();
+        shown.update_bucket_opacities(&test_bucket, &mut state, false, false, false, &view, &data, &mut seen);
+        assert_eq!(state.hidden_revision, rev_after_first);
     }
 }

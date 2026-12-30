@@ -63,10 +63,14 @@ pub(crate) struct CrossTileSymbolIndex {
 impl CrossTileSymbolIndex {
     /// Gives the symbols of new buckets the layer `id` places, `placed`, of
     /// `buckets`, their cross-tile ids in `bucket_states`, and forgets the
-    /// buckets of the layer it no longer places. Already-indexed buckets keep
-    /// their ids until [`update_layer_viewports`](Self::update_layer_viewports)
-    /// runs before a placement. `ground` is the ground the symbols stand on,
-    /// where terrain draws.
+    /// buckets of the layer that are no longer live. When `live_bucket_ids` is
+    /// `Some`, buckets still retained in that set (e.g. cached offscreen tiles)
+    /// stay indexed instead of being dropped and re-indexed as they rotate out
+    /// and back into the frustum. Already-indexed buckets keep their ids until
+    /// [`update_layer_viewports`](Self::update_layer_viewports) runs before a
+    /// placement. `ground` is the ground the symbols stand on, where terrain
+    /// draws.
+    #[expect(clippy::too_many_arguments, reason = "takes layer id, buckets, view, ground, states, and live set")]
     pub(crate) fn index_layer(
         &mut self,
         id: &str,
@@ -75,13 +79,17 @@ impl CrossTileSymbolIndex {
         ground: Option<&TerrainElevation>,
         buckets: &dyn LaidBuckets,
         bucket_states: &mut HashMap<(SimpleIdentity, i16), SymbolPlacementState>,
+        mut live_bucket_ids: Option<&mut HashSet<u32>>,
     ) -> AddLayerResult {
         let index = match self.layers.get_mut(id) {
             Some(index) => index,
             None => self.layers.entry(id.to_owned()).or_default(),
         };
 
-        self.current_bucket_ids.clear();
+        let track_current = live_bucket_ids.is_none();
+        if track_current {
+            self.current_bucket_ids.clear();
+        }
         let mut buckets_added = false;
         for item in placed {
             // A bucket split by sort key indexes once, from its first range.
@@ -96,7 +104,9 @@ impl CrossTileSymbolIndex {
             };
             let tile = &item.tile;
             if state.bucket_instance_id != 0 && index.mark_existing(tile.overscaled_id, state.bucket_instance_id) {
-                self.current_bucket_ids.insert(state.bucket_instance_id);
+                if track_current {
+                    self.current_bucket_ids.insert(state.bucket_instance_id);
+                }
                 continue;
             }
             let Some(bucket) = buckets.get::<SymbolBucket>(&item.bucket) else {
@@ -111,9 +121,14 @@ impl CrossTileSymbolIndex {
                     SymbolHeights::new(ground, tile.id, &bucket.layout),
                 )
             });
-            self.current_bucket_ids.insert(state.bucket_instance_id);
+            if let Some(live) = live_bucket_ids.as_deref_mut() {
+                live.insert(state.bucket_instance_id);
+            } else {
+                self.current_bucket_ids.insert(state.bucket_instance_id);
+            }
         }
-        let buckets_removed = index.remove_stale_buckets(&self.current_bucket_ids);
+        let live: &HashSet<u32> = live_bucket_ids.as_deref().unwrap_or(&self.current_bucket_ids);
+        let buckets_removed = index.remove_stale_buckets(live);
         AddLayerResult { buckets_added, buckets_removed }
     }
 

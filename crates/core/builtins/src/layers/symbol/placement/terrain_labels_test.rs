@@ -140,8 +140,10 @@ fn assert_glyphs_draw_in_circles(dem: fn() -> PremultipliedImage, pitch: Alignme
     let mut scratch = LinePlacerScratch::default();
     reproject_line_labels(
         &mut vertices,
+        symbol.glyph_offsets.len() * 4,
         std::slice::from_ref(&symbol),
         &[],
+        None,
         &pools,
         LineLabelProjection {
             history: None,

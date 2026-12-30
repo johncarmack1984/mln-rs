@@ -102,10 +102,24 @@ pub(crate) fn add_dynamic_attributes(
     vertices.extend([SymbolBucket::dynamic_layout_attributes(anchor, angle, height); 4]);
 }
 
+/// Dynamic layout vertex for a hidden or clipped glyph.
+const HIDDEN_VERTEX: SymbolDynamicLayoutVertex =
+    SymbolDynamicLayoutVertex { a1: [f32::NEG_INFINITY, f32::NEG_INFINITY, 0.0, 0.0] };
+
 /// Appends the vertices of `glyph_count` glyphs placed where nothing draws.
 pub(crate) fn hide_glyphs(glyph_count: usize, vertices: &mut Vec<SymbolDynamicLayoutVertex>) {
-    let hidden = SymbolBucket::dynamic_layout_attributes(Vec2::NEG_INFINITY, 0.0, 0.0);
-    vertices.resize(vertices.len() + 4 * glyph_count, hidden);
+    vertices.resize(vertices.len() + 4 * glyph_count, HIDDEN_VERTEX);
+}
+
+/// Marks `quads` hidden in place if its first vertex is still finite,
+/// returning whether anything changed.
+fn hide_quads_if_finite(quads: &mut [[SymbolDynamicLayoutVertex; 4]]) -> bool {
+    if quads.first().is_some_and(|q| q[0].a1[0].is_finite()) {
+        quads.fill([HIDDEN_VERTEX; 4]);
+        true
+    } else {
+        false
+    }
 }
 
 /// A point projected for label placement.
@@ -761,27 +775,31 @@ impl LabelPlacer<'_, '_> {
         }
     }
 
-    /// Appends the vertices of the label's glyphs, turned to follow the line
-    /// where `rotate_to_line`, flipping if `keep_upright` finds the unflipped
-    /// label upside down.
+    /// Writes the vertices of the label's glyphs into `out`, turned to follow
+    /// the line where `rotate_to_line`, flipping if `keep_upright` finds the
+    /// unflipped label upside down.
     fn place_glyphs(
         &mut self,
         keep_upright: bool,
         rotate_to_line: bool,
-        vertices: &mut Vec<SymbolDynamicLayoutVertex>,
+        out: &mut [[SymbolDynamicLayoutVertex; 4]],
     ) -> Result<Option<LineOrientation>, LineUnplaced> {
-        let mut push = |glyph: PlacedGlyph| {
+        let mut cursor = 0usize;
+        let mut write = |glyph: PlacedGlyph| {
             let angle = if rotate_to_line { glyph.angle } else { 0.0 };
-            add_dynamic_attributes(glyph.point, angle, glyph.height, vertices);
+            if let Some(slot) = out.get_mut(cursor) {
+                *slot = [SymbolBucket::dynamic_layout_attributes(glyph.point, angle, glyph.height); 4];
+            }
+            cursor += 1;
         };
         let flip = match self.orient(keep_upright)? {
             LinePlacement::Empty => return Ok(None),
             LinePlacement::Single { glyph, flip } => {
-                push(glyph);
+                write(glyph);
                 flip
             }
             LinePlacement::Span { first, last, flip } => {
-                push(first);
+                write(first);
                 if let [_, middle @ .., _] = self.label.glyph_offsets {
                     for &offset in middle {
                         // Between two glyphs that fit, every glyph fits; one that
@@ -792,10 +810,10 @@ impl LabelPlacer<'_, '_> {
                             angle: 0.0,
                             tile_distance: TileDistance::default(),
                         });
-                        push(glyph);
+                        write(glyph);
                     }
                 }
-                push(last);
+                write(last);
                 flip
             }
         };
@@ -933,18 +951,37 @@ pub(crate) struct LineLabelProjection<'a> {
     pub(crate) alignment: LineLabelAlignment,
 }
 
-/// Replaces `vertices` with those of each glyph of the line labels
-/// `symbols`, placed along their lines by `projection`. A symbol that doesn't
-/// follow its line, by the index `follows_line` takes, draws at its anchor.
+/// Outcome of [`reproject_line_labels`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct LineReprojectResult {
+    /// Whether at least one line-following run placed on screen.
+    pub(crate) any_line_drawn: bool,
+    /// Whether any vertex in `vertices` was written.
+    pub(crate) changed: bool,
+}
+
+/// Updates `vertices` with those of each glyph of the line labels `symbols`,
+/// placed along their lines by `projection`. A symbol that doesn't follow its
+/// line, by the index `follows_line` takes, draws at its anchor.
+///
+/// When `visible_runs` is `Some` and `vertices` already has `vertex_count`
+/// vertices from the same placement, only those non-hidden runs are updated in
+/// place (skipping hidden runs and unchanged clipped runs).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "takes output buffer, symbols, visibility, pools, projection, and scratch"
+)]
 pub(crate) fn reproject_line_labels(
     vertices: &mut Vec<SymbolDynamicLayoutVertex>,
+    vertex_count: usize,
     symbols: &[PlacedSymbol],
     hidden: &[bool],
+    visible_runs: Option<&[u32]>,
     pools: &PlacedSymbolPools,
     projection: LineLabelProjection<'_>,
     scratch: &mut LinePlacerScratch,
     follows_line: impl Fn(usize) -> bool,
-) {
+) -> LineReprojectResult {
     let LineLabelProjection { projector: tile_projector, heights, size_binder, translation, alignment, mut history } =
         projection;
     let view = tile_projector.view();
@@ -960,24 +997,39 @@ pub(crate) fn reproject_line_labels(
         LabelPlaneProjector::new(tile_projector, heights, alignment.glyphs, pixels_to_tile_units, translation);
     let mut placer = LinePlacer::new(&label_plane, scratch);
 
-    vertices.clear();
+    let in_place = visible_runs.is_some() && vertices.len() == vertex_count;
+    let mut changed = false;
+    if !in_place {
+        vertices.clear();
+        vertices.resize(vertex_count, HIDDEN_VERTEX);
+        changed = true;
+    }
+    let quads = vertices.as_chunks_mut::<4>().0;
+    let mut any_line_drawn = false;
     // A label's vertical glyphs come right after its horizontal ones, and
     // show only when those find the line steep.
-    let mut show_vertical = false;
-    for (index, symbol) in symbols.iter().enumerate() {
-        let glyph_count = symbol.glyph_offsets.len();
+    let mut show_vertical_run: Option<usize> = None;
+
+    let mut process_run = |index: usize, symbol: &PlacedSymbol| {
+        let run_quads = symbol.glyph_offsets.of_mut(quads);
         if !follows_line(index) {
-            for _ in 0..glyph_count {
-                add_dynamic_attributes(symbol.anchor_point, 0.0, 0.0, vertices);
+            if !in_place {
+                let anchor = [SymbolBucket::dynamic_layout_attributes(symbol.anchor_point, 0.0, 0.0); 4];
+                run_quads.fill(anchor);
             }
-            continue;
+            return;
         }
-        let vertical_shows = std::mem::take(&mut show_vertical);
+        let vertical_shows = show_vertical_run == Some(index);
+        if vertical_shows {
+            show_vertical_run = None;
+        }
         if hidden.get(index).copied().unwrap_or(false)
             || (symbol.writing_modes == WritingMode::Vertical && !vertical_shows)
         {
-            hide_glyphs(glyph_count, vertices);
-            continue;
+            if in_place {
+                changed |= hide_quads_if_finite(run_quads);
+            }
+            return;
         }
 
         let tile_anchor = tile_point_f64(symbol.anchor_point);
@@ -995,8 +1047,10 @@ pub(crate) fn reproject_line_labels(
             || viewport_clipped
             || !DVec2::new(anchor.point.x, anchor.point.y).abs().cmple(clip_extent).all()
         {
-            hide_glyphs(glyph_count, vertices);
-            continue;
+            if in_place {
+                changed |= hide_quads_if_finite(run_quads);
+            }
+            return;
         }
 
         let font_size = drawn_font_size(
@@ -1023,18 +1077,43 @@ pub(crate) fn reproject_line_labels(
             h.leader.then_some(entry)
         });
         let mut label = placer.begin(line, font_size);
-        match label.place_glyphs(alignment.keep_upright, alignment.glyphs.rotation == Alignment::Map, vertices) {
+        match label.place_glyphs(alignment.keep_upright, alignment.glyphs.rotation == Alignment::Map, run_quads) {
             Ok(orientation) => {
+                if !run_quads.is_empty() {
+                    any_line_drawn = true;
+                    changed = true;
+                }
                 if let (Some(entry), Some(orientation)) = (entry, orientation) {
                     entry.insert_entry(orientation);
                 }
             }
             Err(unplaced) => {
-                show_vertical = unplaced == LineUnplaced::UseVertical;
-                hide_glyphs(glyph_count, vertices);
+                if unplaced == LineUnplaced::UseVertical {
+                    show_vertical_run = Some(index + 1);
+                }
+                if in_place {
+                    changed |= hide_quads_if_finite(run_quads);
+                }
             }
         }
+    };
+
+    if let Some(runs) = visible_runs
+        && in_place
+    {
+        for &run in runs {
+            let index = run as usize;
+            if let Some(symbol) = symbols.get(index) {
+                process_run(index, symbol);
+            }
+        }
+    } else {
+        for (index, symbol) in symbols.iter().enumerate() {
+            process_run(index, symbol);
+        }
     }
+
+    LineReprojectResult { any_line_drawn, changed }
 }
 
 #[cfg(test)]
@@ -1140,8 +1219,10 @@ mod tests {
         let mut scratch = LinePlacerScratch::default();
         reproject_line_labels(
             &mut vertices,
+            symbol.glyph_offsets.len() * 4,
             std::slice::from_ref(&symbol),
             &[],
+            None,
             &pools,
             LineLabelProjection {
                 history: None,
@@ -1208,8 +1289,10 @@ mod tests {
         let mut scratch = LinePlacerScratch::default();
         reproject_line_labels(
             &mut vertices,
+            symbol.glyph_offsets.len() * 4,
             std::slice::from_ref(&symbol),
             &[],
+            None,
             &pools,
             LineLabelProjection {
                 history: None,

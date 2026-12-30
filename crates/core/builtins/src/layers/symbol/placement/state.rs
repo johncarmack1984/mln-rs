@@ -7,6 +7,7 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use glam::Vec2;
+use mln_engine::placement::BucketKey;
 
 use super::PositionsStamp;
 use crate::layers::symbol::alignment::Alignment;
@@ -37,12 +38,32 @@ pub(crate) struct BufferPlacementState {
     /// Whether every placed symbol in this buffer was hidden on the last
     /// opacity update.
     pub(crate) all_hidden: bool,
+    /// Indices of placed symbols in this buffer that are not hidden
+    /// (`!hidden[run]`), populated for line-placed buffers during opacity
+    /// updates so per-frame line reprojection skips hidden runs.
+    pub(crate) visible_runs: Vec<u32>,
+    /// Whether the last line reprojection of the leader layer clipped or
+    /// dropped every line-following run so no line glyph is onscreen.
+    pub(crate) all_clipped: bool,
+    /// Per-follower `all_clipped` flags for follower layers that compute their
+    /// own translated dynamic positions.
+    pub(crate) layer_all_clipped: BTreeMap<String, bool>,
     /// Sorted indices for non-map-aligned triangles when `sort_features_by_y`
     /// has sorted this world copy.
     pub(crate) sorted_indexes: Option<Vec<u16>>,
     /// Sorted indices for map-aligned triangles when `sort_features_by_y` has
     /// sorted this world copy.
     pub(crate) sorted_map_indexes: Option<Vec<u16>>,
+}
+
+/// Borrowed dynamic vertex buffer and placement visibility metadata for
+/// in-place line-label reprojection.
+pub(crate) struct LinePositions<'a> {
+    pub(crate) positions: &'a mut Vec<SymbolDynamicLayoutVertex>,
+    pub(crate) hidden: &'a [bool],
+    pub(crate) visible_runs: &'a [u32],
+    pub(crate) line_ids: &'a [Option<NonZeroU32>],
+    pub(crate) has_opacities: bool,
 }
 
 impl BufferPlacementState {
@@ -64,6 +85,44 @@ impl BufferPlacementState {
         positions.clear();
         positions.reserve_exact(vertex_count);
         (positions, &self.hidden, &self.line_ids)
+    }
+
+    /// Mutable leader or follower positions kept intact for in-place line
+    /// reprojection, alongside per-run hidden flags, visible run indices, and
+    /// line orientation ids.
+    pub(crate) fn line_positions_mut(&mut self, layer_id: Option<&str>) -> LinePositions<'_> {
+        let has_opacities = !self.opacity_attribute_data.is_empty();
+        let positions = match layer_id {
+            None => &mut self.dynamic_attribute_data,
+            Some(layer_id) => self.layer_dynamic_attribute_data.entry(layer_id.to_owned()).or_default(),
+        };
+        LinePositions {
+            positions,
+            hidden: &self.hidden,
+            visible_runs: &self.visible_runs,
+            line_ids: &self.line_ids,
+            has_opacities,
+        }
+    }
+
+    pub(crate) fn set_all_clipped(&mut self, layer_id: Option<&str>, clipped: bool) {
+        match layer_id {
+            None => self.all_clipped = clipped,
+            Some(layer_id) => {
+                if let Some(slot) = self.layer_all_clipped.get_mut(layer_id) {
+                    *slot = clipped;
+                } else {
+                    self.layer_all_clipped.insert(layer_id.to_owned(), clipped);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn is_all_clipped(&self, layer_id: &str) -> bool {
+        if let Some(&clipped) = self.layer_all_clipped.get(layer_id) {
+            return clipped;
+        }
+        self.all_clipped
     }
 
     pub(crate) fn dynamic_attribute_data(&self, layer_id: &str) -> &[SymbolDynamicLayoutVertex] {
@@ -101,6 +160,17 @@ pub(crate) struct SymbolPlacementState {
     /// Counts the times the cross-tile index changed `cross_tile_ids`, which
     /// placement keys its symbols by.
     pub(crate) cross_tile_ids_revision: u32,
+    /// Counts the times any run in this bucket changed its `hidden` flag (or
+    /// initialized its opacity buffer), so line-label reprojection can stay
+    /// in-place across placements when this bucket's hidden set is unchanged.
+    pub(crate) hidden_revision: u32,
+    /// Key to check whether this bucket is still live in `LaidBuckets` (e.g.
+    /// cached offscreen in `SourceTiles`) when its tile leaves the frustum.
+    pub(crate) bucket_key: Option<BucketKey>,
+    /// The `PositionsInputs::placement` revision at which this state's
+    /// opacities were last synced to the current placement; `None` until the
+    /// first opacity update.
+    pub(crate) opacities_placement: Option<u64>,
     pub(crate) has_uninitialized_symbols: bool,
     pub(crate) has_variable_placement: bool,
     pub(crate) sorted_angle: f32,
@@ -124,6 +194,9 @@ impl SymbolPlacementState {
             bucket_instance_id: 0,
             cross_tile_ids: vec![None; bucket.symbol_instances.len()],
             cross_tile_ids_revision: 0,
+            hidden_revision: 0,
+            bucket_key: None,
+            opacities_placement: None,
             has_uninitialized_symbols: false,
             has_variable_placement: false,
             sorted_angle: f32::MAX,

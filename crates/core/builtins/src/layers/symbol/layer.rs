@@ -9,7 +9,6 @@ use std::cmp::Ordering;
 
 use glam::DMat4;
 use mln_engine::draw::ground::FrameGround;
-use mln_engine::draw::projection::{TileTransform, tile_projection_ubo};
 use mln_engine::draw::rows::{FeatureRowVertex, FeatureRows};
 use mln_engine::draw::{
     Draw, DrawRange, Draws, IndexBuffer, LayerFrame, Mesh, MeshDesc, Pass, Passes, RenderTile, Resources,
@@ -17,10 +16,11 @@ use mln_engine::draw::{
 };
 use mln_engine::layer::{
     BucketChanges, BucketGeometry, EvaluateCx, EvaluatedLayer, Evaluation, Features, FrameTile, GroundDepth, Layer,
-    LayerValues, OnTerrain, PrepareCx, ShadersCx, TileOrder, bucket_vertices,
+    LayerValues, OnTerrain, PrepareCx, ShadersCx, TileData, TileOrder, bucket_vertices,
 };
+use mln_engine::placement::SimpleIdentity;
 use mln_engine::text::glyph::TextImages;
-use mln_engine::tile::{OverscaledTileID, UnwrappedTileID};
+use mln_engine::tile::UnwrappedTileID;
 use mln_gfx::gpu::ShaderKey;
 use mln_gfx::shaders::bindings::{TextureSlot, VerticesBinding};
 use mln_gfx::shaders::layer_ubo::ProjectionUBO;
@@ -28,7 +28,6 @@ use mln_gfx::shaders::program::{Program, Variants};
 use mln_gfx::{AttributeDataType, ColorMode, CullFaceMode, DrawMode};
 use mln_style::StyleValue as _;
 use mln_style::color::Color;
-use mln_style::layer::ErasedLayerStyle as _;
 use mln_style::layers::Symbol;
 use mln_style::layers::symbol_layer_properties::{SymbolLayoutProperties, SymbolPaintProperties};
 use mln_style::property::stage::PossiblyEvaluated;
@@ -39,7 +38,8 @@ use crate::layers::compare_sort_keys;
 use crate::layers::segments::SegmentBase;
 use crate::layers::symbol::alignment::{Alignment, LabelAlignment};
 use crate::layers::symbol::bucket::{
-    Buffer, SymbolBucket, SymbolDynamicLayoutVertex, SymbolIconBinders, SymbolOpacityVertex, SymbolTextBinders,
+    Buffer, PaintProperties, SymbolBucket, SymbolDynamicLayoutVertex, SymbolIconBinders, SymbolOpacityVertex,
+    SymbolTextBinders, ZoomEvaluatedSize,
 };
 use crate::layers::symbol::layout::SymbolLayout;
 use crate::layers::symbol::placement::SymbolPlacement;
@@ -457,8 +457,9 @@ pub(crate) struct SymbolTile {
     icon_rows: Option<FeatureRows>,
     draws: Vec<SymbolDraw>,
     /// What the draws of the text, the icons and the SDF icons share, by
-    /// [`SymbolType`].
-    shared: [Option<SharedVertices>; 3],
+    /// [`SymbolType`]. Boxed so text-only and icon-only tiles only allocate
+    /// the buffers they use.
+    shared: [Option<Box<SharedVertices>>; 3],
 }
 
 /// The size of the texture `mesh` binds at `slot`, zero for none.
@@ -583,7 +584,110 @@ impl DrawOrderKey {
 struct OrderedDraw {
     key: DrawOrderKey,
     tile_index: usize,
+    slot_index: usize,
     draw_index: usize,
+}
+
+/// Cached `(label_plane_matrix, coord_matrix)` pair for a given tile zoom and
+/// alignment mode, reused across tiles sharing those parameters in `push_draws`.
+#[derive(Clone, Copy)]
+struct CachedSymbolMatrices {
+    zoom: u8,
+    alignment: LabelAlignment,
+    identity_label_plane: bool,
+    label_plane: [f32; 16],
+    coord: [f32; 16],
+}
+
+/// Per-`push_draws` scratch holding values constant across a layer's tiles and
+/// 1-entry caches for repeated `(z, alignment, identity_label_plane)` matrices,
+/// per-bucket paint properties, and zoom-evaluated symbol sizes.
+struct DrawUniformsCache<'l, 'b> {
+    layer_id: &'l str,
+    zoom: f32,
+    zoom_f64: f64,
+    pitched_scale: f32,
+    map_gamma_scale: f32,
+    text_translate: [f32; 2],
+    text_translate_anchor: mln_style::types::TranslateAnchorType,
+    icon_translate: [f32; 2],
+    icon_translate_anchor: mln_style::types::TranslateAnchorType,
+    matrices: Option<CachedSymbolMatrices>,
+    paint_bucket: Option<(SimpleIdentity, &'b PaintProperties)>,
+    size_cache: Option<(SimpleIdentity, bool, ZoomEvaluatedSize)>,
+}
+
+impl<'l, 'b> DrawUniformsCache<'l, 'b> {
+    fn new(layer_id: &'l str, layer: &EvaluatedLayer<Symbol>, frame: &LayerFrame<'_>) -> Self {
+        let state = frame.view;
+        let evaluated = &layer.paint;
+        Self {
+            layer_id,
+            zoom: state.zoom() as f32,
+            zoom_f64: state.zoom(),
+            pitched_scale: state.projection().map_aligned_scale(state) as f32,
+            map_gamma_scale: (state.pitch().cos() * state.camera_to_center_distance()) as f32,
+            text_translate: *evaluated.text_translate.uniform(),
+            text_translate_anchor: *evaluated.text_translate_anchor.uniform(),
+            icon_translate: *evaluated.icon_translate.uniform(),
+            icon_translate_anchor: *evaluated.icon_translate_anchor.uniform(),
+            matrices: None,
+            paint_bucket: None,
+            size_cache: None,
+        }
+    }
+
+    fn paint_properties(&mut self, bucket_id: SimpleIdentity, bucket: &'b SymbolBucket) -> Option<&'b PaintProperties> {
+        if let Some((cached_id, props)) = self.paint_bucket
+            && cached_id == bucket_id
+        {
+            return Some(props);
+        }
+        let props = bucket.paint_properties.get(self.layer_id)?;
+        self.paint_bucket = Some((bucket_id, props));
+        Some(props)
+    }
+
+    fn size(&mut self, bucket_id: SimpleIdentity, bucket: &SymbolBucket, is_text: bool) -> ZoomEvaluatedSize {
+        if let Some((cached_id, cached_is_text, size)) = self.size_cache
+            && cached_id == bucket_id
+            && cached_is_text == is_text
+        {
+            return size;
+        }
+        let binder = if is_text { &bucket.text_size_binder } else { &bucket.icon_size_binder };
+        let size = binder.evaluate_for_zoom(self.zoom_f64);
+        self.size_cache = Some((bucket_id, is_text, size));
+        size
+    }
+
+    fn matrices(
+        &mut self,
+        tile_id: &UnwrappedTileID,
+        alignment: LabelAlignment,
+        identity_label_plane: bool,
+        state: &mln_engine::camera::View,
+    ) -> ([f32; 16], [f32; 16]) {
+        let zoom = tile_id.canonical.z;
+        if let Some(cached) = self.matrices
+            && cached.zoom == zoom
+            && cached.alignment == alignment
+            && cached.identity_label_plane == identity_label_plane
+        {
+            return (cached.label_plane, cached.coord);
+        }
+        let pixels_to_tile_units = tile_id.pixels_to_tile_units(1.0, self.zoom);
+        let label_plane = if identity_label_plane {
+            DMat4::IDENTITY
+        } else {
+            label_plane_matrix(alignment, state, pixels_to_tile_units)
+        }
+        .as_mat4()
+        .to_cols_array();
+        let coord = gl_coord_matrix(alignment, state, pixels_to_tile_units).as_mat4().to_cols_array();
+        self.matrices = Some(CachedSymbolMatrices { zoom, alignment, identity_label_plane, label_plane, coord });
+        (label_plane, coord)
+    }
 }
 
 pub(crate) struct RenderSymbolLayer {
@@ -594,54 +698,87 @@ pub(crate) struct RenderSymbolLayer {
     draws_passes: Passes,
 }
 
+/// Per-tile context passed to [`RenderSymbolLayer::collect_visible_draws`].
+#[derive(Clone, Copy)]
+struct CollectTile {
+    unwrapped: UnwrappedTileID,
+    tile_index: usize,
+    slot_index: usize,
+    stale_palette: bool,
+}
+
 impl RenderSymbolLayer {
-    /// The blocks and the projection of `draw`, of the tile `tile_id` and
-    /// its `bucket`, of the layer `layer_id` with the values `layer`, in
-    /// `frame`, with the textures of `res`.
-    fn uniforms(
+    /// Records every visible draw of `cached` into `self.ordered_draws`,
+    /// skipping line draws whose runs were all clipped offscreen and text draws
+    /// whose palette layout no longer matches the current layer paint.
+    fn collect_visible_draws(
+        &mut self,
+        cached: &SymbolTile,
+        placed_state: Option<&SymbolPlacementState>,
         layer_id: &str,
-        layer: &EvaluatedLayer<Symbol>,
-        tile_id: &OverscaledTileID,
-        bucket: &SymbolBucket,
+        tile: CollectTile,
+    ) {
+        for (draw_index, draw) in cached.draws.iter().enumerate() {
+            if !draw.visible || (tile.stale_palette && draw.data.symbol_type == SymbolType::Text) {
+                continue;
+            }
+            if draw.data.along_line
+                && draw.data.symbol_type.placed_buffer(placed_state).is_some_and(|b| b.is_all_clipped(layer_id))
+            {
+                continue;
+            }
+            self.ordered_draws.push(OrderedDraw {
+                key: DrawOrderKey {
+                    sort_key: draw.data.sort_key,
+                    is_text: draw.data.symbol_type == SymbolType::Text,
+                    tile_id: tile.unwrapped,
+                },
+                tile_index: tile.tile_index,
+                slot_index: tile.slot_index,
+                draw_index,
+            });
+        }
+    }
+
+    /// The blocks and the projection of `draw`, of `tile` and its `tile_data`,
+    /// in `frame`, using `cache` to avoid redundant matrix/binder work across
+    /// tiles.
+    fn uniforms<'b>(
+        cache: &mut DrawUniformsCache<'_, 'b>,
+        tile: FrameTile<'b, RenderSymbolLayer>,
+        tile_data: TileData<'b, RenderSymbolLayer>,
         draw: &SymbolDraw,
         frame: &LayerFrame<'_>,
         res: &Resources<'_>,
     ) -> Option<(SymbolDrawableUBO, ProjectionUBO)> {
         let state = frame.view;
-        let evaluated = &layer.paint;
-        let zoom = state.zoom() as f32;
-        let paint_properties = bucket.paint_properties.get(layer_id)?;
+        let bucket_id = tile_data.id();
+        let bucket = tile_data.bucket;
+        let paint_properties = cache.paint_properties(bucket_id, bucket)?;
 
         let data = &draw.data;
-        let tile_id = tile_id.to_unwrapped();
+        let tile_id = tile.draw_id().to_unwrapped();
         let is_text = data.symbol_type == SymbolType::Text;
 
-        let translate = if is_text { &evaluated.text_translate } else { &evaluated.icon_translate };
-        let anchor = if is_text { &evaluated.text_translate_anchor } else { &evaluated.icon_translate_anchor };
-        let projection = tile_projection_ubo(&tile_id, frame, TileTransform::NONE);
+        let (translate, anchor) = if is_text {
+            (cache.text_translate, cache.text_translate_anchor)
+        } else {
+            (cache.icon_translate, cache.icon_translate_anchor)
+        };
+        let projection = tile.base_projection_ubo(frame);
         // The translation stays out of the matrices on every projection: the
         // shader adds it to point anchors, and placement to the positions it
         // lays out (variable anchors, line labels), so it applies once.
-        let tile_translation =
-            RenderTile::tile_unit_translation(&tile_id, *translate.uniform(), *anchor.uniform(), state);
+        let tile_translation = RenderTile::tile_unit_translation(&tile_id, translate, anchor, state);
 
-        let pixels_to_tile_units = tile_id.pixels_to_tile_units(1.0, zoom);
         let alignment = data.alignment;
         let along_line = data.along_line;
         let has_variable_placement =
             data.bucket_variable_placement && (is_text || data.text_fit != IconTextFitType::None);
         let gpu_variable_placement = has_variable_placement && is_text && uses_gpu_variable_anchors(bucket);
-        let label_plane_matrix = if along_line || (has_variable_placement && !gpu_variable_placement) {
-            DMat4::IDENTITY
-        } else {
-            label_plane_matrix(alignment, state, pixels_to_tile_units)
-        };
-        let gl_coord_matrix = gl_coord_matrix(alignment, state, pixels_to_tile_units);
-        let gamma_scale = if alignment.pitch == Alignment::Map {
-            (state.pitch().cos() * state.camera_to_center_distance()) as f32
-        } else {
-            1.0
-        };
+        let identity_label_plane = along_line || (has_variable_placement && !gpu_variable_placement);
+        let (label_plane_matrix, coord_matrix) = cache.matrices(&tile_id, alignment, identity_label_plane, state);
+        let gamma_scale = if alignment.pitch == Alignment::Map { cache.map_gamma_scale } else { 1.0 };
 
         // Line labels rotate as their placement projects them along their
         // lines (`reproject_line_labels`). Pitched point labels rotate with
@@ -650,8 +787,8 @@ impl RenderSymbolLayer {
         let rotate_in_shader =
             alignment.rotation == Alignment::Map && alignment.pitch == Alignment::Viewport && !along_line;
 
-        let size_binder = if is_text { &bucket.text_size_binder } else { &bucket.icon_size_binder };
-        let size = size_binder.evaluate_for_zoom(state.zoom());
+        let size = cache.size(bucket_id, bucket, is_text);
+        let zoom = cache.zoom;
 
         let (fill_color_t, halo_color_t, opacity_t, halo_width_t, halo_blur_t) = if is_text {
             let b = &paint_properties.text_binders;
@@ -675,8 +812,8 @@ impl RenderSymbolLayer {
 
         let palette = &paint_properties.text_binders;
         let drawable = SymbolDrawableUBO {
-            label_plane_matrix: label_plane_matrix.as_mat4().to_cols_array(),
-            coord_matrix: gl_coord_matrix.as_mat4().to_cols_array(),
+            label_plane_matrix,
+            coord_matrix,
             texsize: texture_size(res, &draw.mesh, TEXTURE_SLOT),
             texsize_icon: texture_size(res, &draw.mesh, TEXTURE_ICON_SLOT),
             is_text_prop: i32::from(is_text),
@@ -704,7 +841,7 @@ impl RenderSymbolLayer {
             halo_blur_t,
             is_along_line: i32::from(along_line),
             is_variable_anchor: if gpu_variable_placement { 2 } else { i32::from(has_variable_placement) },
-            pitched_scale: state.projection().map_aligned_scale(state) as f32,
+            pitched_scale: cache.pitched_scale,
             translation: tile_translation,
             gamma_scale,
             draws_halo: i32::from(data.halo),
@@ -712,10 +849,9 @@ impl RenderSymbolLayer {
         Some((drawable, projection))
     }
 
-    /// Pushes into `out` the frame's draws of the layer's draws of `tiles`
-    /// in `cx.tiles` that show any symbols, in `passes`, sorted across all
-    /// tiles by [`DrawOrderKey::draw_order`] so icons group before text and
-    /// `symbol-sort-key` holds across tile loads.
+    /// Pushes into `out` the draws collected into `self.ordered_draws`, sorted
+    /// across all tiles by [`DrawOrderKey::draw_order`] so icons group before
+    /// text and `symbol-sort-key` holds across tile loads.
     fn push_draws(
         &mut self,
         cx: &mut PrepareCx<'_, '_, Self>,
@@ -731,55 +867,24 @@ impl RenderSymbolLayer {
         let depth = ground.and_then(FrameGround::depth);
         let opaque = passes.contains(Pass::Opaque);
 
-        self.ordered_draws.clear();
-        for (tile_index, tile) in tiles.iter().enumerate() {
-            let tile_id = tile.id();
-            let Some(cached) = cx.tiles.get(&tile_id) else {
-                continue;
-            };
-            // Until replacement tiles arrive, a channel can point at a different
-            // index or still read a uniform that has moved to a feature row.
-            let stale_palette = tile.data().is_some_and(|data| {
-                if data.bucket.text_images != TextImages::FixedColor || std::ptr::eq(data.layer, layer) {
-                    return false;
-                }
-                let old = &data.layer.paint.text_override_colors;
-                let new = &layer.paint.text_override_colors;
-                old.entries.keys().ne(new.entries.keys()) || !old.non_constant_keys_eq(new)
-            });
-            let unwrapped = tile.render_tile().id();
-            for (draw_index, draw) in cached.draws.iter().enumerate() {
-                if !draw.visible || (stale_palette && draw.data.symbol_type == SymbolType::Text) {
-                    continue;
-                }
-                self.ordered_draws.push(OrderedDraw {
-                    key: DrawOrderKey {
-                        sort_key: draw.data.sort_key,
-                        is_text: draw.data.symbol_type == SymbolType::Text,
-                        tile_id: unwrapped,
-                    },
-                    tile_index,
-                    draw_index,
-                });
-            }
-        }
         self.ordered_draws.sort_by(|a, b| a.key.draw_order(&b.key));
 
+        let mut cache = DrawUniformsCache::new(layer_id, layer, frame);
         for (rank, entry) in self.ordered_draws.iter().enumerate() {
-            let Some(tile) = tiles.get(entry.tile_index) else {
+            let Some(&tile) = tiles.get(entry.tile_index) else {
                 continue;
             };
             let tile_id = tile.id();
-            let Some(cached) = cx.tiles.get(&tile_id) else {
+            let Some(cached) = cx.tiles.get_at(entry.slot_index) else {
                 continue;
             };
             let Some(draw) = cached.draws.get(entry.draw_index) else {
                 continue;
             };
-            let bucket = tile.data().map(|bucket| bucket.bucket);
-            debug_assert!(bucket.is_some());
+            let tile_data = tile.data();
+            debug_assert!(tile_data.is_some());
             let Some((blocks, projection)) =
-                bucket.and_then(|bucket| Self::uniforms(layer_id, layer, &tile_id, bucket, draw, frame, &cx.res))
+                tile_data.and_then(|tile_data| Self::uniforms(&mut cache, tile, tile_data, draw, frame, &cx.res))
             else {
                 continue;
             };
@@ -917,6 +1022,7 @@ impl Layer for RenderSymbolLayer {
             self.draws_passes = passes;
         }
 
+        let layer = &*cx.values.evaluated;
         let layout = &cx.values.style.layout;
         let sort_features_by_key = layout.symbol_sort_key.is_expression();
         let constant_sort_key = layout.symbol_sort_key.is_constant();
@@ -924,52 +1030,88 @@ impl Layer for RenderSymbolLayer {
         let is_offset = !layout.icon_offset.is_undefined();
         let color_mode =
             if passes.contains(Pass::Translucent) { ColorMode::alpha_blended() } else { ColorMode::unblended() };
+        let placement = cx.placement::<SymbolPlacement>();
+        let layer_id = cx.base.style.base().id.as_str();
+        self.ordered_draws.clear();
 
-        for tile in render_tiles {
+        for (tile_index, tile) in render_tiles.iter().enumerate() {
             let tile_id = tile.id();
+            let Some(mut entry) = cx.tiles.entry(&tile_id) else {
+                continue;
+            };
+            let slot_index = entry.index();
 
             let render_data = tile.data_for_any_pass(passes);
             let Some(render_data) = render_data else {
-                if let Some(mut entry) = cx.tiles.entry(&tile_id) {
-                    entry.set(None);
-                }
+                entry.set(None);
                 continue;
             };
             let bucket = render_data.bucket;
-            let layer_id = render_data.layer.style.base().id.as_str();
+            let refresh = entry.take_changes();
+            // Until replacement tiles arrive, a channel can point at a different
+            // index or still read a uniform that has moved to a feature row.
+            let stale_palette =
+                bucket.text_images == TextImages::FixedColor && !std::ptr::eq(render_data.layer, layer) && {
+                    let old = &render_data.layer.paint.text_override_colors;
+                    let new = &layer.paint.text_override_colors;
+                    old.entries.keys().ne(new.entries.keys()) || !old.non_constant_keys_eq(new)
+                };
 
-            let has_paint = bucket.paint_properties.contains_key(layer_id);
-            let Some((refresh, has_cached)) = cx.tiles.entry(&tile_id).map(|mut entry| {
-                let refresh = entry.take_changes();
-                let has_cached = entry.get().is_some_and(|cached| !cached.draws.is_empty());
-                if has_paint && !has_cached {
-                    // The draws are built again, below.
-                    entry.set(None);
+            let placed = placement.and_then(|p| p.bucket_state(render_data.id(), tile_id.wrap));
+
+            // A tile the layer keeps draws of refreshes them in place using the
+            // already-resolved entry (no second `cx.tiles` lookup).
+            if let Some(cached) = entry.get_mut().filter(|cached| !cached.draws.is_empty()) {
+                let has_paint = bucket.paint_properties.contains_key(layer_id);
+                debug_assert!(has_paint);
+                if !has_paint {
+                    continue;
                 }
-                (refresh, has_cached)
-            }) else {
-                continue;
-            };
-
-            debug_assert!(has_paint);
-            if !has_paint {
-                continue;
-            }
-
-            let placed = cx.placement::<SymbolPlacement>().and_then(|p| p.bucket_state(render_data.id(), tile_id.wrap));
-
-            // A tile the layer keeps draws of refreshes them.
-            if has_cached {
-                if let Some(cached) = cx.tiles.get_mut(&tile_id) {
-                    let refresh_cx = RefreshCx { geometry: render_data.geometry(), bucket, placed, layer_id, refresh };
-                    cached.refresh(&mut cx.res, &refresh_cx);
-                }
+                let refresh_cx = RefreshCx { geometry: render_data.geometry(), bucket, placed, layer_id, refresh };
+                cached.refresh(&mut cx.res, &refresh_cx);
+                self.collect_visible_draws(
+                    cached,
+                    placed,
+                    layer_id,
+                    CollectTile { unwrapped: tile.render_tile().id(), tile_index, slot_index, stale_palette },
+                );
                 continue;
             }
 
             let Some(bucket_paint_properties) = bucket.paint_properties.get(layer_id) else {
+                debug_assert!(false, "symbol bucket missing paint properties for {layer_id}");
                 continue;
             };
+            entry.set(None);
+
+            // Defer allocating GPU buffers and meshes while every symbol in
+            // this tile is hidden or clipped offscreen; it will be built on
+            // the first frame any symbol becomes visible.
+            if let Some(placed) = placed {
+                let along_line = *bucket.layout.symbol_placement.uniform() != SymbolPlacementType::Point;
+                let text_along_line = along_line
+                    && *bucket.layout.text_rotation_alignment.uniform() != TextRotationAlignmentType::Viewport;
+                let buf_invisible = |buf: &Buffer, state: &BufferPlacementState, pure_line: bool| {
+                    !buf.has_triangles()
+                        || (!state.opacity_attribute_data.is_empty()
+                            && (state.all_hidden || (pure_line && state.is_all_clipped(layer_id))))
+                };
+                if buf_invisible(&bucket.text, &placed.text, text_along_line)
+                    && buf_invisible(
+                        &bucket.icon,
+                        &placed.icon,
+                        along_line && bucket.icon.triangles.segments.is_empty(),
+                    )
+                    && buf_invisible(
+                        &bucket.sdf_icon,
+                        &placed.sdf_icon,
+                        along_line && bucket.sdf_icon.triangles.segments.is_empty(),
+                    )
+                {
+                    continue;
+                }
+            }
+
             let evaluated = &render_data.layer.paint;
             let bucket_layout = &*bucket.layout;
             let atlases = render_data.atlas_textures();
@@ -1089,14 +1231,14 @@ impl Layer for RenderSymbolLayer {
                     else {
                         continue;
                     };
-                    slot.insert(SharedVertices {
+                    slot.insert(Box::new(SharedVertices {
                         vertices,
                         shader,
                         row_layout,
                         palette_layout,
                         indexes: [None, None],
                         revision: 0,
-                    })
+                    }))
                 };
 
                 let draw_atlases = if is_text {
@@ -1176,9 +1318,13 @@ impl Layer for RenderSymbolLayer {
                 }
             }
 
-            if !cached.draws.is_empty()
-                && let Some(mut entry) = cx.tiles.entry(&tile_id)
-            {
+            if !cached.draws.is_empty() {
+                self.collect_visible_draws(
+                    &cached,
+                    placed,
+                    layer_id,
+                    CollectTile { unwrapped: tile.render_tile().id(), tile_index, slot_index, stale_palette },
+                );
                 entry.set(Some(cached));
             }
         }
