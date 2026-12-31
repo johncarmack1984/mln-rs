@@ -69,7 +69,7 @@ fn shows_quarters(image: &PremultipliedImage, expected: [[u8; 3]; 4], tolerance:
     })
 }
 
-/// A second of 64x48 H.264 at 30 frames a second, BT.601 limited range,
+/// A second of 192x144 H.264 at 30 frames a second, BT.601 limited range,
 /// whose quarters are red, green, blue and white for its first half and
 /// their opposites for its second, which Android's and `OpenHarmony`'s
 /// decoders play.

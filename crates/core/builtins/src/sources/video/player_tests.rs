@@ -1,11 +1,13 @@
 //! The platform's player on a device or an emulator, which plays
-//! `testdata/video/quarters-android.mp4`: a second of 64x48 H.264 at 30
+//! `testdata/video/quarters-android.mp4`: a second of 192x144 H.264 at 30
 //! frames a second, BT.601 limited range, whose quarters are red, green, blue
 //! and white for its first half and cyan, magenta, yellow and black for its
-//! second. It was encoded from raw frames with
-//! `gst-launch-1.0 filesrc location=quarters.yuv ! rawvideoparse width=64
-//! height=48 format=i420 framerate=30/1 ! openh264enc gop-size=10 !
-//! h264parse ! mp4mux faststart=true ! filesink location=quarters-android.mp4`.
+//! second. Some phones' hardware decoders refuse much smaller videos. It was
+//! encoded from raw frames with `ffmpeg -f rawvideo -pix_fmt yuv420p
+//! -s 192x144 -r 30 -color_range tv -colorspace smpte170m
+//! -color_primaries smpte170m -color_trc smpte170m -i quarters.yuv
+//! -c:v libx264 -profile:v baseline -g 10 -bsf:v filter_units=remove_types=6
+//! -use_editlist 0 -movflags +faststart quarters-android.mp4`.
 
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
@@ -18,6 +20,8 @@ use mln_gfx::Size;
 
 use super::platform_players;
 
+/// The video's size.
+const SIZE: Size = Size::new(192, 144);
 const FIRST_HALF: [[u8; 3]; 4] = [[255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 255]];
 const SECOND_HALF: [[u8; 3]; 4] = [[0, 255, 255], [255, 0, 255], [255, 255, 0], [0, 0, 0]];
 
@@ -199,7 +203,7 @@ fn frames_in_memory_show_the_video_and_loop() {
     }
     let (mut player, frames) = paused(true, 0);
     let first = frames.wait_for(0, |_| true);
-    assert_eq!(Size::new(64, 48), first.frame.size);
+    assert_eq!(SIZE, first.frame.size);
     assert!(shows(&first.frame, FIRST_HALF), "the first frame shows {:?}", quarters(&first.frame));
     player.play();
     let second_half = frames.wait_for(first.generation, |frame| time_of(frame) >= 0.6);
@@ -217,7 +221,7 @@ fn frames_for_the_gpu_are_platform_buffers_until_refused() {
     let (_player, frames, read) = open(false);
     read.send(Response::ok(Arc::new(video())));
     let first = frames.wait_for(0, |_| true);
-    assert_eq!(Size::new(64, 48), first.frame.size);
+    assert_eq!(SIZE, first.frame.size);
     match &first.frame.pixels {
         VideoPixels::Gpu(frame) => {
             let gpu_frame = frame.downcast_ref::<GpuFrame>().expect("a GpuFrame");
@@ -230,7 +234,7 @@ fn frames_for_the_gpu_are_platform_buffers_until_refused() {
     drop(first);
     frames.slot.refuse_gpu_frames();
     let in_memory = frames.wait_for(later.generation, |frame| !matches!(frame.pixels, VideoPixels::Gpu(_)));
-    assert_eq!(Size::new(64, 48), in_memory.frame.size);
+    assert_eq!(SIZE, in_memory.frame.size);
 }
 
 #[test]
@@ -249,7 +253,7 @@ fn a_rotated_track_displays_upright_even_when_the_renderer_accepts_gpu_frames() 
     read.send(Response::ok(Arc::new(bytes)));
     let first = frames.wait_for(0, |_| true);
     let [red, green, blue, white] = FIRST_HALF;
-    assert_eq!(first.frame.size, Size::new(48, 64));
+    assert_eq!(first.frame.size, Size::new(SIZE.height, SIZE.width));
     assert!(shows(&first.frame, [blue, red, white, green]));
 }
 
@@ -267,7 +271,7 @@ fn a_paused_player_sends_its_frame_in_memory_once_refused() {
     frames.slot.refuse_gpu_frames();
     let in_memory = frames.wait_for(paused, |frame| !matches!(frame.pixels, VideoPixels::Gpu(_)));
     assert!(shows(&in_memory.frame, SECOND_HALF));
-    assert_eq!(Size::new(64, 48), in_memory.frame.size);
+    assert_eq!(SIZE, in_memory.frame.size);
 }
 
 #[test]
