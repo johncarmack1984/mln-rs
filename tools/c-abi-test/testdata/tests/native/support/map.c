@@ -1,6 +1,7 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdio.h>
 
 #include "map.h"
 
@@ -79,8 +80,18 @@ mln_status mln_test_render_pending_still_image(
   if (status != MLN_STATUS_OK) {
     return status;
   }
-  return wait.failure != MLN_STATUS_OK ? wait.failure
-                                       : mln_test_completion_status(still);
+  if (wait.failure != MLN_STATUS_OK) {
+    return wait.failure;
+  }
+  const mln_status outcome = mln_test_completion_status(still);
+  if (outcome != MLN_STATUS_OK) {
+    // The status alone doesn't tell a lost device from a failed resource.
+    (void)fprintf(
+      stderr, "the still image failed: %s\n",
+      mln_test_completion_diagnostic(still)
+    );
+  }
+  return outcome;
 }
 
 mln_status mln_test_render_still_image(

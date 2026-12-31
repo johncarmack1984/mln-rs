@@ -238,6 +238,12 @@ fn run_suite(suite: &Path, filter: &[&str]) -> Result<Report, String> {
         };
         outcomes.insert(format!("{}:{}", &result["file"], &result["case"]), outcome);
     }
+    if !status.is_some_and(|status| status.success())
+        || outcomes.values().any(|outcome| matches!(outcome, Outcome::Fail(_)))
+    {
+        // The library's log and the suite's notes say more than Unity's message.
+        eprintln!("{} {}:\n{}", suite.display(), filter.join(" "), output.trim_end());
+    }
     let died = if output.lines().any(|line| line.starts_with("MLN_TEST_HANG")) {
         "hung (the suite's watchdog)".to_owned()
     } else {
