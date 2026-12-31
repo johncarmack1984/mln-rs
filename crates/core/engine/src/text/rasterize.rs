@@ -7,7 +7,7 @@ use ab_glyph_rasterizer::{Point, Rasterizer, point};
 use glam::Vec4;
 use mln_style::bitmap::AlphaImage;
 use mln_style::size::Size;
-use skrifa::{DrawMemory, GlyphId, PathSink};
+use skrifa::{GlyphId, PathSink};
 
 use crate::text::face::{Face, SDF_FONT_SIZE};
 use crate::text::glyph::{Glyph, GlyphBitmap, GlyphID, GlyphPaint};
@@ -272,11 +272,9 @@ fn draw(face: &Face, glyph: u16, outline: &mut Outline) -> Option<f32> {
         // The font's own advance, which shaping uses too, rather than
         // CoreText's, which can differ. An `hvgl` glyph is built of parts,
         // whose contours can overlap.
-        return Some(face.scaler()?.linear_glyph_metrics().h_advance(id));
+        return face.h_advance(id);
     }
-    let scaled = face.scaler()?.outline(id)?;
-    let metrics = scaled.draw(DrawMemory::Scratch, outline).ok()?;
-    Some(metrics.h_advance.unwrap_or(0.0))
+    face.draw_unhinted(id, outline)
 }
 
 pub(super) fn atlas_glyph(

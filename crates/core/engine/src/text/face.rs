@@ -1,9 +1,11 @@
 //! A font face that the map shapes text with and draws glyphs from.
 
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use skrifa::font::glyph::color::PaletteType;
-use skrifa::{Font, GlyphId, ScalerFont};
+use skrifa::font::glyph::outline::{DrawOptions, OutlineGlyph, PathContourStart};
+use skrifa::raw::types::Fixed;
+use skrifa::{DrawMemory, Font, GlyphId, PathSink};
 
 use crate::text::glyph::{FontData, FontPalette};
 
@@ -16,8 +18,6 @@ pub(crate) struct Face {
     /// made at another weight), or `None` when the data
     /// holds no font this can read or the font maps no characters.
     font: Option<Font>,
-    /// The outline loader at `SDF_FONT_SIZE`, made on first use.
-    scaler: Arc<OnceLock<ScalerFont>>,
     has_bitmap_strikes: bool,
     /// Resolved OpenType `CPAL` palette (unpremultiplied sRGBA) after applying
     /// `FontPalette` selection and any per-index overrides. Empty if the font
@@ -86,7 +86,6 @@ impl Face {
         Face {
             has_bitmap_strikes: font.as_ref().is_some_and(|font| font.bitmap_strikes().source().is_some()),
             font,
-            scaler: Arc::default(),
             resolved_palette,
             #[cfg(all(target_vendor = "apple", feature = "system-fonts"))]
             core_text_outlines,
@@ -111,11 +110,32 @@ impl Face {
         &self.resolved_palette
     }
 
-    /// A field shared across sizes and rotations needs the design outline
-    /// independent of any one screen's pixel grid.
-    pub(crate) fn scaler(&self) -> Option<&ScalerFont> {
+    /// Linear horizontal advance at `SDF_FONT_SIZE`.
+    #[must_use]
+    pub(crate) fn h_advance(&self, id: GlyphId) -> Option<f32> {
         let font = self.font.as_ref()?;
-        Some(self.scaler.get_or_init(|| ScalerFont::unhinted(font.clone(), Some(SDF_FONT_SIZE as f32))))
+        Some(font.glyph_metrics().scaled_f32(SDF_FONT_SIZE as f32).h_advance(id))
+    }
+
+    /// Draws the unhinted outline at `SDF_FONT_SIZE` directly through
+    /// `read_fonts`, bypassing `skrifa::ScalerFont` so hinting engines are not
+    /// linked.
+    pub(crate) fn draw_unhinted(&self, id: GlyphId, sink: &mut impl PathSink) -> Option<f32> {
+        let font = self.font.as_ref()?;
+        let outline = font.outline_glyphs().get(id)?;
+        let options = DrawOptions { ppem: Some(SDF_FONT_SIZE as f32), contour_start: PathContourStart::ScanBackward };
+        let metrics = outline.draw(&options, DrawMemory::Scratch, sink).ok()?;
+        let mut h_advance = metrics.h_advance;
+        if let (None, OutlineGlyph::Cff(charstring)) = (h_advance, &outline) {
+            let advance = font.glyph_metrics().h_advance_exact(id).round();
+            let advance = Fixed::from_i32(advance.to_i32());
+            let transform = charstring.cff_font().transform(charstring.subfont(), options.ppem);
+            h_advance = Some(transform.transform_h_metric(advance).to_f32());
+        }
+        if let OutlineGlyph::Cff(_) = outline {
+            h_advance = h_advance.filter(|advance| *advance >= 0.0);
+        }
+        Some(h_advance.unwrap_or(0.0))
     }
 
     /// Whether `index` is a color glyph (`COLRv0`, `COLRv1`, `sbix`, or
@@ -146,7 +166,7 @@ impl Face {
         if let Some(outlines) = &self.core_text_outlines {
             return outlines.has_glyph(index).then_some(index);
         }
-        self.scaler()?.outline(GlyphId::new(u32::from(index)))?;
+        self.font()?.outline_glyphs().get(GlyphId::new(u32::from(index)))?;
         Some(index)
     }
 

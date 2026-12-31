@@ -295,7 +295,7 @@ pub(crate) fn rasterize_color_glyph(face: &Face, glyph: GlyphID, scale: u8, bind
         return None;
     }
 
-    let advance_1x = face.scaler().map_or(0.0, |scaler| scaler.linear_glyph_metrics().h_advance(id));
+    let advance_1x = face.h_advance(id).unwrap_or(0.0);
     let advance = advance_1x.round().max(0.0) as u32;
 
     let plan = PaintPlan::for_glyph(&color_glyph, bindings)?;
@@ -441,7 +441,7 @@ pub(crate) fn rasterize_bitmap_glyph(face: &Face, glyph: GlyphID, scale: u8) -> 
     let advance_1x = if let Some(adv_px) = bitmap.h_advance() {
         adv_px as f32 * (SDF_FONT_SIZE as f32) / ppem_x
     } else {
-        face.scaler().map_or(0.0, |scaler| scaler.linear_glyph_metrics().h_advance(id))
+        face.h_advance(id).unwrap_or(0.0)
     };
     let advance = advance_1x.round().max(0.0) as u32;
 
