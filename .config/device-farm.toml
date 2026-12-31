@@ -4,6 +4,8 @@
 workflow_name = "ci"
 # Only main's commits run on the phones. Pull requests' checks pass as not
 # needed: CI's target jobs test them on the emulator and the simulator.
+# A `ci` run started by hand on a branch runs there too ("On a pull request" in
+# the README).
 pull_requests = false
 # The account's flat-rate devices, which maplibre-native's CI shares.
 billing_method = "UNMETERED"

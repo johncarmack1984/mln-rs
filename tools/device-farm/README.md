@@ -83,8 +83,25 @@ Device Farm project, reads `.config/device-farm.toml` and the test specs from
 - When the run finishes, it publishes each phone's output and artifacts and
   completes the check run with a summary of each phone's JUnit report. GitHub's
   Re-run button on the check run runs the package again.
-- It passes a pull request's check runs as not needed, since merging requires
-  `device-test / android`.
+- It passes a pull request's check runs as not needed.
+
+### On a pull request
+
+To run a pull request's branch on the phones before it merges, such as to check
+a fix for a failure that only they show, start the `ci` workflow on the branch
+with the platforms' units:
+
+```sh
+gh workflow run ci.yml --ref <branch> \
+    -f units='["android-device-farm", "ios-device-farm"]'
+```
+
+The run builds the packages, and the App runs them as it does `main`'s and
+reports to the branch's head commit, so its check runs show on the pull request.
+It tests that commit alone: start another after a push. The test spec and
+`.config/device-farm.toml` still come from `main`. Starting a run takes write
+access and a branch in this repository, so a maintainer pushes a fork's commits
+to one first, once they trust its code.
 
 ## From your machine
 
