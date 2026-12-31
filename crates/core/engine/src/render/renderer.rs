@@ -410,6 +410,9 @@ impl Renderer {
     /// ([`AfterGpu`](crate::draw::AfterGpu)) runs once `gpu` finished.
     pub fn update(&mut self, gpu: &mut dyn Gpu, update_parameters: &Arc<UpdateParameters>) -> Option<UpdatedFrame> {
         let orchestrator = &mut self.orchestrator;
+        // Defer out-of-zoom shader prewarming until after the first complete
+        // frame has rendered so cold load is not stalled on inactive layers.
+        let initial_load_was_complete = orchestrator.initial_load_complete();
         // Whether terrain draws depends on whether the backend has its shader.
         orchestrator.terrain().make_shader(gpu, &mut self.encoder.context, update_parameters);
         let frame = orchestrator.update(update_parameters);
@@ -422,7 +425,7 @@ impl Renderer {
         if gpu.prepares_shaders() {
             let prewarm_deferred = update_parameters.mode == crate::MapMode::Continuous
                 && update_parameters.still_image.is_none()
-                && (orchestrator.initial_load_complete() || update_parameters.camera_moving);
+                && (initial_load_was_complete || update_parameters.camera_moving);
             encoder.prepare_shaders(
                 gpu,
                 orchestrator,

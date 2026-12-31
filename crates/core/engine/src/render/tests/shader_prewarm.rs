@@ -78,10 +78,17 @@ fn the_prepared_shaders_are_those_the_frames_draw() {
     assert_eq!(made_unprepared(renderer.gpu.shader_calls()), Vec::<String>::new());
     assert_eq!(prepared_layers(renderer.gpu.shader_calls()), vec!["shown"]);
 
-    // Once initial load completes, out-of-zoom visible layers prewarm after active
-    // ones, while hidden layers stay unprepared.
+    // The frame that completes initial load renders with only active layers
+    // prepared so cold load is not stalled on out-of-zoom shaders.
     let loaded = update_parameters(Arc::clone(&style), transform.view().clone(), MapMode::Continuous);
     renderer.frame(&Arc::new(loaded));
+    assert_eq!(made_unprepared(renderer.gpu.shader_calls()), Vec::<String>::new());
+    assert_eq!(prepared_layers(renderer.gpu.shader_calls()), vec!["shown"]);
+
+    // On the next frame after initial load has completed, out-of-zoom visible
+    // layers prewarm while hidden layers stay unprepared.
+    let settled = update_parameters(Arc::clone(&style), transform.view().clone(), MapMode::Continuous);
+    renderer.frame(&Arc::new(settled));
     assert_eq!(made_unprepared(renderer.gpu.shader_calls()), Vec::<String>::new());
     assert_eq!(prepared_layers(renderer.gpu.shader_calls()), vec!["shown", "closer"]);
 
@@ -116,6 +123,13 @@ fn zoom_faded_layers_prewarm_after_initial_load() {
     let mut transform = transform(false);
     transform.jump_to(&CameraOptions { zoom: Some(2.0), ..Default::default() });
 
+    // Initial load frame completes without prewarming faded-out layers; the
+    // following frame prewarms zoom-faded layers but not constant-zero ones.
+    renderer.frame(&Arc::new(update_parameters(Arc::clone(&style), transform.view().clone(), MapMode::Continuous)));
+    assert!(
+        !renderer.gpu.shader_calls().iter().any(|call| matches!(call, ShaderCall::Prepare(_))),
+        "initial load frame should not prewarm faded-out layers"
+    );
     renderer.frame(&Arc::new(update_parameters(Arc::clone(&style), transform.view().clone(), MapMode::Continuous)));
     let layers: Vec<String> = renderer
         .gpu
