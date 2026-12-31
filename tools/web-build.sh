@@ -22,7 +22,11 @@
 # (`--jobs-frontend=4`), mark large mostly-unused dependencies with
 # `-Z profile-hint-mostly-unused` so rustc skips compiling uncalled functions,
 # and use opt-level "s" except for the leaf crates whose hot loops decode,
-# decompress and triangulate tiles (`HOT_CRATES`), which take opt-level 3. The
+# decompress and triangulate tiles (`HOT_CRATES`), which take opt-level 3.
+# Release map builds also enable MIR move elimination
+# (`-Z mir-move-elimination=yes`) to avoid redundant stack copies; shapers
+# leave it off because shrinking helpers pushes `skrifa` and `read-fonts`
+# routines past LLVM's inlining threshold. The
 # C library's release builds (`c-webgpu`, `c-gl`) and shapers also use
 # immediate-abort panics (`-C panic=immediate-abort`), while the browser demo
 # keeps panic messages.
@@ -44,7 +48,7 @@ HOT_CRATES=(earcut fast-mvt zlib-rs)
 
 web_build() {
     local checkout="$1" target="$2" profile="$3" build="$4"
-    local packages cargo=(cargo) config=() crate immediate_abort=false
+    local packages cargo=(cargo) config=() crate immediate_abort=false mir_move_elimination=false
     # Crates of which browser builds call only a small fraction; scoped per
     # build to the packages present in its dependency graph.
     local hint_unused=(web-sys js-sys)
@@ -54,11 +58,13 @@ web_build() {
             packages=(-p mln-rs-c --no-default-features --features "mln-rs-c/webgpu,mln-rs-c/mlt,mln-rs-c/layers,mln-rs-c/video,mln-rs-c/plugins")
             hint_unused+=(hotpath)
             immediate_abort=true
+            mir_move_elimination=true
             ;;
         c-gl)
             packages=(-p mln-rs-c --no-default-features --features "mln-rs-c/gl,mln-rs-c/mlt,mln-rs-c/layers,mln-rs-c/video,mln-rs-c/plugins")
             hint_unused+=(hotpath)
             immediate_abort=true
+            mir_move_elimination=true
             ;;
         c-shaper-webgpu | c-shaper-gl)
             packages=(-p mln-rs-web-shaper)
@@ -67,10 +73,12 @@ web_build() {
         demo)
             packages=(-p mln-rs-web)
             hint_unused+=(hotpath naga object)
+            mir_move_elimination=true
             ;;
         demo-webgl)
             packages=(-p mln-rs-web --no-default-features --features webgl)
             hint_unused+=(hotpath naga object)
+            mir_move_elimination=true
             ;;
         demo-shaper)
             packages=(-p mln-rs-web-shaper)
@@ -99,6 +107,9 @@ web_build() {
             config+=(--config "profile.release.package.\"$crate\".hint-mostly-unused=true")
         done
         RUSTFLAGS="${RUSTFLAGS} -Z location-detail=none -Z unstable-options --jobs-frontend=4"
+        if [[ "$mir_move_elimination" == true ]]; then
+            RUSTFLAGS="${RUSTFLAGS} -Z mir-move-elimination=yes"
+        fi
         if [[ "$immediate_abort" == true ]]; then
             RUSTFLAGS="${RUSTFLAGS} -C panic=immediate-abort"
         fi
