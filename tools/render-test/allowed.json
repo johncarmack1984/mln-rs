@@ -47,6 +47,10 @@
     "allowed": 0.0003,
     "reason": "Single pixels along the extrusions' edges: 0.00026 on every GPU but Apple's, against the default 0.00025."
   },
+  "static/heatmap-geometry-mode/polygon-small-polygons-large-radius": {
+    "allowed": 0.00035,
+    "reason": "Single pixels above and below the heaviest polygon, whose weight magnifies how precisely a GPU filters the integral table: 18 of 65,536 pixels (0.000275) on Adreno 830."
+  },
   "static/light/ambient-color/literal": {
     "allowed": 0.0008,
     "reason": "Single pixels along the extrusion's roof edges."
