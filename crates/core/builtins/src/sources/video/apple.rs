@@ -87,6 +87,7 @@ impl VideoPlayers for AvFoundationPlayers {
             phase: Mutex::new(Phase::Opening),
             stepping: AtomicBool::new(false),
             published_any_frame: AtomicBool::new(false),
+            ready: AtomicBool::new(false),
             source: Mutex::default(),
             output: Mutex::default(),
             video: Mutex::default(),
@@ -164,6 +165,9 @@ struct Shared {
     stepping: AtomicBool,
     /// After the first frame, a failure ends playback instead of trying another URL.
     published_any_frame: AtomicBool,
+    /// Whether the current item is ready to play, which a step finds out. Its
+    /// first frame can come before.
+    ready: AtomicBool,
     /// The active URL attempt's byte source, cancelled when replaced or closed.
     source: Mutex<Option<Arc<ByteSource>>>,
     /// The current item's output, which the frame thread polls.
@@ -228,7 +232,7 @@ impl VideoPlayer for AvFoundationPlayer {
     }
 
     fn seek(&mut self, position: Duration) {
-        self.shared.on_video(move |video, _| video.seek_to(position));
+        self.shared.on_video(move |video, shared| video.seek_to(shared, position));
     }
 }
 
@@ -295,12 +299,17 @@ fn poll_frames(shared: &Arc<Shared>) {
                 Err(message) => shared.fail(message),
             }
         });
-        // A paused player needs its first frame, then only seek completion,
+        // A paused player needs its first frame and the steps until its item
+        // is ready, which seek where asked before. Then only seek completion,
         // resume, GPU refusal or shutdown can require another read.
         let phase = *shared.phase.lock();
         match phase {
             Phase::Closed => return,
-            Phase::Paused if shared.published_any_frame.load(Ordering::Acquire) => std::thread::park(),
+            Phase::Paused
+                if shared.published_any_frame.load(Ordering::Acquire) && shared.ready.load(Ordering::Acquire) =>
+            {
+                std::thread::park();
+            }
             _ => std::thread::park_timeout(poll),
         }
     }
@@ -328,7 +337,6 @@ struct Item {
     item: Retained<AVPlayerItem>,
     /// The loader of a URL read through the map's storage, and its queue.
     loader: (Retained<Loader>, DispatchRetained<DispatchQueue>),
-    ready: bool,
 }
 
 impl Item {
@@ -373,6 +381,7 @@ impl Video {
 
     fn detach_item(&mut self, shared: &Shared) {
         shared.cancel_source();
+        shared.ready.store(false, Ordering::Release);
         if let Some(item) = self.item.take() {
             item.close();
         }
@@ -435,7 +444,7 @@ impl Video {
         let output = video_output();
         // SAFETY: a new output, of no item yet.
         unsafe { item.addOutput(&output) };
-        Some((Item { item, loader: (loader, queue), ready: false }, output))
+        Some((Item { item, loader: (loader, queue) }, output))
     }
 
     fn play(&self, shared: &Shared, playing: bool) {
@@ -458,8 +467,8 @@ impl Video {
         }
     }
 
-    fn seek_to(&mut self, position: Duration) {
-        if self.item.as_ref().is_some_and(|item| item.ready) {
+    fn seek_to(&mut self, shared: &Shared, position: Duration) {
+        if shared.ready.load(Ordering::Acquire) {
             self.seek(position);
         } else {
             self.pending_seek = Some(position);
@@ -489,7 +498,7 @@ impl Video {
     /// Follows the item's status: tries the next URL once it fails, seeks
     /// where asked once it's ready, and loops it at its end.
     fn step(&mut self, shared: &Shared) {
-        let Some(item) = &mut self.item else {
+        let Some(item) = &self.item else {
             return;
         };
         // SAFETY: property reads of the item.
@@ -512,15 +521,15 @@ impl Video {
         if status != AVPlayerItemStatus::ReadyToPlay {
             return;
         }
-        if !item.ready {
+        if !shared.ready.load(Ordering::Acquire) {
             if !has_video_track(&item.item) {
                 self.open_next(shared);
                 return;
             }
-            item.ready = true;
             if let Some(position) = self.pending_seek.take() {
                 self.seek(position);
             }
+            shared.ready.store(true, Ordering::Release);
         }
         let Some(item) = &self.item else {
             return;
