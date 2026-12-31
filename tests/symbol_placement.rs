@@ -482,3 +482,52 @@ fn tiles_held_with_no_symbols_to_place_let_the_map_go_idle() {
     map.jump(CameraOptions { zoom: Some(5.0), ..CameraOptions::default() });
     map.settle();
 }
+
+/// Zooming out across integer zoom levels keeps a symbol visible on every
+/// frame while departing higher-zoom tiles are held for fade-out.
+#[test]
+fn symbols_stay_visible_while_zooming_out_across_tile_zooms() {
+    let mut map = Display::new(StillOptions::default());
+    let style = json!({
+        "version": 8,
+        "transition": {"duration": 0},
+        "sources": {
+            "point": {"type": "geojson", "data": {"type": "Point", "coordinates": [5.0, 5.0]}},
+        },
+        "layers": [
+            {"id": "bg", "type": "background", "paint": {"background-color": "#000000"}},
+            {
+                "id": "symbols",
+                "type": "symbol",
+                "source": "point",
+                "layout": {"icon-image": "marker", "icon-allow-overlap": true},
+            },
+        ],
+    });
+    map.load_json(&style.to_string());
+    map.map.set_style_image(marker()).unwrap();
+    map.jump(CameraOptions { center: Some(lat_lng(5.0, 5.0)), zoom: Some(3.5), ..CameraOptions::default() });
+    settle_placed(&mut map);
+
+    // Visit each zoom level so tiles at z3..=z6 are loaded and cached.
+    for zoom in [4.5, 5.5, 6.5] {
+        map.jump(CameraOptions { zoom: Some(zoom), ..CameraOptions::default() });
+        settle_placed(&mut map);
+    }
+
+    // Zoom out smoothly and quickly across cached tile zoom boundaries,
+    // plus a rapid reversal across a zoom boundary.
+    let zooms = (35..65)
+        .rev()
+        .chain((36..=55).step_by(2))
+        .chain((35..55).rev().step_by(3))
+        .chain([48, 52, 48, 47, 46, 45, 44, 43, 42, 41, 40])
+        .map(|z| f64::from(z) / 10.0);
+    for (step, zoom) in zooms.enumerate() {
+        map.jump(CameraOptions { zoom: Some(zoom), ..CameraOptions::default() });
+        map.advance(Duration::from_millis(16));
+        map.frame(DemandMode::Force);
+        let visible = map.image().data.as_chunks::<4>().0.iter().any(|p| p[0] > 0);
+        assert!(visible, "symbol disappeared at step {step} (zoom {zoom:.1})");
+    }
+}

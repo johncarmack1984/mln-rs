@@ -870,7 +870,11 @@ impl Placement for SymbolPlacement {
                         && cx.buckets.get::<SymbolBucket>(&data.bucket).is_some_and(|b| b.just_reloaded.get())
                 });
             seen_cross_tile_ids.clear();
-            for data in &layer.placement_data {
+            // Active tiles claim cross-tile ids before departing hold-for-fade
+            // tiles, which `TileOrder::ByY` sorts first on zoom-out.
+            let active = layer.placement_data.iter().filter(|d| !d.tile.hold_for_fade);
+            let fading = layer.placement_data.iter().filter(|d| d.tile.hold_for_fade);
+            for data in active.chain(fading) {
                 // A bucket split by sort key updates once, from its first range.
                 if data.sort_key_range.is_some_and(|range| range.start != 0) {
                     continue;
