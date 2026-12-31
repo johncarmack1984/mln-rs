@@ -19,8 +19,9 @@ inputs:
     default: ""
   save-toolchains:
     description: >-
-      Save the mise/rustup toolchain cache on a miss. Claimed by one job per
-      runner label so matrix jobs do not race to upload the same key.
+      Save the mise/rustup toolchain cache on a miss, on `main` only. Claimed by
+      one job per runner label so matrix jobs do not race to upload the same
+      key.
     required: false
     default: "false"
   rust-cache:
@@ -284,10 +285,13 @@ runs:
       shell: bash
       run: mise bootstrap packages apply --yes brew:shaderc brew:spirv-tools
 
+    # Only main's caches can be restored by other branches. A pull request that
+    # changes the tools restores main's and installs the difference, rather than
+    # evicting other caches with a copy that only it can use.
     - name: Save toolchains
       if:
-        ${{ inputs.save-toolchains == 'true' &&
-        steps.toolchains.outputs.cache-hit != 'true' }}
+        ${{ inputs.save-toolchains == 'true' && github.ref == 'refs/heads/main'
+        && steps.toolchains.outputs.cache-hit != 'true' }}
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: |
