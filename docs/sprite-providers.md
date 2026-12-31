@@ -84,9 +84,11 @@ the face palette, its static overrides and black for foreground.
 
 Register `mln_vector_sprites::register(&mut builder)?` or load the
 [standalone SVG module](../ffi/plugin-c/examples/vector_sprites.rs). An asset
-takes a `url` or an `inline` SVG document. Documents are static, limited to 1
-MiB, and cannot fetch other images. The plugin rasterizes at the requested
-density, up to 8× and 1024 pixels per side.
+takes a `url` or an `inline` SVG document, and an optional `size` (`1..=1024`)
+that scales the SVG's longest side to that logical pixel size while preserving
+its aspect ratio. Documents are static, limited to 1 MiB, and cannot fetch other
+images. The plugin rasterizes at the requested density, up to 8× and 1024 pixels
+per side.
 
 ## Writing a provider
 
