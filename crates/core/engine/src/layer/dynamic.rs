@@ -1761,6 +1761,8 @@ pub(crate) struct DynamicHosted {
     /// miss-caching plugins to re-declare their active images on the next
     /// `prepare()`.
     image_dependencies_epoch: u64,
+    offscreen_eviction_epoch: u64,
+    retain_offscreen: bool,
 }
 
 impl DynamicHosted {
@@ -1779,6 +1781,8 @@ impl DynamicHosted {
             paint_revision: (0, 0),
             image_dependencies_version: None,
             image_dependencies_epoch: 0,
+            offscreen_eviction_epoch: 0,
+            retain_offscreen: true,
         }
     }
 
@@ -1960,10 +1964,24 @@ impl RenderLayer for DynamicHosted {
     }
 
     fn update(&mut self, parameters: &mut LayerUpdateParameters<'_>) {
-        let DynamicHosted { layer_type, base, values, tiles: map, picked, instance, .. } = self;
+        let DynamicHosted {
+            layer_type,
+            base,
+            values,
+            tiles: map,
+            picked,
+            instance,
+            offscreen_eviction_epoch,
+            retain_offscreen,
+            ..
+        } = self;
+        *retain_offscreen = parameters.retain_offscreen;
         base.elevation_bounds = (0.0, 0.0);
         let picks_tiles = layer_type.config().picks_tiles;
         if !layer_type.has_tiles() {
+            if !parameters.retain_offscreen {
+                map.clear_offscreen();
+            }
             let mut cx = DynamicUpdateCx {
                 values,
                 parameters,
@@ -2014,7 +2032,8 @@ impl RenderLayer for DynamicHosted {
         let mut cx =
             DynamicUpdateCx { values, parameters, picked, picks_tiles, elevation_bounds: &mut base.elevation_bounds };
         instance.update(&mut cx, &frame_tiles);
-        map.set_tiles(frame_tiles.iter().map(DynamicFrameTile::id));
+        map.set_tiles_with_cache(frame_tiles.iter().map(DynamicFrameTile::id), parameters.retain_offscreen);
+        crate::layer::render_layer::prune_evicted_offscreen(map, parameters, offscreen_eviction_epoch);
     }
 
     fn update_draws(
@@ -2029,7 +2048,7 @@ impl RenderLayer for DynamicHosted {
         self.use_projection_variant(ProjectionVariant::new(parameters.view().is_globe(), stands));
         if !self.layer_type.has_tiles() {
             if self.layer_type.config().picks_tiles {
-                self.tiles.set_tiles(self.picked.iter().copied());
+                self.tiles.set_tiles_with_cache(self.picked.iter().copied(), self.retain_offscreen);
             }
             if self.layer_type.config().picks_tiles && self.tiles.is_empty() {
                 self.remove_frame_draws();

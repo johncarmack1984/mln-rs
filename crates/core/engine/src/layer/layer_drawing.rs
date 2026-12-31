@@ -454,20 +454,35 @@ impl<T> Default for TileMap<T> {
 
 impl<T> TileMap<T> {
     /// Makes `tiles`, the frame's tiles of the layer in any order, those the
-    /// map has entries for: it keeps the entries of those it had, retains
-    /// departed tiles in a bounded offscreen cache, and restores entering
-    /// tiles that were cached offscreen. Returns whether the set of tiles
-    /// changed.
-    pub(crate) fn set_tiles(&mut self, tiles: impl IntoIterator<Item = OverscaledTileID>) -> bool {
+    /// map has entries for, keeping entries for tiles it already had. When
+    /// `retain_offscreen` is `true`, departed tiles are kept in a bounded
+    /// offscreen cache and restored on re-entry; otherwise departing and
+    /// existing offscreen entries are dropped immediately. Returns whether the
+    /// active set of tiles changed.
+    pub(crate) fn set_tiles_with_cache(
+        &mut self,
+        tiles: impl IntoIterator<Item = OverscaledTileID>,
+        retain_offscreen: bool,
+    ) -> bool {
         self.set.incoming.clear();
         self.set.incoming.extend(tiles);
-        self.apply_set_tiles()
+        self.apply_set_tiles(retain_offscreen)
+    }
+
+    /// Shorthand for [`set_tiles_with_cache`](Self::set_tiles_with_cache) with
+    /// offscreen retention enabled.
+    pub(crate) fn set_tiles(&mut self, tiles: impl IntoIterator<Item = OverscaledTileID>) -> bool {
+        self.set_tiles_with_cache(tiles, true)
     }
 
     /// Applies the tile ids already collected into `self.set.incoming`. Kept
     /// non-generic over the caller's iterator to avoid monomorphizing the
     /// offscreen-cache logic per call site.
-    fn apply_set_tiles(&mut self) -> bool {
+    fn apply_set_tiles(&mut self, retain_offscreen: bool) -> bool {
+        if !retain_offscreen && !self.set.offscreen.is_empty() {
+            self.set.clear_offscreen();
+            self.offscreen_values.clear();
+        }
         if !self.set.prepare_set_tiles() {
             return false;
         }
@@ -475,23 +490,29 @@ impl<T> TileMap<T> {
         let kept = self.set.moves.kept;
         let TileSet { ids, states, offscreen, moves, incoming, .. } = &mut self.set;
         if kept < self.values.len() {
-            let stamp = offscreen.next_stamp();
-            for ((id, state), slot) in ids.drain(kept..).zip(states.drain(kept..)).zip(self.values.drain(kept..)) {
-                if slot.is_populated() {
-                    if let Some(pos) = offscreen.store(id, state, stamp) {
-                        if let Some(dst) = self.offscreen_values.get_mut(pos) {
-                            *dst = slot;
+            if retain_offscreen {
+                let stamp = offscreen.next_stamp();
+                for ((id, state), slot) in ids.drain(kept..).zip(states.drain(kept..)).zip(self.values.drain(kept..)) {
+                    if slot.is_populated() {
+                        if let Some(pos) = offscreen.store(id, state, stamp) {
+                            if let Some(dst) = self.offscreen_values.get_mut(pos) {
+                                *dst = slot;
+                            }
+                        } else {
+                            self.offscreen_values.push(slot);
                         }
-                    } else {
-                        self.offscreen_values.push(slot);
                     }
                 }
+            } else {
+                ids.truncate(kept);
+                states.truncate(kept);
+                self.values.truncate(kept);
             }
         }
         std::mem::swap(ids, incoming);
         moves.apply_after(states, TileState::default);
         moves.apply_after(&mut self.values, Slot::default);
-        if !offscreen.is_empty() {
+        if retain_offscreen && !offscreen.is_empty() {
             for &index in &moves.entered {
                 let Some(&id) = ids.get(index) else { continue };
                 if let Some((pos, state)) = offscreen.take(&id) {
@@ -509,6 +530,28 @@ impl<T> TileMap<T> {
             }
         }
         true
+    }
+
+    /// Whether the map currently holds any offscreen cached entries.
+    #[must_use]
+    pub(crate) fn has_offscreen(&self) -> bool {
+        !self.set.offscreen.is_empty()
+    }
+
+    /// Retains only offscreen cached entries whose tile id satisfies `keep`.
+    pub(crate) fn retain_offscreen(&mut self, mut keep: impl FnMut(&OverscaledTileID) -> bool) {
+        let offscreen = &mut self.set.offscreen;
+        let mut i = 0;
+        while i < offscreen.ids.len() {
+            if keep(&offscreen.ids[i]) {
+                i += 1;
+            } else {
+                offscreen.ids.swap_remove(i);
+                offscreen.states.swap_remove(i);
+                offscreen.stamps.swap_remove(i);
+                self.offscreen_values.swap_remove(i);
+            }
+        }
     }
 
     /// Whether the map has no tiles.
@@ -1028,5 +1071,54 @@ mod tests {
         tiles.set_tiles([active, departed]);
         assert_eq!(Some(&1), tiles.get(&active));
         assert_eq!(None, tiles.get(&departed));
+    }
+
+    /// Uncached tile updates drop departing tiles immediately and clear any
+    /// previously cached offscreen entries.
+    #[test]
+    fn set_tiles_uncached_drops_departing_and_existing_offscreen_entries() {
+        let a = OverscaledTileID::with_zxy(6, 0, 6, 0, 0);
+        let b = OverscaledTileID::with_zxy(6, 0, 6, 1, 0);
+        let c = OverscaledTileID::with_zxy(6, 0, 6, 2, 0);
+        let mut tiles = TileMap::<u32>::default();
+
+        tiles.set_tiles([a, b]);
+        assert!(set(&mut tiles, &a, 1));
+        assert!(set(&mut tiles, &b, 2));
+        // Depart `a` into offscreen cache while caching is active.
+        tiles.set_tiles([b]);
+        assert!(tiles.has_offscreen());
+
+        // Switching to uncached drops both `a` (cached) and `b` (departing).
+        tiles.set_tiles_with_cache([c], false);
+        assert!(!tiles.has_offscreen());
+        assert!(set(&mut tiles, &c, 3));
+
+        tiles.set_tiles_with_cache([a, b, c], false);
+        assert_eq!(None, tiles.get(&a));
+        assert_eq!(None, tiles.get(&b));
+        assert_eq!(Some(&3), tiles.get(&c));
+    }
+
+    /// Pruning offscreen entries drops evicted tiles while keeping still-cached ones.
+    #[test]
+    fn retain_offscreen_prunes_evicted_tiles_and_keeps_live_ones() {
+        let active = OverscaledTileID::with_zxy(6, 0, 6, 0, 0);
+        let kept = OverscaledTileID::with_zxy(6, 0, 6, 1, 0);
+        let evicted = OverscaledTileID::with_zxy(6, 0, 6, 2, 0);
+        let mut tiles = TileMap::<u32>::default();
+
+        tiles.set_tiles([active, kept, evicted]);
+        assert!(set(&mut tiles, &active, 1));
+        assert!(set(&mut tiles, &kept, 2));
+        assert!(set(&mut tiles, &evicted, 3));
+
+        tiles.set_tiles([active]);
+        tiles.retain_offscreen(|id| *id != evicted);
+
+        tiles.set_tiles([active, kept, evicted]);
+        assert_eq!(Some(&1), tiles.get(&active));
+        assert_eq!(Some(&2), tiles.get(&kept));
+        assert_eq!(None, tiles.get(&evicted));
     }
 }

@@ -889,9 +889,20 @@ impl RenderOrchestrator {
         }
     }
 
+    fn clear_offscreen(&mut self) {
+        for layer in &mut self.layers {
+            layer.clear_offscreen();
+        }
+        self.placements.clear_offscreen();
+        self.terrain.clear_offscreen();
+    }
+
     pub(crate) fn set_tile_cache_enabled(&mut self, enable: bool) {
         self.tile_cache_enabled = enable;
         self.tile_store.set_cache_enabled(enable);
+        if !enable {
+            self.clear_offscreen();
+        }
     }
 
     pub(crate) fn reduce_memory_use(&mut self) {
@@ -902,11 +913,7 @@ impl RenderOrchestrator {
         self.layer_source_index = Vec::new();
         self.layer_placement = Vec::new();
         self.layer_maps_dirty = true;
-        for layer in &mut self.layers {
-            layer.clear_offscreen();
-        }
-        self.placements.clear_offscreen();
-        self.terrain.clear_offscreen();
+        self.clear_offscreen();
         self.tile_store.reduce_memory_use();
         let used = self.tile_store.images_used();
         self.tile_store.images_mut().reduce_memory_use(&used);
@@ -937,10 +944,30 @@ impl RenderOrchestrator {
 #[derive(Default)]
 struct SourceContents<'a> {
     source: Option<usize>,
+    tiles: Option<&'a SourceTiles>,
     contents: Vec<Option<TileContent<'a>>>,
 }
 
 impl<'a> SourceContents<'a> {
+    /// What the render tiles of `source`, a source slot and its render source,
+    /// show, from `sources`, alongside the backing [`SourceTiles`]; none for no source.
+    fn of_with_tiles(
+        &mut self,
+        source: Option<(usize, &'a RenderSource)>,
+        sources: &'a HashMap<SourceKey, SourceTiles>,
+    ) -> (&[Option<TileContent<'a>>], Option<&'a SourceTiles>) {
+        let Some((index, source)) = source else {
+            return (&[], None);
+        };
+        if self.source != Some(index) {
+            self.source = Some(index);
+            self.tiles = source.tiles().and_then(|key| sources.get(&key));
+            self.contents.clear();
+            source.tile_contents(sources, &mut self.contents);
+        }
+        (&self.contents, self.tiles)
+    }
+
     /// What the render tiles of `source`, a source slot and its render source,
     /// show, from `sources`; none for no source.
     fn of(
@@ -948,15 +975,7 @@ impl<'a> SourceContents<'a> {
         source: Option<(usize, &'a RenderSource)>,
         sources: &'a HashMap<SourceKey, SourceTiles>,
     ) -> &[Option<TileContent<'a>>] {
-        let Some((index, source)) = source else {
-            return &[];
-        };
-        if self.source != Some(index) {
-            self.source = Some(index);
-            self.contents.clear();
-            source.tile_contents(sources, &mut self.contents);
-        }
-        &self.contents
+        self.of_with_tiles(source, sources).0
     }
 }
 

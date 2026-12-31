@@ -500,12 +500,17 @@ fn write_bytes(gpu: &mut dyn Gpu, buffer: &Buffer, offset: usize, data: &[u8]) -
     }
     // `Gpu::write_buffer` takes whole 4-byte words, which the buffer's
     // size is rounded up to.
-    if data.len().is_multiple_of(4) {
+    let aligned = data.len() & !3;
+    if aligned == data.len() {
         gpu.write_buffer(buffer.id(), offset as u64, data)
     } else {
-        let mut padded = data.to_vec();
-        padded.resize(data.len().next_multiple_of(4), 0);
-        gpu.write_buffer(buffer.id(), offset as u64, &padded)
+        if aligned > 0 {
+            gpu.write_buffer(buffer.id(), offset as u64, &data[..aligned])?;
+        }
+        let mut tail = [0u8; 4];
+        let rem = &data[aligned..];
+        tail[..rem.len()].copy_from_slice(rem);
+        gpu.write_buffer(buffer.id(), (offset + aligned) as u64, &tail)
     }
 }
 
@@ -531,5 +536,26 @@ impl Resources<'_> {
                 objects.end(false);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::draw::fake_gpu::FakeGpu;
+
+    /// Unaligned buffer writes split into the aligned prefix plus a zero-padded
+    /// 4-byte tail word matching the GPU's 4-byte write requirement.
+    #[test]
+    fn unaligned_buffer_writes_zero_pad_trailing_word() {
+        let mut gpu = FakeGpu::default();
+        let mut context = Context::new(*gpu.caps());
+        for data in [&[1u8][..], &[1, 2], &[1, 2, 3], &[1, 2, 3, 4, 5], &[1, 2, 3, 4, 5, 6], &[1, 2, 3, 4, 5, 6, 7]] {
+            let buffer = context.device().buffer(&mut gpu, BufferUsage::Index, data).expect("upload");
+            let mut expected = data.to_vec();
+            expected.resize(data.len().next_multiple_of(4), 0);
+            assert_eq!(gpu.buffer_bytes(buffer.id()), Some(expected.as_slice()));
+        }
+        context.tear_down(&mut gpu);
     }
 }

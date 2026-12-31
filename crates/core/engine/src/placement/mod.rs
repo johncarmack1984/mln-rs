@@ -213,6 +213,8 @@ pub struct PlacingLayer {
 pub struct PrepareCx<'a> {
     /// The view the frame draws.
     pub view: &'a View,
+    /// The map's mode.
+    pub mode: MapMode,
     /// The ground the frame's marks stand on, where terrain draws.
     pub ground: Option<&'a TerrainElevation>,
     /// The buckets of the frame's tiles.

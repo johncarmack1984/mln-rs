@@ -404,3 +404,31 @@ fn packed_wall_normal_round_trips_accurately() {
         assert!(dx.hypot(dy) < 5e-4, "deg={deg}: decoded ({}, {}) vs ({nx}, {ny})", px / len, py / len);
     }
 }
+
+#[test]
+fn unified_pulled_indices_split_segment_across_chunks_with_exact_local_offsets() {
+    // Two polygons whose combined vertices exceed MAX_UNIFIED_PULLED_VERTICES
+    // while fitting in one triangle segment.
+    let poly_a = MAX_UNIFIED_PULLED_VERTICES - 4;
+    let poly_b = 10;
+    let total = poly_a + poly_b;
+    let mut verts: Vec<FillExtrusionLayoutVertex> = (0..total)
+        .map(|i| FillExtrusionLayoutVertex { a1: [(i % 1000) as i16, (i / 1000) as i16], a2: [0, 0] })
+        .collect();
+    verts[poly_a - 1].a2[0] = 1;
+    verts[total - 1].a2[0] = 1;
+    // One roof triangle in poly_a (local 0,1,2) and one in poly_b (local 5,6,7,
+    // whose raw segment indices exceed u16::MAX / PULLED_INDEX_STRIDE).
+    let triangles = vec![0u16, 1, 2, (poly_a + 5) as u16, (poly_a + 6) as u16, (poly_a + 7) as u16];
+    let segments = vec![SegmentBase::with_lengths(0, 0, total, triangles.len())];
+    let centroids = vec![([0, 0], poly_a as u32), ([10, 10], poly_b as u32)];
+
+    let (indices, ranges) =
+        build_unified_pulled_indices(&verts, |v| (v.a1, v.a2[0]), &triangles, &segments, &centroids);
+    assert_eq!(ranges.len(), 2);
+    assert_eq!(ranges[0].first_instance, 0);
+    assert_eq!(ranges[1].first_instance, poly_a as u32);
+    let roof = |local: usize| (PULLED_INDEX_STRIDE * local + 4) as u16;
+    assert_eq!(&indices[ranges[0].first_index as usize..][..3], &[roof(0), roof(1), roof(2)]);
+    assert_eq!(&indices[ranges[1].first_index as usize..][..3], &[roof(5), roof(6), roof(7)]);
+}

@@ -246,7 +246,8 @@ impl Placements {
         let view = &update_parameters.view;
         let mut prepared = Prepared::default();
         for (participant, layers) in self.participants.iter_mut().zip(&self.placing) {
-            let mut cx = PrepareCx { view, ground: ground.map(|ground| &**ground), buckets };
+            let mut cx =
+                PrepareCx { view, mode: update_parameters.mode, ground: ground.map(|ground| &**ground), buckets };
             let participant = participant.prepare(layers, &mut cx);
             prepared.added |= participant.added;
             prepared.changed |= participant.changed;

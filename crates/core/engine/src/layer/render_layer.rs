@@ -368,6 +368,11 @@ pub struct LayerUpdateParameters<'a> {
     /// The layer's source, `None` for a layer without one or a source type
     /// the renderer has no render source for.
     pub(crate) source: Option<&'a RenderSource>,
+    /// The underlying tile cache of the layer's source, when present.
+    pub(crate) source_tiles: Option<&'a crate::tile_store::source_tiles::SourceTiles>,
+    /// Whether layers should retain recently departed tiles in their offscreen
+    /// cache (enabled only in continuous mode with the tile cache enabled).
+    pub(crate) retain_offscreen: bool,
     /// What each of the source's render tiles shows, at its index.
     pub(crate) contents: &'a [Option<TileContent<'a>>],
     /// Uncovered ideal regions overlapping a rendered ancestor, sorted by id.
@@ -382,6 +387,26 @@ pub struct LayerUpdateParameters<'a> {
     /// The tiles of the frame's layers, as their updates find them, which
     /// the update adds the layer's to: those the encode draws.
     pub(crate) found: &'a mut Vec<FoundTile>,
+}
+
+/// Drops offscreen `TileMap` entries whose underlying tile has been evicted
+/// from the source's tile cache.
+pub(crate) fn prune_evicted_offscreen<T>(
+    map: &mut TileMap<T>,
+    parameters: &LayerUpdateParameters<'_>,
+    eviction_epoch: &mut u64,
+) {
+    if !parameters.retain_offscreen || !map.has_offscreen() {
+        return;
+    }
+    let Some(source_tiles) = parameters.source_tiles else {
+        return;
+    };
+    let epoch = source_tiles.eviction_epoch();
+    if epoch != *eviction_epoch {
+        *eviction_epoch = epoch;
+        map.retain_offscreen(|id| source_tiles.contains_tile(&id.data_id()));
+    }
 }
 
 /// Shared read-only frame stores passed into layer draw updates.
@@ -1234,6 +1259,10 @@ pub(crate) struct Hosted<L: Layer> {
     /// active and deferred passes with different environments (e.g. shadows)
     /// do not invalidate each other.
     deferred_shaders_added: Option<(ProjectionVariant, ShaderEnv)>,
+    /// The last `SourceTiles::eviction_epoch` pruned from `tiles`'s offscreen cache.
+    offscreen_eviction_epoch: u64,
+    /// Whether the last frame allowed offscreen tile retention in `tiles`.
+    retain_offscreen: bool,
     layer: L,
 }
 
@@ -1253,6 +1282,8 @@ impl<L: Layer> Hosted<L> {
             clip_occluders: Vec::new(),
             shaders_added: None,
             deferred_shaders_added: None,
+            offscreen_eviction_epoch: 0,
+            retain_offscreen: true,
             layer,
         }
     }
@@ -1917,9 +1948,23 @@ impl<L: Layer> RenderLayer for Hosted<L> {
 
     fn update(&mut self, parameters: &mut LayerUpdateParameters<'_>) {
         let casts_shadow = self.casts_shadow();
-        let Hosted { base, values, tiles: map, picked, draws_dirty, layer, .. } = self;
+        let Hosted {
+            base,
+            values,
+            tiles: map,
+            picked,
+            draws_dirty,
+            offscreen_eviction_epoch,
+            retain_offscreen,
+            layer,
+            ..
+        } = self;
+        *retain_offscreen = parameters.retain_offscreen;
         base.image_dependencies.clear();
         if !has_tiles::<L>() {
+            if !parameters.retain_offscreen {
+                map.clear_offscreen();
+            }
             layer.update(
                 UpdateCx { values, parameters, picked, draws_dirty, image_dependencies: &mut base.image_dependencies },
                 &[],
@@ -1940,9 +1985,12 @@ impl<L: Layer> RenderLayer for Hosted<L> {
                     *draws_dirty = true;
                 }
                 if !map.is_empty() {
-                    map.set_tiles(std::iter::empty());
+                    map.set_tiles_with_cache(std::iter::empty(), parameters.retain_offscreen);
                     *draws_dirty = true;
+                } else if !parameters.retain_offscreen {
+                    map.clear_offscreen();
                 }
+                prune_evicted_offscreen(map, parameters, offscreen_eviction_epoch);
                 return;
             };
             base.found = start..parameters.found.len();
@@ -1950,13 +1998,15 @@ impl<L: Layer> RenderLayer for Hosted<L> {
             if base.passes != prev_passes {
                 *draws_dirty = true;
             }
-            if map.set_tiles(
+            if map.set_tiles_with_cache(
                 parameters.found[start..]
                     .iter()
                     .filter_map(|found| source_tiles.tile(found.tile).map(RenderTile::overscaled_tile_id)),
+                parameters.retain_offscreen,
             ) {
                 *draws_dirty = true;
             }
+            prune_evicted_offscreen(map, parameters, offscreen_eviction_epoch);
             return;
         }
         let tiles = match parameters.tiles(L::TILE_ORDER, casts_shadow) {
@@ -1979,9 +2029,12 @@ impl<L: Layer> RenderLayer for Hosted<L> {
                     },
                     &[],
                 );
-                map.set_tiles(std::iter::empty());
+                map.set_tiles_with_cache(std::iter::empty(), parameters.retain_offscreen);
                 *draws_dirty = true;
+            } else if !parameters.retain_offscreen {
+                map.clear_offscreen();
             }
+            prune_evicted_offscreen(map, parameters, offscreen_eviction_epoch);
             return;
         }
         for data in tiles.iter().filter_map(|tile| tile.data()) {
@@ -1994,9 +2047,10 @@ impl<L: Layer> RenderLayer for Hosted<L> {
             UpdateCx { values, parameters, picked, draws_dirty, image_dependencies: &mut base.image_dependencies },
             &tiles,
         );
-        if map.set_tiles(tiles.iter().map(|tile| tile.id())) {
+        if map.set_tiles_with_cache(tiles.iter().map(|tile| tile.id()), parameters.retain_offscreen) {
             *draws_dirty = true;
         }
+        prune_evicted_offscreen(map, parameters, offscreen_eviction_epoch);
     }
 
     fn add_shaders(&mut self, res: Resources<'_>, env: ShaderEnv, deferred: bool, keys: &mut Vec<ShaderKey>) {
@@ -2036,7 +2090,7 @@ impl<L: Layer> RenderLayer for Hosted<L> {
             let stands = self.terrain().stands() && parameters.ground.is_some();
             self.use_projection_variant(ProjectionVariant::new(parameters.view().is_globe(), stands));
             // A layer that picks tiles draws those its update picked.
-            if L::PICKS_TILES && self.tiles.set_tiles(self.picked.iter().copied()) {
+            if L::PICKS_TILES && self.tiles.set_tiles_with_cache(self.picked.iter().copied(), self.retain_offscreen) {
                 self.draws_dirty = true;
             }
             if L::PICKS_TILES && self.tiles.is_empty() {

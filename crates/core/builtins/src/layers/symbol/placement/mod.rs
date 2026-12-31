@@ -533,7 +533,7 @@ impl SymbolPlacement {
     /// wrap in O(1) so its `bucket_instance_id` and cross-tile symbol
     /// identities survive globe-to-Mercator blending; on flat maps, world
     /// copies never inherit state across wraps.
-    fn sync_bucket_states(&mut self, buckets: &dyn LaidBuckets, migrate_wraps: bool) {
+    fn sync_bucket_states(&mut self, buckets: &dyn LaidBuckets, migrate_wraps: bool, retain_offscreen: bool) {
         self.active_bucket_states.clear();
         let mut has_missing = false;
         let mut active_wrap_bounds: Option<(i16, i16)> = None;
@@ -561,11 +561,13 @@ impl SymbolPlacement {
         };
         // Drop offscreen states whose bucket has been evicted or replaced in
         // the tile store, or whose world copy is far from the active wraps;
-        // keep nearby states whose bucket is still cached offscreen so
-        // rotating tiles preserve their cross-tile ids and placement state.
+        // in continuous mode keep nearby states whose bucket is still cached
+        // offscreen so rotating tiles preserve their cross-tile ids and
+        // placement state.
         self.bucket_states.retain(|&(bucket_id, wrap), state| {
             self.active_bucket_states.contains(&(bucket_id, wrap))
-                || ((min_retain_wrap..=max_retain_wrap).contains(&wrap)
+                || (retain_offscreen
+                    && (min_retain_wrap..=max_retain_wrap).contains(&wrap)
                     && state.bucket_key.is_some_and(|bk| buckets.id(&bk) == Some(bucket_id)))
         });
         if !has_missing {
@@ -699,12 +701,15 @@ impl Placement for SymbolPlacement {
         self.placing.clear();
         self.placing.extend_from_slice(layers);
 
-        self.sync_bucket_states(cx.buckets, cx.view.is_globe());
+        let retain_offscreen = cx.mode == MapMode::Continuous;
+        self.sync_bucket_states(cx.buckets, cx.view.is_globe(), retain_offscreen);
 
-        self.live_bucket_ids.clear();
-        for state in self.bucket_states.values() {
-            if state.bucket_instance_id != 0 {
-                self.live_bucket_ids.insert(state.bucket_instance_id);
+        if retain_offscreen {
+            self.live_bucket_ids.clear();
+            for state in self.bucket_states.values() {
+                if state.bucket_instance_id != 0 {
+                    self.live_bucket_ids.insert(state.bucket_instance_id);
+                }
             }
         }
 
@@ -721,7 +726,7 @@ impl Placement for SymbolPlacement {
                 cx.ground,
                 cx.buckets,
                 &mut self.bucket_states,
-                Some(&mut self.live_bucket_ids),
+                retain_offscreen.then_some(&mut self.live_bucket_ids),
             );
             layer.reindexed = result.buckets_added || result.buckets_removed;
             added |= result.buckets_added;
@@ -1110,7 +1115,7 @@ impl SymbolPlacement {
         view: &View,
         buckets: &dyn LaidBuckets,
     ) -> usize {
-        self.sync_bucket_states(buckets, view.is_globe());
+        self.sync_bucket_states(buckets, view.is_globe(), true);
         let mut added = 0;
         for layer in self.layers[..self.active].iter().rev() {
             let result = index.index_layer(
@@ -1145,7 +1150,7 @@ impl SymbolPlacement {
         }
         self.placing.clear();
         self.placing.extend_from_slice(layers);
-        self.sync_bucket_states(buckets, false);
+        self.sync_bucket_states(buckets, false, true);
         self.collect_buckets(buckets);
     }
 }
@@ -1269,7 +1274,7 @@ mod tests {
         }
 
         let live_buckets = FakeBuckets { live: Some((key, bucket_id)) };
-        placement.sync_bucket_states(&live_buckets, false);
+        placement.sync_bucket_states(&live_buckets, false, true);
 
         // Active wrap 0 plus adjacent inactive wraps -1 and 1 stay; distant wraps -2 and 2 are evicted.
         assert!(placement.bucket_states.contains_key(&(bucket_id, -1)));
@@ -1280,15 +1285,21 @@ mod tests {
 
         // Shifting across a wrap jump moves -1 -> -2, which is evicted on the next sync.
         placement.handle_wrap_jump(-1);
-        placement.sync_bucket_states(&live_buckets, false);
+        placement.sync_bucket_states(&live_buckets, false, true);
         assert!(placement.bucket_states.contains_key(&(bucket_id, -1)));
         assert!(placement.bucket_states.contains_key(&(bucket_id, 0)));
         assert!(!placement.bucket_states.contains_key(&(bucket_id, -2)));
 
-        // Evicting the canonical bucket from the tile store drops even adjacent inactive wraps.
+        // Disabling offscreen retention (e.g. tile/static modes) drops even live inactive wraps.
+        placement.sync_bucket_states(&live_buckets, false, false);
+        assert!(placement.bucket_states.contains_key(&(bucket_id, 0)));
+        assert!(!placement.bucket_states.contains_key(&(bucket_id, -1)));
+
+        // Re-populate adjacent wrap and verify evicting the canonical bucket drops it even with retention on.
+        placement.bucket_states.insert((bucket_id, -1), make_state());
         placement.layers[0].placement_data.clear();
         let evicted_buckets = FakeBuckets { live: None };
-        placement.sync_bucket_states(&evicted_buckets, false);
+        placement.sync_bucket_states(&evicted_buckets, false, true);
         assert!(placement.bucket_states.is_empty());
     }
 
@@ -1350,7 +1361,10 @@ mod tests {
         let prepare = |placement: &mut SymbolPlacement, tiles: &[BucketPlacementData]| {
             placement.begin_frame();
             placement.next_layer(0, &style).placement_data.extend_from_slice(tiles);
-            placement.prepare(&placing, &mut PrepareCx { view: &view, ground: None, buckets: &buckets })
+            placement.prepare(
+                &placing,
+                &mut PrepareCx { view: &view, ground: None, buckets: &buckets, mode: MapMode::Continuous },
+            )
         };
 
         // Frame 1: both tiles active; Frame 2: offscreen tile leaves view while staying cached.

@@ -136,7 +136,17 @@ impl Indexes {
             Place::Buffer(_) => Ok(()),
             Place::Data(data) => {
                 let buffer = match data {
-                    IndexData::Vec(indexes) => device.buffer(gpu, BufferUsage::Index, bytemuck::cast_slice(indexes))?,
+                    IndexData::Vec(indexes) => {
+                        let padded = !indexes.len().is_multiple_of(2) && indexes.capacity() > indexes.len();
+                        if padded {
+                            indexes.push(0);
+                        }
+                        let uploaded = device.buffer(gpu, BufferUsage::Index, bytemuck::cast_slice(indexes));
+                        if uploaded.is_err() && padded {
+                            indexes.pop();
+                        }
+                        uploaded?
+                    }
                     #[cfg(target_family = "wasm")]
                     IndexData::Host(bytes) => device.buffer_from_host(gpu, BufferUsage::Index, bytes)?,
                 };

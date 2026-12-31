@@ -233,6 +233,10 @@ pub(crate) struct SourceTiles {
     /// geometry source, so clipped layers stencil them out.
     clip_occluders: Vec<UnwrappedTileID>,
     cache_enabled: bool,
+    /// Incremented whenever a tile is removed from `tiles` (evicted or cleared),
+    /// so layers with offscreen `TileMap` entries prune dead tiles in O(1) on
+    /// steady-state frames.
+    eviction_epoch: u64,
     last_subdivision_granularity: SubdivisionGranularitySetting,
     /// The highest `symbol-height-offset` seen since the tiles were last
     /// cleared, in meters. It doesn't fall when the tile that held it
@@ -276,6 +280,7 @@ impl SourceTiles {
             occluders: Vec::new(),
             clip_occluders: Vec::new(),
             cache_enabled: true,
+            eviction_epoch: 0,
             last_subdivision_granularity: SubdivisionGranularitySetting::none(),
             max_content_elevation: 0.0,
             style: None,
@@ -1169,8 +1174,22 @@ impl SourceTiles {
             if slot.place.is_cached() {
                 self.cached_count = self.cached_count.saturating_sub(1);
             }
+            self.eviction_epoch = self.eviction_epoch.wrapping_add(1);
             retire(&self.info, slot.tile, ctx);
         }
+    }
+
+    /// Monotonic counter incremented whenever a tile is removed from this
+    /// source's tile table.
+    #[must_use]
+    pub(crate) fn eviction_epoch(&self) -> u64 {
+        self.eviction_epoch
+    }
+
+    /// Whether `id` is currently held in this source (either active or cached).
+    #[must_use]
+    pub(crate) fn contains_tile(&self, id: &DataTileID) -> bool {
+        self.tiles.contains_key(id)
     }
 
     /// Lets go of cached tile `id`. One still loading is made optional
@@ -1412,7 +1431,11 @@ impl SourceTiles {
         self.occluders.clear();
         self.clip_occluders.clear();
         self.last_tile_range = None;
-        for (_, slot) in std::mem::take(&mut self.tiles) {
+        let removed = std::mem::take(&mut self.tiles);
+        if !removed.is_empty() {
+            self.eviction_epoch = self.eviction_epoch.wrapping_add(1);
+        }
+        for (_, slot) in removed {
             retire(&self.info, slot.tile, ctx);
         }
     }

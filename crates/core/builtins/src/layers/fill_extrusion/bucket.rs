@@ -567,6 +567,97 @@ fn emit_wall_quad<Src>(
     seg.index_length += 6;
 }
 
+/// Slice-level triangle cursor for [`build_unified_pulled_indices`], avoiding
+/// per-triangle `Option<[usize; 3]>` conversions and enabling bulk segment copies.
+struct PulledTriCursor<'a> {
+    triangles: &'a [u16],
+    segments: &'a [SegmentBase],
+    seg_idx: usize,
+    v_off: usize,
+    v_end: usize,
+    slice: &'a [u16],
+}
+
+impl<'a> PulledTriCursor<'a> {
+    fn new(triangles: &'a [u16], segments: &'a [SegmentBase]) -> Self {
+        Self { triangles, segments, seg_idx: 0, v_off: 0, v_end: 0, slice: &[] }
+    }
+
+    fn ensure_slice(&mut self) -> bool {
+        if self.slice.len() >= 3 {
+            return true;
+        }
+        while self.seg_idx < self.segments.len() {
+            let seg = &self.segments[self.seg_idx];
+            self.seg_idx += 1;
+            let end = (seg.index_offset + seg.index_length).min(self.triangles.len());
+            if seg.index_offset + 3 <= end {
+                self.v_off = seg.vertex_offset;
+                self.v_end = seg.vertex_offset + seg.vertex_length;
+                self.slice = &self.triangles[seg.index_offset..end];
+                return true;
+            }
+        }
+        self.slice = &[];
+        false
+    }
+
+    fn emit_range<const STRIDE: u16, const SLOT: u16>(
+        &mut self,
+        range_start: usize,
+        range_end: usize,
+        out: &mut Vec<u16>,
+    ) {
+        while self.ensure_slice() {
+            if self.v_off >= range_end {
+                return;
+            }
+            // Modular u16 arithmetic matches `STRIDE * (v_off + v - range_start) + SLOT`
+            // exactly because every emitted index fits in `0..=u16::MAX`.
+            let delta = (self.v_off.wrapping_sub(range_start) as u16).wrapping_mul(STRIDE).wrapping_add(SLOT);
+            let encode = |v: u16| v.wrapping_mul(STRIDE).wrapping_add(delta);
+            if self.v_off >= range_start && self.v_end <= range_end {
+                let len = self.slice.len() - self.slice.len() % 3;
+                out.extend(self.slice[..len].iter().map(|&v| encode(v)));
+                self.slice = &[];
+                continue;
+            }
+            let lo = range_start.saturating_sub(self.v_off);
+            let hi = range_end - self.v_off;
+            while let Some((&[a, b, c], rest)) = self.slice.split_first_chunk::<3>() {
+                let min_v = usize::from(a.min(b).min(c));
+                if min_v >= hi {
+                    return;
+                }
+                let max_v = usize::from(a.max(b).max(c));
+                if min_v >= lo && max_v < hi {
+                    out.extend_from_slice(&[encode(a), encode(b), encode(c)]);
+                }
+                self.slice = rest;
+            }
+        }
+    }
+
+    fn skip_before(&mut self, range_end: usize) {
+        while self.ensure_slice() {
+            if self.v_off >= range_end {
+                return;
+            }
+            if self.v_end <= range_end {
+                self.slice = &[];
+                continue;
+            }
+            let hi = range_end - self.v_off;
+            while let Some((&[a, b, c], rest)) = self.slice.split_first_chunk::<3>() {
+                if usize::from(a.min(b).min(c)) >= hi {
+                    return;
+                }
+                self.slice = rest;
+            }
+        }
+    }
+}
+
 /// Builds combined roof+wall indices and draw ranges for storage-pulled unified
 /// flat extrusions (`FILL_EXTRUSION_PULLED`). Each chunk addresses up to
 /// [`MAX_UNIFIED_PULLED_VERTICES`] bucket vertices densely (`5 * local + 0..4`
@@ -585,87 +676,72 @@ pub(crate) fn build_unified_pulled_indices<Src>(
     }
     let walls = vertex_count.saturating_sub(1);
     let roof_index_count: usize = triangle_segments.iter().map(|s| s.index_length).sum();
-    let mut indices = Vec::with_capacity(roof_index_count + walls * 6);
+    let max_walls = vertex_count.saturating_sub(centroids.len());
+    let mut indices = Vec::with_capacity((roof_index_count + max_walls * 6).next_multiple_of(2));
     let mut ranges = Vec::new();
 
-    let mut cursor = TriCursor::new(triangles, triangle_segments);
+    let mut cursor = PulledTriCursor::new(triangles, triangle_segments);
     let mut chunk_start = 0usize;
     let mut chunk_end = 0usize;
-    let mut chunk_roofs: Vec<[usize; 3]> = Vec::new();
 
-    let flush_chunk =
-        |start: usize, end: usize, roofs: &mut Vec<[usize; 3]>, indices: &mut Vec<u16>, ranges: &mut Vec<DrawRange>| {
-            if start >= end && roofs.is_empty() {
-                return;
+    let emit_walls = |start: usize, end: usize, indices: &mut Vec<u16>| {
+        let wall_end = end.min(walls);
+        if start >= wall_end {
+            return;
+        }
+        for (local, pair) in src[start..=wall_end].windows(2).enumerate() {
+            let (p1, word) = read(&pair[0]);
+            if (word & 1) == 0 && p1 != read(&pair[1]).0 {
+                let base = (PULLED_INDEX_STRIDE * local) as u16;
+                indices.extend_from_slice(&[base, base + 2, base + 1, base + 1, base + 2, base + 3]);
             }
-            let first_index = indices.len() as u32;
-            for tri in roofs.drain(..) {
-                for v in tri {
-                    indices.push((PULLED_INDEX_STRIDE * (v - start) + 4) as u16);
-                }
-            }
-            let wall_end = end.min(walls);
-            for w in start..wall_end {
-                let (p1, word) = read(&src[w]);
-                if (word & 1) == 0 && p1 != read(&src[w + 1]).0 {
-                    let base = (PULLED_INDEX_STRIDE * (w - start)) as u16;
-                    indices.extend_from_slice(&[base, base + 2, base + 1, base + 1, base + 2, base + 3]);
-                }
-            }
-            let index_count = indices.len() as u32 - first_index;
-            if index_count > 0 {
-                ranges.push(DrawRange {
-                    first_index,
-                    index_count,
-                    base_vertex: 0,
-                    first_instance: start as u32,
-                    instance_count: 1,
-                });
-            }
-        };
+        }
+    };
+
+    let flush_chunk = |start: usize,
+                       end: usize,
+                       cursor: &mut PulledTriCursor<'_>,
+                       indices: &mut Vec<u16>,
+                       ranges: &mut Vec<DrawRange>| {
+        if start >= end {
+            return;
+        }
+        let first_index = indices.len() as u32;
+        cursor.emit_range::<{ PULLED_INDEX_STRIDE as u16 }, 4>(start, end, indices);
+        emit_walls(start, end, indices);
+        let index_count = indices.len() as u32 - first_index;
+        if index_count > 0 {
+            ranges.push(DrawRange {
+                first_index,
+                index_count,
+                base_vertex: 0,
+                first_instance: start as u32,
+                instance_count: 1,
+            });
+        }
+    };
 
     let mut poly_start = 0usize;
-    let mut poly_roofs: Vec<[usize; 3]> = Vec::new();
     let mut wide_ranges: Vec<DrawRange> = Vec::new();
     for &(_, count) in centroids {
         let poly_len = count as usize;
         let poly_end = (poly_start + poly_len).min(vertex_count);
-        poly_roofs.clear();
-        let collect_roofs = poly_len <= MAX_SEGMENT_VERTICES;
-        while let Some(tri) = cursor.peek() {
-            let min_v = tri[0].min(tri[1]).min(tri[2]);
-            if min_v >= poly_end {
-                break;
-            }
-            if collect_roofs {
-                let max_v = tri[0].max(tri[1]).max(tri[2]);
-                if min_v >= poly_start && max_v < poly_end {
-                    poly_roofs.push(tri);
-                }
-            }
-            cursor.advance();
-        }
 
         if poly_len <= MAX_UNIFIED_PULLED_VERTICES {
             if poly_end - chunk_start > MAX_UNIFIED_PULLED_VERTICES {
-                flush_chunk(chunk_start, chunk_end, &mut chunk_roofs, &mut indices, &mut ranges);
+                flush_chunk(chunk_start, chunk_end, &mut cursor, &mut indices, &mut ranges);
                 chunk_start = poly_start;
             }
-            chunk_roofs.extend_from_slice(&poly_roofs);
             chunk_end = poly_end;
         } else {
-            flush_chunk(chunk_start, chunk_end, &mut chunk_roofs, &mut indices, &mut ranges);
+            flush_chunk(chunk_start, chunk_end, &mut cursor, &mut indices, &mut ranges);
             // Emit this oversized polygon's roof triangles in wide roof mode
             // (`1 * local`) and its walls in chunks of `MAX_UNIFIED_PULLED_VERTICES`.
-            if collect_roofs {
-                if !poly_roofs.is_empty() {
-                    let first_index = indices.len() as u32;
-                    for tri in &poly_roofs {
-                        for &v in tri {
-                            indices.push((v - poly_start) as u16);
-                        }
-                    }
-                    let index_count = indices.len() as u32 - first_index;
+            if poly_len <= MAX_SEGMENT_VERTICES {
+                let first_index = indices.len() as u32;
+                cursor.emit_range::<1, 0>(poly_start, poly_end, &mut indices);
+                let index_count = indices.len() as u32 - first_index;
+                if index_count > 0 {
                     wide_ranges.push(DrawRange {
                         first_index,
                         index_count,
@@ -675,6 +751,7 @@ pub(crate) fn build_unified_pulled_indices<Src>(
                     });
                 }
             } else {
+                cursor.skip_before(poly_end);
                 // Polygons exceeding `MAX_SEGMENT_VERTICES` are never merged
                 // into earlier segments by `Indexed::add`, so their segments
                 // lie strictly within `[poly_start, poly_end]`.
@@ -699,13 +776,7 @@ pub(crate) fn build_unified_pulled_indices<Src>(
             for w_start in (poly_start..wall_end).step_by(MAX_UNIFIED_PULLED_VERTICES) {
                 let w_end = (w_start + MAX_UNIFIED_PULLED_VERTICES).min(wall_end);
                 let first_index = indices.len() as u32;
-                for w in w_start..w_end {
-                    let (p1, word) = read(&src[w]);
-                    if (word & 1) == 0 && p1 != read(&src[w + 1]).0 {
-                        let base = (PULLED_INDEX_STRIDE * (w - w_start)) as u16;
-                        indices.extend_from_slice(&[base, base + 2, base + 1, base + 1, base + 2, base + 3]);
-                    }
-                }
+                emit_walls(w_start, w_end, &mut indices);
                 let index_count = indices.len() as u32 - first_index;
                 if index_count > 0 {
                     ranges.push(DrawRange {
@@ -722,7 +793,7 @@ pub(crate) fn build_unified_pulled_indices<Src>(
         }
         poly_start = poly_end;
     }
-    flush_chunk(chunk_start, chunk_end, &mut chunk_roofs, &mut indices, &mut ranges);
+    flush_chunk(chunk_start, chunk_end, &mut cursor, &mut indices, &mut ranges);
     ranges.extend(wide_ranges);
     (indices, ranges)
 }

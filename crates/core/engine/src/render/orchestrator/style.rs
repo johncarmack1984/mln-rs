@@ -213,6 +213,7 @@ impl RenderOrchestrator {
         self.found_tiles.clear();
         self.placements.begin_frame();
         let (tile_sources, images, atlas) = self.tile_store.split_for_update();
+        let retain_offscreen = update_parameters.mode == MapMode::Continuous && self.tile_cache_enabled;
         for &index in &frame.layers {
             let index = index as usize;
             let source = self
@@ -222,13 +223,15 @@ impl RenderOrchestrator {
                 .flatten()
                 .and_then(|src| Some((src, self.render_sources.get(src)?.as_ref()?)));
             let render_layer = &mut self.layers[index];
-            let source_contents = contents.of(source, tile_sources);
+            let (source_contents, source_tiles) = contents.of_with_tiles(source, tile_sources);
             let source = source.map(|(_, source)| source);
             let occluders = source.map_or(&[][..], |source| source.clip_occluders(tile_sources));
             render_layer.update(&mut LayerUpdateParameters {
                 view: &frame.transform.view,
                 update_parameters,
                 source,
+                source_tiles,
+                retain_offscreen,
                 contents: source_contents,
                 occluders,
                 images,
