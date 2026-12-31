@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+#MISE description="Build another commit's module for web:size to compare with, once per user"
+#MISE hide=true
+#MISE sources=["tools/web-build.sh", "rust-toolchain.toml"]
+#MISE outputs=["target/web-size/base"]
+#MISE enable_tools=["rust", "github:wasm-bindgen/wasm-bindgen", "github:WebAssembly/binaryen"]
+#MISE cache.enabled=true
+#MISE cache.env=["MLN_NIGHTLY", "RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS"]
+#MISE lock="{{config_root}}/web:size-base"
+#USAGE arg "<commit>" help="The commit's full hash, which with the other arguments is part of mise's cache key"
+#USAGE arg "<build>" help="The build, as tools/web-build.sh names it"
+#USAGE arg "<crate>" help="The module's crate"
+# The commit builds with this checkout's tools/web-build.sh, wasm-bindgen and
+# wasm-opt: one whose wasm-bindgen crate differs from the CLI's version fails to
+# bind.
+set -euo pipefail
+source tools/web-build.sh
+work=target/web-size
+tree="$work/tree"
+# A clone that borrows this repository's objects: unlike a worktree, Git keeps no
+# record of it to go stale when the checkout is removed.
+rm -rf "$tree" "$work/base"
+trap 'rm -rf "$tree"' EXIT
+git clone -q --shared --no-checkout . "$tree"
+git -C "$tree" checkout -q --detach "$usage_commit"
+web_build "$tree" "$work/target" release "$usage_build"
+web_bind "$work/target" release "$usage_crate" "$work/base" -g

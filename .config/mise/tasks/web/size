@@ -8,11 +8,8 @@
 # --profile release` builds it, but keeps its function names (wasm-opt -g),
 # which tools/binary-size reads. The C library's package is the default because
 # it exports the whole C API, so all of it is linked, as for a host that ships
-# it; the demo links only the parts it calls. The base is
-# checked out in a worktree under target/web-size, which the next comparison
-# reuses, and is built as this checkout builds (tools/web-build.sh), with its
-# wasm-bindgen and wasm-opt: a base whose wasm-bindgen crate differs from the
-# CLI's version fails to bind.
+# it; the demo links only the parts it calls. web:size-base builds the base, as
+# this checkout builds (tools/web-build.sh).
 set -euo pipefail
 source tools/web-build.sh
 # The shaper as the C library's package ships it.
@@ -26,28 +23,15 @@ case "$usage_module" in
 esac
 work=target/web-size
 
-# `build <checkout> <target dir> <out dir>`: the checkout's module, bound and
-# optimized, into the out directory.
-build() {
-    web_build "$1" "$2" release "$build"
-    web_bind "$2" release "$crate" "$3" -g
-}
-
-build . target "$work/candidate"
+web_build . target release "$build"
+web_bind target release "$crate" "$work/candidate" -g
 args=("$work/candidate/${crate}_bg.wasm" --top "$usage_top")
 if [[ -n "${usage_json:-}" ]]; then
     args+=(--emit-json "$usage_json")
 fi
 if [[ -n "${usage_base:-}" ]]; then
     commit=$(git rev-parse --verify "$usage_base^{commit}")
-    tree="$work/tree"
-    if [[ -e "$tree/.git" ]]; then
-        git -C "$tree" checkout -q --force --detach "$commit"
-    else
-        git worktree prune
-        git worktree add -q --detach "$tree" "$commit"
-    fi
-    build "$tree" "$work/target" "$work/base"
+    mise run --no-deps --quiet web:size-base "$commit" "$build" "$crate"
     args+=(--base "$work/base/${crate}_bg.wasm")
 fi
 # Names are cut to the terminal's width.
