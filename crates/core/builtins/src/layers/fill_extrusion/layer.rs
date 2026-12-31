@@ -432,6 +432,12 @@ impl Walls {
 /// flat, and whether it may have only flat ones: as the style's
 /// `fill-extrusion-roof-shape` says before a tile is laid out.
 fn roof_variants(values: &LayerValues<FillExtrusion>) -> impl Iterator<Item = bool> {
+    #[cfg(not(feature = "fill-extrusion-roof"))]
+    let (flat, pitched) = {
+        let _ = values;
+        (true, false)
+    };
+    #[cfg(feature = "fill-extrusion-roof")]
     let (flat, pitched) = match &values.style.layout.fill_extrusion_roof_shape {
         PropertyValue::Undefined | PropertyValue::Constant(FillExtrusionRoofShapeType::Flat) => (true, false),
         PropertyValue::Constant(_) => (false, true),

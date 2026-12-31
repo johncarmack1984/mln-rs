@@ -124,6 +124,7 @@ pub(crate) fn hit(region: &QueryRegion<'_>, geometry: &GeometryCollection, extru
         let base = if region.ground.is_some() && base == 0.0 { -10.0 } else { base };
         // A roof that isn't flat: the triangles of its surface, and the
         // walls that rise to it.
+        #[cfg(feature = "fill-extrusion-roof")]
         let pitched = Tessellator::with_shared(|tessellator| {
             let laid_out = extrusion.roof.lay_out(&polygon, &region.tile_id.canonical, [x, y], tessellator)?;
             let roof_height = if extrusion.roof_height < 0.0 { laid_out.pitch_height() } else { extrusion.roof_height };
@@ -155,6 +156,8 @@ pub(crate) fn hit(region: &QueryRegion<'_>, geometry: &GeometryCollection, extru
             }
             Some(nearest)
         });
+        #[cfg(not(feature = "fill-extrusion-roof"))]
+        let pitched: Option<f64> = None;
         if let Some(pitched) = pitched {
             nearest = nearest.min(pitched);
             continue;

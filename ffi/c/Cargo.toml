@@ -94,6 +94,7 @@ layers = [
   "layer-color-relief",
   "layer-fill",
   "layer-fill-extrusion",
+  "fill-extrusion-roof",
   "layer-heatmap",
   "layer-hillshade",
   "layer-line",
@@ -105,6 +106,8 @@ layer-circle = ["mln_builtins/layer-circle"]
 layer-color-relief = ["mln_builtins/layer-color-relief"]
 layer-fill = ["mln_builtins/layer-fill"]
 layer-fill-extrusion = ["mln_builtins/layer-fill-extrusion"]
+# Procedural pitched roof geometry for `fill-extrusion` layers.
+fill-extrusion-roof = ["mln_builtins/fill-extrusion-roof"]
 layer-heatmap = ["mln_builtins/layer-heatmap"]
 layer-hillshade = ["mln_builtins/layer-hillshade"]
 layer-line = ["mln_builtins/layer-line"]

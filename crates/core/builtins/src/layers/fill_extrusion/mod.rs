@@ -12,6 +12,7 @@ mod msl;
 pub mod programs;
 mod query;
 pub(crate) mod rings;
+#[cfg(feature = "fill-extrusion-roof")]
 pub(crate) mod roof;
 pub mod ubo;
 mod wgsl;

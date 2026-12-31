@@ -9,7 +9,7 @@ use mln_style::geometry::Point;
 
 #[cfg(feature = "layer-fill")]
 use crate::layers::fill::mesh::FillScratch;
-#[cfg(feature = "layer-fill-extrusion")]
+#[cfg(all(feature = "layer-fill-extrusion", feature = "fill-extrusion-roof"))]
 use crate::layers::fill_extrusion::roof::RoofScratch;
 #[cfg(feature = "layer-line")]
 use crate::layers::line::mesh::LineScratch;
@@ -97,7 +97,7 @@ pub(crate) struct Tessellator {
     #[cfg(feature = "layer-line")]
     pub(crate) line: LineScratch,
     /// The scratch of the fill extrusions' roofs.
-    #[cfg(feature = "layer-fill-extrusion")]
+    #[cfg(all(feature = "layer-fill-extrusion", feature = "fill-extrusion-roof"))]
     pub(crate) roof: RoofScratch,
 }
 

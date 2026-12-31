@@ -29,6 +29,7 @@ use mln_style::types::{FillExtrusionRoofOrientationType, FillExtrusionRoofShapeT
 
 use super::elevation::{FillExtrusionColorBinder, add_elevation_colors};
 use super::rings::{is_boundary_edge, is_entirely_outside, round_polygon_corners};
+#[cfg(feature = "fill-extrusion-roof")]
 use super::roof;
 use crate::layers::fill_extrusion::layer::instanced_walls;
 use crate::layers::pattern_layout::PatternLayoutSpec;
@@ -231,6 +232,7 @@ impl RoofStyle<'_> {
     /// is `centroid`, in the tile `canonical`, built in `tessellator`'s
     /// scratch. `None` for a flat roof, and for a polygon that no other can
     /// be laid out over, which is flat too.
+    #[cfg(feature = "fill-extrusion-roof")]
     pub(crate) fn lay_out<'t>(
         &self,
         polygon: &[GeometryCoordinates],
@@ -274,6 +276,7 @@ impl RoofStyle<'_> {
 }
 
 /// A polygon's roof, laid out in its tile.
+#[cfg(feature = "fill-extrusion-roof")]
 pub(crate) struct LaidOutRoof<'t> {
     pub(crate) roof: &'t roof::Roof,
     /// How high the roof is at its shape's pitch, in [`ROOF_HEIGHT_STEPS`]
@@ -284,6 +287,7 @@ pub(crate) struct LaidOutRoof<'t> {
     units_per_meter: f64,
 }
 
+#[cfg(feature = "fill-extrusion-roof")]
 impl LaidOutRoof<'_> {
     /// How high the roof is at its shape's pitch, in meters.
     pub(crate) fn pitch_height(&self) -> f64 {
@@ -908,7 +912,9 @@ pub(crate) struct FillExtrusionBucket {
 }
 
 /// The tile units in a meter at the center of `tile` on a Mercator map.
-pub(crate) use crate::layers::{mercator_tile_units_per_meter, tile_units_per_ground_meter};
+#[cfg(feature = "fill-extrusion-roof")]
+pub(crate) use crate::layers::mercator_tile_units_per_meter;
+pub(crate) use crate::layers::tile_units_per_ground_meter;
 
 /// The direction of the normal each vertex of `ring` gives the walls on
 /// either side of it, for lighting that blends across a rounded corner. Where
@@ -1196,6 +1202,20 @@ impl FillExtrusionBucket {
     /// can't be laid out over, which is flat. On the globe, the roof and the
     /// walls under it aren't split on the tile's grid as a flat one's are:
     /// a building is too small to bend with the globe.
+    #[cfg(not(feature = "fill-extrusion-roof"))]
+    #[expect(clippy::unused_self, reason = "matches fill-extrusion-roof signature")]
+    fn add_pitched(
+        &mut self,
+        _polygon: &GeometryCollection,
+        _canonical: &CanonicalTileID,
+        _style: &RoofStyle<'_>,
+        _centroid: [i16; 2],
+        _tessellator: &mut Tessellator,
+    ) -> bool {
+        false
+    }
+
+    #[cfg(feature = "fill-extrusion-roof")]
     fn add_pitched(
         &mut self,
         polygon: &GeometryCollection,

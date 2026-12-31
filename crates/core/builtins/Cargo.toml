@@ -24,6 +24,7 @@ layers = [
   "layer-color-relief",
   "layer-fill",
   "layer-fill-extrusion",
+  "fill-extrusion-roof",
   "layer-heatmap",
   "layer-hillshade",
   "layer-line",
@@ -35,6 +36,7 @@ layer-circle = []
 layer-color-relief = ["dep:half"]
 layer-fill = ["dep:earcut"]
 layer-fill-extrusion = ["dep:earcut"]
+fill-extrusion-roof = []
 layer-heatmap = ["dep:earcut"]
 layer-hillshade = []
 layer-line = []
