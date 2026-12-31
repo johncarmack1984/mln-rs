@@ -16,6 +16,7 @@
 //! - [`shaper`]: the font-face shaper as a second module, which the map's
 //!   instance loads the first time a style declares font faces.
 
+mod canvas_shaper;
 mod frames;
 pub mod pump;
 pub mod shaper;

@@ -37,6 +37,10 @@ impl Default for FontFaceLoadOptions {
     }
 }
 
+/// Completion callback delivering an asynchronously loaded or upgraded shaper
+/// on the render thread.
+pub type ShaperCallback = Box<dyn FnOnce(Option<Box<dyn FontFaceShaper>>)>;
+
 /// A font file loaded for shaping: what `Shaper` does for `GlyphStore`.
 pub trait FontFaceShaper {
     /// Appends the glyphs of `text`, one run of one direction in logical
@@ -87,20 +91,30 @@ pub trait FontFaceShaper {
     /// Returns one atlas-ready [`Glyph`] per entry in order. Monochrome
     /// glyphs are signed distance fields. Color glyphs use their default scale.
     fn rasterize_sdf_batch(&self, glyphs: &[GlyphID]) -> Vec<Glyph>;
+
+    /// Whether this face should be upgraded to a fuller shaper before shaping
+    /// `text` in `direction` and `language` (for example when a browser canvas
+    /// fast-path face meets RTL, vertical text, complex scripts, combining
+    /// marks, or language-dependent `GSUB` forms).
+    fn needs_upgrade(&self, _text: &[char], _direction: ShapeDirection, _language: Option<&str>) -> bool {
+        false
+    }
+
+    /// Asynchronously upgrades this face to a fuller shaper and delivers the
+    /// replacement (or `None` on failure) to `done` on the render thread.
+    fn upgrade_async(&self, done: ShaperCallback) {
+        done(None);
+    }
 }
 
 /// Loads font files as `FontFaceShaper`s.
 pub trait FontFaceEngine: Send + Sync {
-    /// Gets the engine ready to `load`, if it isn't yet, and then calls
-    /// `ready` with whether it is: before returning, or later from any
-    /// thread. It may be called again, before or after `ready` was called.
-    fn prepare(&self, ready: Box<dyn FnOnce(Result<(), String>) + Send>);
-
-    /// Loads a font, a variable font at the OpenType `weight` and `italic`
-    /// style, once `prepare` reported the engine ready: `None` when `data`
-    /// isn't a font the engine can read. The shaper may keep `data` (the
-    /// response's bytes) instead of copying it.
-    fn load(&self, font: GlyphFont, data: FontData, weight: u16, italic: bool) -> Option<Box<dyn FontFaceShaper>>;
+    /// Loads a font synchronously, a variable font at the OpenType `weight` and
+    /// `italic` style: `None` when `data` isn't a font the engine can read or
+    /// the engine only loads asynchronously via [`load_async`](Self::load_async).
+    fn load(&self, _font: GlyphFont, _data: FontData, _weight: u16, _italic: bool) -> Option<Box<dyn FontFaceShaper>> {
+        None
+    }
 
     /// Loads a font with style and `CPAL` palette options. Defaults to
     /// [`load`](Self::load).
@@ -141,6 +155,19 @@ pub trait FontFaceEngine: Send + Sync {
     ) -> Option<Arc<dyn FontFaceShaper + Send + Sync>> {
         self.load_background(font, data, options.weight, options.italic)
     }
+
+    /// Whether this engine loads individual font faces asynchronously via
+    /// [`load_async`](Self::load_async).
+    fn supports_async_load(&self) -> bool {
+        false
+    }
+
+    /// Asynchronously opens a font file and delivers the shaper (or `None` if
+    /// unreadable) to `done` on the render thread. Only called when
+    /// [`supports_async_load`](Self::supports_async_load) is `true`.
+    fn load_async(&self, _font: GlyphFont, _data: FontData, _options: FontFaceLoadOptions, done: ShaperCallback) {
+        done(None);
+    }
 }
 
 /// The engine of a renderer that wasn't given one
@@ -159,23 +186,7 @@ pub fn default_engine() -> Arc<dyn FontFaceEngine> {
 #[must_use]
 pub(crate) fn default_engine() -> Arc<dyn FontFaceEngine> {
     struct NoEngine;
-    impl FontFaceEngine for NoEngine {
-        fn prepare(&self, ready: Box<dyn FnOnce(Result<(), String>) + Send>) {
-            ready(Err("this build has no font-face shaper (mln_engine's font-face-shaper feature), \
-                       and the renderer was given no engine"
-                .to_owned()));
-        }
-
-        fn load(
-            &self,
-            _type: GlyphFont,
-            _data: FontData,
-            _weight: u16,
-            _italic: bool,
-        ) -> Option<Box<dyn FontFaceShaper>> {
-            None
-        }
-    }
+    impl FontFaceEngine for NoEngine {}
     Arc::new(NoEngine)
 }
 
@@ -196,10 +207,6 @@ mod in_process {
     }
 
     impl FontFaceEngine for ShaperEngine {
-        fn prepare(&self, ready: Box<dyn FnOnce(Result<(), String>) + Send>) {
-            ready(Ok(()));
-        }
-
         fn load(&self, font: GlyphFont, data: FontData, weight: u16, italic: bool) -> Option<Box<dyn FontFaceShaper>> {
             self.load_with_options(font, data, &FontFaceLoadOptions { weight, italic, ..Default::default() })
         }

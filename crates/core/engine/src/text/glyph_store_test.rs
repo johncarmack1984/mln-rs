@@ -25,7 +25,7 @@ use crate::render::events::RendererEvent;
 use crate::storage::response::{Reason, ResourceError};
 use crate::storage::stub_file_source::{ResponseType, StubFileSource};
 use crate::storage::{FileSource, Kind, Resource, Response};
-use crate::text::font_face_engine::{FontFaceEngine, FontFaceShaper};
+use crate::text::font_face_engine::{FontFaceEngine, FontFaceLoadOptions, FontFaceShaper, ShaperCallback};
 use crate::text::font_stack::FontStack;
 use crate::text::glyph::{
     FontData, FontFace, Glyph, GlyphDependencies, GlyphFont, GlyphID, GlyphMetrics, GlyphPaint, GlyphRange,
@@ -675,22 +675,24 @@ fn a_local_glyph_is_drawn_locally_though_a_loaded_range_has_it() {
     assert_eq!(fixture.requests(), 1);
 }
 
-/// A font-face engine that is ready once the test calls back the `ready`s it
-/// holds, as the browser's is once it loads its shaper's module.
-type Ready = Box<dyn FnOnce(Result<(), String>) + Send>;
-
+/// A font-face engine whose per-face async loads wait until `report` delivers
+/// `Ok(())` or `Err(...)`.
 #[derive(Default)]
 struct DeferredEngine {
-    ready: Mutex<Vec<Ready>>,
-    prepares: AtomicUsize,
+    result: Mutex<Option<Result<(), String>>>,
     loads: AtomicUsize,
+}
+
+thread_local! {
+    static DEFERRED_LOADS: RefCell<Vec<(GlyphFont, FontData, ShaperCallback)>> = const { RefCell::new(Vec::new()) };
 }
 
 impl DeferredEngine {
     fn report(&self, result: &Result<(), String>) {
-        let ready = std::mem::take(&mut *self.ready.lock());
-        for ready in ready {
-            ready(result.clone());
+        *self.result.lock() = Some(result.clone());
+        let pending = DEFERRED_LOADS.with(|cell| std::mem::take(&mut *cell.borrow_mut()));
+        for (font, data, done) in pending {
+            done(result.is_ok().then(|| self.load(font, data, 400, false)).flatten());
         }
     }
 
@@ -700,9 +702,16 @@ impl DeferredEngine {
 }
 
 impl FontFaceEngine for DeferredEngine {
-    fn prepare(&self, ready: Ready) {
-        self.prepares.fetch_add(1, Ordering::SeqCst);
-        self.ready.lock().push(ready);
+    fn supports_async_load(&self) -> bool {
+        !matches!(*self.result.lock(), Some(Ok(())))
+    }
+
+    fn load_async(&self, font: GlyphFont, data: FontData, _: FontFaceLoadOptions, done: ShaperCallback) {
+        match *self.result.lock() {
+            Some(Ok(())) => done(self.load(font, data, 400, false)),
+            Some(Err(_)) => done(None),
+            None => DEFERRED_LOADS.with(|cell| cell.borrow_mut().push((font, data, done))),
+        }
     }
 
     fn load(&self, font: GlyphFont, data: FontData, _weight: u16, _italic: bool) -> Option<Box<dyn FontFaceShaper>> {
@@ -782,22 +791,19 @@ fn text_joining_an_optional_icon_download_still_reports_a_resource_error(#[case]
 fn a_font_face_waits_for_the_engine() {
     let engine = Arc::new(DeferredEngine::default());
     let fixture = font_face_fixture(&engine);
-    // Asked to get ready by the font faces, before any file arrives.
-    assert_eq!(engine.prepares.load(Ordering::SeqCst), 1);
 
-    // The file arrived (synchronously), but the engine isn't ready: the
-    // wait waits, and the file isn't parsed.
+    // The file arrived (synchronously), but the engine hasn't finished opening
+    // it yet: the wait waits.
     fixture.request(font_face_dependencies());
     fixture.turn();
     assert!(!fixture.has_answer());
     assert_eq!(engine.loads(), 0);
 
-    // Once it is, the store wakes the renderer, which parses the file and
-    // answers the wait.
+    // Once it finishes, the store wakes the renderer and answers the wait.
     engine.report(&Ok(()));
     assert!(!fixture.has_answer());
     let answer = fixture.next_answer();
-    assert_eq!((engine.loads(), engine.prepares.load(Ordering::SeqCst)), (1, 1));
+    assert_eq!(engine.loads(), 1);
     // The file's glyph 0 only marks it as a dependency; the shaped glyphs
     // are drawn.
     assert!(glyph_of(&answer, GlyphID::with_type(0, font_face())).is_none());
@@ -1036,10 +1042,6 @@ struct LetterEngine {
 }
 
 impl FontFaceEngine for LetterEngine {
-    fn prepare(&self, ready: Box<dyn FnOnce(Result<(), String>) + Send>) {
-        ready(Ok(()));
-    }
-
     fn load(&self, font: GlyphFont, _data: FontData, weight: u16, italic: bool) -> Option<Box<dyn FontFaceShaper>> {
         self.loads.lock().push((font, weight, italic));
         (!self.invalid).then(|| -> Box<dyn FontFaceShaper> { Box::new(LetterShaper { font, splits: self.splits }) })
@@ -1623,9 +1625,6 @@ fn background_font_face_loading_runs_off_render_thread() {
         }
     }
     impl FontFaceEngine for BackgroundEngine {
-        fn prepare(&self, ready: Box<dyn FnOnce(Result<(), String>) + Send>) {
-            ready(Ok(()));
-        }
         fn load(&self, _: GlyphFont, _: FontData, _: u16, _: bool) -> Option<Box<dyn FontFaceShaper>> {
             unreachable!("should use load_background");
         }
@@ -1897,10 +1896,6 @@ struct ColorEngine {
 }
 
 impl FontFaceEngine for ColorEngine {
-    fn prepare(&self, ready: Box<dyn FnOnce(Result<(), String>) + Send>) {
-        ready(Ok(()));
-    }
-
     fn load(&self, font: GlyphFont, _: FontData, _: u16, _: bool) -> Option<Box<dyn FontFaceShaper>> {
         Some(Box::new(ColorShaper { font, outline_fallback: self.outline_fallback }))
     }
@@ -2193,9 +2188,6 @@ fn a_color_glyph_in_a_default_scale_batch_packs_onto_the_rgba_page() {
     }
     struct MixedEngine;
     impl FontFaceEngine for MixedEngine {
-        fn prepare(&self, ready: Box<dyn FnOnce(Result<(), String>) + Send>) {
-            ready(Ok(()));
-        }
         fn load(&self, font: GlyphFont, _: FontData, _: u16, _: bool) -> Option<Box<dyn FontFaceShaper>> {
             Some(Box::new(MixedShaper { font }))
         }
@@ -2248,9 +2240,6 @@ fn missing_mark_in_primary_face_falls_back_whole_cluster_per_font_stack() {
         primary: GlyphFont,
     }
     impl FontFaceEngine for MarkEngine {
-        fn prepare(&self, ready: Box<dyn FnOnce(Result<(), String>) + Send>) {
-            ready(Ok(()));
-        }
         fn load(&self, font: GlyphFont, _: FontData, _: u16, _: bool) -> Option<Box<dyn FontFaceShaper>> {
             Some(Box::new(MarkShaper { font, has_marks: font != self.primary }))
         }
@@ -2312,4 +2301,189 @@ fn missing_mark_in_primary_face_falls_back_whole_cluster_per_font_stack() {
             GlyphID::with_type(0x0301, fb_b_font),
         ]
     );
+}
+
+#[test]
+fn async_shaper_upgrade_replaces_ids_handles_failure_and_ignores_stale_epochs() {
+    thread_local! {
+        static HELD_UPGRADE: RefCell<Option<ShaperCallback>> = const { RefCell::new(None) };
+    }
+
+    #[derive(Clone, Copy)]
+    enum UpgradeMode {
+        Succeed,
+        Fail,
+        Defer,
+    }
+
+    struct UpgradingShaper {
+        font: GlyphFont,
+        base: u16,
+        mode: UpgradeMode,
+        upgrades: Arc<AtomicUsize>,
+    }
+
+    impl FontFaceShaper for UpgradingShaper {
+        fn shape(&self, text: &[char], _: ShapeDirection, _: Option<&str>, shaped: &mut ShapedText) {
+            for (i, &c) in text.iter().enumerate() {
+                shaped.glyphs.push(ShapedGlyph {
+                    id: GlyphID::with_type(self.base + (c as u16 % 50), self.font),
+                    cluster: i as u16,
+                    flags: GlyphFlags::NONE,
+                    adjust: GlyphAdjust::new(0.0, 0.0, 12.0),
+                });
+            }
+        }
+        fn glyph_of(&self, c: char) -> Option<GlyphID> {
+            Some(GlyphID::with_type(self.base + (c as u16 % 50), self.font))
+        }
+        fn rasterize_sdf_batch(&self, ids: &[GlyphID]) -> Vec<Glyph> {
+            ids.iter().copied().map(stub_glyph).collect()
+        }
+        fn needs_upgrade(&self, text: &[char], direction: ShapeDirection, _: Option<&str>) -> bool {
+            self.base == 100 && (direction != ShapeDirection::LeftToRight || text.contains(&'\u{0627}'))
+        }
+        fn upgrade_async(&self, done: ShaperCallback) {
+            self.upgrades.fetch_add(1, Ordering::Relaxed);
+            match self.mode {
+                UpgradeMode::Succeed => done(Some(Box::new(Self { base: 200, ..self.clone_meta() }))),
+                UpgradeMode::Fail => done(None),
+                UpgradeMode::Defer => HELD_UPGRADE.with(|cell| *cell.borrow_mut() = Some(done)),
+            }
+        }
+    }
+
+    impl UpgradingShaper {
+        fn clone_meta(&self) -> Self {
+            Self { font: self.font, base: self.base, mode: self.mode, upgrades: Arc::clone(&self.upgrades) }
+        }
+    }
+
+    struct UpgradingEngine {
+        mode: UpgradeMode,
+        base: AtomicUsize,
+        upgrades: Arc<AtomicUsize>,
+    }
+
+    impl FontFaceEngine for UpgradingEngine {
+        fn supports_async_load(&self) -> bool {
+            true
+        }
+        fn load_async(&self, font: GlyphFont, _: FontData, _: FontFaceLoadOptions, done: ShaperCallback) {
+            let base = self.base.load(Ordering::Relaxed) as u16;
+            done(Some(Box::new(UpgradingShaper { font, base, mode: self.mode, upgrades: Arc::clone(&self.upgrades) })));
+        }
+    }
+
+    let make_deps = |stack: &FontStack, font: GlyphFont, text: &str| {
+        let mut deps = GlyphDependencies::default();
+        deps.record_pbf_glyphs(stack, 0, [GlyphID::with_type(0, font)]);
+        deps.shapes
+            .entry(stack.clone())
+            .or_default()
+            .entry(horizontal(font))
+            .or_default()
+            .insert(text.chars().collect(), 0.into());
+        deps
+    };
+    let first_id = |res: &ResolvedGlyphs, stack: &FontStack, font: GlyphFont, text: &str| {
+        res.shaping[stack][&horizontal(font)][&text.chars().collect::<Vec<_>>()].glyphs[0].id
+    };
+
+    // 1. Simple Latin stays on fast path; Arabic upgrades and invalidates cached IDs/bitmaps.
+    let upgrades = Arc::new(AtomicUsize::new(0));
+    let face =
+        FontFace::new("Tiered", "local://a.woff2", vec![(0, 0x10_FFFF)]).with_data(FontData::from(b"a".to_vec()));
+    let font = face.font;
+    let stack = vec!["Tiered".to_owned()];
+    let fixture = Fixture::with_all(
+        LocalGlyphs::default(),
+        ResponseType::Synchronous,
+        Arc::default(),
+        Arc::new(UpgradingEngine {
+            mode: UpgradeMode::Succeed,
+            base: AtomicUsize::new(100),
+            upgrades: Arc::clone(&upgrades),
+        }),
+    );
+    fixture.glyphs().set_url("");
+    fixture.glyphs().set_font_faces(Some(Arc::new(vec![face])));
+
+    assert_eq!(
+        first_id(&fixture.answered(make_deps(&stack, font, "A")), &stack, font, "A").code,
+        100 + ('A' as u16 % 50)
+    );
+    assert_eq!(upgrades.load(Ordering::Relaxed), 0);
+
+    assert_eq!(
+        first_id(&fixture.answered(make_deps(&stack, font, "\u{0627}")), &stack, font, "\u{0627}").code,
+        200 + (0x0627 % 50)
+    );
+    assert_eq!(upgrades.load(Ordering::Relaxed), 1);
+
+    let latin_after = fixture.answered(make_deps(&stack, font, "A"));
+    let latin_id = first_id(&latin_after, &stack, font, "A");
+    assert_eq!(latin_id.code, 200 + ('A' as u16 % 50));
+    assert!(latin_after.glyphs[&font_stack_hash(&stack)][&latin_id].is_some());
+
+    // 2. Failed upgrade falls back once without looping.
+    let failed_upgrades = Arc::new(AtomicUsize::new(0));
+    let fail_face =
+        FontFace::new("Fail", "local://f.woff2", vec![(0, 0x10_FFFF)]).with_data(FontData::from(b"f".to_vec()));
+    let fail_font = fail_face.font;
+    let fail_stack = vec!["Fail".to_owned()];
+    let fixture_fail = Fixture::with_all(
+        LocalGlyphs::default(),
+        ResponseType::Synchronous,
+        Arc::default(),
+        Arc::new(UpgradingEngine {
+            mode: UpgradeMode::Fail,
+            base: AtomicUsize::new(100),
+            upgrades: Arc::clone(&failed_upgrades),
+        }),
+    );
+    fixture_fail.glyphs().set_url("");
+    fixture_fail.glyphs().set_font_faces(Some(Arc::new(vec![fail_face])));
+    let fallback = fixture_fail.answered(make_deps(&fail_stack, fail_font, "\u{0627}"));
+    assert_eq!(first_id(&fallback, &fail_stack, fail_font, "\u{0627}").code, 100 + (0x0627 % 50));
+    assert_eq!(failed_upgrades.load(Ordering::Relaxed), 1);
+
+    // 3. Stale upgrade from an earlier style_epoch is ignored after style switch.
+    let stale_upgrades = Arc::new(AtomicUsize::new(0));
+    let engine = Arc::new(UpgradingEngine {
+        mode: UpgradeMode::Defer,
+        base: AtomicUsize::new(100),
+        upgrades: Arc::clone(&stale_upgrades),
+    });
+    let face_a =
+        FontFace::new("Face", "local://a.woff2", vec![(0, 0x10_FFFF)]).with_data(FontData::from(b"a".to_vec()));
+    let mut face_b =
+        FontFace::new("Face", "local://b.woff2", vec![(0, 0x10_FFFF)]).with_data(FontData::from(b"b".to_vec()));
+    face_b.font = face_a.font;
+    let slot = face_a.font;
+    let face_stack = vec!["Face".to_owned()];
+    let fixture_stale = Fixture::with_all(
+        LocalGlyphs::default(),
+        ResponseType::Synchronous,
+        Arc::default(),
+        Arc::<UpgradingEngine>::clone(&engine),
+    );
+    fixture_stale.glyphs().set_url("");
+    fixture_stale.glyphs().set_font_faces(Some(Arc::new(vec![face_a])));
+    fixture_stale.request(make_deps(&face_stack, slot, "\u{0627}"));
+    fixture_stale.turn();
+    let stale_cb = HELD_UPGRADE.with(|cell| cell.borrow_mut().take()).expect("upgrade should be in flight");
+
+    fixture_stale.store.waits.borrow_mut().clear();
+    engine.base.store(300, Ordering::Relaxed);
+    fixture_stale.glyphs().set_font_faces(Some(Arc::new(vec![face_b])));
+    stale_cb(Some(Box::new(UpgradingShaper {
+        font: slot,
+        base: 900,
+        mode: UpgradeMode::Defer,
+        upgrades: stale_upgrades,
+    })));
+    fixture_stale.turn();
+    let after_switch = fixture_stale.answered(make_deps(&face_stack, slot, "A"));
+    assert_eq!(first_id(&after_switch, &face_stack, slot, "A").code, 300 + ('A' as u16 % 50));
 }

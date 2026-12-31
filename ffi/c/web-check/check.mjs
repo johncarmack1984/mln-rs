@@ -55,20 +55,42 @@ if (!pkg || !backend)
     "usage: check.mjs <package dir> <backend> [test-plugin.wasm]",
   );
 const here = import.meta.dirname;
+const fontFixtures = path.resolve(
+  here,
+  "../../../crates/core/engine/tests/fixtures",
+);
+const wasmFetches = [];
+const fontFetches = [];
 
 const types = {
   ".js": "text/javascript",
   ".wasm": "application/wasm",
   ".html": "text/html",
+  ".ttf": "font/ttf",
+  ".woff": "font/woff",
+  ".woff2": "font/woff2",
 };
 const server = createServer(async (request, response) => {
   const url = new URL(request.url, "http://localhost");
+  if (url.pathname === "/__wasm_fetches") {
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify({ wasm: wasmFetches, fonts: fontFetches }));
+    return;
+  }
+  if (/^\/pkg\/mln_web_.*\.wasm$/.test(url.pathname)) {
+    wasmFetches.push(path.basename(url.pathname));
+  }
+  if (url.pathname.startsWith("/fonts/")) {
+    fontFetches.push(path.basename(url.pathname));
+  }
   const file =
     url.pathname === "/test-plugin.wasm"
       ? testPluginWasm
-      : url.pathname.startsWith("/pkg/")
-        ? path.join(pkg, url.pathname.slice("/pkg/".length))
-        : path.join(here, url.pathname.slice(1) || "index.html");
+      : url.pathname.startsWith("/fonts/")
+        ? path.join(fontFixtures, path.basename(url.pathname))
+        : url.pathname.startsWith("/pkg/")
+          ? path.join(pkg, url.pathname.slice("/pkg/".length))
+          : path.join(here, url.pathname.slice(1) || "index.html");
   if (!file) {
     response.writeHead(404);
     response.end();
@@ -179,6 +201,8 @@ socket.onmessage = ({ data }) => {
 let failed = false;
 try {
   for (const driver of ["core", "caller"]) {
+    wasmFetches.length = 0;
+    fontFetches.length = 0;
     const { targetId } = await send("Target.createTarget", {
       url: "about:blank",
     });

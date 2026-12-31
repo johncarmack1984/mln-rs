@@ -1,20 +1,23 @@
-//! A map's font faces (a style's "font-faces"), shaped and rasterized by
-//! the shaper module (`ffi/web-shaper`): the map's `FontFaceEngine`.
-//! A module built without `mln_engine`'s in-process shaper leaves HarfRust,
-//! skrifa and the glyph rasterizer to that one, which the map's instance
-//! loads the first time a style declares font faces, as a second wasm
-//! instance beside it. Once it is loaded, calls go to it synchronously,
-//! through JavaScript.
+//! A map's font faces (a style's "font-faces") in the browser: the map's
+//! `FontFaceEngine`.
+//!
+//! Simple left-to-right monochrome font faces load directly via the browser's
+//! `FontFace` API and `OffscreenCanvas` ([`crate::web::canvas_shaper`]), without
+//! downloading any secondary WebAssembly module. Color fonts, complex scripts,
+//! RTL/vertical text, combining marks, explicit OpenType features, and
+//! unsupported variation axes lazily load or non-blockingly upgrade to the
+//! shaper module (`ffi/web-shaper`) through `mlnWebSetShaperLoader`.
 
 use mln_style::bitmap::{AlphaImage, PremultipliedImage};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
 
 use crate::log_target;
-use crate::text::font_face_engine::{FontFaceEngine, FontFaceLoadOptions, FontFaceShaper};
+use crate::text::font_face_engine::{FontFaceEngine, FontFaceLoadOptions, FontFaceShaper, ShaperCallback};
 use crate::text::font_face_wire::{WireGlyph, WireMetrics};
 use crate::text::glyph::{FontData, Glyph, GlyphBitmap, GlyphFont, GlyphID, PaletteIndices};
-use crate::text::{ShapeDirection, ShapedGlyph, ShapedText};
+use crate::text::{ShapeDirection, ShapedGlyph, ShapedText, sfnt_probe};
+use crate::web::canvas_shaper::{self, CanvasFace};
 
 // A panic in the shaper traps its instance, and the trap is a JavaScript
 // exception here. Each call catches it, as an error: thrown through this
@@ -72,7 +75,7 @@ extern "C" {
     fn free(this: &Face) -> Result<(), JsValue>;
 }
 
-type Ready = Box<dyn FnOnce(Result<(), String>) + Send>;
+type ModuleReady = Box<dyn FnOnce(Result<(), String>)>;
 
 /// Where the shaper module is in this instance.
 enum Module {
@@ -80,9 +83,9 @@ enum Module {
     NotLoaded {
         loader: js_sys::Function,
     },
-    /// Loading; these `prepare`s wait for it.
+    /// Loading; these waiters wait for it.
     Loading {
-        waiting: Vec<Ready>,
+        waiting: Vec<ModuleReady>,
     },
     Loaded(ShaperModule),
 }
@@ -117,94 +120,139 @@ fn message(error: &JsValue) -> String {
     }
 }
 
-/// The `FontFaceEngine` on the shaper module. Its state is the instance's
-/// (`MODULE`): an instance has one thread.
+fn ensure_module_ready(ready: ModuleReady) {
+    enum Step {
+        NoLoader,
+        Ready,
+        Wait,
+        Load(js_sys::Function),
+    }
+    let step = MODULE.with(|module| {
+        let mut module = module.borrow_mut();
+        match &*module {
+            None => Step::NoLoader,
+            Some(Module::Loaded(_)) => Step::Ready,
+            Some(Module::Loading { .. }) => Step::Wait,
+            Some(Module::NotLoaded { loader }) => {
+                let loader = loader.clone();
+                *module = Some(Module::Loading { waiting: Vec::new() });
+                Step::Load(loader)
+            }
+        }
+    });
+    match step {
+        Step::NoLoader => {
+            return ready(Err("no shaper module loader was set (`mlnWebSetShaperLoader`)".to_owned()));
+        }
+        Step::Ready => return ready(Ok(())),
+        Step::Wait | Step::Load(_) => MODULE.with(|module| {
+            if let Some(Module::Loading { waiting }) = &mut *module.borrow_mut() {
+                waiting.push(ready);
+            }
+        }),
+    }
+    let Step::Load(loader) = step else { return };
+    let promise = loader.call0(&JsValue::NULL).and_then(JsCast::dyn_into::<js_sys::Promise>);
+    wasm_bindgen_futures::spawn_local(async move {
+        let loaded = match promise {
+            Ok(promise) => JsFuture::from(promise).await,
+            Err(error) => Err(error),
+        };
+        let (waiting, result) = MODULE.with(|module| {
+            let mut module = module.borrow_mut();
+            let waiting = match module.take() {
+                Some(Module::Loading { waiting }) => waiting,
+                _ => Vec::new(),
+            };
+            match loaded {
+                Ok(loaded) => {
+                    *module = Some(Module::Loaded(loaded.unchecked_into()));
+                    (waiting, Ok(()))
+                }
+                Err(error) => {
+                    // A later attempt tries again.
+                    *module = Some(Module::NotLoaded { loader });
+                    (waiting, Err(format!("the shaper module failed to load: {}", message(&error))))
+                }
+            }
+        });
+        for ready in waiting {
+            ready(result.clone());
+        }
+    });
+}
+
+fn open_loaded_face(
+    font: GlyphFont,
+    data: &FontData,
+    options: &FontFaceLoadOptions,
+) -> Option<Box<dyn FontFaceShaper>> {
+    let options = mln_wire::to_vec(options).ok()?;
+    let opened = MODULE.with(|module| match &*module.borrow() {
+        Some(Module::Loaded(module)) => module.open_face(font.id(), data.as_bytes(), data.face_index(), &options),
+        _ => Err(JsValue::from_str("the shaper module isn't loaded")),
+    });
+    match opened {
+        Ok(face) => face.map(|face| -> Box<dyn FontFaceShaper> { Box::new(ShaperFace { face, font }) }),
+        Err(error) => {
+            tracing::error!(target: log_target::GLYPH, error = %message(&error), "Opening a font face failed");
+            None
+        }
+    }
+}
+
+fn open_in_shaper_module(font: GlyphFont, data: FontData, options: FontFaceLoadOptions, done: ShaperCallback) {
+    ensure_module_ready(Box::new(move |result| {
+        let shaper = match result {
+            Ok(()) => open_loaded_face(font, &data, &options),
+            Err(error) => {
+                tracing::error!(target: log_target::GLYPH, error = %error, "Font faces can't be loaded");
+                None
+            }
+        };
+        done(shaper);
+    }));
+}
+
+/// Upgrades a browser `CanvasFace` to the full HarfRust `mln_web_shaper`
+/// module, lazily loading it if needed.
+pub(super) fn upgrade_to_shaper_module(
+    font: GlyphFont,
+    data: FontData,
+    options: FontFaceLoadOptions,
+    done: ShaperCallback,
+) {
+    open_in_shaper_module(font, data, options, done);
+}
+
+/// The browser `FontFaceEngine`: routes simple monochrome faces through
+/// [`CanvasFace`] and falls back to the lazy `mln_web_shaper` module for
+/// everything else. Its state is the instance's (`MODULE`): an instance has one
+/// thread.
 pub struct ShaperModuleEngine;
 
 impl FontFaceEngine for ShaperModuleEngine {
-    fn prepare(&self, ready: Ready) {
-        enum Step {
-            NoLoader,
-            Ready,
-            Wait,
-            Load(js_sys::Function),
-        }
-        let step = MODULE.with(|module| {
-            let mut module = module.borrow_mut();
-            match &*module {
-                None => Step::NoLoader,
-                Some(Module::Loaded(_)) => Step::Ready,
-                Some(Module::Loading { .. }) => Step::Wait,
-                Some(Module::NotLoaded { loader }) => {
-                    let loader = loader.clone();
-                    *module = Some(Module::Loading { waiting: Vec::new() });
-                    Step::Load(loader)
+    fn supports_async_load(&self) -> bool {
+        true
+    }
+
+    fn load_async(&self, font: GlyphFont, data: FontData, options: FontFaceLoadOptions, done: ShaperCallback) {
+        let tables = (data.face_index() == 0 && canvas_shaper::supports_options(&options))
+            .then(|| sfnt_probe::inspect_font_tables(data.as_bytes(), 0))
+            .flatten()
+            .filter(|tables| !tables.has_color);
+        if let Some(tables) = tables {
+            wasm_bindgen_futures::spawn_local(async move {
+                if let Some(face) =
+                    CanvasFace::open(font, data.clone(), options.clone(), tables.has_gsub, tables.has_fvar).await
+                {
+                    done(Some(Box::new(face)));
+                    return;
                 }
-            }
-        });
-        match step {
-            Step::NoLoader => {
-                return ready(Err("no shaper module loader was set (`mlnWebSetShaperLoader`)".to_owned()));
-            }
-            Step::Ready => return ready(Ok(())),
-            Step::Wait | Step::Load(_) => MODULE.with(|module| {
-                if let Some(Module::Loading { waiting }) = &mut *module.borrow_mut() {
-                    waiting.push(ready);
-                }
-            }),
-        }
-        let Step::Load(loader) = step else { return };
-        let promise = loader.call0(&JsValue::NULL).and_then(JsCast::dyn_into::<js_sys::Promise>);
-        wasm_bindgen_futures::spawn_local(async move {
-            let loaded = match promise {
-                Ok(promise) => JsFuture::from(promise).await,
-                Err(error) => Err(error),
-            };
-            let (waiting, result) = MODULE.with(|module| {
-                let mut module = module.borrow_mut();
-                let waiting = match module.take() {
-                    Some(Module::Loading { waiting }) => waiting,
-                    _ => Vec::new(),
-                };
-                match loaded {
-                    Ok(loaded) => {
-                        *module = Some(Module::Loaded(loaded.unchecked_into()));
-                        (waiting, Ok(()))
-                    }
-                    Err(error) => {
-                        // A later prepare (another map) tries again.
-                        *module = Some(Module::NotLoaded { loader });
-                        (waiting, Err(format!("the shaper module failed to load: {}", message(&error))))
-                    }
-                }
+                open_in_shaper_module(font, data, options, done);
             });
-            for ready in waiting {
-                ready(result.clone());
-            }
-        });
-    }
-
-    fn load(&self, font: GlyphFont, data: FontData, weight: u16, italic: bool) -> Option<Box<dyn FontFaceShaper>> {
-        self.load_with_options(font, data, &FontFaceLoadOptions { weight, italic, ..FontFaceLoadOptions::default() })
-    }
-
-    fn load_with_options(
-        &self,
-        font: GlyphFont,
-        data: FontData,
-        options: &FontFaceLoadOptions,
-    ) -> Option<Box<dyn FontFaceShaper>> {
-        let options = mln_wire::to_vec(options).ok()?;
-        let opened = MODULE.with(|module| match &*module.borrow() {
-            Some(Module::Loaded(module)) => module.open_face(font.id(), data.as_bytes(), data.face_index(), &options),
-            _ => Err(JsValue::from_str("the shaper module isn't loaded")),
-        });
-        match opened {
-            Ok(face) => face.map(|face| -> Box<dyn FontFaceShaper> { Box::new(ShaperFace { face, font }) }),
-            Err(error) => {
-                tracing::error!(target: log_target::GLYPH, error = %message(&error), "Opening a font face failed");
-                None
-            }
+        } else {
+            open_in_shaper_module(font, data, options, done);
         }
     }
 }

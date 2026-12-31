@@ -36,6 +36,8 @@ mod line_breaks;
 pub mod local_fonts;
 #[cfg(feature = "font-face-shaper")]
 mod rasterize;
+#[cfg(any(target_family = "wasm", test))]
+pub(crate) mod sfnt_probe;
 mod shaper;
 pub mod shaping;
 #[cfg(test)]
@@ -44,6 +46,8 @@ mod shaping_test;
 pub mod system_fonts;
 pub mod tagged_string;
 pub mod tiny_sdf;
+#[cfg(any(target_family = "wasm", test))]
+pub(crate) mod web_font_utils;
 pub(crate) mod weight;
 #[cfg(feature = "font-face-shaper")]
 mod woff;

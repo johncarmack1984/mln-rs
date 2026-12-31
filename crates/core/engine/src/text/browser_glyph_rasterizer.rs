@@ -18,6 +18,7 @@ use crate::text::constants::ONE_EM;
 use crate::text::font_stack::FontStack;
 use crate::text::glyph::{Glyph, GlyphID, GlyphMetrics, GlyphPaint};
 use crate::text::local_fonts::LocalGlyphRasterizer;
+use crate::text::tiny_sdf::SdfScratch;
 
 // 2x bitmap with 1x logical metrics.
 const TEXTURE_SCALE: u32 = 2;
@@ -31,8 +32,8 @@ const TOP_ADJUSTMENT: f64 = 26.5;
 const TILE_COLS: usize = 16;
 const TILE_ROWS: usize = 8;
 const BATCH_CAPACITY: usize = TILE_COLS * TILE_ROWS;
-const CANVAS_WIDTH: u32 = BITMAP_SIZE * TILE_COLS as u32;
-const CANVAS_HEIGHT: u32 = BITMAP_SIZE * TILE_ROWS as u32;
+pub(crate) const SHARED_CANVAS_WIDTH: u32 = BITMAP_SIZE * TILE_COLS as u32;
+pub(crate) const SHARED_CANVAS_HEIGHT: u32 = BITMAP_SIZE * TILE_ROWS as u32;
 
 /// Draws glyphs with the browser's fonts.
 #[derive(Debug)]
@@ -42,26 +43,61 @@ pub struct BrowserGlyphRasterizer {
 }
 
 thread_local! {
-    /// The thread's canvas, created at its first glyph.
+    /// The thread's canvas, created at its first glyph and shared between
+    /// local glyph rasterization and the `FontFace` fast path.
     #[expect(clippy::disallowed_types, reason = "thread-local !Send OffscreenCanvas on single-threaded wasm32")]
     static CANVAS: std::cell::RefCell<CanvasState> = const { std::cell::RefCell::new(CanvasState::Unmade) };
 }
 
 enum CanvasState {
     Unmade,
-    Made(Canvas),
+    Made(SharedCanvas),
     /// The canvas couldn't be created.
     Failed,
 }
 
-struct Canvas {
+pub(crate) struct SharedCanvas {
     // Kept alive with its context.
     _canvas: OffscreenCanvas,
-    context: OffscreenCanvasRenderingContext2d,
+    pub(crate) context: OffscreenCanvasRenderingContext2d,
     /// The context's `font`, as last set.
     font: String,
     /// The context's `lang`, as last set.
     lang: String,
+    /// Reusable TinySDF buffers for the `FontFace` fast path.
+    pub(crate) sdf_scratch: SdfScratch,
+}
+
+/// Runs `f` with the thread's shared `OffscreenCanvas` 2D context, creating it
+/// lazily on first use.
+pub(crate) fn with_shared_canvas<R>(f: impl FnOnce(&mut SharedCanvas) -> R) -> Option<R> {
+    CANVAS.with_borrow_mut(|state| {
+        if matches!(state, CanvasState::Unmade) {
+            *state = match SharedCanvas::new() {
+                Ok(canvas) => CanvasState::Made(canvas),
+                Err(error) => {
+                    tracing::warn!(target: log_target::GLYPH, error = ?error, "Unable to create a canvas for glyphs");
+                    CanvasState::Failed
+                }
+            };
+        }
+        let CanvasState::Made(canvas) = state else {
+            return None;
+        };
+        Some(f(canvas))
+    })
+}
+
+/// Extracts an `AlphaImage` from an RGBA readback buffer `rgba` with row width
+/// `stride` pixels.
+pub(crate) fn extract_alpha(rgba: &[u8], stride: usize, x: usize, y: usize, w: usize, h: usize) -> Option<AlphaImage> {
+    let mut alpha = Vec::with_capacity(w * h);
+    for row in 0..h {
+        let start = ((y + row) * stride + x) * 4;
+        let slice = rgba.get(start..start + w * 4)?;
+        alpha.extend(slice.as_chunks::<4>().0.iter().map(|texel| texel[3]));
+    }
+    Some(AlphaImage::from_vec(Size::new(w as u32, h as u32), alpha))
 }
 
 impl BrowserGlyphRasterizer {
@@ -130,27 +166,14 @@ impl LocalGlyphRasterizer for BrowserGlyphRasterizer {
             return Vec::new();
         }
         let font = self.font(font_stack);
-        CANVAS.with_borrow_mut(|state| {
-            if matches!(state, CanvasState::Unmade) {
-                *state = match Canvas::new() {
-                    Ok(canvas) => CanvasState::Made(canvas),
-                    Err(error) => {
-                        tracing::warn!(target: log_target::GLYPH, error = ?error, "Unable to create a canvas for local glyphs");
-                        CanvasState::Failed
-                    }
-                };
-            }
-            let CanvasState::Made(canvas) = state else {
-                return vec![None; glyph_ids.len()];
-            };
-            canvas.draw_batch(&font, language, glyph_ids)
-        })
+        with_shared_canvas(|canvas| canvas.draw_batch(&font, language, glyph_ids))
+            .unwrap_or_else(|| vec![None; glyph_ids.len()])
     }
 }
 
-impl Canvas {
+impl SharedCanvas {
     fn new() -> Result<Self, JsValue> {
-        let canvas = OffscreenCanvas::new(CANVAS_WIDTH, CANVAS_HEIGHT)?;
+        let canvas = OffscreenCanvas::new(SHARED_CANVAS_WIDTH, SHARED_CANVAS_HEIGHT)?;
         let options = js_sys::Object::new();
         Reflect::set(&options, &"willReadFrequently".into(), &true.into())?;
         let context: OffscreenCanvasRenderingContext2d = canvas
@@ -160,16 +183,23 @@ impl Canvas {
         context.set_text_baseline("alphabetic");
         context.set_text_align("left");
         context.set_fill_style_str("black");
-        Ok(Canvas { _canvas: canvas, context, font: String::new(), lang: "inherit".to_owned() })
+        Ok(SharedCanvas {
+            _canvas: canvas,
+            context,
+            font: String::new(),
+            lang: "inherit".to_owned(),
+            sdf_scratch: SdfScratch::default(),
+        })
     }
 
-    /// Draws `glyph_ids` in `font` and `language` in tiled batches of up to
-    /// [`BATCH_CAPACITY`] cells, issuing one `getImageData` readback per batch.
-    fn draw_batch(&mut self, font: &str, language: Option<&str>, glyph_ids: &[GlyphID]) -> Vec<Option<Glyph>> {
+    pub(crate) fn set_font(&mut self, font: &str) {
         if self.font != font {
             self.context.set_font(font);
             font.clone_into(&mut self.font);
         }
+    }
+
+    pub(crate) fn set_lang(&mut self, language: Option<&str>) {
         let lang = language.filter(|lang| !lang.is_empty()).unwrap_or("inherit");
         if self.lang != lang {
             // Use `Reflect::set` rather than a generated setter so browsers
@@ -187,6 +217,13 @@ impl Canvas {
                 }
             }
         }
+    }
+
+    /// Draws `glyph_ids` in `font` and `language` in tiled batches of up to
+    /// [`BATCH_CAPACITY`] cells, issuing one `getImageData` readback per batch.
+    fn draw_batch(&mut self, font: &str, language: Option<&str>, glyph_ids: &[GlyphID]) -> Vec<Option<Glyph>> {
+        self.set_font(font);
+        self.set_lang(language);
         let mut results: Vec<Option<Glyph>> = (0..glyph_ids.len()).map(|_| None).collect();
         let mut base = 0;
         while base < glyph_ids.len() {
@@ -273,25 +310,9 @@ impl Canvas {
         let cell_h = BITMAP_SIZE as usize;
         let stride = read_w as usize;
         for (orig_idx, col, row, glyph_id, metrics) in placed {
-            let mut alpha = Vec::with_capacity(cell_w * cell_h);
-            let base_y = row * cell_h;
-            let base_x = col * cell_w;
-            for y in 0..cell_h {
-                let row_start = ((base_y + y) * stride + base_x) * 4;
-                let row_end = row_start + cell_w * 4;
-                if let Some(slice) = rgba.get(row_start..row_end) {
-                    alpha.extend(slice.as_chunks::<4>().0.iter().map(|texel| texel[3]));
-                }
-            }
-            if alpha.len() == cell_w * cell_h {
-                out[orig_idx] = Some(Glyph {
-                    id: glyph_id,
-                    bitmap: crate::text::glyph::GlyphBitmap::Alpha(AlphaImage::from_vec(
-                        Size::new(BITMAP_SIZE, BITMAP_SIZE),
-                        alpha,
-                    )),
-                    metrics,
-                });
+            if let Some(alpha) = extract_alpha(&rgba, stride, col * cell_w, row * cell_h, cell_w, cell_h) {
+                out[orig_idx] =
+                    Some(Glyph { id: glyph_id, bitmap: crate::text::glyph::GlyphBitmap::Alpha(alpha), metrics });
             }
         }
         Ok(())

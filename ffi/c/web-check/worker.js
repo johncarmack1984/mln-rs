@@ -370,18 +370,14 @@ function failureStatusOf(targetMap) {
 }
 
 /**
- * Attaches a target on a device of its own to `canvas`, renders until the
- * canvas shows the layer, and ends the target by `end`: "detach" detaches it,
- * "abandon" abandons it, and "lose" loses its WebGL2 context, waits for the
- * session to fail, and detaches it. "cancel" detaches it before its attach
- * completes, which must not wait for the attach. `attaching` runs once the
- * attach call returns, before the attach completes.
+ * Attaches an OffscreenCanvas render target to `targetMap` and wires the
+ * frame-result drain, demand wake, and (for the caller driver) driver-work
+ * service loop. Returns a session controller for demanding frames and ending
+ * the attachment cleanly.
  */
-async function show(
-  label,
-  end,
-  canvas = new OffscreenCanvas(SIZE, SIZE),
-  attaching = () => {},
+function startCanvasSession(
+  targetMap,
+  { label, canvas = new OffscreenCanvas(SIZE, SIZE), onFrame },
 ) {
   const handle = glue.mlnWebObjectInsert(canvas);
   const target = alloc(64);
@@ -391,27 +387,19 @@ async function show(
   view().setUint32(target + 12, SIZE, true);
   view().setUint32(target + 16, handle, true);
 
+  let currentLabel = label;
+  let currentOnFrame = onFrame;
   let detaching = false;
   let released = false;
-  let isShown = (r, g, b) => b > 200 && r < 50 && showsLabel();
+
   const demandFrame = () => {
     if (!released && !detaching)
       check(
-        wasm.mln_map_demand_frame(map, demand, prepare()),
-        `${label}: demand`,
+        wasm.mln_map_demand_frame(targetMap, demand, prepare()),
+        `${currentLabel}: demand`,
       );
   };
-  // What the last frame showed. A map that is done drawing renders no more
-  // frames, so a timer, not a frame, fails the check.
-  let seen = "no frame";
-  const outcome = new Promise(
-    (resolve, reject) => (settled = { resolve, reject }),
-  );
-  const timer = setTimeout(
-    () => settled.reject(new Error(`${label}: after 60 s, ${seen}`)),
-    60000,
-  );
-  outcome.finally(() => clearTimeout(timer)).catch(() => {});
+
   const attach = alloc(96);
   view().setUint32(attach, 96, true);
   // MLN_RENDER_DRIVER_CALLER_GRAPHICS_THREAD or MLN_RENDER_DRIVER_CORE_WORKER.
@@ -426,8 +414,8 @@ async function show(
       view().setBigUint64(batch, 0n, true);
       view().setUint32(results, 16, true);
       check(
-        wasm.mln_map_drain_frame_results(map, batch, results, prepare()),
-        `${label}: drain`,
+        wasm.mln_map_drain_frame_results(targetMap, batch, results, prepare()),
+        `${currentLabel}: drain`,
       );
       const count = view().getUint32(results + 12, true);
       const stride = view().getUint32(results + 4, true);
@@ -441,14 +429,14 @@ async function show(
       }
       wasm.mln_handle_dispose(view().getBigUint64(batch, true), 0);
       if (failed)
-        settled.reject(new Error(`${label} failed: ${failureOf(map)}`));
+        settled?.reject(
+          new Error(`${currentLabel} failed: ${failureOf(targetMap)}`),
+        );
       if (!rendered) return;
       frames++;
       scratch.clearRect(0, 0, SIZE, SIZE);
       scratch.drawImage(canvas, 0, 0);
-      const [r, g, b] = scratch.getImageData(SIZE / 2, SIZE / 2, 1, 1).data;
-      if (isShown(r, g, b)) settled.resolve();
-      seen = `the center ${[r, g, b]}`;
+      currentOnFrame();
     }),
     true,
   );
@@ -468,49 +456,126 @@ async function show(
           queued = false;
           if (!released)
             check(
-              wasm.mln_map_service_driver_work(map, prepare()),
-              `${label}: service`,
+              wasm.mln_map_service_driver_work(targetMap, prepare()),
+              `${currentLabel}: service`,
             );
         });
       }),
       true,
     );
   }
+
   const attached = completion();
   check(
     wasm.mln_map_attach_target(
-      map,
+      targetMap,
       target,
       0n,
       attach,
       attached.pointer,
       prepare(),
     ),
-    `${label}: mln_map_attach_target`,
+    `${currentLabel}: mln_map_attach_target`,
   );
+
+  return {
+    attached: attached.done,
+    demandFrame,
+    setLabel(nextLabel) {
+      currentLabel = nextLabel;
+    },
+    setOnFrame(nextOnFrame) {
+      currentOnFrame = nextOnFrame;
+    },
+    async detach() {
+      detaching = true;
+      const detached = completion();
+      check(
+        wasm.mln_map_detach_target(targetMap, detached.pointer, prepare()),
+        `${currentLabel}: mln_map_detach_target`,
+      );
+      check(await detached.done, `${currentLabel}: the detach`);
+      released = true;
+      wasm.mln_web_object_release(handle);
+    },
+    async cancel(outcome, timer) {
+      const detached = completion();
+      check(
+        wasm.mln_map_detach_target(targetMap, detached.pointer, prepare()),
+        `${currentLabel}: mln_map_detach_target`,
+      );
+      check(
+        await Promise.race([detached.done, outcome]).finally(() =>
+          clearTimeout(timer),
+        ),
+        `${currentLabel}: the detach`,
+      );
+      released = true;
+      wasm.mln_web_object_release(handle);
+    },
+    abandon() {
+      detaching = true;
+      view().setUint32(abandoned, 16, true);
+      check(
+        wasm.mln_map_abandon_target(targetMap, false, abandoned, prepare()),
+        `${currentLabel}: mln_map_abandon_target`,
+      );
+      released = true;
+      wasm.mln_web_object_release(handle);
+    },
+  };
+}
+
+/**
+ * Attaches a target on a device of its own to `canvas`, renders until the
+ * canvas shows the layer, and ends the target by `end`: "detach" detaches it,
+ * "abandon" abandons it, and "lose" loses its WebGL2 context, waits for the
+ * session to fail, and detaches it. "cancel" detaches it before its attach
+ * completes, which must not wait for the attach. `attaching` runs once the
+ * attach call returns, before the attach completes.
+ */
+async function show(
+  label,
+  end,
+  canvas = new OffscreenCanvas(SIZE, SIZE),
+  attaching = () => {},
+) {
+  let isShown = (r, g, b) => b > 200 && r < 50 && showsLabel();
+  // What the last frame showed. A map that is done drawing renders no more
+  // frames, so a timer, not a frame, fails the check.
+  let seen = "no frame";
+  const outcome = new Promise(
+    (resolve, reject) => (settled = { resolve, reject }),
+  );
+  const timer = setTimeout(
+    () => settled.reject(new Error(`${label}: after 60 s, ${seen}`)),
+    60000,
+  );
+  outcome.finally(() => clearTimeout(timer)).catch(() => {});
+
+  const session = startCanvasSession(map, {
+    label,
+    canvas,
+    onFrame() {
+      const [r, g, b] = scratch.getImageData(SIZE / 2, SIZE / 2, 1, 1).data;
+      if (isShown(r, g, b)) settled.resolve();
+      seen = `the center ${[r, g, b]}`;
+    },
+  });
   attaching();
   if (end === "cancel") {
-    const detached = completion();
-    check(
-      wasm.mln_map_detach_target(map, detached.pointer, prepare()),
-      `${label}: mln_map_detach_target`,
-    );
-    check(
-      await Promise.race([detached.done, outcome]).finally(() =>
-        clearTimeout(timer),
-      ),
-      `${label}: the detach`,
-    );
-    released = true;
-    wasm.mln_web_object_release(handle);
+    await session.cancel(outcome, timer);
     log(label, "detached before its attach completed");
     return;
   }
   // The session's timer also ends an attach that never completes.
-  check(await Promise.race([attached.done, outcome]), `${label}: the attach`);
+  check(
+    await Promise.race([session.attached, outcome]),
+    `${label}: the attach`,
+  );
   log(label, "attached");
   check(await styled.done, "the style");
-  demandFrame();
+  session.demandFrame();
   await outcome;
   log(label, "shown; ending it with", end);
 
@@ -530,7 +595,7 @@ async function show(
       60000,
     );
     lostContext.loseContext();
-    demandFrame();
+    session.demandFrame();
     const error = await failed.finally(() => clearTimeout(timer));
     if (failureStatusOf(map) !== MLN_STATUS_TARGET_LOST) throw error;
     log(label, "failed with its context lost");
@@ -604,7 +669,7 @@ async function show(
       `${label}: set green style`,
     );
     check(await restyled.done, `${label}: green style`);
-    demandFrame();
+    session.demandFrame();
     await recovered.finally(() => clearTimeout(recoveryTimer));
     if (end === "preempt") {
       if (preempted.some((w) => liveWorkers.has(w)))
@@ -634,7 +699,6 @@ async function show(
     check(await restored.done, `${label}: restore style`);
     log(label, "recovered");
   }
-  detaching = true;
 
   if (
     end === "detach" ||
@@ -642,21 +706,10 @@ async function show(
     end === "preempt" ||
     end === "closed-ports"
   ) {
-    const detached = completion();
-    check(
-      wasm.mln_map_detach_target(map, detached.pointer, prepare()),
-      `${label}: mln_map_detach_target`,
-    );
-    check(await detached.done, `${label}: the detach`);
+    await session.detach();
   } else {
-    view().setUint32(abandoned, 16, true);
-    check(
-      wasm.mln_map_abandon_target(map, false, abandoned, prepare()),
-      `${label}: mln_map_abandon_target`,
-    );
+    session.abandon();
   }
-  released = true;
-  wasm.mln_web_object_release(handle);
 }
 
 // The `WEBGL_lose_context` of the context that a "lose" session lost.
@@ -1570,6 +1623,149 @@ async function showPluginSourceAndLayer() {
     throw new Error("plugin source release_user_data did not run on teardown");
 }
 
+/**
+ * Verifies the browser FontFace + OffscreenCanvas fast path and lazy fallback
+ * to `mln_web_shaper_bg.wasm`:
+ * 1. Simple monochrome LTR (`fraction.ttf`, `"12"`): 0 shaper Wasm fetches.
+ * 2. Complex script (`khmer.woff2`, `"ខ្មែរ"`): upgrades lazily to shaper Wasm.
+ * 3. Color font (`colr-mvg.ttf`, `"V"`): bypasses monochrome canvas for color.
+ */
+async function showFontFaces() {
+  const origin = new URL(self.location.href).origin;
+  const fetches = async () => (await fetch(`${origin}/__wasm_fetches`)).json();
+  const countPixels = (data, pred) => {
+    let n = 0;
+    for (let i = 0; i < data.length; i += 4)
+      if (pred(data[i], data[i + 1], data[i + 2])) n++;
+    return n > 20;
+  };
+  const isWhite = (r, g, b) => r > 180 && g > 180 && b > 180;
+  const isColored = (r, g, b) =>
+    r > 80 && (Math.abs(r - g) > 40 || Math.abs(r - b) > 40);
+
+  const cases = [
+    {
+      name: "canvas-monochrome",
+      file: "fraction.ttf",
+      bg: "#000000",
+      text: "12",
+      expectWasm: false,
+      checkPixels: (d) =>
+        d[0] < 10 && d[1] < 10 && d[2] < 10 && countPixels(d, isWhite),
+    },
+    {
+      name: "lazy-complex-upgrade",
+      file: "khmer.woff2",
+      bg: "#002010",
+      text: "ខ្មែរ",
+      expectWasm: true,
+      checkPixels: (d) =>
+        d[0] < 10 && d[1] >= 20 && d[2] >= 10 && countPixels(d, isWhite),
+    },
+    {
+      name: "lazy-color-font",
+      file: "colr-mvg.ttf",
+      bg: "#001830",
+      text: "V",
+      expectWasm: true,
+      checkPixels: (d) =>
+        d[0] < 10 &&
+        d[1] >= 15 &&
+        d[1] <= 35 &&
+        d[2] >= 35 &&
+        countPixels(d, isColored),
+    },
+  ];
+
+  let checkPixels = () => false;
+  let seen = "no frame";
+  const session = startCanvasSession(map, {
+    label: "font-faces",
+    onFrame() {
+      const data = scratch.getImageData(0, 0, SIZE, SIZE).data;
+      if (checkPixels(data)) settled?.resolve();
+      seen = `bg=${[data[0], data[1], data[2]]}`;
+    },
+  });
+  check(await session.attached, "font-faces: the attach");
+
+  const setMapStyle = async (s, label) => {
+    const done = completion();
+    check(
+      wasm.mln_map_set_style(
+        map,
+        jsonText(JSON.stringify(s)),
+        done.pointer,
+        prepare(),
+      ),
+      `${label}: set_style`,
+    );
+    check(await done.done, `${label}: style`);
+  };
+
+  try {
+    for (const c of cases) {
+      session.setLabel(c.name);
+      checkPixels = c.checkPixels;
+      seen = "no frame";
+      const outcome = new Promise(
+        (resolve, reject) => (settled = { resolve, reject }),
+      );
+      const timer = setTimeout(
+        () => settled.reject(new Error(`${c.name}: timed out (${seen})`)),
+        15000,
+      );
+      await setMapStyle(
+        {
+          version: 8,
+          "font-faces": { [c.name]: `${origin}/fonts/${c.file}` },
+          sources: {
+            pt: {
+              type: "geojson",
+              data: { type: "Point", coordinates: [0, 0] },
+            },
+          },
+          layers: [
+            {
+              id: "bg",
+              type: "background",
+              paint: { "background-color": c.bg },
+            },
+            {
+              id: "lbl",
+              type: "symbol",
+              source: "pt",
+              layout: {
+                "text-field": c.text,
+                "text-font": [c.name],
+                "text-size": 48,
+              },
+              paint: { "text-color": "#ffffff" },
+            },
+          ],
+        },
+        c.name,
+      );
+      session.demandFrame();
+      await outcome.finally(() => clearTimeout(timer));
+      const { wasm: wasmList, fonts: fontList } = await fetches();
+      if (!fontList.includes(c.file))
+        throw new Error(
+          `${c.name}: font ${c.file} not fetched (${fontList.join(", ")})`,
+        );
+      const loadedShaper = wasmList.includes("mln_web_shaper_bg.wasm");
+      if (loadedShaper !== c.expectWasm)
+        throw new Error(
+          `${c.name}: expected mln_web_shaper_bg.wasm=${c.expectWasm}, got: ${wasmList.join(", ") || "none"}`,
+        );
+      log(c.name, "passed; wasm fetches:", wasmList.join(", ") || "(none)");
+    }
+  } finally {
+    await session.detach();
+    await setMapStyle(style, "font-faces: restore");
+  }
+}
+
 try {
   await show("the first session", "detach");
   if (liveWorkers.size !== 0)
@@ -1589,6 +1785,7 @@ try {
   }
   await show("after silent worker preemption", "preempt");
   await show("after closed MessagePorts", "closed-ports");
+  await showFontFaces();
   await showPluginSourceAndLayer();
   if (liveWorkers.size !== 0)
     throw new Error(
@@ -1597,7 +1794,7 @@ try {
   postMessage({
     ok: true,
     backend: params.get("backend"),
-    sessions: params.get("backend") === "gl" ? 10 : 6,
+    sessions: params.get("backend") === "gl" ? 11 : 7,
     frames,
     spawned,
   });

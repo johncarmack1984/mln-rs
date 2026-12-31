@@ -195,7 +195,7 @@ pub(crate) fn unicode_script(c: char) -> [u8; 4] {
 /// Unicode 18.0.0 `General_Category=Nonspacing_Mark` (`Mn`) ranges packed as
 /// `(start << 8) | (len - 1)` so `mln_web_shaper` avoids linking the full
 /// 40 KiB `unicode-properties` table for a single category check.
-#[cfg(feature = "font-face-shaper")]
+#[cfg(any(feature = "font-face-shaper", target_family = "wasm", test))]
 const NONSPACING_MARKS: &[u32] = &[
     0x0003_006F,
     0x0004_8304,
@@ -567,8 +567,8 @@ const NONSPACING_MARKS: &[u32] = &[
     0x0E01_00EF,
 ];
 
-#[cfg(feature = "font-face-shaper")]
-fn is_nonspacing_mark(c: char) -> bool {
+#[cfg(any(feature = "font-face-shaper", target_family = "wasm", test))]
+pub(crate) fn is_nonspacing_mark(c: char) -> bool {
     let cp = u32::from(c);
     if cp < 0x0300 {
         return false;

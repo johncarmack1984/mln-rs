@@ -221,7 +221,7 @@ impl GlyphPaint {
 
     /// Total logical margin (in 24 px/em units) around an [`OUTLINE`](Self::OUTLINE)
     /// glyph once the atlas adds its 1-texel border.
-    const OUTLINE_MARGIN: f32 = 6.0;
+    pub(crate) const OUTLINE_MARGIN: f32 = 6.0;
 
     // Plane codes occupy bits 0..29. A palette mask can be visible even
     // with transparent text, just like a plane of fixed color.
