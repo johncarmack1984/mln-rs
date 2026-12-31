@@ -15,6 +15,7 @@ rustc-ice-*.txt
 /crates/core/engine/src/spirv/
 /crates/core/builtins/src/spirv/
 /crates/plugins/*/src/*.br
+/examples/common/src/app/demos/forecast/shader.br
 /examples/desktop/src/overlay.*.spv
 /ffi/plugin-c/examples/quad.br
 /tools/spirv/.generated

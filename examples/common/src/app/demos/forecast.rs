@@ -1,29 +1,24 @@
 //! A live forecast for the world's large cities, drawn with animated
 //! weather icons and a shimmering animated ocean pattern.
 //!
-//! Each weather condition and the ocean fill-pattern are dynamic style images
-//! rendered on the GPU into one shared RGBA8 texture sheet per frame on
-//! whichever backend the map uses (Metal, Vulkan, D3D12, OpenGL/WebGL2, wgpu,
-//! or browser WebGPU). Cities (Natural Earth) and forecast data (Open-Meteo)
-//! are fetched at runtime when the showcase opens.
+//! Weather icons and the ocean fill-pattern come from a portable animated
+//! [`mln_plugin::SpritePlugin`] (`forecast`) that renders each requested sprite
+//! on demand across every GPU backend. Cities (Natural Earth) and forecast data
+//! (Open-Meteo) are fetched at runtime when the showcase opens.
 
-use mln_engine::image::ImageFrame;
-use mln_style::bitmap::PremultipliedImage;
-use mln_style::image::{StyleImage, StyleImageSource};
-use mln_style::size::Size;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{Map as JsonMap, Value, json};
 
-use crate::app::{Base, Demo, DemoInfo, HostRequest, Scene, Ui, log_err};
+use crate::app::{Base, Demo, DemoInfo, HostRequest, Scene, Ui};
 
-mod gpu;
+pub(crate) mod sprite;
 
 const SOURCE: &str = "app-forecast";
 const LAYER: &str = "app-forecast";
 const WATER_LAYER: &str = "ocean";
-const WATER_PATTERN_ID: &str = "forecast-water-pattern";
-const SIDE: u16 = gpu::SIDE as u16;
-const PIXEL_RATIO: f32 = 2.0;
+const SPRITE_COLLECTION: &str = "forecast";
+const WATER_PATTERN_LOCAL: &str = "water-pattern";
+const WATER_PATTERN_ID: &str = "forecast:water-pattern";
 /// Seconds that each forecast hour stays up during playback.
 const HOUR_SECONDS: f64 = 2.0;
 
@@ -69,6 +64,20 @@ fn icon(code: u8, day: bool) -> &'static str {
         96 | 99 => "thunderstorms-hail",
         _ => "overcast",
     }
+}
+
+fn sprite_collection_json() -> Value {
+    let assets: JsonMap<String, Value> =
+        ICONS.iter().copied().chain([WATER_PATTERN_LOCAL]).map(|name| (name.to_owned(), json!({}))).collect();
+    json!({
+        "id": SPRITE_COLLECTION,
+        "org.maplibre.mlnrs:type": sprite::SPRITE_TYPE,
+        "org.maplibre.mlnrs:assets": assets
+    })
+}
+
+fn icon_ids() -> Vec<String> {
+    ICONS.iter().map(|name| format!("{SPRITE_COLLECTION}:{name}")).collect()
 }
 
 #[derive(Deserialize)]
@@ -127,84 +136,12 @@ struct Hourly {
     is_day: Vec<Option<u8>>,
 }
 
-struct Sheet {
-    ids: Vec<String>,
-    seconds: f64,
-    gpu: Option<gpu::Painter>,
-}
-
-impl Sheet {
-    fn new() -> Self {
-        Self { ids: ICONS.iter().map(|name| format!("forecast-{name}")).collect(), seconds: 0.0, gpu: None }
-    }
-
-    fn register(&self, cx: &mut Scene<'_>) {
-        let size = Size::new(u32::from(SIDE), u32::from(SIDE));
-        for id in self.ids.iter().map(String::as_str).chain([WATER_PATTERN_ID]) {
-            let source = StyleImageSource::Dynamic(size);
-            if let Ok(image) =
-                StyleImage::new(id.to_owned(), source, PIXEL_RATIO, false, vec![], vec![], None, None, None)
-            {
-                cx.set_style_image(image);
-            }
-        }
-    }
-
-    fn publish(&mut self, cx: &mut Scene<'_>) {
-        if !cx.map.style_document_loaded() {
-            return;
-        }
-        if cx.map.device().is_some() {
-            if self.gpu.as_ref().is_none_or(|painter| !painter.matches(cx.map)) {
-                self.gpu = gpu::Painter::new(cx.map);
-            }
-            if let Some(frames) = self
-                .gpu
-                .as_mut()
-                .and_then(|painter| painter.render_frames(cx.map, &self.ids, WATER_PATTERN_ID, self.seconds as f32))
-            {
-                log_err(cx.map.update_style_images(frames));
-            }
-            return;
-        }
-        self.gpu = None;
-
-        // Headless fallback only when no GPU target is attached (e.g. unit tests).
-        let size = Size::new(u32::from(SIDE), u32::from(SIDE));
-        let phase = ((self.seconds * 40.0) as u32 & 0xff) as u8;
-        let frames: Vec<_> = self
-            .ids
-            .iter()
-            .map(String::as_str)
-            .chain([WATER_PATTERN_ID])
-            .enumerate()
-            .map(|(i, id)| {
-                let mut data = vec![0u8; (size.width * size.height * 4) as usize];
-                let pixel = [phase.wrapping_add(i as u8 * 11), 120, 200, 255];
-                for chunk in data.as_chunks_mut::<4>().0 {
-                    chunk.copy_from_slice(&pixel);
-                }
-                (id, ImageFrame::pixels(PremultipliedImage::from_vec(size, data)))
-            })
-            .collect();
-        log_err(cx.map.update_style_images(frames));
-    }
-
-    fn remove(&mut self, cx: &mut Scene<'_>) {
-        for id in self.ids.iter().map(String::as_str).chain([WATER_PATTERN_ID]) {
-            cx.remove_style_image(id);
-        }
-        self.gpu = None;
-    }
-}
-
 pub(crate) struct Forecast {
     cities: Vec<(String, f64, f64)>,
-    sheet: Sheet,
+    icon_ids: Vec<String>,
     /// The hours of the loaded forecast, as Unix seconds.
     hours: Vec<i64>,
     features: Option<String>,
-    images_registered: bool,
     attached: bool,
     cities_request: Option<u64>,
     forecast_request: Option<u64>,
@@ -218,10 +155,9 @@ impl Default for Forecast {
     fn default() -> Self {
         Self {
             cities: vec![],
-            sheet: Sheet::new(),
+            icon_ids: icon_ids(),
             hours: vec![],
             features: None,
-            images_registered: false,
             attached: false,
             cities_request: None,
             forecast_request: None,
@@ -238,6 +174,7 @@ impl Forecast {
         json!({
             "version": 8,
             "name": "Forecast",
+            "sprite": [sprite_collection_json()],
             "glyphs": "https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf",
             "sources": { "earth": { "type": "vector", "url": "https://tiles.openfreemap.org/planet" } },
             "layers": [
@@ -311,17 +248,7 @@ impl Forecast {
         Some(())
     }
 
-    fn ensure_images(&mut self, cx: &mut Scene<'_>) {
-        if self.images_registered || !cx.map.style_document_loaded() {
-            return;
-        }
-        self.sheet.register(cx);
-        self.images_registered = true;
-        self.sheet.publish(cx);
-    }
-
     fn attach(&mut self, cx: &mut Scene<'_>) {
-        self.ensure_images(cx);
         let Some(features) = &self.features else { return };
         if self.attached || !cx.map.style_document_loaded() {
             return;
@@ -334,7 +261,7 @@ impl Forecast {
             &json!({
                 "id": LAYER, "source": SOURCE, "type": "symbol",
                 "layout": {
-                    "icon-image": icon_image_expr(&self.sheet.ids, self.hour),
+                    "icon-image": icon_image_expr(&self.icon_ids, self.hour),
                     "icon-size": ["interpolate", ["linear"], ["zoom"], 1, 0.55, 5, 0.85],
                     "text-field": text_field_expr(self.hour),
                     "text-font": ["Noto Sans Regular"],
@@ -347,7 +274,6 @@ impl Forecast {
             None,
         );
         self.attached = true;
-        self.sheet.publish(cx);
     }
 
     fn show_hour(&mut self, hour: usize, cx: &mut Scene<'_>) {
@@ -355,7 +281,7 @@ impl Forecast {
             return;
         }
         self.hour = hour;
-        cx.set_layer_property(LAYER, "icon-image", &icon_image_expr(&self.sheet.ids, self.hour).to_string());
+        cx.set_layer_property(LAYER, "icon-image", &icon_image_expr(&self.icon_ids, self.hour).to_string());
         cx.set_layer_property(LAYER, "text-field", &text_field_expr(self.hour).to_string());
     }
 
@@ -385,7 +311,7 @@ impl Demo for Forecast {
             id: "forecast",
             title: "Forecast",
             icon: "cloud-sun",
-            description: "Standard symbol icons and fill-pattern water from one GPU texture.",
+            description: "Animated weather icons and ocean waves from a sprite plugin.",
             base: Base::Standalone,
         }
     }
@@ -423,7 +349,6 @@ impl Demo for Forecast {
     }
 
     fn setup(&mut self, cx: &mut Scene<'_>) {
-        self.images_registered = false;
         self.attached = false;
         self.attach(cx);
     }
@@ -449,14 +374,10 @@ impl Demo for Forecast {
     }
 
     fn needs_tick(&self) -> bool {
-        self.images_registered && !self.failed
+        self.playing && self.hours.len() > 1
     }
 
     fn tick(&mut self, dt_ms: f64, cx: &mut Scene<'_>) -> bool {
-        self.sheet.seconds += dt_ms / 1000.0;
-        if self.images_registered {
-            self.sheet.publish(cx);
-        }
         if self.playing && self.hours.len() > 1 {
             self.since_hour += dt_ms / 1000.0;
             if self.since_hour >= HOUR_SECONDS {
@@ -473,9 +394,6 @@ impl Demo for Forecast {
         if self.attached {
             cx.remove_layer(LAYER);
             cx.remove_source(SOURCE);
-        }
-        if self.images_registered {
-            self.sheet.remove(cx);
         }
     }
 }
@@ -506,7 +424,7 @@ mod tests {
     }
 
     #[test]
-    fn forecast_publishes_dynamic_frames_without_editing_the_style() {
+    fn forecast_uses_sprite_collection_and_ticks_only_during_hour_playback() {
         let context = Context::with_registry(&ContextOptions::default(), crate::registry()).unwrap();
         let mut map = context.create_map(MapOptions::default()).unwrap();
         map.set_style_json(r#"{"version":8,"sources":{},"layers":[]}"#).unwrap();
@@ -517,7 +435,7 @@ mod tests {
         let (cities_req, _) = fetches.iter().find(|(_, url)| url == CITIES_URL).unwrap();
         assert_eq!(fetches.len(), 1);
         let _ = app.on_style_loaded(&mut map);
-        assert!(app.needs_tick());
+        assert!(!app.needs_tick(), "sprite animation should not require host Demo::tick");
 
         // Deliver cities -> triggers Open-Meteo request ordered by population.
         let after_cities = app.on_fetch_result(*cities_req, Ok(SAMPLE_CITIES.to_owned()), &mut map);
@@ -532,83 +450,144 @@ mod tests {
             {"hourly":{"time":[1797408000,1797411600],"temperature_2m":[-2.0,null],"weather_code":[73,73],"is_day":[0,0]}}
         ]"#;
         let _ = app.on_fetch_result(forecast_req, Ok(body.to_owned()), &mut map);
-        assert!(app.needs_tick());
+        assert!(!app.needs_tick());
         let first = reader.latest().unwrap();
-        assert_eq!(first.parameters.image_frames.len(), ICONS.len() + 1);
+        assert!(first.parameters.image_frames.is_empty(), "forecast must not push manual image_frames");
+        let icon_prop = map.style().layer_property_json(LAYER, "icon-image").unwrap().unwrap();
+        assert!(icon_prop.contains("forecast:clear-day"), "expected forecast sprite collection ids: {icon_prop}");
 
-        let _ = app.tick(100.0, &mut map);
-        let moved = reader.latest().unwrap();
-        assert!(std::sync::Arc::ptr_eq(&first.parameters.style, &moved.parameters.style));
-        assert_ne!(first.generation, moved.generation);
+        // Playback ticks the selected forecast hour; pausing stops ticking.
+        let _ = app.set_control("play", ControlValue::Trigger, &mut map);
+        assert!(app.needs_tick());
+        let _ = app.tick(HOUR_SECONDS * 1000.0, &mut map);
+        let advanced = reader.latest().unwrap();
+        assert!(!std::sync::Arc::ptr_eq(&first.parameters.style, &advanced.parameters.style));
+        let _ = app.set_control("play", ControlValue::Trigger, &mut map);
+        assert!(!app.needs_tick());
 
-        let _ = app.set_control("hour", ControlValue::Number(1.0), &mut map);
-        let next_hour = reader.latest().unwrap();
-        assert!(!std::sync::Arc::ptr_eq(&moved.parameters.style, &next_hour.parameters.style));
-        assert_eq!(next_hour.parameters.image_frames.len(), ICONS.len() + 1);
+        let _ = app.set_control("hour", ControlValue::Number(0.0), &mut map);
+        let rewound = reader.latest().unwrap();
+        assert!(!std::sync::Arc::ptr_eq(&advanced.parameters.style, &rewound.parameters.style));
+        assert!(rewound.parameters.image_frames.is_empty());
     }
 
     #[cfg(all(
         not(target_family = "wasm"),
-        any(feature = "webgpu", feature = "vulkan", feature = "gl", all(feature = "metal", target_os = "macos"))
+        any(
+            feature = "webgpu",
+            feature = "vulkan",
+            feature = "gl",
+            all(feature = "metal", target_os = "macos"),
+            all(feature = "d3d12", target_os = "windows"),
+        )
     ))]
     #[test]
-    fn a_gpu_map_draws_the_icons_and_pattern_from_one_shared_texture() {
-        use mln_engine::MapTarget;
+    fn a_gpu_map_draws_and_animates_forecast_icons_and_ocean_pattern() {
+        use std::sync::Arc;
+        use std::time::Duration;
+
         use mln_engine::camera::{CameraOptions, CameraUpdate};
-        use mln_engine::map::MapMode;
-        use mln_engine::target::Device;
+        use mln_engine::map::{MapEvent, MapMode};
+        use mln_engine::target::{BackendType, DemandMode, Device, DeviceOptions};
+        use mln_engine::{MapTarget, RenderMode};
+        use mln_style::bitmap::PremultipliedImage;
         use mln_style::geo::LatLng;
+        use mln_style::size::Size;
+        use mln_style::time::Instant;
+        use parking_lot::{Condvar, Mutex};
+
+        let render_at = |map: &mut mln_engine::Map, time: Instant| -> PremultipliedImage {
+            let signal = Arc::new((Mutex::new(false), Condvar::new()));
+            let wake_signal = Arc::clone(&signal);
+            map.set_waker(Some(Arc::new(move || {
+                *wake_signal.0.lock() = true;
+                wake_signal.1.notify_one();
+            })));
+            map.frame_clock().hold(Some(time));
+            map.trigger_repaint();
+            let mut rendered = false;
+            let mut needs_repaint = false;
+            for _ in 0..32 {
+                map.process_events();
+                let _ = map.render(DemandMode::IfChanged).unwrap();
+                for event in map.drain_events() {
+                    if let MapEvent::RenderFrameFinished(status) = event
+                        && status.mode == RenderMode::Full
+                    {
+                        rendered = true;
+                        needs_repaint = status.needs_repaint;
+                    }
+                }
+                if rendered {
+                    break;
+                }
+                let mut woken = signal.0.lock();
+                if !*woken && !map.has_pending_update() {
+                    signal.1.wait(&mut woken);
+                }
+                *woken = false;
+            }
+            map.set_waker(None);
+            assert!(rendered, "frame never settled");
+            assert!(needs_repaint, "animated forecast sprites should request repaint");
+            map.read_pixels().unwrap()
+        };
 
         let size = Size::new(256, 256);
-        let mut devices: Vec<(&str, Device)> = Vec::new();
-        #[cfg(all(feature = "metal", target_os = "macos"))]
-        if let Ok(dev) = mln_mtl::Device::new(None) {
-            devices.push(("metal", Device::Metal(dev)));
-        }
-        #[cfg(feature = "webgpu")]
-        if let Ok(dev) = mln_wgpu::Device::new(None) {
-            devices.push(("wgpu", Device::WebGpu(dev)));
-        }
-        #[cfg(all(feature = "vulkan", not(all(target_vendor = "apple", not(target_os = "macos")))))]
-        if let Ok(dev) = mln_vulkan::Device::new(None) {
-            devices.push(("vulkan", Device::Vulkan(dev)));
-        }
-        #[cfg(feature = "gl")]
-        if let Ok(dev) = mln_gl::Device::with_options(mln_gl::DeviceOptions::default()) {
-            devices.push(("gl", Device::Gl(dev)));
-        }
+        let backends: &[(&str, BackendType)] = &[
+            #[cfg(all(feature = "metal", target_os = "macos"))]
+            ("metal", BackendType::Metal),
+            #[cfg(feature = "webgpu")]
+            ("wgpu", BackendType::WebGPU),
+            #[cfg(all(feature = "vulkan", not(all(target_vendor = "apple", not(target_os = "macos")))))]
+            ("vulkan", BackendType::Vulkan),
+            #[cfg(all(feature = "d3d12", target_os = "windows"))]
+            ("d3d12", BackendType::D3D12),
+            #[cfg(feature = "gl")]
+            ("gl", BackendType::OpenGL),
+        ];
+
+        let devices: Vec<(&str, Device)> = backends
+            .iter()
+            .copied()
+            .filter_map(|(name, kind)| Device::with_backend(kind, DeviceOptions::default()).ok().map(|d| (name, d)))
+            .collect();
         assert!(!devices.is_empty(), "expected at least one GPU backend");
 
+        let style_json = json!({
+            "version": 8,
+            "sprite": [sprite_collection_json()],
+            "sources": {
+                "ocean": {
+                    "type": "geojson",
+                    "data": {
+                        "type": "Feature",
+                        "geometry": {
+                            "type": "Polygon",
+                            "coordinates": [[[-180, -85], [180, -85], [180, 85], [-180, 85], [-180, -85]]]
+                        }
+                    }
+                }
+            },
+            "layers": [
+                { "id": "land", "type": "background", "paint": { "background-color": "#ff00ff" } },
+                {
+                    "id": "water", "type": "fill", "source": "ocean",
+                    "paint": { "fill-color": "#17222f", "fill-pattern": WATER_PATTERN_ID }
+                }
+            ]
+        })
+        .to_string();
+
+        let t0 = Instant::now();
         for (backend, device) in devices {
             let context = Context::with_registry(&ContextOptions::default(), crate::registry()).unwrap();
             let mut map =
-                context.create_map(MapOptions { map_mode: MapMode::Static, size, ..Default::default() }).unwrap();
+                context.create_map(MapOptions { map_mode: MapMode::Continuous, size, ..Default::default() }).unwrap();
+            map.frame_clock().hold(Some(t0));
             map.set_target(MapTarget::Offscreen { size, device: Some(device) }).unwrap();
-            map.set_style_json(
-                r##"{
-                    "version": 8,
-                    "sources": {
-                        "ocean": {
-                            "type": "geojson",
-                            "data": {
-                                "type": "Feature",
-                                "geometry": {
-                                    "type": "Polygon",
-                                    "coordinates": [[[-180, -85], [180, -85], [180, 85], [-180, 85], [-180, -85]]]
-                                }
-                            }
-                        }
-                    },
-                    "layers": [
-                        { "id": "land", "type": "background", "paint": { "background-color": "#ff00ff" } },
-                        {
-                            "id": "water", "type": "fill", "source": "ocean",
-                            "paint": { "fill-color": "#17222f", "fill-pattern": "forecast-water-pattern" }
-                        }
-                    ]
-                }"##,
-            )
-            .unwrap();
+            map.set_style_json(&style_json).unwrap();
+
             let mut app = App::new();
             let fetches = fetch_effects(&app.select_demo(Some("forecast"), &mut map));
             let (cities_req, _) = fetches.iter().find(|(_, url)| url == CITIES_URL).unwrap();
@@ -626,7 +605,7 @@ mod tests {
                 ..Default::default()
             });
 
-            let first = map.render_still().unwrap();
+            let first = render_at(&mut map, t0);
             let corner_first = [first.data[0], first.data[1], first.data[2], first.data[3]];
             assert_ne!(corner_first, [255, 0, 255, 255], "{backend}: water fill-pattern did not draw (saw background)");
             assert_ne!(
@@ -634,27 +613,34 @@ mod tests {
                 [23, 34, 47, 255],
                 "{backend}: water drew flat fill-color instead of fill-pattern"
             );
-            let update = map.update_reader().latest().unwrap();
-            let mut sources = update.parameters.image_frames.values().map(|frame| match &**frame {
-                ImageFrame::Texture { source, .. } => Some(source),
-                ImageFrame::Pixels(_) => None,
-            });
-            assert_eq!(update.parameters.image_frames.len(), ICONS.len() + 1, "{backend}");
-            let head = sources.next().flatten().unwrap_or_else(|| panic!("{backend}: expected GPU texture frame"));
             assert!(
-                sources.all(|source| source.is_some_and(|s| s.ptr_eq(head))),
-                "{backend}: frames must share texture"
+                map.update_reader().latest().unwrap().parameters.image_frames.is_empty(),
+                "{backend}: sprite plugin must not require host-pushed image_frames"
             );
 
-            let _ = app.tick(400.0, &mut map);
-            let second = map.render_still().unwrap();
+            // Center patch contains Tokyo's rain icon (white/gray cloud over dark ocean).
+            let patch = |img: &PremultipliedImage| -> Vec<u8> {
+                let mut out = Vec::with_capacity(64 * 64 * 4);
+                for y in 96..160 {
+                    let row = (y * 256 + 96) * 4;
+                    out.extend_from_slice(&img.data[row..row + 64 * 4]);
+                }
+                out
+            };
+            let center_first = patch(&first);
+            assert!(
+                center_first.as_chunks::<4>().0.iter().any(|px| px[0] > 160 && px[1] > 160 && px[2] > 160),
+                "{backend}: expected bright cloud icon pixels near viewport center"
+            );
+
+            let second = render_at(&mut map, t0 + Duration::from_millis(400));
             let top_strip = 256 * 32 * 4;
             assert_ne!(
                 &first.data[..top_strip],
                 &second.data[..top_strip],
                 "{backend}: water fill-pattern did not animate (corner={corner_first:?})"
             );
-            assert_ne!(first.data, second.data, "{backend}: animation did not change frame");
+            assert_ne!(center_first, patch(&second), "{backend}: weather icon did not animate");
         }
     }
 

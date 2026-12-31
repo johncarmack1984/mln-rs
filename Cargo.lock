@@ -2933,22 +2933,17 @@ dependencies = [
 name = "mln-rs-example-common"
 version = "0.0.28"
 dependencies = [
- "ash",
  "geo-types",
  "geojson",
- "js-sys",
  "mln-rs-builtins",
  "mln-rs-camera-scale",
  "mln-rs-clip",
- "mln-rs-d3d12",
  "mln-rs-debug-overlays",
  "mln-rs-engine",
  "mln-rs-gfx",
- "mln-rs-gl",
  "mln-rs-gltf",
  "mln-rs-image-process",
  "mln-rs-location-puck",
- "mln-rs-mtl",
  "mln-rs-opening-hours",
  "mln-rs-particles",
  "mln-rs-plugin",
@@ -2956,10 +2951,6 @@ dependencies = [
  "mln-rs-regex",
  "mln-rs-space",
  "mln-rs-style",
- "mln-rs-vulkan",
- "mln-rs-webgpu",
- "mln-rs-wgpu",
- "naga",
  "parking_lot",
  "serde",
  "serde_json",
@@ -2967,8 +2958,6 @@ dependencies = [
  "tracing",
  "tsify",
  "wasm-bindgen",
- "web-sys",
- "wgpu",
 ]
 
 [[package]]
@@ -3310,6 +3299,7 @@ dependencies = [
  "mln-rs-builtins",
  "mln-rs-debug-overlays",
  "mln-rs-engine",
+ "mln-rs-example-common",
  "mln-rs-gfx",
  "mln-rs-glsl",
  "mln-rs-gltf",

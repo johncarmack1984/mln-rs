@@ -641,3 +641,270 @@ fn legacy_shaper_color_glyph_in_monochrome_map_packs_onto_rgba_page() {
     let kept = atlas.retain(&image_page.lease, |bin| matches!(bin, super::BinUse::Glyph(0, id, 0) if *id == color_id));
     assert_eq!(kept.texture_handles().len(), 1);
 }
+
+#[cfg(all(feature = "webgpu", not(target_family = "wasm")))]
+#[test]
+fn gpu_sub_rect_frames_copy_icons_and_wrapped_patterns_into_the_atlas() {
+    use mln_gfx::gpu::{
+        BindGroupEntry, BindingsDesc, BufferDesc, BufferUsage, ColorAttachment, DepthState, Draw, DynamicState,
+        FixedState, GeometryDesc, Gpu as _, LoadOp, PassDesc, PipelineDesc, Scissor, StencilState, TargetFormats,
+        TextureDesc, TextureFormat, TextureRegion, TextureUsage, Wait,
+    };
+    use mln_gfx::projection_variant::ProjectionVariant;
+    use mln_gfx::shaders::program::{Program, ProgramTexture, Projection, Stages};
+    use mln_gfx::shaders::source::{Sources, WgslSource};
+    use mln_gfx::texture2d::SamplerState;
+    use mln_gfx::{ColorMode, CullFaceMode, DepthMode, DrawModeType, Rgba, StencilMode};
+    use mln_style::image::StyleImageSource;
+
+    use crate::draw::context::Context;
+    use crate::image::{GpuImage, ImageFrame, ImageFrames};
+
+    const BLIT_WGSL: WgslSource = WgslSource {
+        vertex: Some(
+            r"
+@vertex
+fn main(@builtin(vertex_index) id: u32) -> @builtin(position) vec4<f32> {
+    let x = f32((id << 1u) & 2u) * 2.0 - 1.0;
+    let y = f32(id & 2u) * 2.0 - 1.0;
+    return vec4<f32>(x, -y, 0.0, 1.0);
+}
+",
+        ),
+        fragment: Some(
+            r"
+@fragment
+fn main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    return textureLoad(atlas, vec2<i32>(pos.xy), 0);
+}
+",
+        ),
+        prelude: None,
+    };
+
+    static ATLAS_BLIT: Program = Program {
+        name: "AtlasBlitTestShader",
+        buffers: &[],
+        paint_params: None,
+        projection: Projection::None,
+        clip_layer_depth: false,
+        attributes: &[],
+        instance_attributes: &[],
+        textures: &[ProgramTexture::texels("atlas", Stages::Fragment)],
+        properties: &[],
+        defines: &[],
+        sources: Sources::NONE.wgsl(&BLIT_WGSL),
+    };
+
+    let Ok(device) = mln_wgpu::Device::new(None) else { return };
+    let mut gpu = mln_wgpu::WebGpu::new(&device);
+    let mut context = Context::new(*gpu.caps());
+
+    // 16x16 sheet split into four 8x8 quadrants; every texel encodes its
+    // quadrant index plus local (x, y) so sub-rect offsets and wrapped pattern
+    // borders are verified pixel-for-pixel.
+    let quadrant_pixel =
+        |quad: u8, x: u32, y: u32| -> [u8; 4] { [quad * 50 + 20, (x as u8) * 24 + 10, (y as u8) * 24 + 10, 255] };
+    let make_sheet = |quads: [u8; 4]| -> GpuImage {
+        let sheet_size = mln_gfx::Size::new(16, 16);
+        let mut pixels = vec![0u8; 16 * 16 * 4];
+        for y in 0..16u32 {
+            for x in 0..16u32 {
+                let q = ((y / 8) * 2 + (x / 8)) as usize;
+                let i = ((y * 16 + x) * 4) as usize;
+                pixels[i..i + 4].copy_from_slice(&quadrant_pixel(quads[q], x % 8, y % 8));
+            }
+        }
+        let img = mln_wgpu::WebGpuImage::allocate(&device, sheet_size).unwrap();
+        device.queue().write_texture(
+            img.texture().as_image_copy(),
+            &pixels,
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(16 * 4), rows_per_image: Some(16) },
+            img.texture().size(),
+        );
+        GpuImage::new(img)
+    };
+
+    let dynamic = |id: &str| {
+        Arc::new(
+            StyleImage::new(
+                id.to_owned(),
+                StyleImageSource::Dynamic(Size::new(8, 8)),
+                1.0,
+                false,
+                vec![],
+                vec![],
+                None,
+                None,
+                None,
+            )
+            .unwrap(),
+        )
+    };
+    let icon = dynamic("badge");
+    let pattern = dynamic("tile");
+
+    let mut atlas = DynamicTextureAtlas::new(64);
+    let page = atlas.pack_images(&map(&icon), &map(&pattern));
+    let icon_rect = *page.lease.texture_handles()[0].rectangle();
+    let pattern_rect = *page.lease.texture_handles()[1].rectangle();
+
+    let shader = gpu.create_shader(&ATLAS_BLIT.variant_key([], ProjectionVariant::Mercator)).unwrap();
+    let unblended = ColorMode::unblended();
+    let pipeline = gpu
+        .create_pipeline(&PipelineDesc {
+            shader,
+            vertex_buffers: &[],
+            state: FixedState {
+                primitive: DrawModeType::Triangles,
+                cull: CullFaceMode::disabled(),
+                blend: unblended.blend_function,
+                color_mask: unblended.mask,
+                depth: DepthState::from(&DepthMode::disabled()),
+                stencil: StencilState::from(&StencilMode::disabled()),
+            },
+            targets: TargetFormats::single(Some(TextureFormat::Rgba8Unorm), None),
+        })
+        .unwrap();
+    let index_bytes: [u8; 8] = [0, 0, 1, 0, 2, 0, 0, 0];
+    let index_buffer = gpu
+        .create_buffer(&BufferDesc {
+            label: "atlas-blit-idx",
+            usage: BufferUsage::Index,
+            size: index_bytes.len() as u64,
+        })
+        .unwrap();
+    gpu.write_buffer(index_buffer, 0, &index_bytes).unwrap();
+    let geometry = gpu.create_geometry(&GeometryDesc { shader, vertex_buffers: &[], index_buffer }).unwrap();
+    let sampler = gpu.create_sampler(SamplerState::default()).unwrap();
+    let atlas_slot = ATLAS_BLIT.texture_slot("atlas");
+
+    let read_atlas =
+        |atlas: &mut DynamicTextureAtlas, gpu: &mut mln_wgpu::WebGpu, context: &mut Context| -> (Size, Vec<u8>) {
+            atlas.upload(gpu, context);
+            assert!(!context.device().failed());
+            let page_entry = atlas.pages.iter().find(|p| p.id == page.lease.page()).unwrap();
+            let page_size = page_entry.texture.size();
+            let atlas_tex = context
+                .gpu_texture(page_entry.texture.texture().expect("uploaded atlas texture"))
+                .expect("gpu texture")
+                .id();
+            let target_size = mln_gfx::Size::new(page_size.width, page_size.height);
+            let dst = gpu
+                .create_texture(&TextureDesc {
+                    label: "atlas-readback",
+                    size: target_size,
+                    format: TextureFormat::Rgba8Unorm,
+                    usage: TextureUsage { render_target: true, copy_src: true, ..Default::default() },
+                    mipmapped: false,
+                    sample_count: 1,
+                })
+                .unwrap();
+            let bindings = gpu
+                .create_bindings(&BindingsDesc {
+                    label: "atlas-blit",
+                    shader,
+                    entries: &[BindGroupEntry::Texture { slot: atlas_slot, texture: atlas_tex, sampler }],
+                })
+                .unwrap();
+            gpu.begin_pass(&PassDesc {
+                label: "atlas-blit",
+                color: Some(ColorAttachment::stored(dst, LoadOp::Clear(Rgba::TRANSPARENT))),
+                depth_stencil: None,
+            })
+            .unwrap();
+            gpu.draw(&Draw {
+                pipeline,
+                bindings,
+                geometry,
+                first_index: 0,
+                index_count: 3,
+                base_vertex: 0,
+                first_instance: 0,
+                instance_count: 1,
+                global_index: 0,
+                dynamic: DynamicState {
+                    depth_range: (0.0, 1.0),
+                    scissor: Scissor::whole(target_size),
+                    stencil_reference: 0,
+                    blend_constant: Rgba::TRANSPARENT,
+                    line_width: 1.0,
+                },
+            })
+            .unwrap();
+            gpu.end_pass().unwrap();
+            let read = gpu.read_texture(dst, TextureRegion::whole(target_size)).unwrap();
+            let pixels = gpu.take_readback(read, Wait::UntilDone).unwrap().unwrap();
+            gpu.destroy(bindings.into()).unwrap();
+            gpu.destroy(dst.into()).unwrap();
+            (page_size, pixels)
+        };
+
+    let check = |page_size: Size, pixels: &[u8], icon_quad: u8, pattern_quad: u8| {
+        let px = |x: u16, y: u16| -> [u8; 4] {
+            let i = (usize::from(y) * page_size.width as usize + usize::from(x)) * 4;
+            pixels[i..i + 4].try_into().unwrap()
+        };
+        // Icon bin: interior matches sub-rect, 2px padding stays transparent.
+        for y in 0..8u32 {
+            for x in 0..8u32 {
+                assert_eq!(
+                    px(icon_rect.x + 2 + x as u16, icon_rect.y + 2 + y as u16),
+                    quadrant_pixel(icon_quad, x, y),
+                    "icon texel ({x},{y})"
+                );
+            }
+        }
+        assert_eq!(px(icon_rect.x + 1, icon_rect.y + 5), [0, 0, 0, 0], "icon border must not wrap");
+        assert_eq!(px(icon_rect.x + 10, icon_rect.y + 5), [0, 0, 0, 0], "icon border must not wrap");
+
+        // Pattern bin: interior matches sub-rect, 1px inner border wraps opposite edges + corners, outer border transparent.
+        for y in 0..8u32 {
+            for x in 0..8u32 {
+                assert_eq!(
+                    px(pattern_rect.x + 2 + x as u16, pattern_rect.y + 2 + y as u16),
+                    quadrant_pixel(pattern_quad, x, y),
+                    "pattern texel ({x},{y})"
+                );
+            }
+        }
+        assert_eq!(px(pattern_rect.x + 1, pattern_rect.y + 2), quadrant_pixel(pattern_quad, 7, 0), "left wrap");
+        assert_eq!(px(pattern_rect.x + 10, pattern_rect.y + 2), quadrant_pixel(pattern_quad, 0, 0), "right wrap");
+        assert_eq!(px(pattern_rect.x + 2, pattern_rect.y + 1), quadrant_pixel(pattern_quad, 0, 7), "top wrap");
+        assert_eq!(px(pattern_rect.x + 2, pattern_rect.y + 10), quadrant_pixel(pattern_quad, 0, 0), "bottom wrap");
+        assert_eq!(px(pattern_rect.x + 1, pattern_rect.y + 1), [0, 0, 0, 0], "padding corner stays transparent");
+        assert_eq!(px(pattern_rect.x, pattern_rect.y + 5), [0, 0, 0, 0], "outer padding stays transparent");
+    };
+
+    let region_tl = TextureRegion { x: 0, y: 0, size: mln_gfx::Size::new(8, 8) };
+    let region_br = TextureRegion { x: 8, y: 8, size: mln_gfx::Size::new(8, 8) };
+
+    // Frame 1: icon from top-left (quad 0), pattern from bottom-right (quad 3).
+    let sheet1 = make_sheet([0, 1, 2, 3]);
+    let frames1 = Arc::new(ImageFrames::from_iter([
+        ("badge".into(), Arc::new(ImageFrame::texture(sheet1.clone(), region_tl))),
+        ("tile".into(), Arc::new(ImageFrame::texture(sheet1, region_br))),
+    ]));
+    assert!(atlas.set_frames(&frames1));
+    let (page_size, pixels1) = read_atlas(&mut atlas, &mut gpu, &mut context);
+    check(page_size, &pixels1, 0, 3);
+
+    // Frame 2: updated sheet replaces both sub-rects in place.
+    let sheet2 = make_sheet([2, 3, 0, 1]);
+    let frames2 = Arc::new(ImageFrames::from_iter([
+        ("badge".into(), Arc::new(ImageFrame::texture(sheet2.clone(), region_tl))),
+        ("tile".into(), Arc::new(ImageFrame::texture(sheet2, region_br))),
+    ]));
+    assert!(atlas.set_frames(&frames2));
+    let (page_size, pixels2) = read_atlas(&mut atlas, &mut gpu, &mut context);
+    check(page_size, &pixels2, 2, 1);
+
+    atlas.clear_frames();
+    drop(page);
+    gpu.destroy(sampler.into()).unwrap();
+    gpu.destroy(geometry.into()).unwrap();
+    gpu.destroy(index_buffer.into()).unwrap();
+    gpu.destroy(pipeline.into()).unwrap();
+    gpu.destroy(shader.into()).unwrap();
+    context.tear_down(&mut gpu);
+}

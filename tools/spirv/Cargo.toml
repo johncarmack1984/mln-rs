@@ -24,6 +24,9 @@ mln_location_puck = { workspace = true, default-features = true }
 mln_ngon = { workspace = true, default-features = true }
 mln_particles = { workspace = true, default-features = true }
 mln_space = { workspace = true, default-features = true }
+mln_example_common = { package = "mln-rs-example-common", path = "../../examples/common", features = [
+  "glsl-es",
+] }
 
 [lints]
 workspace = true

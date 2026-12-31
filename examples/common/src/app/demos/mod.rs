@@ -7,6 +7,7 @@ mod drone_flight;
 mod elevated_streets;
 mod forecast;
 mod global_atmosphere;
+pub(crate) use self::forecast::sprite as forecast_sprite;
 mod heat_spread;
 mod highway_shields;
 mod image_effects;

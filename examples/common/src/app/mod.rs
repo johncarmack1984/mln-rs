@@ -17,6 +17,7 @@ use mln_style::error::Error;
 use mln_style::image::StyleImage;
 
 pub use self::camera::free_bearing_options;
+pub(crate) use self::demos::forecast_sprite;
 pub use self::lod::LodState;
 pub use self::overlays::apply_tool_overlays;
 pub use self::schema::{

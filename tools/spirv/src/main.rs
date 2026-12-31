@@ -136,6 +136,9 @@ fn plugins(root: &Path, generate: bool) -> mln_plugin::Result<()> {
         .init(&Host::from_backend(&host("crates/plugins/particles/src/shader.br")))?;
     mln_space::StarfieldPlugin::default().init(&Host::from_backend(&host("crates/plugins/space/src/starfield.br")))?;
     mln_space::BackdropPlugin::default().init(&Host::from_backend(&host("crates/plugins/space/src/backdrop.br")))?;
+    mln_example_common::init_forecast_sprite_program(&Host::from_backend(&host(
+        "examples/common/src/app/demos/forecast/shader.br",
+    )))?;
     mln_gltf::GltfPlugin::new().init(&Host::from_backend(&PluginHost {
         defines: &[
             &[],

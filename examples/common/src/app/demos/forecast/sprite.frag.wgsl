@@ -1,11 +1,6 @@
-// Procedural animated weather sheet: 18 icons (cells 0..17) plus a seamlessly
-// tileable ocean wave pattern (cell 18) on a 5x4 grid of 128x128 cells.
-// Translated at build time by `examples/common/build.rs` for every backend.
-
 const TAU: f32 = 6.2831853;
 const AA: f32 = 0.025;
 
-// Composable layer bits for each WMO weather icon.
 const F_SUN: u32 = 1u;
 const F_MOON: u32 = 2u;
 const F_BACK: u32 = 4u;
@@ -18,30 +13,7 @@ const F_SNOW: u32 = 256u;
 const F_HAIL: u32 = 512u;
 const F_BOLT: u32 = 1024u;
 const F_FOG: u32 = 2048u;
-
-fn icon_flags(idx: u32) -> u32 {
-    switch idx {
-        case 0u: { return F_SUN; }
-        case 1u: { return F_MOON; }
-        case 2u: { return F_SUN | F_BACK | F_CLOUD; }
-        case 3u: { return F_MOON | F_BACK | F_CLOUD; }
-        case 4u: { return F_BACK_CLOUD | F_CLOUD; }
-        case 5u: { return F_BACK_CLOUD | F_DARK; }
-        case 6u: { return F_CLOUD | F_FOG; }
-        case 7u: { return F_CLOUD | F_DRIZZLE; }
-        case 8u: { return F_CLOUD | F_RAIN; }
-        case 9u: { return F_CLOUD | F_RAIN | F_SNOW; }
-        case 10u: { return F_CLOUD | F_SNOW; }
-        case 11u: { return F_DARK | F_BOLT; }
-        case 12u: { return F_DARK | F_RAIN | F_BOLT; }
-        case 13u: { return F_DARK | F_HAIL; }
-        case 14u: { return F_SUN | F_BACK | F_CLOUD | F_RAIN; }
-        case 15u: { return F_MOON | F_BACK | F_CLOUD | F_RAIN; }
-        case 16u: { return F_SUN | F_BACK | F_CLOUD | F_SNOW; }
-        case 17u: { return F_MOON | F_BACK | F_CLOUD | F_SNOW; }
-        default: { return 0u; }
-    }
-}
+const F_OCEAN: u32 = 4096u;
 
 fn over(bg: vec4<f32>, rgb: vec3<f32>, a: f32) -> vec4<f32> {
     let fg = vec4<f32>(rgb * a, a);
@@ -70,9 +42,11 @@ fn sd_cloud(p: vec2<f32>) -> f32 {
 
 fn layer_sun(bg: vec4<f32>, p: vec2<f32>, t: f32, r: f32) -> vec4<f32> {
     let d = length(p);
-    let ang = atan2(p.y, p.x) + t * 0.55;
-    let rays = pow(0.5 + 0.5 * cos(ang * 8.0), 4.0)
-        * smoothstep(r * 1.95, r * 1.12, d)
+    let ang = select(0.0, atan2(p.y, p.x), d > 1e-5) + t * 0.55;
+    let s = 0.5 + 0.5 * cos(ang * 8.0);
+    let s2 = s * s;
+    let rays = s2 * s2
+        * (1.0 - smoothstep(r * 1.12, r * 1.95, d))
         * smoothstep(r * 0.92, r * 1.18, d);
     var c = over(bg, vec3<f32>(1.0, 0.80, 0.22), rays * 0.85);
     let core = mix(vec3<f32>(1.0, 0.90, 0.34), vec3<f32>(0.99, 0.60, 0.12), clamp(d / r, 0.0, 1.0));
@@ -103,12 +77,13 @@ fn layer_precip(bg: vec4<f32>, p: vec2<f32>, t: f32, flags: u32) -> vec4<f32> {
     if ((flags & (F_RAIN | F_DRIZZLE)) != 0u) {
         let light = (flags & F_DRIZZLE) != 0u;
         let n = select(3, 2, light);
-        for (var i: i32 = 0; i < n; i = i + 1) {
+        for (var i: i32 = 0; i < 3; i = i + 1) {
+            if (i >= n) { break; }
             let fi = f32(i);
             let cyc = fract(t * select(1.45, 1.05, light) + fi * 0.37);
             let a = vec2<f32>((fi - 0.5 * f32(n - 1)) * 0.30, 0.24 + cyc * 0.48);
             let d = sd_seg(p, a, a + vec2<f32>(-0.07, 0.17));
-            let fade = smoothstep(0.0, 0.16, cyc) * smoothstep(1.0, 0.78, cyc);
+            let fade = smoothstep(0.0, 0.16, cyc) * (1.0 - smoothstep(0.78, 1.0, cyc));
             c = over(c, vec3<f32>(0.30, 0.68, 0.98), cov(d - select(0.036, 0.026, light)) * fade);
         }
     }
@@ -119,7 +94,7 @@ fn layer_precip(bg: vec4<f32>, p: vec2<f32>, t: f32, flags: u32) -> vec4<f32> {
             let cyc = fract(t * select(0.75, 1.55, hail) + fi * 0.33 + 0.15);
             let sway = select(sin(t * 2.2 + fi * 2.1) * 0.06, 0.0, hail);
             let ctr = vec2<f32>((fi - 1.0) * 0.28 + sway, 0.26 + cyc * 0.52);
-            let fade = smoothstep(0.0, 0.16, cyc) * smoothstep(1.0, 0.78, cyc);
+            let fade = smoothstep(0.0, 0.16, cyc) * (1.0 - smoothstep(0.78, 1.0, cyc));
             let col = select(vec3<f32>(0.90, 0.96, 1.00), vec3<f32>(0.76, 0.88, 0.98), hail);
             c = over(c, col, cov(length(p - ctr) - select(0.062, 0.055, hail)) * fade);
         }
@@ -130,7 +105,8 @@ fn layer_precip(bg: vec4<f32>, p: vec2<f32>, t: f32, flags: u32) -> vec4<f32> {
 fn wave_band(uv: vec2<f32>, y0: f32, amp: f32, phase: f32) -> f32 {
     let curve = y0 + sin(uv.x * TAU + phase) * amp + sin(uv.x * TAU * 2.0 - phase * 0.7) * (amp * 0.28);
     let dy = fract(uv.y - curve + 0.5) - 0.5;
-    let crest = exp(-pow(dy / 0.042, 2.0));
+    let k = dy / 0.042;
+    let crest = exp(-(k * k));
     let sheen = 0.55 + 0.45 * sin(uv.x * TAU + phase * 1.3 + y0 * TAU);
     return crest * sheen;
 }
@@ -146,15 +122,13 @@ fn shade_ocean(uv: vec2<f32>, t: f32) -> vec4<f32> {
     return vec4<f32>(col, 1.0);
 }
 
-fn shade_sheet(px: vec2<f32>, t: f32) -> vec4<f32> {
-    let col = u32(px.x / 128.0);
-    let row = u32(px.y / 128.0);
-    let idx = row * 5u + col;
-    let uv = fract(px / 128.0);
-    if (idx == 18u) {
+@fragment
+fn main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
+    let t = props.time;
+    let flags = props.flags;
+    if ((flags & F_OCEAN) != 0u) {
         return shade_ocean(uv, t);
     }
-    let flags = icon_flags(idx);
     if (flags == 0u) {
         return vec4<f32>(0.0);
     }

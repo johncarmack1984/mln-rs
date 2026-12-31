@@ -68,6 +68,9 @@ pub fn registry_with_clock(clock: OpeningHoursClock) -> Arc<Registry> {
     mln_space::register(&mut builder).expect("space registers once");
     mln_clip::register(&mut builder).expect("clip registers once");
 
+    // Sprite plugins
+    builder.add_sprite_plugin(app::forecast_sprite::ForecastSprites).expect("forecast sprites register once");
+
     // Expression plugins
     builder.add_expression_plugin(CameraScalePlugin::new()).expect("camera-scale registers once");
     builder.add_expression_plugin(TileDebugColorPlugin::new()).expect("tile-debug-color registers once");
@@ -92,6 +95,13 @@ pub fn registry_with_clock(clock: OpeningHoursClock) -> Arc<Registry> {
 #[must_use]
 pub fn registry() -> Arc<Registry> {
     registry_with_handles().0
+}
+
+/// Registers the Forecast sprite shader program against `host` for offline
+/// Vulkan SPIR-V compilation (`tools/spirv`).
+#[doc(hidden)]
+pub fn init_forecast_sprite_program(host: &mln_plugin::Host<'_>) -> mln_plugin::Result<mln_plugin::Program> {
+    app::forecast_sprite::create_program(|desc| host.create_program(desc))
 }
 
 /// Directory containing shared showcase assets (`examples/common/assets`).
@@ -126,6 +136,7 @@ mod tests {
         assert!(style.layer_type(mln_image_process::LAYER_TYPE).is_some());
         assert!(style.layer_type(mln_particles::LAYER_TYPE).is_some());
         assert!(style.layer_type(mln_clip::LAYER_TYPE).is_some());
+        assert!(registry.sprite_type("forecast").is_some());
         assert!(style.functions().get(mln_camera_scale::CAMERA_SCALE_EXPRESSION).is_some());
         assert!(style.functions().get(mln_debug_overlays::TILE_DEBUG_COLOR_EXPRESSION).is_some());
         assert!(style.functions().get(mln_regex::REGEX_MATCH_EXPRESSION).is_some());
