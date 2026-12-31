@@ -650,7 +650,7 @@ path = "tests/main.rs"
 # each with its crate re-exported: by default Metal on Apple, D3D12/Vulkan/GL
 # on Windows, Vulkan/GL on other native targets, and WebGL2 in the browser.
 [features]
-default = ["default-backends", "mlt", "mvt", "sqlite-cache"]
+default = ["default-backends", "mlt", "mvt", "pmtiles", "sqlite-cache"]
 # The target's default render backends: Metal only on Apple platforms, and
 # the platform's native backends elsewhere.
 default-backends = [
@@ -671,6 +671,8 @@ gl = ["mln_engine/gl", "dep:mln_gl", "mln_gl?/macos"]
 # and offline regions fail with `ErrorKind::Unsupported`, as does the ambient
 # cache unless `memory-cache` is on.
 sqlite-cache = ["mln_engine/sqlite-cache"]
+# PMTiles archive file source (`pmtiles://` URLs).
+pmtiles = ["mln_engine/pmtiles"]
 # Mapbox Vector Tiles (MVT) sources. Without this feature mln-rs links no MVT
 # decoder, and MVT sources draw nothing.
 mvt = ["mln_engine/mvt"]

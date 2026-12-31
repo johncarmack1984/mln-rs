@@ -17,8 +17,8 @@ if grep -Eq '^(rusqlite|libsqlite3-sys) ' < <(cargo tree -p mln-rs-c --no-defaul
     echo "error: mln-rs-c without its sqlite-cache feature still depends on SQLite" >&2
     exit 1
 fi
-dev_shell cargo test -p mln-rs-engine --no-default-features --features mvt,memory-cache --lib -- storage::
+dev_shell cargo test -p mln-rs-engine --no-default-features --features mvt,pmtiles,memory-cache --lib -- storage::
 # The runtime's tests build with every backend, so only `sqlite-cache` is off.
 # nextest fails a run that matches no test.
-dev_shell cargo nextest run -p mln-rs-runtime --no-default-features --features mvt,metal,vulkan,d3d12,gl,memory-cache \
+dev_shell cargo nextest run -p mln-rs-runtime --no-default-features --features mvt,pmtiles,metal,vulkan,d3d12,gl,memory-cache \
     --test integration -E 'test(=actor::resources::cache_operations_reach_the_cache_that_maps_load_through)'

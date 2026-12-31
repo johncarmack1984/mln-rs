@@ -13,6 +13,7 @@ pub fn compress(raw: &[u8]) -> Result<Vec<u8>, String> {
 
 /// Whether `v` is longer than two bytes and starts with a gzip or zlib header
 /// (with one of the four usual zlib compression levels).
+#[cfg(any(has_cache_database, feature = "pmtiles", test))]
 #[must_use]
 pub(crate) fn is_compressed(v: &[u8]) -> bool {
     if v.len() > 2 {
@@ -37,6 +38,7 @@ pub(crate) fn is_compressed(v: &[u8]) -> bool {
 /// Inflates a zlib or gzip stream (zlib's header auto-detection,
 /// `MAX_WBITS + 32`). Bytes after the end of the stream are ignored, and a
 /// stream that ends early is an error.
+#[cfg(any(has_cache_database, feature = "pmtiles", test))]
 pub(crate) fn decompress(raw: &[u8]) -> Result<Vec<u8>, String> {
     if raw.len() >= 2 && raw[0] == 0x1f && raw[1] == 0x8b {
         // gzip (rfc1952): one member; zlib checks the CRC-32 and size trailer.

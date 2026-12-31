@@ -37,7 +37,12 @@ gpu-check = ["mln_builtins/gpu-conformance", "dep:mln_gfx"]
 js-sys.workspace = true
 # The video sources' players (`WebPlayers`).
 mln_builtins = { workspace = true, default-features = true }
-mln_engine = { workspace = true, features = ["mlt", "mvt", "web-exports"] }
+mln_engine = { workspace = true, features = [
+  "mlt",
+  "mvt",
+  "pmtiles",
+  "web-exports",
+] }
 # Shared example helpers: EPSG:3413 projection, runtime registry, terrain and projection edits.
 mln_example_common = { package = "mln-rs-example-common", path = "../common" }
 mln_gfx = { workspace = true, optional = true }

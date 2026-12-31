@@ -35,12 +35,15 @@ path = "tests/main.rs"
 default = [
   "default-backends",
   "mvt",
+  "pmtiles",
   "sqlite-cache",
   "font-face-shaper",
   "system-fonts",
   "layers",
   "video",
 ]
+# PMTiles archive file source (`pmtiles://` URLs).
+pmtiles = ["mln_engine/pmtiles"]
 # Mapbox Vector Tiles (MVT) decoding.
 mvt = ["mln_engine/mvt"]
 # The target's default render backends: Metal only on Apple platforms, and

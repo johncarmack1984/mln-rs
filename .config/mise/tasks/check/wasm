@@ -49,11 +49,11 @@ lacks '^(png|image-webp|harfrust|skrifa|ab_glyph_rasterizer|wuff) ' -p mln-rs-we
 lacks '^icu_' -p mln-rs-web --edges normal
 lacks '^tracing-subscriber ' -p mln-rs-web --edges normal
 for backend in webgpu gl; do
-    for features in "$backend" "$backend,mvt,mlt,layers,video,plugins"; do
+    for features in "$backend" "$backend,mvt,pmtiles,mlt,layers,video,plugins"; do
         cargo clippy --target wasm32-unknown-unknown -p mln-rs-c --no-default-features --features "$features"
         lacks '^(rusqlite|icu_|png|image-webp|harfrust|skrifa|ab_glyph_rasterizer|wuff) ' -p mln-rs-c --no-default-features --features "$features" --edges normal
         lacks '^cc ' -p mln-rs-c --no-default-features --features "$features" --edges normal,build
     done
 done
-lacks '^(mln-rs-gl|glow|mln-rs-wgpu|wgpu) ' -p mln-rs-c --no-default-features --features webgpu,mvt,mlt,layers,video,plugins --edges normal
-lacks '^(mln-rs-webgpu|mln-rs-wgpu|wgpu) ' -p mln-rs-c --no-default-features --features gl,mvt,mlt,layers,video,plugins --edges normal
+lacks '^(mln-rs-gl|glow|mln-rs-wgpu|wgpu) ' -p mln-rs-c --no-default-features --features webgpu,mvt,pmtiles,mlt,layers,video,plugins --edges normal
+lacks '^(mln-rs-webgpu|mln-rs-wgpu|wgpu) ' -p mln-rs-c --no-default-features --features gl,mvt,pmtiles,mlt,layers,video,plugins --edges normal

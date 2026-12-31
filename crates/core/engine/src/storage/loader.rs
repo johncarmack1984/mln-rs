@@ -23,6 +23,7 @@ use crate::storage::memory_cache::MemoryCache;
 use crate::storage::network_status::NetworkStatus;
 #[cfg(not(target_family = "wasm"))]
 use crate::storage::online_file_source::OnlineFileSource;
+#[cfg(feature = "pmtiles")]
 use crate::storage::pmtiles_file_source::PMTilesFileSource;
 use crate::storage::request::{Request, Responder};
 use crate::storage::resource::Resource;
@@ -263,10 +264,15 @@ impl LoaderBuilder {
             database: self.database,
             network: self.network,
         };
-        // PMTiles archives load through the same file sources, but a PMTiles
-        // archive inside another isn't one.
-        let archives: Arc<dyn FileSource> = Arc::new(Loader { sources: Arc::new(sources.clone()) });
-        sources.pmtiles = Some(Arc::new(PMTilesFileSource::new(archives, pool)));
+        #[cfg(feature = "pmtiles")]
+        {
+            // PMTiles archives load through the same file sources, but a PMTiles
+            // archive inside another isn't one.
+            let archives: Arc<dyn FileSource> = Arc::new(Loader { sources: Arc::new(sources.clone()) });
+            sources.pmtiles = Some(Arc::new(PMTilesFileSource::new(archives, pool)));
+        }
+        #[cfg(not(feature = "pmtiles"))]
+        let _ = (&mut sources, pool);
         Loader { sources: Arc::new(sources) }
     }
 }

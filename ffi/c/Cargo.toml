@@ -31,6 +31,7 @@ default = [
   "default-backends",
   "mlt",
   "mvt",
+  "pmtiles",
   "sqlite-cache",
   "font-face-shaper",
   "system-fonts",
@@ -52,6 +53,8 @@ metal = ["mln_runtime/metal", "dep:mln_mtl", "dep:objc2"]
 vulkan = ["mln_runtime/vulkan", "dep:mln_vulkan", "mln_vulkan?/macos"]
 d3d12 = ["mln_runtime/d3d12", "dep:mln_d3d12"]
 gl = ["mln_runtime/gl", "dep:mln_gl", "mln_gl?/macos"]
+# PMTiles archive file source (`pmtiles://` URLs).
+pmtiles = ["mln_runtime/pmtiles", "mln_engine/pmtiles"]
 # Mapbox Vector Tiles (MVT) decoding.
 mvt = ["mln_runtime/mvt", "mln_engine/mvt"]
 # MapLibre Tiles (MLT) decoding.

@@ -10,6 +10,7 @@
 
 #[cfg(target_os = "android")]
 pub mod android;
+#[cfg(any(has_cache_database, feature = "pmtiles", test))]
 mod archive_tilejson;
 mod asset_file_source;
 pub mod cache_policy;
@@ -47,6 +48,7 @@ pub(crate) mod offline_database;
 #[cfg(has_cache_database)]
 mod offline_schema;
 pub(crate) mod online_file_source;
+#[cfg(feature = "pmtiles")]
 mod pmtiles_file_source;
 #[cfg(not(any(target_family = "wasm", target_vendor = "apple")))]
 mod redirect;

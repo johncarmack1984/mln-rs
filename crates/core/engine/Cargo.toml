@@ -24,10 +24,13 @@ default = [
   "font-face-shaper",
   "mlt",
   "mvt",
+  "pmtiles",
   "sqlite-cache",
   "system-fonts",
   "web-exports",
 ]
+# PMTiles archive file source (`pmtiles://` URLs).
+pmtiles = ["dep:bytes", "dep:pmtiles"]
 # Mapbox Vector Tiles (MVT), decoded with fast-mvt. Without it, MVT sources
 # draw nothing.
 mvt = ["dep:fast-mvt"]
@@ -120,7 +123,7 @@ stub-file-source = []
 ab_glyph_rasterizer = { workspace = true, optional = true }
 bytemuck = { workspace = true, features = ["extern_crate_alloc"] }
 buffa.workspace = true
-bytes.workspace = true
+bytes = { workspace = true, optional = true }
 etagere.workspace = true
 fast-mvt = { workspace = true, optional = true }
 flate2.workspace = true
@@ -145,7 +148,7 @@ mln_wire = { workspace = true, features = [
 mlt-core = { workspace = true, optional = true }
 parking_lot.workspace = true
 percent-encoding.workspace = true
-pmtiles.workspace = true
+pmtiles = { workspace = true, optional = true }
 png = { workspace = true, optional = true }
 serde_json.workspace = true
 skrifa = { workspace = true, optional = true }
