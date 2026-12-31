@@ -1,4 +1,4 @@
-//! Git worktree preparation, harness overlay, Cargo builds, file locking, and
+//! The base's checkout, harness overlay, Cargo builds, file locking, and
 //! kept-sample storage for benchmark comparisons.
 
 use std::ffi::OsString;
@@ -85,14 +85,15 @@ pub(super) fn has_layout_probe(tree: &Path) -> bool {
     std::fs::read_to_string(tree.join("tools/bench/Cargo.toml")).is_ok_and(|manifest| manifest.contains("layout-probe"))
 }
 
-/// Checks `commit` out at `tree`, a worktree of the checkout's repository,
+/// Checks `commit` out at `tree`, a clone that borrows the objects of the
+/// checkout's repository, which keeps no record of it as it does of a worktree,
 /// with `tools/bench` a member of its workspace, and with `overlay` lays
 /// this checkout's harness over it: `tools/bench`, and each library's
 /// `bench` module, in place of the commit's. A file is written only where
 /// its contents differ, so that Cargo builds again only what changed since
 /// the last comparison.
 pub(super) fn prepare_tree(root: &Path, tree: &Path, commit: &str, overlay: bool) -> Result<(), String> {
-    if tree.join(".git").exists() {
+    if tree.join(".git").is_dir() {
         let switched = git(tree, &["rev-parse", "HEAD"]).ok().as_deref() != Some(commit);
         // With the overlay, the tree keeps the harness of the last
         // comparison when it has the commit already. Without, it goes back
@@ -113,7 +114,8 @@ pub(super) fn prepare_tree(root: &Path, tree: &Path, commit: &str, overlay: bool
             std::fs::remove_dir_all(tree).map_err(|error| format!("{}: {error}", tree.display()))?;
         }
         let path = tree.to_str().ok_or("a path that isn't UTF-8")?;
-        git(root, &["worktree", "add", "-q", "--force", "--detach", path, commit])?;
+        git(root, &["clone", "-q", "--shared", "--no-checkout", ".", path])?;
+        git(tree, &["checkout", "-q", "--detach", commit])?;
     }
     if overlay {
         sync_dir(&root.join("tools/bench"), &tree.join("tools/bench"))?;
@@ -150,7 +152,7 @@ pub(super) fn prepare_tree(root: &Path, tree: &Path, commit: &str, overlay: bool
         // interrupted generation without removing overlaid untracked files or
         // `target/`.
         git(tree, &["clean", "-q", "-d", "-X", "--force", "-e", "!/target/"])?;
-        generate_spirv(root, &manifest_path, tree)?;
+        generate_spirv(tree)?;
         write_if_changed(&tree.join("tools/spirv/.generated"), commit.as_bytes())?;
     }
     Ok(())
@@ -162,26 +164,20 @@ fn spirv_is_current(tree: &Path, commit: &str) -> bool {
         && tree.join("crates/core/engine/src/spirv/SkyShader.br").is_file()
 }
 
-/// Generates gitignored Vulkan SPIR-V packs in a base comparison worktree when
-/// that commit uses offline SPIR-V packs.
-fn generate_spirv(root: &Path, manifest: &Path, tree: &Path) -> Result<(), String> {
-    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
-    let mut rustflags = std::env::var_os("RUSTFLAGS").unwrap_or_default();
-    if !rustflags.is_empty() {
-        rustflags.push(" ");
-    }
-    rustflags.push("--cfg mln_generate_spirv");
-    let status = Command::new(cargo)
-        .current_dir(root)
-        .args(["run", "-q", "-p", "mln-rs-spirv", "--manifest-path"])
-        .arg(manifest)
-        .arg("--target-dir")
-        .arg(tree.join("target"))
-        .env("RUSTFLAGS", rustflags)
+/// Makes the gitignored Vulkan SPIR-V packs of the base's checkout at `tree`
+/// with its own mise task, which restores them from mise's task cache when any
+/// checkout has made the same ones.
+fn generate_spirv(tree: &Path) -> Result<(), String> {
+    let status = Command::new("mise")
+        .current_dir(tree)
+        .args(["run", "--no-deps", "--quiet", "deps:spirv"])
+        .env("MISE_TRUSTED_CONFIG_PATHS", tree)
+        // Without this checkout's own configuration, which `tree` lies in.
+        .env("MISE_CEILING_PATHS", tree.parent().unwrap_or(tree))
         .env("CARGO_BUILD_WARNINGS", "allow")
         .stdin(Stdio::null())
         .status()
-        .map_err(|error| format!("cargo: {error}"))?;
+        .map_err(|error| format!("mise: {error}"))?;
     if !status.success() {
         return Err(format!("generating SPIR-V packs in {} failed", tree.display()));
     }
@@ -272,7 +268,7 @@ fn write_if_changed(path: &Path, contents: &[u8]) -> Result<(), String> {
 }
 
 /// Holds the comparison's lock in `work` until it drops, so that two
-/// comparisons from one checkout take turns with its worktree.
+/// comparisons from one checkout take turns with the base's.
 pub(super) fn lock(work: &Path) -> Result<File, String> {
     let path = work.join("lock");
     let file = File::create(&path).map_err(|error| format!("{}: {error}", path.display()))?;

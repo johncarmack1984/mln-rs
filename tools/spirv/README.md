@@ -3,7 +3,7 @@
 Vulkan loads precompiled SPIR-V from the program descriptor. Each published
 crate ships its own packs inside its `.crate` archive (`package.include`); in
 the repository, the generated `.br` and `.spv` files are gitignored and built
-locally by `mise` (`deps.spirv`).
+locally by `mise` (`deps:spirv`).
 
 Install the SPIR-V toolchain (`glslc`, `spirv-opt`, `spirv-val`) once with
 `mise bootstrap packages apply`. Any `mise run` or `mise exec` command then

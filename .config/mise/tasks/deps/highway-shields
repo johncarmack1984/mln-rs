@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
 #MISE description="Compile OpenStreetMap Americana's highway shields into a single WOFF2 color font"
-# The deps.highway-shields provider (.config/mise/config.toml) runs this when
-# the font is missing or the generator scripts change. Git ignores the output.
+#MISE sources=["examples/common/assets/highway-shields/generate.py", "examples/common/assets/highway-shields/render_shapes.mjs"]
+#MISE outputs=["examples/common/assets/highway-shields/americana-shields.woff2"]
+#MISE enable_tools=["core:node", "aqua:pnpm/pnpm", "aqua:astral-sh/uv"]
+#MISE cache.enabled=true
+#MISE lock="{{config_root}}/deps:highway-shields"
+# Git ignores the font.
 set -euo pipefail
 for var in $(git rev-parse --local-env-vars); do
     unset "$var"
@@ -9,26 +13,8 @@ done
 
 dir=examples/common/assets/highway-shields
 out="$dir/americana-shields.woff2"
-lock="$dir/.lock"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
-trap 'exit 1' INT TERM
-
-mkdir -p "$(dirname "$lock")"
-until mkdir "$lock" 2>/dev/null; do
-    owner=$(cat "$lock/pid" 2>/dev/null || true)
-    if [[ -n $owner ]] && ! kill -0 "$owner" 2>/dev/null; then
-        rm -rf "$lock"
-        continue
-    fi
-    if ((SECONDS > 600)); then
-        echo "Another highway-shields build holds $lock; remove it if none runs" >&2
-        exit 1
-    fi
-    sleep 1
-done
-echo $$ >"$lock/pid"
-trap 'rm -rf "$work" "$lock"' EXIT
 
 americana_commit=e966d14e3f913dc03e5daac91c2dee74e019f85e
 shield_gen_version=0.2.1
@@ -45,11 +31,11 @@ cat >"$work/package.json" <<EOF
 EOF
 pnpm --dir "$work" install --ignore-scripts --silent
 cp "$dir/render_shapes.mjs" "$work/render_shapes.mjs"
-node "$work/render_shapes.mjs" "$work/shields.json" "$work/shapes.json"
+node "$work/render_shapes.mjs" "$work/shields.json" "$work/shapes.json" >/dev/null
 
 uv run "$dir/generate.py" \
     --shields-json "$work/shields.json" \
     --shapes-json "$work/shapes.json" \
     --icons-dir "$work/icons" \
     --font "$work/NotoSans.ttf" \
-    --output "$out"
+    --output "$out" >/dev/null

@@ -28,7 +28,8 @@ MLN_ZIG_CC_TARGET = "x86_64-freebsd"
 CC_x86_64_unknown_freebsd = "{{ config_root }}/tools/zig-cc.sh"
 AR_x86_64_unknown_freebsd = "zig ar"
 CARGO_TARGET_X86_64_UNKNOWN_FREEBSD_LINKER = "{{ config_root }}/tools/zig-cc.sh"
-ANYVM = { value = "{{ tools['http:anyvm'].path }}/anyvm.py", tools = true }
+# The condition is for tasks whose `enable_tools` leaves the tool out.
+ANYVM = { value = "{% if tools['http:anyvm'] is defined %}{{ tools['http:anyvm'].path }}{% endif %}/anyvm.py", tools = true }
 # Cargo's runner: the virtual machine sees the checkout at its own path, so a
 # test gets its package directory and the RUST_ and MLN_ variables.
 CARGO_TARGET_X86_64_UNKNOWN_FREEBSD_RUNNER = "devices-cli exec freebsd --release {{ env.MLN_FREEBSD_RELEASE }} --env CARGO_MANIFEST_DIR --env RUST_* --env MLN_* --"

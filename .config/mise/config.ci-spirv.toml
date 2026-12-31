@@ -1,4 +1,0 @@
-# Applied in CI after `setup-ci-deps` restores precompiled SPIR-V packs from
-# cache so `mise` skips rebuilding `deps.spirv` while keeping other auto deps.
-[deps.spirv]
-auto = false

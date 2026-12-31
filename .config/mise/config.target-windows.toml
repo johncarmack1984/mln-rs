@@ -40,7 +40,8 @@ CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER = "{{ config_root }}/tools/mingw-libgc
 # Cargo's runners for the x64 targets: devices-cli gives this checkout its own
 # Wine prefix, with vkd3d-proton and DXC in its system directory, and runs each
 # test there.
-MLN_WINE_RUNNER = { value = "devices-cli exec wine --dll {{ tools['github:HansKristian-Work/vkd3d-proton'].path }}/x64 --dll {{ tools['github:microsoft/DirectXShaderCompiler'].path }}/bin/x64 --", tools = true }
+# The condition is for tasks whose `enable_tools` leaves the tool out.
+MLN_WINE_RUNNER = { value = "devices-cli exec wine --dll {% if tools['github:HansKristian-Work/vkd3d-proton'] is defined %}{{ tools['github:HansKristian-Work/vkd3d-proton'].path }}{% endif %}/x64 --dll {% if tools['github:microsoft/DirectXShaderCompiler'] is defined %}{{ tools['github:microsoft/DirectXShaderCompiler'].path }}{% endif %}/bin/x64 --", tools = true }
 CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_RUNNER = { value = "{{ env.MLN_WINE_RUNNER }}", tools = true }
 CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUNNER = { value = "{{ env.MLN_WINE_RUNNER }}", tools = true }
 CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUNNER = { value = "{{ env.MLN_WINE_RUNNER }}", tools = true }

@@ -39,7 +39,8 @@ CARGO_TARGET_X86_64_UNKNOWN_LINUX_OHOS_LINKER = { value = "{{ env.CC_x86_64_unkn
 # test gets a copy of its package directory and the RUST_ and MLN_ variables.
 CARGO_TARGET_AARCH64_UNKNOWN_LINUX_OHOS_RUNNER = "devices-cli exec harmonyos --sync-env CARGO_MANIFEST_DIR --env RUST_* --env MLN_* --"
 # And for the x86_64 target, on the OpenHarmony emulator.
-OHOS_EMULATOR_IMAGES = { value = "{{ tools['http:oniro-emulator'].path }}/images", tools = true }
+# The condition is for tasks whose `enable_tools` leaves the tool out.
+OHOS_EMULATOR_IMAGES = { value = "{% if tools['http:oniro-emulator'] is defined %}{{ tools['http:oniro-emulator'].path }}{% endif %}/images", tools = true }
 CARGO_TARGET_X86_64_UNKNOWN_LINUX_OHOS_RUNNER = "devices-cli exec ohos --sync-env CARGO_MANIFEST_DIR --env RUST_* --env MLN_* --"
 # A device runs a test from a copy of its package: nextest's target profile
 # (.config/nextest.toml) and the render suite in the test's process.

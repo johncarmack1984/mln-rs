@@ -1,8 +1,15 @@
 #!/usr/bin/env bash
 #MISE description="Download the MapLibre Style Spec and its shared render and expression tests at the pinned commit"
-# The deps.style-spec provider (.config/mise/config.toml) runs this when the
-# commit below changes or the copy of the tests is missing: bump `commit` to
-# move mln-rs to another of the spec's commits, then run
+#MISE sources=[".config/mise/tasks/deps/style-spec"]
+#MISE outputs=[
+#MISE   "tools/render-test/testdata/style-spec",
+#MISE   "tools/expression-test/testdata/style-spec",
+#MISE   "tools/style-codegen/v8.json",
+#MISE ]
+#MISE enable_tools=[]
+#MISE cache.enabled=true
+#MISE lock="{{config_root}}/deps:style-spec"
+# Bump `commit` to move mln-rs to another of the spec's commits, then run
 # `mise run generate:style`.
 #
 # Writes the spec's src/reference/v8.json to tools/style-codegen/v8.json, which
@@ -11,9 +18,7 @@
 # style spec's test/integration/render at the commit: the tests, the assets
 # they load and the spec's README of their format; and
 # tools/expression-test/testdata/style-spec with its expression tests. Git
-# ignores both. Their COMMIT files, the provider's outputs, name the commit,
-# and the render tests' SPEC file the Git hash of the v8.json written with
-# them: a v8.json that another commit's replaced downloads again.
+# ignores both.
 set -euo pipefail
 # The environment of a git hook that runs mise, such as its GIT_INDEX_FILE,
 # would turn the commands on the download's checkout to this repository.
@@ -25,37 +30,7 @@ commit=8924bf13e6c8daf5f2deda658f95f69ff161025c
 render=tools/render-test/testdata/style-spec
 expression=tools/expression-test/testdata/style-spec
 checkout="$(mktemp -d)"
-spec=tools/style-codegen/v8.json
-lock=tools/render-test/testdata/.style-spec.lock
 trap 'rm -rf "$checkout"' EXIT
-trap 'exit 1' INT TERM
-
-# One download at a time in this checkout, which takes over the lock of one
-# that died. A copy that another download made of this commit meanwhile is as
-# good as a new one, only older than the pin.
-mkdir -p "$(dirname "$lock")"
-until mkdir "$lock" 2>/dev/null; do
-    owner=$(cat "$lock/pid" 2>/dev/null || true)
-    if [[ -n $owner ]] && ! kill -0 "$owner" 2>/dev/null; then
-        rm -rf "$lock"
-        continue
-    fi
-    if ((SECONDS > 600)); then
-        echo "Another download of the style spec holds $lock; remove it if none runs" >&2
-        exit 1
-    fi
-    sleep 1
-done
-echo $$ >"$lock/pid"
-trap 'rm -rf "$checkout" "$lock"' EXIT
-current() {
-    [[ -d $1/tests && $(cat "$1/COMMIT" 2>/dev/null) == "$commit" ]]
-}
-if current "$render" && current "$expression" &&
-    [[ -s $render/SPEC && $(git hash-object --no-filters "$spec" 2>/dev/null) == $(cat "$render/SPEC") ]]; then
-    touch "$render/COMMIT" "$expression/COMMIT"
-    exit 0
-fi
 
 git -C "$checkout" init -q
 git -C "$checkout" remote add origin https://github.com/maplibre/maplibre-style-spec
@@ -72,11 +47,4 @@ mkdir -p "$(dirname "$render")" "$expression"
 # the link on Windows if the target directory hasn't been copied yet.
 cp -RL "$checkout/test/integration/render" "$render"
 cp -R "$checkout/test/integration/expression/"{tests,LICENSE.txt} "$expression"
-git -C "$checkout" show FETCH_HEAD:src/reference/v8.json >"$spec"
-git -C "$checkout" rev-parse FETCH_HEAD:src/reference/v8.json >"$render/SPEC"
-# Last, so that a copy cut short has none and downloads again.
-echo "$commit" >"$render/COMMIT"
-echo "$commit" >"$expression/COMMIT"
-echo "downloaded maplibre-style-spec@$commit: v8.json," \
-    "$(find "$render/tests" -name style.json | wc -l | tr -d ' ') render tests," \
-    "$(find "$expression/tests" -name test.json | wc -l | tr -d ' ') expression tests"
+git -C "$checkout" show FETCH_HEAD:src/reference/v8.json >tools/style-codegen/v8.json

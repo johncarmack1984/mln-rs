@@ -10,7 +10,6 @@ rustc-ice-*.txt
 # The style spec's tests, which mise deps downloads (.config/mise/config.toml).
 /tools/render-test/testdata/style-spec/
 /tools/expression-test/testdata/style-spec/
-/tools/render-test/testdata/.style-spec.lock/
 # Generated Vulkan SPIR-V packs, which mise deps compiles (.config/mise/config.toml).
 /crates/core/engine/src/spirv/
 /crates/core/builtins/src/spirv/
@@ -19,7 +18,5 @@ rustc-ice-*.txt
 /examples/desktop/src/overlay.*.spv
 /ffi/plugin-c/examples/quad.br
 /tools/spirv/.generated
-/tools/spirv/.spirv.lock/
 # Generated highway shields color font, compiled by mise deps (.config/mise/config.toml).
 /examples/common/assets/highway-shields/americana-shields.woff2
-/examples/common/assets/highway-shields/.lock/

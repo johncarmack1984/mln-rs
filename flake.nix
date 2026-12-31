@@ -22,7 +22,7 @@
           # tools/c-abi-test builds the C ABI suite with CMake against the Vulkan
           # headers and loader, and for its OpenGL preset EGL and OpenGL ES
           # (libglvnd). shaderc (`glslc`) and spirv-tools (`spirv-opt`,
-          # `spirv-val`) compile Vulkan GLSL into SPIR-V packs (`deps.spirv`).
+          # `spirv-val`) compile Vulkan GLSL into SPIR-V packs (`deps:spirv`).
           packages = [
             pkgs.cmake
             pkgs.shaderc

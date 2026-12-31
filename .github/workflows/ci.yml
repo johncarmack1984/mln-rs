@@ -95,78 +95,59 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
-  # Compiles the platform-independent Vulkan SPIR-V packs once per shader-source
-  # hash and saves them to the cross-OS cache so downstream jobs restore them in
-  # seconds instead of running `deps.spirv`. On a cache hit this job finishes in
-  # a few seconds without installing Rust or Vulkan tools.
+  # Compiles the Vulkan SPIR-V packs, which are the same on every platform, for
+  # the jobs that need them. mise keeps them in its task cache by their sources,
+  # so any earlier cache will do, and the latest has the most.
   spirv:
     name: spirv
     if: ${{ github.event.pull_request.state != 'closed' }}
     runs-on: blacksmith-4vcpu-ubuntu-2604
     timeout-minutes: 20
-    outputs:
-      key: ${{ steps.spirv-key.outputs.key }}
+    env:
+      MISE_TASK_CACHE_DIR: /home/runner/.cache/mise-tasks
     steps:
       - uses: $/.github/actions/checkout
 
-      - name: Compute SPIR-V cache key
-        id: spirv-key
-        run: |
-          hash=$(python3 -c '
-          import glob, hashlib, pathlib, tomllib
-          cfg = tomllib.loads(pathlib.Path(".config/mise/config.toml").read_text())
-          files = sorted({
-              p
-              for pat in cfg["deps"]["spirv"]["sources"]
-              for p in glob.glob(pat, recursive=True)
-              if pathlib.Path(p).is_file()
-          })
-          h = hashlib.sha256()
-          for p in files:
-              h.update(p.encode() + b"\0" + pathlib.Path(p).read_bytes() + b"\0")
-          print(h.hexdigest())
-          ')
-          echo "key=spirv-v1-${hash}" >> "$GITHUB_OUTPUT"
+      - uses: $/.github/actions/setup-ci-deps
+        with:
+          rust-cache: "false"
 
-      - name: Check SPIR-V cache
-        id: spirv-cache
+      - name: Restore mise's task cache
+        id: restore
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            crates/core/engine/src/spirv
-            crates/core/builtins/src/spirv
-            crates/plugins/*/src/*.br
-            examples/common/src/app/demos/forecast/shader.br
-            examples/desktop/src/overlay.*.spv
-            ffi/plugin-c/examples/quad.br
-            tools/spirv/.generated
-          key: ${{ steps.spirv-key.outputs.key }}
-          lookup-only: true
-          enableCrossOsArchive: true
+          path: ${{ env.MISE_TASK_CACHE_DIR }}
+          key: spirv-packs-
+          restore-keys: spirv-packs-
 
-      - uses: $/.github/actions/setup-ci-deps
-        if: ${{ steps.spirv-cache.outputs.cache-hit != 'true' }}
-        with:
-          save-rust-cache: ${{ github.ref == 'refs/heads/main' }}
+      - name: Make SPIR-V packs
+        id: packs
+        run: |
+          mise run --no-deps deps:spirv
+          entries=$(find "$MISE_TASK_CACHE_DIR" -name '*.tar.zst' -exec basename {} \; | LC_ALL=C sort | git hash-object --stdin)
+          {
+            echo "key=spirv-packs-$entries"
+            echo "paths<<EOF"
+            mise tasks info deps:spirv --json | jq -r '.outputs[]'
+            echo EOF
+          } >> "$GITHUB_OUTPUT"
 
-      - name: Generate SPIR-V packs
-        if: ${{ steps.spirv-cache.outputs.cache-hit != 'true' }}
-        run: mise run --no-deps deps:spirv
-
-      - name: Save SPIR-V cache
-        if: ${{ steps.spirv-cache.outputs.cache-hit != 'true' }}
+      - name: Save mise's task cache
+        if:
+          ${{ steps.restore.outputs.cache-matched-key != steps.packs.outputs.key
+          }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            crates/core/engine/src/spirv
-            crates/core/builtins/src/spirv
-            crates/plugins/*/src/*.br
-            examples/common/src/app/demos/forecast/shader.br
-            examples/desktop/src/overlay.*.spv
-            ffi/plugin-c/examples/quad.br
-            tools/spirv/.generated
-          key: ${{ steps.spirv-key.outputs.key }}
-          enableCrossOsArchive: true
+          path: ${{ env.MISE_TASK_CACHE_DIR }}
+          key: ${{ steps.packs.outputs.key }}
+
+      - name: Upload SPIR-V packs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: spirv-packs
+          path: ${{ steps.packs.outputs.paths }}
+          retention-days: 7
+          if-no-files-found: error
 
   # The formatters and linters (`mise run check`, .config/hk.pkl), CI planner
   # tests, the API docs as docs.rs builds them, clippy for wasm32 and 32-bit x86
@@ -187,7 +168,7 @@ jobs:
         with:
           save-toolchains: "true"
           save-rust-cache: ${{ github.ref == 'refs/heads/main' }}
-          spirv-cache-key: ${{ needs.spirv.outputs.key }}
+          spirv-artifact: "true"
 
       # libclang for `mise run generate:c-abi`.
       - name: Install system packages
@@ -218,7 +199,7 @@ jobs:
       - uses: $/.github/actions/setup-ci-deps
         with:
           save-rust-cache: ${{ github.ref == 'refs/heads/main' }}
-          spirv-cache-key: ${{ needs.spirv.outputs.key }}
+          spirv-artifact: "true"
 
       - name: Package
         run: mise run ci:package
@@ -247,7 +228,7 @@ jobs:
         with:
           save-toolchains: ${{ matrix.save_toolchains }}
           save-rust-cache: ${{ github.ref == 'refs/heads/main' }}
-          spirv-cache-key: ${{ needs.spirv.outputs.key }}
+          spirv-artifact: "true"
           llvm-tools: ${{ matrix.coverage }}
           lavapipe: ${{ runner.os == 'Linux' }}
           software-gpu: ${{ runner.os == 'Windows' && 'vulkan,wgl' || '' }}
@@ -344,7 +325,7 @@ jobs:
         with:
           rust-cache-key: ${{ matrix.backend }}
           save-rust-cache: ${{ github.ref == 'refs/heads/main' }}
-          spirv-cache-key: ${{ needs.spirv.outputs.key }}
+          spirv-artifact: "true"
           llvm-tools: ${{ matrix.coverage }}
           # Nextest's `backend` profile tests every backend crate (including
           # mln_vulkan and mln_gl's WGL tests) on every Windows backend job.
@@ -457,7 +438,7 @@ jobs:
           save-rust-cache: >-
             ${{ github.ref == 'refs/heads/main' && matrix.backend_only != 'true'
             }}
-          spirv-cache-key: ${{ needs.spirv.outputs.key }}
+          spirv-artifact: "true"
 
       # Named so an infra retry workflow can tell a device boot failure apart
       # from a build or test failure. A boot takes a few minutes at most, so
@@ -557,7 +538,7 @@ jobs:
         with:
           mise-env: ${{ matrix.mise_env }}
           save-rust-cache: ${{ github.ref == 'refs/heads/main' }}
-          spirv-cache-key: ${{ needs.spirv.outputs.key }}
+          spirv-artifact: "true"
 
       - name: Package
         env:
@@ -603,7 +584,7 @@ jobs:
           lavapipe: "true"
           rust-cache-shared-key: web
           save-rust-cache: ${{ github.ref == 'refs/heads/main' }}
-          spirv-cache-key: ${{ needs.spirv.outputs.key }}
+          spirv-artifact: "true"
 
       # The Chromium that examples/web's playwright-core pins, which both
       # checks use. The runner's own Chrome brings the system libraries it
@@ -731,7 +712,7 @@ jobs:
       - uses: $/.github/actions/setup-ci-deps
         with:
           rust-cache-shared-key: web
-          spirv-cache-key: ${{ needs.spirv.outputs.key }}
+          spirv-artifact: "true"
 
       - name: Build the browser demo
         env:
@@ -857,7 +838,7 @@ jobs:
         with:
           lavapipe: "true"
           save-rust-cache: ${{ github.ref == 'refs/heads/main' }}
-          spirv-cache-key: ${{ needs.spirv.outputs.key }}
+          spirv-artifact: "true"
 
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:

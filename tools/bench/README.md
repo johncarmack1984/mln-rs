@@ -384,7 +384,7 @@ Windows' developer mode, without which D3D12 removes the device.
 
 ## Comparing
 
-`mln-bench compare <ref>` checks the ref out in a Git worktree under
+`mln-bench compare <ref>` checks the ref out in a clone under
 `target/bench-compare/tree` and lays this checkout's harness over it: all of
 `tools/bench`, and the libraries' `bench` modules (see
 [Reaching a library's internal stages](#reaching-a-librarys-internal-stages)).
