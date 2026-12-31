@@ -9,10 +9,12 @@
 # examples/web exec playwright-core install --no-shell chromium`).
 set -euo pipefail
 target="${CARGO_TARGET_DIR:-target}"
-dir=$([[ "$usage_profile" == dev ]] && echo debug || echo "$usage_profile")
+# The test-only plugin is not shipped or size-measured, so skip release's fat LTO.
+plugin_profile=$([[ "$usage_profile" == release ]] && echo dev-opt || echo "$usage_profile")
+plugin_dir=$([[ "$plugin_profile" == dev ]] && echo debug || echo "$plugin_profile")
 mise run c-web:build --profile "$usage_profile" "$usage_backend"
-cargo build -p mln-rs-plugin-c --example dynamic_test_plugin --target wasm32-unknown-unknown --profile "$usage_profile"
+cargo build -p mln-rs-plugin-c --example dynamic_test_plugin --target wasm32-unknown-unknown --profile "$plugin_profile"
 node ffi/c/web-check/check.mjs \
   "$target/c-web/$usage_backend" \
   "$usage_backend" \
-  "$target/wasm32-unknown-unknown/$dir/examples/dynamic_test_plugin.wasm"
+  "$target/wasm32-unknown-unknown/$plugin_dir/examples/dynamic_test_plugin.wasm"

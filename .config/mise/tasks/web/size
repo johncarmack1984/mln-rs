@@ -55,4 +55,4 @@ if [[ -t 1 ]]; then
     COLUMNS=$(tput cols 2> /dev/null || echo 100)
     export COLUMNS
 fi
-cargo run --release -q -p mln-rs-binary-size -- "${args[@]}"
+cargo run --profile dev-opt -q -p mln-rs-binary-size -- "${args[@]}"

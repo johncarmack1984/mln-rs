@@ -210,7 +210,7 @@ jobs:
         run: |
           if [[ "$MATRIX_OS" == linux ]]; then
             mise run check:glibc --release
-            cargo run --release -q -p mln-rs-binary-size -- \
+            cargo run --profile dev-opt -q -p mln-rs-binary-size -- \
               target/x86_64-unknown-linux-gnu/release/libmaplibre_native_c.so \
               --emit-json "$RUNNER_TEMP/size-native/libmaplibre_native_c.so.json" >/dev/null
           else
@@ -578,7 +578,7 @@ jobs:
           for wasm in "$RUNNER_TEMP/wasm-named"/*.wasm; do
             [[ -f "$wasm" ]] || continue
             name=$(basename "$wasm" .wasm)
-            cargo run --release -q -p mln-rs-binary-size -- \
+            cargo run --profile dev-opt -q -p mln-rs-binary-size -- \
               "$wasm" --emit-json "$RUNNER_TEMP/size-wasm/${name}.json" >/dev/null
           done
           if [[ -d examples/web/dist ]]; then
@@ -663,7 +663,7 @@ jobs:
           for wasm in "$RUNNER_TEMP/wasm-named"/maplibre_native_c*.wasm "$RUNNER_TEMP/wasm-named"/mln_web_shaper*.wasm; do
             [[ -f "$wasm" ]] || continue
             name=$(basename "$wasm" .wasm)
-            cargo run --release -q -p mln-rs-binary-size -- \
+            cargo run --profile dev-opt -q -p mln-rs-binary-size -- \
               "$wasm" --emit-json "examples/web/dist/size/${name}.json" >/dev/null
           done
           node examples/web/size-manifest.mjs examples/web/dist/size
