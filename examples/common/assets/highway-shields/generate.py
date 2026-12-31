@@ -41,7 +41,18 @@ MID_Y = (ASCENT + DESCENT) / 2.0  # 350.0
 ADV_NORMAL, ADV_NARROW, ROUTE_SEP_ADV = 280, 220, 420
 CAP_NORMAL, CAP_NARROW = 450.0, 385.0
 ROUTE_SEP_CHAR, FIELD_SEP_CHAR = "\uE000", "\uE001"
-FOREGROUND_PALETTE_INDEX = 0xFFFF
+POI_PX_TO_UPM = UPM / 24.0
+
+# Bounded POI and airport foreground colors from Americana's `src/constants/color.js`.
+POI_COLOR_SPECS: tuple[str, ...] = (
+    "#003f87",
+    "#006747",
+    "#693f23",
+    "#a20067",
+    "#bf5700",
+    "hsl(273, 100%, 28%)",
+)
+POI_DEFAULT_COLOR: tuple[int, int, int, int] = (0, 0, 0, 255)
 
 # Recreational networks excluded by Americana's networkPredicate (/^[lrni][chimpw]n$/).
 RECREATIONAL_NETWORKS = [f"{a}{b}n" for a in "lrni" for b in "chimpw"]
@@ -105,14 +116,22 @@ def _format_style(props: dict[str, str]) -> str:
     return ";".join(f"{k}:{v}" for k, v in props.items())
 
 
+def _stroke_before_fill(po: str) -> bool:
+    tokens = po.split()
+    for default_tok in ("fill", "stroke", "markers"):
+        if default_tok not in tokens:
+            tokens.append(default_tok)
+    return tokens.index("stroke") < tokens.index("fill")
+
+
 def _split_paint_order(elem: ET.Element, inherited_stroke_first: bool = False) -> None:
-    """Split elements with `paint-order: stroke ...` into stroke-then-fill siblings for picosvg."""
+    """Split elements with `paint-order` painting stroke before fill into siblings for picosvg."""
     i = 0
     while i < len(elem):
         child = elem[i]
         style = _parse_style(child.attrib.get("style", ""))
         po = style.get("paint-order", child.attrib.get("paint-order", "")).strip().lower()
-        stroke_first = po.startswith("stroke") if po else inherited_stroke_first
+        stroke_first = _stroke_before_fill(po) if po else inherited_stroke_first
         tag = child.tag.split("}")[-1]
         if tag in SHAPE_TAGS and stroke_first:
             stroke_el, fill_el = copy.deepcopy(child), copy.deepcopy(child)
@@ -156,6 +175,14 @@ def preprocess_svg(raw: str) -> str:
         _split_paint_order(root)
         raw = ET.tostring(root, encoding="unicode")
     return raw
+
+
+def svg_display_size(svg_str: str, fallback_w: float, fallback_h: float) -> tuple[float, float]:
+    root = ET.fromstring(preprocess_svg(svg_str))
+    w_raw, h_raw = root.attrib.get("width"), root.attrib.get("height")
+    dw = float(re.sub(r"[a-zA-Z]+$", "", w_raw)) if w_raw else fallback_w
+    dh = float(re.sub(r"[a-zA-Z]+$", "", h_raw)) if h_raw else fallback_h
+    return dw, dh
 
 
 def svg_to_layers(svg_str: str) -> tuple[list[tuple[tuple[int, int, int, int], list[tuple[str, tuple[float, ...]]]]], float, float, float, float]:
@@ -226,7 +253,12 @@ def compile_font(shields_path: Path, shapes_path: Path, icons_dir: Path, font_pa
     noto_ban = instantiateVariableFont(base_var, {"wght": 800, "wdth": 72.0}, inplace=False)
 
     svg_cache = {Path(p).stem: svg_to_layers(Path(p).read_text(encoding="utf-8")) for p in sorted(glob.glob(str(icons_dir / "shield*.svg")))}
-    poi_svg_cache = {Path(p).stem: svg_to_layers(Path(p).read_text(encoding="utf-8")) for p in sorted(glob.glob(str(icons_dir / "poi_*.svg")))}
+    poi_svg_cache = {}
+    for p in sorted(glob.glob(str(icons_dir / "poi_*.svg"))):
+        raw_svg = Path(p).read_text(encoding="utf-8")
+        layers, vx, vy, vw, vh = svg_to_layers(raw_svg)
+        dw, dh = svg_display_size(raw_svg, vw, vh)
+        poi_svg_cache[Path(p).stem] = (layers, vx, vy, vw, vh, dw, dh)
     shape_svgs = json.loads(shapes_path.read_text(encoding="utf-8"))
     shape_cache = {k: (svg_to_layers(v["svg"]), float(v["width"]), float(v["height"])) for k, v in shape_svgs.items()}
 
@@ -250,18 +282,20 @@ def compile_font(shields_path: Path, shapes_path: Path, icons_dir: Path, font_pa
     palette_idx: dict[tuple[int, int, int, int], int] = {}
     pidx = lambda c: palette_idx.setdefault(c, len(palette_colors)) if c in palette_idx else (palette_colors.append(c) or palette_idx.setdefault(c, len(palette_colors) - 1))
 
-    glyph_order = [".notdef", "route_sep", "field_sep", "eat_dead", "eat_trail", "eat_net", "pfx_poi"]
+    poi_color_glyphs = [f"pcol_{cid}" for cid in range(len(POI_COLOR_SPECS))]
+    glyph_order = [".notdef", "route_sep", "field_sep", "eat_dead", "eat_trail", "eat_net", "pfx_poi", "start_s", "start_p", *poi_color_glyphs]
     glyphs: dict[str, Any] = {g: TTGlyphPen(None).glyph() for g in glyph_order}
     hmtx: dict[str, tuple[int, int]] = {g: (ROUTE_SEP_ADV if g == "route_sep" else 0, 0) for g in glyph_order}
     colr_layers: dict[str, list[LayerRecord]] = {}
 
-    # Build cmap for all characters in network keys, POI names, overrides, refs, and delimiters.
+    # Build cmap for all characters in network keys, POI names/colors, overrides, refs, and delimiters.
     all_chars = (
         set(REF_CHARS)
         | set("shield| poi=spritecolor")
         | {c for k in expanded for c in k}
         | {c for k in RECREATIONAL_NETWORKS for c in k}
         | {c for k in poi_svg_cache for c in k}
+        | {c for k in POI_COLOR_SPECS for c in k}
         | {c for k, r, _ in overrides for c in k + r}
     )
     cmap = {ord(ROUTE_SEP_CHAR): "route_sep", ord(FIELD_SEP_CHAR): "field_sep", ord("|"): "field_sep"}
@@ -450,28 +484,40 @@ def compile_font(shields_path: Path, shapes_path: Path, icons_dir: Path, font_pa
         if bc := net_comps(rnet):
             ligs.append((bc, "eat_dead"))
 
-    # Compile all 56 POI & airport icons with 0xFFFF foreground tinting (`text-color`) + fixed white halo/cutouts.
-    white_pidx = pidx((255, 255, 255, 255))
-    for poi_name, (raw_layers, vx, vy, vw, vh) in sorted(poi_svg_cache.items()):
-        target_h = 18.0
-        target_w = target_h * (vw / max(1e-6, vh))
-        w_upm = max(700, int(round((target_w * PX_TO_UPM) / 50) * 50))
-        sx, sy = (target_w * PX_TO_UPM) / max(1e-6, vw), (target_h * PX_TO_UPM) / max(1e-6, vh)
-        ox, oy = (w_upm - target_w * PX_TO_UPM) / 2 - vx * sx, MID_Y + (target_h * PX_TO_UPM) / 2 + vy * sy
-        recs = []
+    # Compile all POI & airport icons into COLR glyphs with baked foreground colors
+    # (default fallback + each Americana POI/airport palette color) while sharing
+    # interned outline glyphs across colors.
+    poi_default_pidx = pidx(POI_DEFAULT_COLOR)
+    poi_color_pidxs = [pidx(parse_color(spec)) for spec in POI_COLOR_SPECS]
+    poi_def_glyphs: list[str] = []
+    poi_color_out: list[list[str]] = [[] for _ in POI_COLOR_SPECS]
+    for poi_name, (raw_layers, vx, vy, vw, vh, dw, dh) in sorted(poi_svg_cache.items()):
+        w_upm = max(250, int(round((dw * POI_PX_TO_UPM) / 25) * 25))
+        sx, sy = (dw * POI_PX_TO_UPM) / max(1e-6, vw), (dh * POI_PX_TO_UPM) / max(1e-6, vh)
+        ox, oy = (w_upm - dw * POI_PX_TO_UPM) / 2 - vx * sx, MID_Y + (dh * POI_PX_TO_UPM) / 2 + vy * sy
+        layer_specs: list[tuple[str, int | None]] = []
         for rgba, cmds in raw_layers:
             if rgba[3] == 0:
                 continue
-            is_white = rgba[0] > 200 and rgba[1] > 200 and rgba[2] > 200
-            pi = white_pidx if is_white else FOREGROUND_PALETTE_INDEX
-            recs.append(LayerRecord(intern_layer(cmds_to_ttglyph(cmds, sx, sy, ox, oy, False, vh, vy), w_upm), pi))
-        if not recs:
+            is_light = rgba[0] > 200 and rgba[1] > 200 and rgba[2] > 200
+            ly = intern_layer(cmds_to_ttglyph(cmds, sx, sy, ox, oy, False, vh, vy), w_upm)
+            layer_specs.append((ly, pidx(rgba) if is_light else None))
+        if not layer_specs:
             continue
-        g = f"ic_{poi_name}"
-        glyph_order.append(g)
-        glyphs[g], hmtx[g], colr_layers[g] = TTGlyphPen(None).glyph(), (w_upm, 0), recs
-        reg((g, w_upm, 0, default_black_cid), is_notext=True)
-        ligs.append((["pfx_poi", *(c2g[c] for c in poi_name), "field_sep"], g))
+        g_def = f"ic_{poi_name}"
+        glyph_order.append(g_def)
+        glyphs[g_def], hmtx[g_def] = TTGlyphPen(None).glyph(), (w_upm, 0)
+        colr_layers[g_def] = [LayerRecord(ly, pi if pi is not None else poi_default_pidx) for ly, pi in layer_specs]
+        reg((g_def, w_upm, 0, default_black_cid), is_notext=True)
+        poi_def_glyphs.append(g_def)
+        ligs.append((["pfx_poi", *(c2g[c] for c in poi_name), "field_sep"], g_def))
+        for cid, tint_pi in enumerate(poi_color_pidxs):
+            g_col = f"ic_{poi_name}_c{cid}"
+            glyph_order.append(g_col)
+            glyphs[g_col], hmtx[g_col] = TTGlyphPen(None).glyph(), (w_upm, 0)
+            colr_layers[g_col] = [LayerRecord(ly, pi if pi is not None else tint_pi) for ly, pi in layer_specs]
+            reg((g_col, w_upm, 0, default_black_cid), is_notext=True)
+            poi_color_out[cid].append(g_col)
 
     for k, rval, spec in overrides:
         if (bc := net_comps(k)) and all(c in c2g for c in rval):
@@ -495,7 +541,7 @@ def compile_font(shields_path: Path, shapes_path: Path, icons_dir: Path, font_pa
                 w2_w4[g2] = reg(i4, False)
 
     # Generate declarative OpenType feature file (.fea) compiled by fontTools.feaLib.
-    non_sep = sorted({g for g in c2g.values() if g != "route_sep"} | {".notdef"})
+    non_sep = sorted({g for g in c2g.values() if g != "route_sep"} | {".notdef"} | set(poi_color_glyphs))
     net_chars = sorted({g for g in non_sep if g != "field_sep"})
     non_ref = sorted(set(net_chars) - set(ref_in))
     cls = lambda name, items: f"@{name} = [{' '.join(items)}];"
@@ -510,10 +556,21 @@ def compile_font(shields_path: Path, shapes_path: Path, icons_dir: Path, font_pa
         cls("ALL_SH", sorted(all_sh)),
         cls("NOTEXT", sorted(notext_sh)),
         cls("NEEDS_REF", sorted(needs_ref_sh)),
+        cls("POI_DEF", poi_def_glyphs) if poi_def_glyphs else "",
     ]
-    sh_bar = " ".join(c2g[c] for c in "shield|")
-    poi_sprite_bar = " ".join(c2g[c] for c in "poi|sprite=")
-    poi_bar = " ".join(c2g[c] for c in "poi|")
+    sh_bar = " ".join(["start_s", *(c2g[c] for c in "hield|")])
+    poi_sprite_bar = " ".join(["start_p", *(c2g[c] for c in "oi|sprite=")])
+    poi_bar = " ".join(["start_p", *(c2g[c] for c in "oi|")])
+    fea += [
+        f"lookup to_start_s {{ sub {c2g['s']} by start_s; }} to_start_s;",
+        f"lookup to_start_p {{ sub {c2g['p']} by start_p; }} to_start_p;",
+        "lookup mark_start {",
+        f"  ignore sub @NON_SEP {c2g['s']}';",
+        f"  ignore sub @NON_SEP {c2g['p']}';",
+        f"  sub {c2g['s']}' lookup to_start_s;",
+        f"  sub {c2g['p']}' lookup to_start_p;",
+        "} mark_start;",
+    ]
     fea += (
         ["lookup pfx_split {"]
         + [f"  sub {sh_bar} {c2g[c]} by {pfx[c]};" for c in first_chars]
@@ -530,8 +587,8 @@ def compile_font(shields_path: Path, shapes_path: Path, icons_dir: Path, font_pa
     fea.append("} net_ligs;")
 
     # Unmatched shield prefixes become `eat_net` so unknown networks fall back to `sh_def2` for their ref;
-    # unmatched `pfx_poi` becomes `eat_dead`.
-    fea += ["lookup cleanup_pfx {"] + [f"  sub {g} by eat_net;" for g in pfx.values()] + ["  sub pfx_poi by eat_dead;", "} cleanup_pfx;"]
+    # unmatched `pfx_poi` and non-prefix leading `s`/`p` become `eat_dead`.
+    fea += ["lookup cleanup_pfx {"] + [f"  sub {g} by eat_net;" for g in pfx.values()] + ["  sub pfx_poi by eat_dead;", "  sub start_s by eat_dead;", "  sub start_p by eat_dead;", "} cleanup_pfx;"]
     fea += [
         "lookup to_eat_net { sub @NET_CHAR by eat_net; } to_eat_net;",
         f"lookup to_sh_def2 {{ sub field_sep by {def_glyphs[0]}; }} to_sh_def2;",
@@ -539,6 +596,20 @@ def compile_font(shields_path: Path, shapes_path: Path, icons_dir: Path, font_pa
         "  sub eat_net @NET_CHAR' lookup to_eat_net;",
         "  sub eat_net field_sep' lookup to_sh_def2;",
         "} net_fallback;",
+    ]
+    # Recolor default POI icons when followed by a recognized `color=<spec>|` parameter.
+    poi_color_lig_rules = [
+        f"  sub {' '.join(c2g[c] for c in f'color={spec}|')} by {poi_color_glyphs[cid]};"
+        for cid, spec in sorted(enumerate(POI_COLOR_SPECS), key=lambda x: (-len(x[1]), x[1]))
+    ]
+    fea += ["lookup poi_color_ligs {", *poi_color_lig_rules, "} poi_color_ligs;"]
+    for cid, outs in enumerate(poi_color_out):
+        if poi_def_glyphs:
+            fea.append(f"lookup to_poi_c{cid} {{ sub @POI_DEF by [{' '.join(outs)}]; }} to_poi_c{cid};")
+    fea += [
+        "lookup poi_recolor useExtension {",
+        *(f"  sub @POI_DEF' lookup to_poi_c{cid} {poi_color_glyphs[cid]};" for cid in range(len(POI_COLOR_SPECS)) if poi_def_glyphs),
+        "} poi_recolor;",
         "lookup cleanup_sep { sub field_sep by eat_trail; } cleanup_sep;",
     ]
     fea += [
@@ -593,7 +664,7 @@ def compile_font(shields_path: Path, shapes_path: Path, icons_dir: Path, font_pa
         *(f"  sub {g} field_sep by {g};" for g in sorted(needs_ref_sh)),
         "} close_shield;",
     ]
-    fea += ["feature rlig { lookup pfx_split; lookup net_ligs; lookup cleanup_pfx; lookup net_fallback; lookup cleanup_sep; lookup suppress; lookup adapt_width; lookup ref_color; lookup mark_end; lookup close_shield; } rlig;"]
+    fea += ["feature rlig { lookup mark_start; lookup pfx_split; lookup net_ligs; lookup cleanup_pfx; lookup net_fallback; lookup poi_color_ligs; lookup poi_recolor; lookup cleanup_sep; lookup suppress; lookup adapt_width; lookup ref_color; lookup mark_end; lookup close_shield; } rlig;"]
 
     # GPOS: vertical padding centering + exact horizontal centering per (width, ref length).
     sh_by_dy, sh_by_w = collections.defaultdict(list), collections.defaultdict(list)
