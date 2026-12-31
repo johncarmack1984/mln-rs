@@ -307,9 +307,13 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
     let sample_pos = (in.tex_coord * (dim - 2.0) + 1.0) / dim;
     let pixel = textureSample(image, image_sampler, sample_pos);
     // Without lights, the slopes as they were prepared, which the terrain's
-    // surface shades.
+    // surface shades, with flat ground moved to 514/1023, which the 10 bits
+    // of its drape hold exactly, so that it still reads back as no slope.
+    // Blue holds the coverage, since alpha's 2 bits round that of the drape's
+    // mips.
     if (props.num_lights == 0) {
-        return mln_fog_at(pixel, in.position.w, in.position.xy);
+        let slopes = vec4<f32>(pixel.rg + vec2<f32>(514.0 / 1023.0 - 128.0 / 255.0), pixel.a, pixel.a);
+        return mln_fog_at(slopes, in.position.w, in.position.xy);
     }
 
     // The ground's frame, blended across the tile from its corners, turns
@@ -385,10 +389,11 @@ pub(crate) const TERRAIN_HILLSHADE: WgslSource = mln_engine::shaders::terrain::w
         above = textureSample(drape_above, drape_above_sampler, in.neighbors.zw);
     }
     var shaded = color;
-    if (props.num_lights != 0 && color.a != 0.0) {
-        let grid_slope = color.rg * (8.0 / color.a) - vec2<f32>(1024.0 / 255.0);
+    let coverage = color.b;
+    if (props.num_lights != 0 && coverage != 0.0) {
+        let grid_slope = color.rg * (8.0 / coverage) - vec2<f32>(4112.0 / 1023.0);
         let deriv = select(grid_slope * in.stretch_cap.xy, vec2<f32>(0.0), in.stretch_cap.z > 0.0);
-        shaded = hillshade_color(deriv) * color.a;
+        shaded = hillshade_color(deriv) * coverage;
     }
     if (props.has_below != 0) {
         shaded = shaded + below * (1.0 - shaded.a);

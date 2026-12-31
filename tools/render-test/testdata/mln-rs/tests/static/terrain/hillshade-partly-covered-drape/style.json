@@ -1,0 +1,59 @@
+{
+  "version": 8,
+  "metadata": {
+    "test": {
+      "description": "Flat ground draws no hillshade where the hillshade's tiles end inside a terrain tile. The terrain's tile size isn't a power of two, so that the edge falls inside a texel of the tile's smaller levels.",
+      "width": 256,
+      "height": 256
+    }
+  },
+  "center": [
+    0,
+    0
+  ],
+  "zoom": 4.5,
+  "pitch": 60,
+  "terrain": {
+    "source": "dem"
+  },
+  "sources": {
+    "dem": {
+      "type": "raster-dem",
+      "tiles": [
+        "local://tiles/zero-elevation-terrain-tile.png"
+      ],
+      "tileSize": 129
+    },
+    "slopes": {
+      "type": "raster-dem",
+      "tiles": [
+        "local://tiles/zero-elevation-terrain-tile.png"
+      ],
+      "tileSize": 64,
+      "maxzoom": 7,
+      "bounds": [
+        -180,
+        -85,
+        2.8125,
+        85
+      ]
+    }
+  },
+  "layers": [
+    {
+      "id": "background",
+      "type": "background",
+      "paint": {
+        "background-color": "white"
+      }
+    },
+    {
+      "id": "hillshade",
+      "type": "hillshade",
+      "source": "slopes",
+      "paint": {
+        "hillshade-exaggeration": 1
+      }
+    }
+  ]
+}

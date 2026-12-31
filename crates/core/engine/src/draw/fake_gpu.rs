@@ -6,7 +6,8 @@
 //! [`GpuError::UnknownId`], destroying a resource that live pipelines,
 //! bindings or geometry were made of fails with [`GpuError::InUse`] (in
 //! debug builds, as every backend's), and a pass, a draw or a flush out of
-//! order fails with [`GpuError::Invalid`], as does a pass that loads a depth
+//! order fails with [`GpuError::Invalid`], as does a draw of a pipeline made for
+//! attachments of other formats than its pass's, a pass that loads a depth
 //! or stencil that the last pass into its texture discarded, whose draws
 //! would test undefined values, or that draws into a depth and stencil
 //! paired with another color ([`FakeGpu::pair_attachments`]). A readback
@@ -31,7 +32,8 @@ use mln_gfx::gpu::{
     BindGroupEntry, BindingsDesc, BindingsId, BufferDesc, BufferId, Caps, ClipDepthRange, CompileJob,
     DepthStencilAttachment, Draw, FramebufferOrigin, GeometryDesc, GeometryId, Gpu, GpuError, LoadOp, PassDesc,
     PipelineDesc, PipelineId, PipelineKey, ReadbackId, ResourceId, SamplerId, Scissor, ShaderId, ShaderKey, SlotMap,
-    StencilClearMethod, StoreOp, TextureCopy, TextureDesc, TextureFormat, TextureId, TextureRegion, Wait,
+    StencilClearMethod, StoreOp, TargetFormats, TextureCopy, TextureDesc, TextureFormat, TextureId, TextureRegion,
+    Wait,
 };
 use mln_gfx::texture2d::SamplerState;
 use mln_gfx::util_hash::{HashMap, HashSet};
@@ -106,7 +108,8 @@ pub(crate) struct FakeGpu {
     shaders: SlotMap<ShaderId, ()>,
     /// How many shaders were made, destroyed ones too.
     shaders_made: usize,
-    pipelines: SlotMap<PipelineId, ()>,
+    /// The attachments' formats that each pipeline was made for.
+    pipelines: SlotMap<PipelineId, TargetFormats>,
     /// The shaders that a pipeline was made of.
     piped_shaders: HashSet<ShaderId>,
     bindings: SlotMap<BindingsId, ()>,
@@ -117,6 +120,8 @@ pub(crate) struct FakeGpu {
     readbacks: SlotMap<ReadbackId, usize>,
     dependents: Dependents,
     in_pass: bool,
+    /// The formats of the open pass's attachments.
+    open_targets: Option<TargetFormats>,
     /// The depth and stencil attachment of the open pass.
     open_depth_stencil: Option<DepthStencilAttachment>,
     /// Whether the last pass into each depth texture discarded its depth,
@@ -387,7 +392,7 @@ impl Gpu for FakeGpu {
         self.shader_calls.push(ShaderCall::CreatePipeline(desc.to_key()));
         self.build_failure(Build::Pipelines)?;
         self.piped_shaders.insert(desc.shader);
-        Ok(self.dependents.insert_pipeline(&mut self.pipelines, desc.shader, ()))
+        Ok(self.dependents.insert_pipeline(&mut self.pipelines, desc.shader, desc.targets))
     }
 
     fn create_bindings(&mut self, desc: &BindingsDesc<'_>) -> Result<BindingsId, GpuError> {
@@ -444,10 +449,7 @@ impl Gpu for FakeGpu {
         if color.is_none() && depth.is_none() {
             return Err(GpuError::Invalid("a pass without attachments".to_owned()));
         }
-        {
-            let texture = |id| self.textures.get(id).copied();
-            validation::check_pass(desc, &texture)?;
-        }
+        let targets = validation::check_pass(desc, &|id| self.textures.get(id).copied())?.targets;
         if let Some(attachment) = desc.depth_stencil
             && let Some(&paired) = self.paired.get(&attachment.texture)
             && desc.color.is_none_or(|color| color.texture != paired)
@@ -466,6 +468,7 @@ impl Gpu for FakeGpu {
             }
         }
         self.in_pass = true;
+        self.open_targets = targets;
         self.open_depth_stencil = desc.depth_stencil;
         self.passes.push((desc.label.to_owned(), desc.depth_stencil));
         Ok(())
@@ -475,7 +478,11 @@ impl Gpu for FakeGpu {
         if !self.in_pass {
             return Err(validation::no_pass("a draw"));
         }
-        self.pipelines.check(draw.pipeline)?;
+        let made_for = *self.pipelines.require(draw.pipeline)?;
+        if self.open_targets != Some(made_for) {
+            let open = self.open_targets;
+            return Err(GpuError::Invalid(format!("a pipeline for {made_for:?} in a pass over {open:?}")));
+        }
         self.bindings.check(draw.bindings)?;
         self.geometry.check(draw.geometry)?;
         self.scissors.push((self.passes.len().saturating_sub(1), draw.dynamic.scissor));

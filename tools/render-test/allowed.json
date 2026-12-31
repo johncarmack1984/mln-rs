@@ -37,7 +37,7 @@
   },
   "static/fill-extrusion-ambient-occlusion-wall/terrain": {
     "allowed": 0.0011,
-    "reason": "At the test's 0.02 threshold, hillshade sampling and a few pixels along the building edges differ by up to 254 of 262,144 pixels. The wall shading matches."
+    "reason": "At the test's 0.02 threshold, hillshade sampling and a few pixels along the building edges differ by up to 271 of 262,144 pixels. The wall shading matches."
   },
   "static/fill-extrusion-opacity/function": {
     "allowed": 0.0003,

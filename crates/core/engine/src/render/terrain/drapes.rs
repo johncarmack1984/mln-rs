@@ -78,8 +78,13 @@ use crate::render::pass::{Pass, Passes};
 use crate::render::tile::TileStamp;
 use crate::tile::OverscaledTileID;
 
-/// The format of a drape's texture.
+/// The format of the texture of a drape that holds colors.
 const COLOR: TextureFormat = TextureFormat::Rgba8Unorm;
+/// The format of the texture of a drape that the surface shades, which holds
+/// slopes: shading amplifies their rounding, so 8 bits show as terraces where
+/// the DEM is magnified. Of [`COLOR`]'s bytes a texel. Its alpha has only 2
+/// bits, so the surface doesn't read coverage from it.
+const LIT_COLOR: TextureFormat = TextureFormat::Rgb10a2Unorm;
 /// The format of the depth and stencil the drapes draw with.
 const DEPTH_STENCIL: TextureFormat = TextureFormat::Depth24PlusStencil8;
 /// The most samples the terrain takes of a drape along a pixel's footprint.
@@ -279,7 +284,8 @@ fn lit_drape_size(tile_size: u16, max_texture_size: u32) -> u32 {
     u32::from(tile_size).min(max_texture_size).max(1)
 }
 
-/// The bytes of a drape's texture of `side` texels a side, with its mips,
+/// The bytes of a drape's texture of `side` texels a side, plain or
+/// surface-lit, whose formats take the same, with its mips,
 /// as [`Texture2D::bytes`](crate::draw::texture2d::Texture2D::bytes)
 /// counts them.
 fn texture_bytes(side: u32) -> u64 {
@@ -409,6 +415,11 @@ struct DrapeKey {
 }
 
 impl DrapeKey {
+    /// The format of the drape's texture.
+    fn format(&self) -> TextureFormat {
+        if self.lit { LIT_COLOR } else { COLOR }
+    }
+
     fn target(&self) -> crate::draw::draws::DrawsInto {
         use crate::draw::draws::DrawsInto;
         if self.blend_light.is_some() { DrawsInto::BlendedDrape } else { DrawsInto::Drape { lit: self.lit } }
@@ -1279,11 +1290,13 @@ impl Drapes {
                     }
                     drape.updated = false;
                     drape.drawn = Some(std::mem::take(&mut drape.key));
-                } else if drape.texture.as_ref().is_none_or(|&(_, side)| side != drape.size) {
+                } else if (drape.texture.as_ref()).is_none_or(|(texture, side)| {
+                    *side != drape.size || !has_format(context, texture, drape.key.format())
+                }) {
                     if let Some((texture, side)) = drape.texture.take() {
                         recycle_into(&mut self.pool, texture, side);
                     }
-                    let texture = take_or_create_texture(&mut self.pool, context, drape.size);
+                    let texture = take_or_create_texture(&mut self.pool, context, drape.size, drape.key.format());
                     drape.texture = Some((texture, drape.size));
                 }
             }
@@ -1676,7 +1689,6 @@ impl Drapes {
     /// composite's frame texture, which is then copied into its own. A drape
     /// that fails to draw fails the frame, and draws again in the next.
     pub(crate) fn render(&mut self, gpu: &mut dyn Gpu, parameters: &mut PaintParameters<'_>) {
-        let formats = TargetFormats::single(Some(COLOR), Some(DEPTH_STENCIL));
         for Drape { transform, clip_masks, stacks, .. } in &mut self.drapes {
             for drape in stacks.iter_mut().filter(|drape| drape.updated) {
                 let StackDrape { texture: Some((texture, side)), layers, groups, drawn, key, .. } = drape else {
@@ -1702,7 +1714,9 @@ impl Drapes {
                     }
                 };
                 let clear = LoadOp::Clear(Rgba::new(0.0, 0.0, 0.0, 0.0));
+                let format = key.format();
                 let frame_texture = layer_composite.frame_texture_for(&groups.composited);
+                let pass_format = if frame_texture.is_some() { COLOR } else { format };
                 let pass = OpenPass {
                     label: "drape",
                     color: Some(ColorAttachment::stored(frame_texture.unwrap_or(color), clear)),
@@ -1710,7 +1724,7 @@ impl Drapes {
                     // pass reads.
                     depth_stencil: Some(DepthStencilAttachment::cleared(depth_stencil, StoreOp::Discard)),
                     size,
-                    targets: formats,
+                    targets: TargetFormats::single(Some(pass_format), Some(DEPTH_STENCIL)),
                 };
                 // The layers above the lowest group that draws without depth
                 // draw after the opaque pass, in their order.
@@ -1753,7 +1767,7 @@ impl Drapes {
                                     color: Some(ColorAttachment::stored(color, clear)),
                                     depth_stencil: None,
                                     size,
-                                    targets: TargetFormats::single(Some(COLOR), None),
+                                    targets: TargetFormats::single(Some(format), None),
                                 };
                                 drape_parameters.present_frame(gpu, present)
                             }
@@ -1892,23 +1906,35 @@ fn recycle_into(pool: &mut Vec<(Texture, u32)>, texture: Texture, side: u32) {
     }
 }
 
-/// Reuses a pooled drape texture of `side` texels if available, otherwise
-/// allocates a new one in `context`.
-fn take_or_create_texture(pool: &mut Vec<(Texture, u32)>, context: &mut Context, side: u32) -> Texture {
-    if let Some(index) = pool.iter().position(|&(_, pooled_side)| pooled_side == side) {
+/// Whether `texture`, of `context`'s store, is of `format`.
+fn has_format(context: &Context, texture: &Texture, format: TextureFormat) -> bool {
+    context.texture(texture).is_some_and(|texture| texture.format() == format)
+}
+
+/// Reuses a pooled drape texture of `side` texels and `format` if available,
+/// otherwise allocates a new one in `context`.
+fn take_or_create_texture(
+    pool: &mut Vec<(Texture, u32)>,
+    context: &mut Context,
+    side: u32,
+    format: TextureFormat,
+) -> Texture {
+    let reusable =
+        |(texture, pooled_side): &(Texture, u32)| *pooled_side == side && has_format(context, texture, format);
+    if let Some(index) = pool.iter().position(reusable) {
         pool.swap_remove(index).0
     } else {
-        drape_texture(context, side)
+        drape_texture(context, side, format)
     }
 }
 
-/// A drape's texture of `side` texels a side, made in `context`'s store,
+/// A drape's texture of `side` texels a side and `format`, made in `context`'s store,
 /// mipmapped and sampled through its mips, anisotropically, clamped to its
 /// edges.
-fn drape_texture(context: &mut Context, side: u32) -> Texture {
+fn drape_texture(context: &mut Context, side: u32, format: TextureFormat) -> Texture {
     context.add_texture_with(|texture| {
         texture.set_size(Size::new(side, side));
-        texture.set_format(COLOR);
+        texture.set_format(format);
         texture.set_render_target();
         texture.set_mipmapped(true);
         texture.set_sampler(SamplerState {

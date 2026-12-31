@@ -416,6 +416,13 @@ const CIRCLE: &str = r#"{
     "layers": [{"id": "circle", "type": "circle", "source": "point"}]
 }"#;
 
+/// Another layer of [`CIRCLE`]'s source.
+const SECOND_CIRCLE: &str = r#"{
+    "version": 8,
+    "sources": {},
+    "layers": [{"id": "circle2", "type": "circle", "source": "point"}]
+}"#;
+
 /// A change of a layer in the second of two stacks draws only that stack's
 /// drapes again.
 #[test]
@@ -824,14 +831,7 @@ fn a_hillshade_lighting_mode_switch_redraws_while_zooming() {
     // viewport-lit or map-lit, by bracketing it with non-draped circle layers.
     map.add_layer(CIRCLE, Some("fill"));
     map.add_layer(VIEWPORT_LIT_HILLSHADE, Some("fill"));
-    map.add_layer(
-        r#"{
-            "version": 8,
-            "sources": {},
-            "layers": [{"id": "circle2", "type": "circle", "source": "point"}]
-        }"#,
-        Some("fill"),
-    );
+    map.add_layer(SECOND_CIRCLE, Some("fill"));
     map.edit(Edit::SetLayerProperty {
         layer: "hillshade".to_owned(),
         name: "hillshade-illumination-anchor".to_owned(),
@@ -847,6 +847,34 @@ fn a_hillshade_lighting_mode_switch_redraws_while_zooming() {
     map.transform.jump_to(&CameraOptions { zoom: Some(2.20), ..Default::default() });
     let (_, _, drawn) = map.frame_status();
     assert_eq!(hillshade, drawn, "standalone hillshade stack must redraw when lighting mode flips");
+}
+
+/// Under a memory limit that leaves every drape the same side, a hillshade
+/// that switches between slopes and colors draws into a texture of the
+/// format of what it then holds, not into the one it had, or one that a
+/// drape of the other kind let go of.
+#[test]
+fn a_hillshade_lighting_mode_switch_draws_at_an_unchanged_side() {
+    let (mut map, drapes) = settled(Tiles::default());
+    map.add_layer(CIRCLE, Some("fill"));
+    map.add_layer(VIEWPORT_LIT_HILLSHADE, Some("fill"));
+    map.add_layer(SECOND_CIRCLE, Some("fill"));
+    map.terrain.drape_memory_limit = Some(DRAPE_BYTES);
+    // Moving, the map keeps the textures its drapes let go of.
+    map.camera_moving = true;
+    map.settle();
+    let sides = map.texture_sides();
+    let hillshade: BTreeSet<_> = drapes.iter().map(|&(tile, _)| (tile, 1)).collect();
+    assert!(sides.iter().all(|&(.., side)| side == sides[0].2), "one side: {sides:?}");
+    for anchor in ["map", "viewport", "map"] {
+        map.edit(Edit::SetLayerProperty {
+            layer: "hillshade".to_owned(),
+            name: "hillshade-illumination-anchor".to_owned(),
+            value: serde_json::json!(anchor),
+        });
+        assert_eq!(hillshade, map.settle(), "the drapes drawn for a light anchored to the {anchor}");
+        assert_eq!(sides, map.texture_sides());
+    }
 }
 
 /// A paint transition that finishes on the same frame as a zoom move redraws

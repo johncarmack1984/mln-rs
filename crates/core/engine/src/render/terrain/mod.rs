@@ -133,6 +133,10 @@ impl Surface {
 /// is true, and the terrain surface pass shades each tile with
 /// [`program`](Self::program) using the extra stack uniform and per-tile
 /// storage blocks supplied here.
+///
+/// Such a drape keeps 10 bits of each color channel and 2 of alpha, and its
+/// mips average covered and empty texels, so a program that needs a texel's
+/// coverage reads it from a color channel that the layer draws it into.
 pub trait SurfaceShading {
     /// The terrain surface [`Program`] used to draw tiles of this stack.
     ///

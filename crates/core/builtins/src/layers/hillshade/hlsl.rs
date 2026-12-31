@@ -225,8 +225,13 @@ float4 main(Varyings input) : SV_Target {
     float2 sample_pos = (input.pos * (dim - 2.0) + 1.0) / dim;
     float4 pixel = image_texture.Sample(image_sampler, sample_pos);
     // Without lights, the slopes as they were prepared, which the terrain's
-    // surface shades.
+    // surface shades, with flat ground moved to 514/1023, which the 10 bits
+    // of its drape hold exactly, so that it still reads back as no slope.
+    // Blue holds the coverage, since alpha's 2 bits round that of the drape's
+    // mips.
     if (props.num_lights == 0) {
+        pixel.rg += 514.0 / 1023.0 - 128.0 / 255.0;
+        pixel.b = pixel.a;
         return mln_fog(pixel, input.position);
     }
 
@@ -390,10 +395,11 @@ pub(crate) const TERRAIN_HILLSHADE: HlslSource = mln_engine::shaders::terrain::h
         above = drape_above_texture.Sample(drape_above_sampler, input.neighbors.zw);
     }
     float4 shaded = color;
-    if (props.num_lights != 0 && color.a != 0.0) {
-        float2 grid_slope = color.rg * (8.0 / color.a) - 1024.0 / 255.0;
+    float coverage = color.b;
+    if (props.num_lights != 0 && coverage != 0.0) {
+        float2 grid_slope = color.rg * (8.0 / coverage) - 4112.0 / 1023.0;
         float2 deriv = input.stretch_cap.z > 0.0 ? (float2)0.0 : grid_slope * input.stretch_cap.xy;
-        shaded = hillshade_color(deriv) * color.a;
+        shaded = hillshade_color(deriv) * coverage;
     }
     if (props.has_below != 0) {
         shaded = shaded + below * (1.0 - shaded.a);
