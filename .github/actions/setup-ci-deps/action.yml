@@ -34,6 +34,12 @@ inputs:
       targets do not share build artifacts with host jobs.
     required: false
     default: ""
+  rust-cache-shared-key:
+    description: >-
+      Shared cache key for rust-cache, replacing the automatic job-based key so
+      multiple jobs can share one cache.
+    required: false
+    default: ""
   save-rust-cache:
     description: Whether rust-cache should save updates at the end of the job.
     required: false
@@ -273,4 +279,5 @@ runs:
       uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       with:
         key: ${{ inputs.rust-cache-key || inputs.mise-env }}
+        shared-key: ${{ inputs.rust-cache-shared-key }}
         save-if: ${{ inputs.save-rust-cache }}

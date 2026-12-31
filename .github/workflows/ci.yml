@@ -265,6 +265,7 @@ jobs:
 
       - uses: $/.github/actions/setup-ci-deps
         with:
+          rust-cache-key: ${{ matrix.backend }}
           save-rust-cache: ${{ github.ref == 'refs/heads/main' }}
           llvm-tools: ${{ matrix.coverage }}
           # Nextest's `backend` profile tests every backend crate (including
@@ -377,7 +378,9 @@ jobs:
         with:
           mise-env: ${{ matrix.mise_env }}
           device: ${{ matrix.device }}
-          save-rust-cache: ${{ github.ref == 'refs/heads/main' }}
+          save-rust-cache: >-
+            ${{ github.ref == 'refs/heads/main' && matrix.backend_only != 'true'
+            }}
 
       # Named so an infra retry workflow can tell a device boot failure apart
       # from a build or test failure. A boot takes a few minutes at most, so
@@ -520,6 +523,7 @@ jobs:
       - uses: $/.github/actions/setup-ci-deps
         with:
           lavapipe: "true"
+          rust-cache-shared-key: web
           save-rust-cache: ${{ github.ref == 'refs/heads/main' }}
 
       # The Chromium that examples/web's playwright-core pins, which both
@@ -646,6 +650,8 @@ jobs:
       - uses: $/.github/actions/checkout
 
       - uses: $/.github/actions/setup-ci-deps
+        with:
+          rust-cache-shared-key: web
 
       - name: Build the browser demo
         env:
