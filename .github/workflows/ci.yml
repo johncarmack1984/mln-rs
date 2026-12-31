@@ -95,6 +95,79 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
+  # Compiles the platform-independent Vulkan SPIR-V packs once per shader-source
+  # hash and saves them to the cross-OS cache so downstream jobs restore them in
+  # seconds instead of running `deps.spirv`. On a cache hit this job finishes in
+  # a few seconds without installing Rust or Vulkan tools.
+  spirv:
+    name: spirv
+    if: ${{ github.event.pull_request.state != 'closed' }}
+    runs-on: blacksmith-4vcpu-ubuntu-2604
+    timeout-minutes: 20
+    outputs:
+      key: ${{ steps.spirv-key.outputs.key }}
+    steps:
+      - uses: $/.github/actions/checkout
+
+      - name: Compute SPIR-V cache key
+        id: spirv-key
+        run: |
+          hash=$(python3 -c '
+          import glob, hashlib, pathlib, tomllib
+          cfg = tomllib.loads(pathlib.Path(".config/mise/config.toml").read_text())
+          files = sorted({
+              p
+              for pat in cfg["deps"]["spirv"]["sources"]
+              for p in glob.glob(pat, recursive=True)
+              if pathlib.Path(p).is_file()
+          })
+          h = hashlib.sha256()
+          for p in files:
+              h.update(p.encode() + b"\0" + pathlib.Path(p).read_bytes() + b"\0")
+          print(h.hexdigest())
+          ')
+          echo "key=spirv-v1-${hash}" >> "$GITHUB_OUTPUT"
+
+      - name: Check SPIR-V cache
+        id: spirv-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            crates/core/engine/src/spirv
+            crates/core/builtins/src/spirv
+            crates/plugins/*/src/*.br
+            examples/common/src/app/demos/forecast/shader.br
+            examples/desktop/src/overlay.*.spv
+            ffi/plugin-c/examples/quad.br
+            tools/spirv/.generated
+          key: ${{ steps.spirv-key.outputs.key }}
+          lookup-only: true
+          enableCrossOsArchive: true
+
+      - uses: $/.github/actions/setup-ci-deps
+        if: ${{ steps.spirv-cache.outputs.cache-hit != 'true' }}
+        with:
+          save-rust-cache: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Generate SPIR-V packs
+        if: ${{ steps.spirv-cache.outputs.cache-hit != 'true' }}
+        run: mise run --no-deps deps:spirv
+
+      - name: Save SPIR-V cache
+        if: ${{ steps.spirv-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            crates/core/engine/src/spirv
+            crates/core/builtins/src/spirv
+            crates/plugins/*/src/*.br
+            examples/common/src/app/demos/forecast/shader.br
+            examples/desktop/src/overlay.*.spv
+            ffi/plugin-c/examples/quad.br
+            tools/spirv/.generated
+          key: ${{ steps.spirv-key.outputs.key }}
+          enableCrossOsArchive: true
+
   # The formatters and linters (`mise run check`, .config/hk.pkl), CI planner
   # tests, the API docs as docs.rs builds them, clippy for wasm32 and 32-bit x86
   # Linux, the minimum Rust that Cargo.toml declares and the C library's
@@ -103,6 +176,7 @@ jobs:
   # them in CI).
   lint:
     name: lint
+    needs: spirv
     if: ${{ github.event.pull_request.state != 'closed' }}
     runs-on: blacksmith-4vcpu-ubuntu-2604
     timeout-minutes: 30
@@ -113,6 +187,7 @@ jobs:
         with:
           save-toolchains: "true"
           save-rust-cache: ${{ github.ref == 'refs/heads/main' }}
+          spirv-cache-key: ${{ needs.spirv.outputs.key }}
 
       # libclang for `mise run generate:c-abi`.
       - name: Install system packages
@@ -131,7 +206,7 @@ jobs:
   # target (RELEASING.md).
   package:
     name: package
-    needs: plan
+    needs: [plan, spirv]
     if:
       ${{ github.event.pull_request.state != 'closed' &&
       contains(fromJSON(needs.plan.outputs.jobs), 'package') }}
@@ -143,6 +218,7 @@ jobs:
       - uses: $/.github/actions/setup-ci-deps
         with:
           save-rust-cache: ${{ github.ref == 'refs/heads/main' }}
+          spirv-cache-key: ${{ needs.spirv.outputs.key }}
 
       - name: Package
         run: mise run ci:package
@@ -154,7 +230,7 @@ jobs:
   # runners also run clippy on the code that only they build, and Linux runners
   # link the C library against glibc 2.17 (`mise run check:glibc`).
   test:
-    needs: plan
+    needs: [plan, spirv]
     if:
       ${{ github.event.pull_request.state != 'closed' &&
       contains(fromJSON(needs.plan.outputs.jobs), 'test') }}
@@ -171,6 +247,7 @@ jobs:
         with:
           save-toolchains: ${{ matrix.save_toolchains }}
           save-rust-cache: ${{ github.ref == 'refs/heads/main' }}
+          spirv-cache-key: ${{ needs.spirv.outputs.key }}
           llvm-tools: ${{ matrix.coverage }}
           lavapipe: ${{ runner.os == 'Linux' }}
           software-gpu: ${{ runner.os == 'Windows' && 'vulkan,wgl' || '' }}
@@ -250,7 +327,7 @@ jobs:
   # suite against ffi/c (`mise run test:c-abi`, tools/c-abi-test) under
   # its preset for the backend.
   backend:
-    needs: plan
+    needs: [plan, spirv]
     if:
       ${{ github.event.pull_request.state != 'closed' &&
       contains(fromJSON(needs.plan.outputs.jobs), 'backend') }}
@@ -267,6 +344,7 @@ jobs:
         with:
           rust-cache-key: ${{ matrix.backend }}
           save-rust-cache: ${{ github.ref == 'refs/heads/main' }}
+          spirv-cache-key: ${{ needs.spirv.outputs.key }}
           llvm-tools: ${{ matrix.coverage }}
           # Nextest's `backend` profile tests every backend crate (including
           # mln_vulkan and mln_gl's WGL tests) on every Windows backend job.
@@ -359,7 +437,7 @@ jobs:
   # device, so it tests OpenGL ES only. iOS also checks that the C library
   # imports only public symbols (`mise run check:ios-symbols`).
   target:
-    needs: plan
+    needs: [plan, spirv]
     if:
       ${{ github.event.pull_request.state != 'closed' &&
       contains(fromJSON(needs.plan.outputs.jobs), 'target') }}
@@ -379,6 +457,7 @@ jobs:
           save-rust-cache: >-
             ${{ github.ref == 'refs/heads/main' && matrix.backend_only != 'true'
             }}
+          spirv-cache-key: ${{ needs.spirv.outputs.key }}
 
       # Named so an infra retry workflow can tell a device boot failure apart
       # from a build or test failure. A boot takes a few minutes at most, so
@@ -461,7 +540,7 @@ jobs:
   # builds a platform's package only when it changes its packaging, and tests
   # on the emulator and the simulator in the target jobs.
   prepare-device-tests:
-    needs: plan
+    needs: [plan, spirv]
     if:
       ${{ github.event.pull_request.state != 'closed' &&
       contains(fromJSON(needs.plan.outputs.jobs), 'prepare-device-tests') }}
@@ -478,6 +557,7 @@ jobs:
         with:
           mise-env: ${{ matrix.mise_env }}
           save-rust-cache: ${{ github.ref == 'refs/heads/main' }}
+          spirv-cache-key: ${{ needs.spirv.outputs.key }}
 
       - name: Package
         env:
@@ -504,7 +584,7 @@ jobs:
   # the SwiftShader it bundles.
   web:
     name: web
-    needs: plan
+    needs: [plan, spirv]
     if:
       ${{ github.event.pull_request.state != 'closed' &&
       contains(fromJSON(needs.plan.outputs.jobs), 'web') }}
@@ -523,6 +603,7 @@ jobs:
           lavapipe: "true"
           rust-cache-shared-key: web
           save-rust-cache: ${{ github.ref == 'refs/heads/main' }}
+          spirv-cache-key: ${{ needs.spirv.outputs.key }}
 
       # The Chromium that examples/web's playwright-core pins, which both
       # checks use. The runner's own Chrome brings the system libraries it
@@ -636,7 +717,7 @@ jobs:
   # which otherwise builds it, so that every pull request gets a preview.
   web-build:
     name: web-build
-    needs: plan
+    needs: [plan, spirv]
     if: >-
       ${{ github.event.pull_request.state != 'closed' &&
       !contains(fromJSON(needs.plan.outputs.jobs), 'web') &&
@@ -650,6 +731,7 @@ jobs:
       - uses: $/.github/actions/setup-ci-deps
         with:
           rust-cache-shared-key: web
+          spirv-cache-key: ${{ needs.spirv.outputs.key }}
 
       - name: Build the browser demo
         env:
@@ -757,7 +839,7 @@ jobs:
   # only fails if the benchmark harness itself fails to build or crashes.
   bench:
     name: bench
-    needs: plan
+    needs: [plan, spirv]
     if:
       ${{ github.event.pull_request.state != 'closed' &&
       contains(fromJSON(needs.plan.outputs.jobs), 'bench') }}
@@ -775,6 +857,7 @@ jobs:
         with:
           lavapipe: "true"
           save-rust-cache: ${{ github.ref == 'refs/heads/main' }}
+          spirv-cache-key: ${{ needs.spirv.outputs.key }}
 
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -897,6 +980,7 @@ jobs:
     needs:
       [
         plan,
+        spirv,
         lint,
         package,
         test,

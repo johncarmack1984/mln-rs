@@ -44,6 +44,12 @@ inputs:
     description: Whether rust-cache should save updates at the end of the job.
     required: false
     default: "false"
+  spirv-cache-key:
+    description: >-
+      Cache key for precompiled Vulkan SPIR-V packs built by the `spirv` job.
+      When restored, skips `deps.spirv` and SPIR-V tool installation.
+    required: false
+    default: ""
   llvm-tools:
     description:
       Install the llvm-tools-preview rustup component for cargo-llvm-cov.
@@ -237,16 +243,44 @@ runs:
         version: 2026.12.17
         cache: false
 
+    # Restore the platform-independent Vulkan SPIR-V packs built by the `spirv`
+    # job and disable `[deps.spirv]` auto-runs via `MISE_ENV=...,ci-spirv`.
+    - name: Restore SPIR-V packs
+      if: ${{ inputs.spirv-cache-key != '' }}
+      id: spirv-cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          crates/core/engine/src/spirv
+          crates/core/builtins/src/spirv
+          crates/plugins/*/src/*.br
+          examples/common/src/app/demos/forecast/shader.br
+          examples/desktop/src/overlay.*.spv
+          ffi/plugin-c/examples/quad.br
+          tools/spirv/.generated
+        key: ${{ inputs.spirv-cache-key }}
+        enableCrossOsArchive: true
+
+    - name: Skip deps.spirv when SPIR-V packs were restored
+      if: ${{ steps.spirv-cache.outputs.cache-hit == 'true' }}
+      shell: bash
+      run: echo "MISE_ENV=${MISE_ENV:+${MISE_ENV},}ci-spirv" >> "$GITHUB_ENV"
+
     # Vulkan shader compiler tools (`glslc`, `spirv-opt`, `spirv-val`) for
-    # `deps.spirv`. Windows jobs install the Vulkan SDK above via
+    # `deps.spirv`, installed only when SPIR-V packs were not restored from
+    # cache. Windows jobs install the Vulkan SDK above via
     # `setup-windows-vulkan-software`.
     - name: Install SPIR-V compiler tools on Linux
-      if: ${{ runner.os == 'Linux' }}
+      if:
+        ${{ runner.os == 'Linux' && steps.spirv-cache.outputs.cache-hit !=
+        'true' }}
       shell: bash
       run: mise bootstrap packages apply --manager apt --update --yes
 
     - name: Install SPIR-V compiler tools on macOS
-      if: ${{ runner.os == 'macOS' }}
+      if:
+        ${{ runner.os == 'macOS' && steps.spirv-cache.outputs.cache-hit !=
+        'true' }}
       shell: bash
       run: mise bootstrap packages apply --yes brew:shaderc brew:spirv-tools
 

@@ -151,6 +151,7 @@ sources = [
   "crates/plugins/*/src/glsl.rs",
   "crates/plugins/*/src/program.rs",
   "crates/plugins/*/src/shaders.rs",
+  "crates/plugins/*/src/**/*.glsl",
   "examples/common/src/app/demos/forecast/sprite.rs",
   "examples/common/src/app/demos/forecast/sprite.vert.glsl",
   "examples/common/src/app/demos/forecast/sprite.frag.glsl",
