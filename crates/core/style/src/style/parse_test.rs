@@ -151,7 +151,7 @@ fn only_font_sprites_require_experimental_style() {
     standard.parse(json).unwrap();
     assert_eq!(standard.sprites.len(), 2);
     assert!(
-        matches!(standard.sprites[0].source(), SpriteSource::Plugin { kind, template, .. } if kind == "test" && template.as_deref() == Some("{name}"))
+        matches!(standard.sprites[0].source(), SpriteSource::Plugin { kind, template, .. } if kind == "test" && template.as_deref().map(|t| t.url.as_str()) == Some("{name}"))
     );
     assert_eq!(standard.sprites[1], Sprite::new("map", "sheet"));
 
@@ -272,10 +272,66 @@ fn plugin_sprite_assets_are_validated_individually() {
     let SpriteSource::Plugin { assets, template, .. } = parser.sprites[1].source() else {
         panic!("expected plugin sprite");
     };
-    assert_eq!(template.as_deref(), Some("https://example.org/{name}.svg"));
+    assert_eq!(template.as_deref().map(|t| t.url.as_str()), Some("https://example.org/{name}.svg"));
     assert!(assets.is_empty());
 
     assert!(log.messages().iter().any(|m| m.msg.contains("Invalid sprite asset")));
+}
+
+#[test]
+fn plugin_sprite_collection_options_apply_to_templates_and_merge_into_assets() {
+    use crate::sprite::SpriteSource;
+
+    let json = r#"{"version":8,"sprite":[
+        {
+            "id":"flags",
+            "org.maplibre.mlnrs:type":"svg",
+            "url":"https://example.org/{name}.svg",
+            "org.maplibre.mlnrs:options":{"size":36,"theme":"light"},
+            "org.maplibre.mlnrs:assets":{
+                "inherited":{"url":"https://example.org/a.svg"},
+                "overridden":{"inline":"<svg/>","size":64},
+                "cleared":{"inline":"<svg/>","size":null}
+            }
+        },
+        {
+            "id":"non_object_options",
+            "org.maplibre.mlnrs:type":"svg",
+            "url":"https://example.org/{name}.svg",
+            "org.maplibre.mlnrs:options":[1,2]
+        },
+        {
+            "id":"url_in_options",
+            "org.maplibre.mlnrs:type":"svg",
+            "url":"https://example.org/{name}.svg",
+            "org.maplibre.mlnrs:options":{"url":"https://example.org/nope.svg"}
+        },
+        {
+            "id":"font_with_options",
+            "org.maplibre.mlnrs:type":"font",
+            "org.maplibre.mlnrs:font":"Signs",
+            "org.maplibre.mlnrs:options":{"size":24}
+        }
+    ]}"#;
+
+    let mut parser = Parser::new(&StyleRegistry::experimental_builtins());
+    parser.parse(json).unwrap();
+    assert_eq!(parser.sprites.len(), 1);
+    let SpriteSource::Plugin { template, assets, .. } = parser.sprites[0].source() else {
+        unreachable!("expected plugin sprite");
+    };
+    let parsed_defaults: serde_json::Value =
+        serde_json::from_str(&template.as_deref().expect("template").options).unwrap();
+    assert_eq!(parsed_defaults, serde_json::json!({"size": 36, "theme": "light"}));
+
+    let inherited: serde_json::Value = serde_json::from_str(&assets["inherited"].options).unwrap();
+    assert_eq!(inherited, serde_json::json!({"size": 36, "theme": "light"}));
+
+    let overridden: serde_json::Value = serde_json::from_str(&assets["overridden"].options).unwrap();
+    assert_eq!(overridden, serde_json::json!({"inline": "<svg/>", "size": 64, "theme": "light"}));
+
+    let cleared: serde_json::Value = serde_json::from_str(&assets["cleared"].options).unwrap();
+    assert_eq!(cleared, serde_json::json!({"inline": "<svg/>", "size": null, "theme": "light"}));
 }
 
 fn font_stacks(stacks: &[&[&str]]) -> VecSet<FontStack> {

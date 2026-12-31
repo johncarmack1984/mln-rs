@@ -9,6 +9,14 @@ pub struct SpriteAsset {
     pub options: String,
 }
 
+/// A URL template and default JSON options for unmatched names in a plugin
+/// sprite collection.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SpriteTemplate {
+    pub url: String,
+    pub options: String,
+}
+
 /// How a sprite collection resolves its images.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SpriteSource {
@@ -18,7 +26,7 @@ pub enum SpriteSource {
     /// `None`, any requested local name is shaped directly as text.
     Font { family: String, assets: Option<HashMap<String, String>> },
     /// An on-demand collection backed by a registered sprite provider plugin.
-    Plugin { kind: String, template: Option<String>, assets: HashMap<String, SpriteAsset> },
+    Plugin { kind: String, template: Option<Box<SpriteTemplate>>, assets: HashMap<String, SpriteAsset> },
 }
 
 impl SpriteSource {

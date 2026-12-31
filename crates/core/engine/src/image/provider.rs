@@ -9,7 +9,7 @@ use mln_style::error::Error;
 use mln_style::hash::{HashMap, HashSet};
 use mln_style::image::{StyleImage, StyleImageSource};
 use mln_style::size::Size;
-use mln_style::sprite::{Sprite, SpriteAsset, SpriteSource};
+use mln_style::sprite::{Sprite, SpriteAsset, SpriteSource, SpriteTemplate};
 
 use crate::image::image_store::{ImageDependencies, ImageMap};
 use crate::plugin::host::SpriteProvider;
@@ -173,16 +173,16 @@ fn split(id: &str) -> (&str, &str) {
     id.split_once(':').unwrap_or(("default", id))
 }
 
-fn template(url: &str, name: &str) -> Option<SpriteAsset> {
-    if url.is_empty()
+fn template(tpl: &SpriteTemplate, name: &str) -> Option<SpriteAsset> {
+    if tpl.url.is_empty()
         || name.is_empty()
         || name.split(['/', '\\']).any(|part| matches!(part, "." | ".."))
         || name.contains('\0')
-        || (name.contains(['/', '\\']) && crate::layer::layer_resource::reads_local_files(url))
+        || (name.contains(['/', '\\']) && crate::layer::layer_resource::reads_local_files(&tpl.url))
     {
         return None;
     }
-    Some(SpriteAsset { url: Some(url.replace("{name}", &encode_component(name))), options: "{}".to_owned() })
+    Some(SpriteAsset { url: Some(tpl.url.replace("{name}", &encode_component(name))), options: tpl.options.clone() })
 }
 
 impl Sprites {
@@ -291,10 +291,8 @@ impl Sprites {
                     }
                 }
                 SpriteSource::Plugin { kind, template: url_template, assets } => {
-                    let Some(asset) = assets.get(name).cloned().or_else(|| {
-                        let url = url_template.as_deref()?;
-                        template(url, name)
-                    }) else {
+                    let Some(asset) = assets.get(name).cloned().or_else(|| template(url_template.as_deref()?, name))
+                    else {
                         continue;
                     };
                     // Keep the queue bounded across tiles. Completion or cancellation

@@ -36,6 +36,7 @@ for the `default` collection. This example assumes the app has registered the
       "id": "places",
       "org.maplibre.mlnrs:type": "svg",
       "url": "https://example.org/icons/{name}.svg",
+      "org.maplibre.mlnrs:options": { "size": 32 },
       "org.maplibre.mlnrs:assets": {
         "park": { "url": "https://example.org/tree.svg" }
       }
@@ -55,7 +56,9 @@ produces a diagnostic and the entry is skipped. Its URL is never tried as a
 sheet.
 
 The host indexes the names once. For plugin entries, each named asset is an
-object with an optional `url` and provider-specific options. A named entry
+object with an optional `url` and provider-specific options. An optional
+`org.maplibre.mlnrs:options` object on the collection supplies default options
+for template-resolved names and merges beneath per-asset options. A named entry
 completely replaces the template. An unmatched name can use the collection URL
 with `{name}` escaped as one safe path component. The host rejects traversal
 components. No URL means no fetch. This gives the host enough information to

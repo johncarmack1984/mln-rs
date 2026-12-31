@@ -586,3 +586,80 @@ fn style_edit_cancels_dropped_pending_sprite_and_keeps_unrelated_edit_alive() {
         events.iter().any(|event| matches!(event, RendererEvent::RenderFrameFinished { mode: RenderMode::Full, .. }))
     );
 }
+
+#[test]
+fn template_sprite_requests_receive_collection_options() {
+    use std::sync::atomic::AtomicUsize;
+
+    use crate::storage::response::Response;
+
+    struct CaptureOptions(Arc<parking_lot::Mutex<Option<String>>>);
+    impl SpritePlugin for CaptureOptions {
+        fn name(&self) -> &'static str {
+            "test.capture-options"
+        }
+        fn prepare(&self, request: SpriteRequest<'_>) -> mln_plugin::Result<PreparedSprite> {
+            *self.0.lock() = Some(request.options.to_owned());
+            Ok(PreparedSprite::Pixels {
+                info: StyleImageInfo { width: 2, height: 2, pixel_ratio: 1.0, sdf: false },
+                rgba: vec![255; 16],
+            })
+        }
+    }
+
+    let seen = Arc::new(parking_lot::Mutex::new(None));
+    let mut builder = RegistryBuilder::new();
+    mln_style::expression::functions::register_builtin_functions(builder.functions_mut()).unwrap();
+    builder
+        .add_layer_plugin(CachedLookupPlugin {
+            drapes: false,
+            prepare_calls: Arc::new(AtomicUsize::new(0)),
+            resolved_ratio: Arc::new(parking_lot::Mutex::new(None)),
+        })
+        .unwrap();
+    builder.add_sprite_plugin(CaptureOptions(Arc::clone(&seen))).unwrap();
+    let registry = builder.build();
+    let style = Arc::new(
+        Style::from_json(
+            registry.style(),
+            r#"{
+                "version": 8,
+                "sprite": [{
+                    "id": "icons",
+                    "org.maplibre.mlnrs:type": "test.capture-options",
+                    "url": "https://example.org/{name}.svg",
+                    "org.maplibre.mlnrs:options": {"size": 36}
+                }],
+                "sources": {},
+                "layers": [{"id": "plugin", "type": "test.cached-sprite"}]
+            }"#,
+        )
+        .unwrap(),
+    );
+
+    let pool = crate::exec::pool::Pool::local();
+    let size = Size::new(64, 64);
+    let mut renderer = TestRenderer::with_registry(size, registry, &pool);
+    let mut transform = Transform::new(ConstrainMode::HeightOnly);
+    transform.resize(size).unwrap();
+    let files = Arc::new(StubFileSource::new(ResponseType::Manual));
+    let mut params = update_parameters(style, transform.view().clone(), MapMode::Continuous);
+    params.file_source = Some(Arc::<StubFileSource>::clone(&files));
+    params.time_point = Some(crate::tests::start_time());
+    let params = Arc::new(params);
+
+    renderer.frame(&params);
+    renderer.frame(&params);
+    assert_eq!(files.held().into_iter().map(|r| r.url).collect::<Vec<_>>(), ["https://example.org/badge.svg"]);
+
+    files.respond_held(|_| Some(Response::ok(Arc::new(vec![1]))));
+    for _ in 0..8 {
+        pool.run_all();
+        renderer.frame(&params);
+        if seen.lock().is_some() {
+            break;
+        }
+    }
+    let options = seen.lock().clone().expect("plugin prepared template sprite");
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&options).unwrap(), serde_json::json!({"size": 36}));
+}

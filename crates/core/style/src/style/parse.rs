@@ -478,15 +478,16 @@ impl Parser {
 }
 
 fn sprite_collection(value: &Json<'_>, id: &str, kind: &str) -> Option<Sprite> {
-    use crate::sprite::SpriteSource;
+    use crate::sprite::{SpriteSource, SpriteTemplate};
     let object = value.as_object()?;
     let template = match member(object, "url") {
         Some(v) => Some(v.as_str().filter(|s| s.contains("{name}"))?.to_owned()),
         None => None,
     };
     let items = member(object, "org.maplibre.mlnrs:assets");
+    let raw_options = member(object, "org.maplibre.mlnrs:options");
     let source = if kind == "font" {
-        if template.is_some() {
+        if template.is_some() || raw_options.is_some() {
             return None;
         }
         let family = value.get("org.maplibre.mlnrs:font").as_str().filter(|s| !s.is_empty())?.to_owned();
@@ -515,6 +516,16 @@ fn sprite_collection(value: &Json<'_>, id: &str, kind: &str) -> Option<Sprite> {
         };
         SpriteSource::Font { family, assets }
     } else {
+        let defaults = match raw_options {
+            Some(v) => {
+                let map = serde_json::to_value(v).ok()?.as_object()?.clone();
+                if map.contains_key("url") {
+                    return None;
+                }
+                map
+            }
+            None => serde_json::Map::new(),
+        };
         let mut assets = HashMap::default();
         if let Some(items) = items {
             for (name, item) in members(items.as_object()?) {
@@ -522,7 +533,7 @@ fn sprite_collection(value: &Json<'_>, id: &str, kind: &str) -> Option<Sprite> {
                     tracing::warn!(target: log_target::PARSE_STYLE, sprite = id, "Invalid sprite asset name");
                     continue;
                 }
-                let Some(asset) = parse_plugin_sprite_asset(item) else {
+                let Some(asset) = parse_plugin_sprite_asset(item, &defaults) else {
                     tracing::warn!(target: log_target::PARSE_STYLE, sprite = id, asset = name, "Invalid sprite asset");
                     continue;
                 };
@@ -532,18 +543,31 @@ fn sprite_collection(value: &Json<'_>, id: &str, kind: &str) -> Option<Sprite> {
         if assets.is_empty() && template.is_none() {
             return None;
         }
+        let template = template
+            .map(|url| Box::new(SpriteTemplate { url, options: serde_json::Value::Object(defaults).to_string() }));
         SpriteSource::Plugin { kind: kind.to_owned(), template, assets }
     };
     Some(Sprite::from_source(id, source))
 }
 
-fn parse_plugin_sprite_asset(item: &Json<'_>) -> Option<crate::sprite::SpriteAsset> {
-    let mut options = serde_json::to_value(item).ok()?;
-    let url = match options.as_object_mut()?.remove("url") {
+fn parse_plugin_sprite_asset(
+    item: &Json<'_>,
+    defaults: &serde_json::Map<String, serde_json::Value>,
+) -> Option<crate::sprite::SpriteAsset> {
+    let mut value = serde_json::to_value(item).ok()?;
+    let asset = value.as_object_mut()?;
+    let url = match asset.remove("url") {
         Some(v) => Some(v.as_str().filter(|s| !s.is_empty())?.to_owned()),
         None => None,
     };
-    Some(crate::sprite::SpriteAsset { url, options: options.to_string() })
+    let options = if defaults.is_empty() {
+        value.to_string()
+    } else {
+        let mut merged = defaults.clone();
+        merged.extend(std::mem::take(asset));
+        serde_json::Value::Object(merged).to_string()
+    };
+    Some(crate::sprite::SpriteAsset { url, options })
 }
 
 struct LayerEntry<'a> {
