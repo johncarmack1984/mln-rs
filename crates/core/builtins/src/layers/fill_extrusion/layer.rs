@@ -1,8 +1,8 @@
 // Plain flat extrusions combine roofs and walls into one indexed draw per tile
 // and pass. On devices that bind vertex buffers as storage buffers
 // (`Caps::binds_vertex_buffers`), `FILL_EXTRUSION_PULLED` reads the compact
-// outline buffer directly (`0..0xC000` for 4 wall corners decoded via shifts,
-// `0xC000 + local` for roofs, or bit 30 wide-roof mode for oversized polygons).
+// outline buffer directly (`5 * local + 0..4` for wall corners, `5 * local + 4`
+// for roofs, or bit 30 wide-roof mode for oversized polygons).
 // On devices without storage-buffer vertex pulling (WebGL 2 / OpenGL ES),
 // `FILL_EXTRUSION_UNIFIED` draws a compact per-vertex roof+wall buffer built on
 // upload. Depth prepasses and shadow-map casters on unified paths use minimal
@@ -171,6 +171,8 @@ pub(crate) struct ExtrusionTile {
     /// Shared by the roof, walls, shadows and both ground occlusion passes.
     rows: Option<FeatureRows>,
     row_layout: u32,
+    /// Number of vertices in `wallVertices` for pulled draws.
+    vertex_count: u32,
     /// Over terrain, the height of the ground under each bucket vertex's
     /// polygon, and for walls that draw as quads of their own, each four
     /// times over, as the quads' vertices.
@@ -959,6 +961,7 @@ impl Layer for RenderFillExtrusionLayer {
                 render_data,
                 binders,
                 cached.row_layout,
+                cached.vertex_count,
                 occlusion_target.as_ref().map(|_| {
                     let radius = occlusion.ground_radius;
                     let reach = f64::from(radius) * bucket.units_per_meter;
@@ -1184,6 +1187,7 @@ impl TileBuilder<'_> {
             walls: self.walls,
             rows: None,
             row_layout: 0,
+            vertex_count: 0,
             heights: GroundHeights::default(),
             quad_heights: GroundHeights::default(),
             occludes: self.occludes,
@@ -1423,6 +1427,7 @@ impl TileBuilder<'_> {
             walls: self.walls,
             rows,
             row_layout,
+            vertex_count: 0,
             heights: GroundHeights::default(),
             quad_heights: GroundHeights::default(),
             occludes: self.occludes,
@@ -1574,6 +1579,7 @@ impl TileBuilder<'_> {
             walls: self.walls,
             rows,
             row_layout,
+            vertex_count: vertex_count as u32,
             heights: GroundHeights::default(),
             quad_heights: GroundHeights::default(),
             occludes: self.occludes,
@@ -1680,6 +1686,7 @@ impl ExtrusionTileUniforms {
         tile_bucket: TileData<'_, RenderFillExtrusionLayer>,
         binders: &FillExtrusionBinders,
         row_layout: u32,
+        vertex_count: u32,
         ground_occlusion: Option<(f32, [f32; 2])>,
         has_pattern: bool,
         receives_shadow: bool,
@@ -1731,7 +1738,8 @@ impl ExtrusionTileUniforms {
             tile_mask_0: [0; 4],
             tile_mask_1: [0; 4],
             shadow_flat: shadow_tile.flat,
-            shadow_globe: shadow_tile.globe,
+            shadow_globe: [shadow_tile.globe[0], shadow_tile.globe[1], shadow_tile.globe[2]],
+            vertex_count,
         };
 
         let (pattern_from, pattern_to, pixel_ratio_from, pixel_ratio_to) = if has_pattern {

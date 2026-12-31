@@ -642,9 +642,13 @@ macro_rules! unified_plain_finish_msl {
     FragmentStage out = plain_stage(position, color, normal, light, opacity, z - ele, drawable.color_t, at, z, drawable, projection, props);
 #if defined(WALL_OCCLUSION)
 #if defined(TERRAIN)
-    out.wall_height = is_roof ? 1.0e9 : z - (",
+    if (is_roof) {
+        out.wall_height = 1.0e9;
+    } else {
+        out.wall_height = z - (",
             $local_ground,
             r");
+    }
 #else
     out.wall_height = is_roof ? 1.0e9 : z;
 #endif
@@ -690,17 +694,23 @@ FragmentStage vertex vertexMain(uint vertex_id [[vertex_id]], uint instance_id [
     device const FillExtrusionDrawableUBO& drawable = drawableVector[uboIndex];
     device const ProjectionUBO& projection = projectionVector[uboIndex];
 
-    // Wall corners occupy `0..0xC000` (`4 * local + corner`, bit-shift decoded),
-    // while chunk roofs occupy contiguous indices `0xC000 + local`. Bit 30 of
-    // `instance_id` selects wide roof-only indexing (`0 + vertex_id`) for
-    // oversized polygons.
+    // Each bucket vertex occupies 5 contiguous indices (`5 * local + slot`):
+    // `0..3` are the 4 wall quad corners and `4` is the roof vertex, keeping
+    // the index range dense for mobile TBDR GPUs. Bit 30 of `instance_id`
+    // selects wide roof-only indexing (`0 + vertex_id`) for oversized polygons.
     const bool roof_wide = (instance_id & 0x40000000u) != 0u;
-    const bool is_roof = roof_wide || vertex_id >= 0xc000u;
     const uint base_idx = instance_id & 0x3fffffffu;
-    const uint idx = base_idx + (is_roof ? (vertex_id - (roof_wide ? 0u : 0xc000u)) : (vertex_id >> 2u));
-    const uint slot = vertex_id & 3u;
+    const uint local = roof_wide ? vertex_id : (vertex_id / 5u);
+    const uint slot = roof_wide ? 4u : (vertex_id - local * 5u);
+    const bool is_roof = slot == 4u;
+    const uint idx = base_idx + local;
 
     const uint stride = 2u + (drawable.row_layout >> 31u);
+    if (idx >= drawable.vertex_count) {
+        FragmentStage empty{};
+        empty.position = float4(0.0);
+        return empty;
+    }
     const uint start = stride * idx;
     const float2 p1 = float2(as_type<short2>(wallVertices[start]));
     const uint dec1 = wallVertices[start + 1u] & 0xffffu;
@@ -736,7 +746,7 @@ FragmentStage vertex vertexMain(uint vertex_id [[vertex_id]], uint instance_id [
         normal = float3(0.0, 0.0, 1.0);
 #endif
     } else {
-        if ((dec1 & 1u) != 0u) {
+        if ((dec1 & 1u) != 0u || idx + 1u >= drawable.vertex_count) {
             FragmentStage empty{};
             empty.position = float4(0.0);
             return empty;

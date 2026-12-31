@@ -1192,7 +1192,8 @@ fn wall_frame(
     let s = 2.0 / EXTENT;
     let matrix = [s, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, -1.0, -1.0, 0.5, 1.0];
     let projection = [ProjectionUBO { matrix, ..ProjectionUBO::default() }];
-    let drawable = [FillExtrusionDrawableUBO::default()];
+    let drawable =
+        [FillExtrusionDrawableUBO { vertex_count: wall_outline().len() as u32, ..FillExtrusionDrawableUBO::default() }];
     let tile_props = [FillExtrusionTilePropsUBO::default()];
     let props = FillExtrusionPropsUBO {
         color: [1.0, 0.0, 0.0, 1.0],
@@ -1366,8 +1367,9 @@ pub fn pulled_walls(gpu: &mut impl Gpu) -> Result<(), GpuError> {
     }
 
     let (frame, shader, bindings) = wall_frame(gpu, &FILL_EXTRUSION_PULLED, &[outline])?;
-    // The corners of a wall's quad are in `0..0xC000` (4 corners per wall).
-    let indices: [u16; 12] = [0, 2, 1, 1, 2, 3, 4, 6, 5, 5, 6, 7];
+    // Each bucket vertex occupies 5 indices: slots 0..4 for its wall quad corners
+    // and slot 4 for its roof vertex.
+    let indices: [u16; 12] = [0, 2, 1, 1, 2, 3, 5, 7, 6, 6, 7, 8];
     let indices = buffer(gpu, BufferUsage::Index, bytemuck::cast_slice(&indices))?;
     let pipeline = gpu.create_pipeline(&PipelineDesc { shader, vertex_buffers: &[], ..background(shader, RGBA8) })?;
     let geometry = gpu.create_geometry(&GeometryDesc { shader, vertex_buffers: &[], index_buffer: indices })?;
@@ -1384,6 +1386,11 @@ pub fn pulled_walls(gpu: &mut impl Gpu) -> Result<(), GpuError> {
     let empty = read(gpu, frame.target)?;
     frame.frame(gpu, &[Draw { index_count: 6, first_instance: 1, ..walls }])?;
     assert!(read(gpu, frame.target)? == empty, "the wall leaves out the draw's first instance");
+
+    // Out-of-bounds vertex indices (as mobile TBDR IDVS 4-index groups can
+    // invoke past the last vertex) must return early without faulting.
+    frame.frame(gpu, &[Draw { index_count: 6, first_instance: wall_outline().len() as u32, ..walls }])?;
+    assert!(read(gpu, frame.target)? == empty, "an out-of-bounds pulled vertex drew");
     Ok(())
 }
 

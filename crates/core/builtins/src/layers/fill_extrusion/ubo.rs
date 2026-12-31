@@ -28,8 +28,11 @@ uniform_block! {
         pub ground_occlusion_radius: [f32; 2],
         /// `[origin_u, origin_v, du_dx, du_dy]` for flat Mercator shadow projection.
         pub shadow_flat: [f32; 4],
-        /// `[origin_u, origin_v, origin_z, 0.0]` for globe shadow projection.
-        pub shadow_globe: [f32; 4],
+        /// `[origin_u, origin_v, origin_z]` for globe shadow projection.
+        pub shadow_globe: [f32; 3],
+        /// Number of vertices in `wallVertices`, used by pulled shaders to guard
+        /// storage-buffer reads on out-of-bounds hardware IDVS lanes.
+        pub vertex_count: u32,
         /// Origin and scale mapping the uncovered part to a full tile.
         pub tile_part: [f32; 4],
         /// Rows 0..=7 of the 16×16 uncovered-cell bitmask (`cy >> 1` selects word).

@@ -516,9 +516,13 @@ macro_rules! unified_plain_finish_glsl {
 #ifndef DEPTH_ONLY
 #ifdef WALL_OCCLUSION
 #ifdef TERRAIN
-    v_wall_height = is_roof ? 1.0e9 : z - (",
+    if (is_roof) {
+        v_wall_height = 1.0e9;
+    } else {
+        v_wall_height = z - (",
             $local_ground,
             r");
+    }
 #else
     v_wall_height = is_roof ? 1.0e9 : z;
 #endif
@@ -794,19 +798,30 @@ pub(crate) const FILL_EXTRUSION_PULLED: GlslSource = GlslSource {
         unified_plain_vertex!(),
         r"
 void main() {
-    // Wall corners occupy `0..0xC000` (`4 * local + corner`, bit-shift decoded),
-    // while chunk roofs occupy contiguous indices `0xC000 + local`. Bit 30 of
-    // `gl_InstanceIndex` selects wide roof-only indexing (`0 + gl_VertexIndex`)
-    // for oversized polygons.
+    // Each bucket vertex occupies 5 contiguous indices (`5 * local + slot`):
+    // `0..3` are the 4 wall quad corners and `4` is the roof vertex, keeping
+    // the index range dense for mobile TBDR GPUs. Bit 30 of `gl_InstanceIndex`
+    // selects wide roof-only indexing (`0 + gl_VertexIndex`) for oversized
+    // polygons.
     const uint inst = uint(gl_InstanceIndex);
     const uint vid = uint(gl_VertexIndex);
     const bool roof_wide = (inst & 0x40000000u) != 0u;
-    const bool is_roof = roof_wide || vid >= 0xc000u;
     const uint base_idx = inst & 0x3fffffffu;
-    const uint idx = base_idx + (is_roof ? (vid - (roof_wide ? 0u : 0xc000u)) : (vid >> 2u));
-    const uint slot = vid & 3u;
+    const uint local = roof_wide ? vid : (vid / 5u);
+    const uint slot = roof_wide ? 4u : (vid - local * 5u);
+    const bool is_roof = slot == 4u;
+    const uint idx = base_idx + local;
 
     const uint stride = 2u + (MLN_drawableVector_row_layout >> 31u);
+    const uint vertex_count = MLN_drawableVector_vertex_count;
+    // Mali IDVS shades vertices in 4-index groups and can invoke the vertex
+    // shader for unreferenced trailing indices past the last vertex. Guard
+    // storage-buffer reads so an out-of-bounds lane never loads garbage into
+    // `a_feature` and faults on `featureRows`.
+    if (idx >= vertex_count) {
+        gl_Position = vec4(0.0);
+        return;
+    }
     const uint vertex_at = stride * idx;
     const uint pos_word = wallVertices.words[vertex_at];
     const uint decimals_ed_word = wallVertices.words[vertex_at + 1u];
@@ -840,7 +855,7 @@ void main() {
         normal = vec3(0.0, 0.0, 1.0);
 #endif
     } else {
-        if ((dec1 & 1u) != 0u) {
+        if ((dec1 & 1u) != 0u || idx + 1u >= vertex_count) {
             gl_Position = vec4(0.0);
             return;
         }

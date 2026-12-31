@@ -11,8 +11,8 @@ use mln_style::tile_id::CanonicalTileID;
 use mln_style::types::FillExtrusionRoofShapeType::{self, Dome, Flat};
 
 use super::{
-    FillExtrusionBucket, FillExtrusionLayoutVertex, MAX_UNIFIED_PULLED_VERTICES, PULLED_ROOF_WIDE_BIT, RoofStyle,
-    build_unified_pulled_indices, shared_wall_normals, tile_units_per_ground_meter,
+    FillExtrusionBucket, FillExtrusionLayoutVertex, MAX_UNIFIED_PULLED_VERTICES, PULLED_INDEX_STRIDE,
+    PULLED_ROOF_WIDE_BIT, RoofStyle, build_unified_pulled_indices, shared_wall_normals, tile_units_per_ground_meter,
 };
 use crate::layers::fill_extrusion::rings::is_boundary_edge;
 use crate::layers::segments::{MAX_SEGMENT_VERTICES, SegmentBase};
@@ -342,6 +342,25 @@ fn unified_quad_mesh_aligns_centroids_positions_and_index_bounds() {
         let end = start + seg.index_length;
         assert!(out_indices[start..end].iter().all(|&i| usize::from(i) < seg.vertex_length));
     }
+}
+
+#[test]
+fn unified_pulled_indices_pack_roofs_and_walls_densely() {
+    let bucket = roofed(&[square(0, 0, 100, 100), square(200, 0, 300, 100), square(400, 0, 500, 100)], Flat);
+    let verts = bucket.vertices.data();
+    let (indices, ranges) = build_unified_pulled_indices(
+        &verts,
+        |v| (v.a1, v.a2[0]),
+        &bucket.triangles.data(),
+        &bucket.triangle_segments,
+        &bucket.centroids,
+    );
+    assert_eq!(ranges.len(), 1);
+    assert_eq!(ranges[0].first_instance, 0);
+    let max_index = indices.iter().copied().max().unwrap_or(0) as usize;
+    assert!(max_index < PULLED_INDEX_STRIDE * verts.len(), "max_index={max_index}, verts={}", verts.len());
+    assert!(indices.iter().any(|&i| usize::from(i) % PULLED_INDEX_STRIDE == 4));
+    assert!(indices.iter().any(|&i| usize::from(i) % PULLED_INDEX_STRIDE < 4));
 }
 
 #[test]

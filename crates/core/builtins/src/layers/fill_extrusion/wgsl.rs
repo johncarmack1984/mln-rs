@@ -968,9 +968,13 @@ macro_rules! unified_plain_finish {
 #else
 #ifdef WALL_OCCLUSION
 #ifdef TERRAIN
-    out.wall_height = select(z - "#,
+    if (is_roof) {
+        out.wall_height = 1.0e9;
+    } else {
+        out.wall_height = z - "#,
             $local_ground,
-            r#", 1.0e9, is_roof);
+            r#";
+    }
 #else
     out.wall_height = select(z, 1.0e9, is_roof);
 #endif
@@ -1050,17 +1054,22 @@ fn main(@builtin(vertex_index) vertex_index: u32, @builtin(instance_index) insta
     var out: VertexOutput;
     let drawable = drawableVector[globalIndex.value];
 
-    // Wall corners occupy `0..0xC000` (`4 * local + corner`, bit-shift decoded),
-    // while chunk roofs occupy contiguous indices `0xC000 + local`. Bit 30 of
-    // `instance_index` selects wide roof-only indexing (`0 + vertex_index`) for
-    // oversized polygons.
+    // Each bucket vertex occupies 5 contiguous indices (`5 * local + slot`):
+    // `0..3` are the 4 wall quad corners and `4` is the roof vertex, keeping
+    // the index range dense for mobile TBDR GPUs. Bit 30 of `instance_index`
+    // selects wide roof-only indexing (`0 + vertex_index`) for oversized
+    // polygons.
     let roof_wide = (instance_index & 0x40000000u) != 0u;
-    let is_roof = roof_wide || vertex_index >= 0xc000u;
     let base_idx = instance_index & 0x3fffffffu;
-    let idx = base_idx + select(vertex_index >> 2u, vertex_index - select(0xc000u, 0u, roof_wide), is_roof);
-    let slot = vertex_index & 3u;
+    let local = select(vertex_index / 5u, vertex_index, roof_wide);
+    let slot = select(vertex_index - local * 5u, 4u, roof_wide);
+    let is_roof = slot == 4u;
+    let idx = base_idx + local;
 
     let stride = 2u + (drawable.row_layout >> 31u);
+    if (idx >= drawable.vertex_count) {
+        return out;
+    }
     let vertex = stride * idx;
     let pos_word = wallVertices[vertex];
     let p1 = vec2<f32>(f32(i32(pos_word << 16u) >> 16u), f32(i32(pos_word) >> 16u));
@@ -1108,7 +1117,7 @@ fn main(@builtin(vertex_index) vertex_index: u32, @builtin(instance_index) insta
 #endif
     } else {
         let dec1 = wallVertices[vertex + 1u] & 0xffffu;
-        if ((dec1 & 1u) != 0u) {
+        if ((dec1 & 1u) != 0u || idx + 1u >= drawable.vertex_count) {
             return out;
         }
         let next_pos_word = wallVertices[vertex + stride];

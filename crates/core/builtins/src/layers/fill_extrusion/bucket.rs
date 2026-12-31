@@ -131,16 +131,15 @@ mln_engine::vertex_attributes!(ExtrusionUnifiedRowVertex {
     feature => "feature": UInt
 });
 
-/// Starting index for roof vertices inside a unified pulled chunk (`0xC000`).
-/// Wall corners occupy `0..0xC000` (`4 * local + corner`, decoded via `>> 2`
-/// and `& 3`), while roofs occupy contiguous indices `0xC000 + local` for
-/// division-free vertex indexing and post-transform vertex cache locality.
-pub(crate) const PULLED_ROOF_INDEX_BASE: usize = 0xC000;
+/// Index stride per bucket vertex inside a unified pulled chunk (`5 * local + slot`):
+/// slots `0..4` are the 4 wall quad corners and slot `4` is the roof vertex.
+/// Interleaving walls and roofs keeps `[min_index, max_index]` dense for
+/// mobile TBDR GPUs (Arm Mali IDVS) instead of spanning a sparse gap.
+pub(crate) const PULLED_INDEX_STRIDE: usize = 5;
 
 /// Maximum bucket vertices addressed per unified pulled draw range
-/// (`0xC000 / 4 = 12,288` vertices, fitting both 4 wall corners in `0..0xC000`
-/// and contiguous roof indices in `0xC000..0xF000`).
-pub(crate) const MAX_UNIFIED_PULLED_VERTICES: usize = PULLED_ROOF_INDEX_BASE / 4;
+/// (`65,536 / 5 = 13,107` vertices, max index `65,534 < 0xFFFF`).
+pub(crate) const MAX_UNIFIED_PULLED_VERTICES: usize = (u16::MAX as usize + 1) / PULLED_INDEX_STRIDE;
 
 /// Bit 30 of `first_instance` selects wide roof-only indexing (`1 * local`) in
 /// the unified pulled shader for polygons whose roof spans more than
@@ -512,10 +511,9 @@ fn emit_wall_quad<Src, V: Copy>(
 
 /// Builds combined roof+wall indices and draw ranges for storage-pulled unified
 /// flat extrusions (`FILL_EXTRUSION_PULLED`). Each chunk addresses up to
-/// [`MAX_UNIFIED_PULLED_VERTICES`] bucket vertices (`0..0xC000` = 4 wall
-/// corners decoded via `>> 2` and `& 3`, `0xC000 + local` = contiguous roof
-/// indices), falling back to wide roof-only indexing ([`PULLED_ROOF_WIDE_BIT`])
-/// for oversized polygons.
+/// [`MAX_UNIFIED_PULLED_VERTICES`] bucket vertices densely (`5 * local + 0..4`
+/// for wall corners, `5 * local + 4` for roofs), falling back to wide roof-only
+/// indexing ([`PULLED_ROOF_WIDE_BIT`]) for oversized polygons.
 pub(crate) fn build_unified_pulled_indices<Src>(
     src: &[Src],
     read: impl Fn(&Src) -> ([i16; 2], u16),
@@ -545,14 +543,14 @@ pub(crate) fn build_unified_pulled_indices<Src>(
             let first_index = indices.len() as u32;
             for tri in roofs.drain(..) {
                 for v in tri {
-                    indices.push((PULLED_ROOF_INDEX_BASE + (v - start)) as u16);
+                    indices.push((PULLED_INDEX_STRIDE * (v - start) + 4) as u16);
                 }
             }
             let wall_end = end.min(walls);
             for w in start..wall_end {
                 let (p1, word) = read(&src[w]);
                 if (word & 1) == 0 && p1 != read(&src[w + 1]).0 {
-                    let base = (4 * (w - start)) as u16;
+                    let base = (PULLED_INDEX_STRIDE * (w - start)) as u16;
                     indices.extend_from_slice(&[base, base + 2, base + 1, base + 1, base + 2, base + 3]);
                 }
             }
@@ -646,7 +644,7 @@ pub(crate) fn build_unified_pulled_indices<Src>(
                 for w in w_start..w_end {
                     let (p1, word) = read(&src[w]);
                     if (word & 1) == 0 && p1 != read(&src[w + 1]).0 {
-                        let base = (4 * (w - w_start)) as u16;
+                        let base = (PULLED_INDEX_STRIDE * (w - w_start)) as u16;
                         indices.extend_from_slice(&[base, base + 2, base + 1, base + 1, base + 2, base + 3]);
                     }
                 }

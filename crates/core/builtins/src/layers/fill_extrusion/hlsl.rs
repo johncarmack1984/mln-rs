@@ -551,9 +551,13 @@ macro_rules! unified_plain_finish_hlsl {
 #else
 #ifdef WALL_OCCLUSION
 #ifdef TERRAIN
-    output.wall_height = is_roof ? 1.0e9 : z - (",
+    if (is_roof) {
+        output.wall_height = 1.0e9;
+    } else {
+        output.wall_height = z - (",
             $local_ground,
             r");
+    }
 #else
     output.wall_height = is_roof ? 1.0e9 : z;
 #endif
@@ -697,19 +701,25 @@ pub(crate) const FILL_EXTRUSION_PULLED: HlslSource = HlslSource {
 
 Varyings main(uint vertex_id : SV_VertexID, uint instance_id : SV_InstanceID) {
     Varyings output = (Varyings)0;
-    // Wall corners occupy `0..0xC000` (`4 * local + corner`, bit-shift decoded),
-    // while chunk roofs occupy contiguous indices `0xC000 + local`. Bit 30 of
-    // `first_instance` selects wide roof-only indexing (`0 + vid`) for
-    // oversized polygons.
+    // Each bucket vertex occupies 5 contiguous indices (`5 * local + slot`):
+    // `0..3` are the 4 wall quad corners and `4` is the roof vertex, keeping
+    // the index range dense for mobile TBDR GPUs. Bit 30 of `first_instance`
+    // selects wide roof-only indexing (`0 + vid`) for oversized polygons.
     const uint inst = instance_id + first_instance;
     const uint vid = vertex_id + first_vertex;
     const bool roof_wide = (inst & 0x40000000u) != 0u;
-    const bool is_roof = roof_wide || vid >= 0xc000u;
     const uint base_idx = inst & 0x3fffffffu;
-    const uint idx = base_idx + (is_roof ? (vid - (roof_wide ? 0u : 0xc000u)) : (vid >> 2u));
-    const uint slot = vid & 3u;
+    const uint local = roof_wide ? vid : (vid / 5u);
+    const uint slot = roof_wide ? 4u : (vid - local * 5u);
+    const bool is_roof = slot == 4u;
+    const uint idx = base_idx + local;
 
     const uint stride = 2u + (drawableVector[ubo_index].row_layout >> 31u);
+    const uint vertex_count = drawableVector[ubo_index].vertex_count;
+    if (idx >= vertex_count) {
+        output.position = (float4)0.0;
+        return output;
+    }
     const uint vertex_at = stride * idx;
     const uint pos_word = wallVertices[vertex_at];
     const uint decimals_ed_word = wallVertices[vertex_at + 1u];
@@ -746,7 +756,7 @@ Varyings main(uint vertex_id : SV_VertexID, uint instance_id : SV_InstanceID) {
         normal = float3(0.0, 0.0, 1.0);
 #endif
     } else {
-        if ((dec1 & 1u) != 0u) {
+        if ((dec1 & 1u) != 0u || idx + 1u >= vertex_count) {
             output.position = (float4)0.0;
             return output;
         }
