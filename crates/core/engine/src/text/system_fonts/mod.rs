@@ -241,7 +241,8 @@ impl Finder {
 
 // Only where the fonts come with the system: fontconfig's are whichever the
 // user installed, and the best of them for a script may not shape it.
-#[cfg(all(test, any(windows, target_vendor = "apple", target_os = "android", target_env = "ohos")))]
+#[cfg(test)]
+#[cfg(any(windows, target_vendor = "apple", target_os = "android", target_env = "ohos"))]
 mod tests {
     use skrifa::MetadataProvider;
 
