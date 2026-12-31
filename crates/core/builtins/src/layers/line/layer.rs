@@ -376,13 +376,14 @@ impl RenderLineLayer {
 }
 
 // query
-fn offset_line(
-    rings: &mln_style::feature::GeometryCollection,
+fn offset_line<'a>(
+    rings: impl Into<mln_style::feature::GeometryRef<'a>>,
     offset: f64,
 ) -> Vec<mln_style::feature::GeometryCoordinates> {
     use mln_engine::geo::math::{perp, unit};
     use mln_style::geometry::Point;
 
+    let rings = rings.into();
     debug_assert!(offset != 0.0);
     debug_assert!(!rings.is_empty());
 
@@ -391,7 +392,7 @@ fn offset_line(
 
     let zero = Point::new(0.0, 0.0);
     let mut new_rings = Vec::with_capacity(rings.len());
-    for ring in rings.iter() {
+    for ring in rings {
         let mut new_ring = Vec::with_capacity(ring.len());
 
         for i in 0..ring.len() {
@@ -735,7 +736,7 @@ impl Layer for RenderLineLayer {
         values: &LayerValues<Line>,
         region: &QueryRegion<'_>,
         feature: &dyn mln_style::feature::GeometryTileFeature,
-        geometry: &mln_style::feature::GeometryCollection,
+        geometry: mln_style::feature::GeometryRef<'_>,
         feature_state: &mln_style::feature::FeatureState,
     ) -> Hit {
         let QueryRegion { geometry: query_geometry, view, pixels_to_tile_units, .. } = *region;
@@ -747,8 +748,8 @@ impl Layer for RenderLineLayer {
             Some(feature_state),
         ));
         let width = Self::line_width(evaluated, feature, zoom, feature_state);
-        if let Some(heights) = geometry.heights() {
-            return super::query::hit(values, region, feature, geometry, heights, width, offset);
+        if let Some((mode, meters)) = geometry.heights() {
+            return super::query::hit(values, region, feature, geometry, mode, meters, width, offset);
         }
         let offset = offset * pixels_to_tile_units;
         let half_width = width / 2.0 * pixels_to_tile_units;

@@ -17,7 +17,7 @@ use mln_style::crs::WorldMapping;
 use mln_style::error::Error;
 use mln_style::expression::{EvaluationContext, GlobalStateMap};
 use mln_style::feature::{
-    FeatureState, GeometryCollection, GeometryCoordinate, GeometryCoordinates, GeometryTileFeature,
+    FeatureState, GeometryCollection, GeometryCoordinate, GeometryCoordinates, GeometryRef, GeometryTileFeature,
     convert_geometry_to_tile,
 };
 use mln_style::geo::WrapMode;
@@ -34,7 +34,7 @@ use crate::placement::Overlap;
 use crate::query::RenderedQueryOptions;
 use crate::source::source_state::SourceFeatureState;
 use crate::tile::feature::{Feature, feature_id_to_string};
-use crate::tile::{OverscaledTileID, TileData, TileLayers, UnwrappedTileID};
+use crate::tile::{FeatureGeometry, OverscaledTileID, TileData, TileLayers, UnwrappedTileID};
 
 /// The render layers a query looks at, by id.
 pub(crate) type QueryLayers<'a> = HashMap<&'a str, &'a dyn RenderLayer>;
@@ -528,20 +528,6 @@ fn envelope(points: impl IntoIterator<Item = GeometryCoordinate>) -> Option<(Geo
     Some((min, max))
 }
 
-/// Reusable ring scratch buffers for materializing `CutFeature` geometry during
-/// a query without allocating per candidate feature.
-#[derive(Default)]
-struct GeometryScratch {
-    geometry: GeometryCollection,
-    spares: Vec<GeometryCoordinates>,
-}
-
-/// Where `add_feature` stores or reuses materialized geometry for a candidate.
-enum GeometrySlot<'a> {
-    Cached(&'a OnceLock<GeometryCollection>),
-    Scratch(&'a mut GeometryScratch),
-}
-
 impl FeatureIndex {
     /// The tile data the index's features are in; `None` for a tile without
     /// data.
@@ -560,11 +546,8 @@ impl FeatureIndex {
     // Area queries may visit a whole tile, so don't retain what they decode.
     fn multipart_for_query(&self, screen: &[ScreenCoordinate]) -> Option<&HashMap<u32, OnceLock<GeometryCollection>>> {
         const MIN_RINGS: usize = 16;
-        let is_encoded_or_cut = self
-            .tile_data
-            .as_ref()
-            .is_some_and(|data| data.encoded_bytes().is_some() || matches!(data, TileData::Cut(_)));
-        if screen.len() != 1 || !is_encoded_or_cut {
+        let is_encoded = self.tile_data.as_ref().is_some_and(|data| data.encoded_bytes().is_some());
+        if screen.len() != 1 || !is_encoded {
             return None;
         }
         Some(self.multipart.get_or_init(|| {
@@ -627,15 +610,11 @@ impl FeatureIndex {
         features.dedup_by_key(|feature| feature.sort_index);
         let tile_layers = TileLayers::new(tile_data);
         let multipart = self.multipart_for_query(region.screen);
-        let mut scratch = GeometryScratch::default();
         for feature in features {
             let origin = &self.origins[feature.origin as usize];
             let entry = (feature.index as usize, &*origin.source_layer_name, &*origin.bucket_leader_id);
-            let slot = match multipart.and_then(|geometries| geometries.get(&feature.sort_index)) {
-                Some(cell) => GeometrySlot::Cached(cell),
-                None => GeometrySlot::Scratch(&mut scratch),
-            };
-            self.add_feature(result, &tile_layers, entry, selection, Some(region), slot)?;
+            let cached = multipart.and_then(|geometries| geometries.get(&feature.sort_index));
+            self.add_feature(result, &tile_layers, entry, selection, Some(region), cached)?;
         }
         Ok(())
     }
@@ -676,10 +655,9 @@ impl FeatureIndex {
             sorted_features.sort_by_key(|f| Reverse(f.sort_index));
         }
 
-        let mut scratch = GeometryScratch::default();
         for feature in sorted_features {
             let entry = (feature.index, &*feature.source_layer_name, &*feature.bucket_leader_id);
-            self.add_feature(&mut result, &tile_layers, entry, selection, None, GeometrySlot::Scratch(&mut scratch))?;
+            self.add_feature(&mut result, &tile_layers, entry, selection, None, None)?;
         }
         Ok(result)
     }
@@ -696,7 +674,7 @@ impl FeatureIndex {
         (index, source_layer_name, bucket_leader_id): (usize, &str, &str),
         selection: &FeatureSelection<'_>,
         region: Option<&QueryRegion<'_>>,
-        slot: GeometrySlot<'_>,
+        cached: Option<&OnceLock<GeometryCollection>>,
     ) -> Result<(), Error> {
         let FeatureSelection { layers, options, global_state, tile_id, feature_state, world } = *selection;
         // Every leader the index holds has its bucket's layers.
@@ -723,26 +701,20 @@ impl FeatureIndex {
             return Ok(());
         }
         let feature = source_layer.feature(index)?;
-        let geometry = match slot {
+        let geometry = match cached {
             // Transformed geometry is already stored in the layer's edits.
-            GeometrySlot::Cached(cell) if !source_layer.is_feature_edited(index) => {
+            Some(cell) if !source_layer.is_feature_edited(index) => {
                 let geometry = if let Some(geometry) = cell.get() {
                     geometry
                 } else {
                     let geometry = feature.geometry()?.into_owned();
                     cell.get_or_init(|| geometry)
                 };
-                Cow::Borrowed(geometry)
+                FeatureGeometry::Borrowed(GeometryRef::from(geometry))
             }
-            GeometrySlot::Scratch(scratch) => {
-                if feature.copy_cut_geometry_into(&mut scratch.geometry, &mut scratch.spares) {
-                    Cow::Borrowed(&scratch.geometry)
-                } else {
-                    feature.geometry()?
-                }
-            }
-            GeometrySlot::Cached(_) => feature.geometry()?,
+            _ => feature.geometry_view()?,
         };
+        let geometry = geometry.as_ref();
         let source_layer_id = source_layer.name();
         let mut state = FeatureState::default();
         if let Some(source_feature_state) = feature_state
@@ -762,7 +734,7 @@ impl FeatureIndex {
             // size of the geometry
             let hit = match region {
                 None if needs_cross_tile_index => Hit::InPlace,
-                Some(region) if !needs_cross_tile_index => render_layer.hit(region, &feature, &geometry, &state),
+                Some(region) if !needs_cross_tile_index => render_layer.hit(region, &feature, geometry, &state),
                 _ => Hit::Miss,
             };
             let distance = match hit {
@@ -780,7 +752,7 @@ impl FeatureIndex {
                 }
             }
 
-            let converted = crate::tile::convert_feature(&feature, &geometry, &tile_id.canonical, world)?;
+            let converted = crate::tile::convert_feature(&feature, geometry, &tile_id.canonical, world)?;
             let mut converted = Feature::from(converted);
             converted.source = render_layer.base().style.base().source.clone();
             converted.source_layer = source_layer_id.to_owned();

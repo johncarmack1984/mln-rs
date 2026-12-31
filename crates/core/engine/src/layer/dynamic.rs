@@ -1325,7 +1325,7 @@ pub trait DynamicLayerInstance: 'static {
         _values: &DynamicLayerValues,
         _region: &QueryRegion<'_>,
         _feature: &dyn GeometryTileFeature,
-        _geometry: &GeometryCollection,
+        _geometry: mln_style::feature::GeometryRef<'_>,
         _feature_state: &FeatureState,
     ) -> Hit {
         Hit::Miss
@@ -2288,7 +2288,7 @@ impl RenderLayer for DynamicHosted {
         &self,
         region: &QueryRegion<'_>,
         feature: &dyn GeometryTileFeature,
-        geometry: &GeometryCollection,
+        geometry: mln_style::feature::GeometryRef<'_>,
         feature_state: &FeatureState,
     ) -> Hit {
         self.instance.hit(&self.values, region, feature, geometry, feature_state)

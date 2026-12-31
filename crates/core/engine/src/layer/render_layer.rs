@@ -1154,7 +1154,7 @@ pub trait Layer: Sized + 'static {
         _values: &LayerValues<Self::Style>,
         _region: &QueryRegion<'_>,
         _feature: &dyn mln_style::feature::GeometryTileFeature,
-        _geometry: &mln_style::feature::GeometryCollection,
+        _geometry: mln_style::feature::GeometryRef<'_>,
         _feature_state: &mln_style::feature::FeatureState,
     ) -> Hit {
         Hit::Miss
@@ -1800,7 +1800,7 @@ pub trait RenderLayer {
         &self,
         region: &QueryRegion<'_>,
         feature: &dyn mln_style::feature::GeometryTileFeature,
-        geometry: &mln_style::feature::GeometryCollection,
+        geometry: mln_style::feature::GeometryRef<'_>,
         feature_state: &mln_style::feature::FeatureState,
     ) -> Hit;
 
@@ -2257,7 +2257,7 @@ impl<L: Layer> RenderLayer for Hosted<L> {
         &self,
         region: &QueryRegion<'_>,
         feature: &dyn mln_style::feature::GeometryTileFeature,
-        geometry: &mln_style::feature::GeometryCollection,
+        geometry: mln_style::feature::GeometryRef<'_>,
         feature_state: &mln_style::feature::FeatureState,
     ) -> Hit {
         self.layer.hit(&self.values, region, feature, geometry, feature_state)

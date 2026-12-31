@@ -469,12 +469,14 @@ impl MvtTagPool {
     }
 
     pub(super) fn properties(&self, feature: usize) -> PropertyMap {
-        self.feature_tags(feature)
-            .iter()
-            .filter_map(|&[key, value]| {
-                Some((self.keys.get(key as usize)?.clone(), self.values.get(value as usize)?.clone()))
-            })
-            .collect()
+        let tags = self.feature_tags(feature);
+        let mut properties = PropertyMap::with_capacity(tags.len());
+        for &[key, value] in tags {
+            if let (Some(k), Some(v)) = (self.keys.get(key as usize), self.values.get(value as usize)) {
+                properties.insert(k.clone(), v.clone());
+            }
+        }
+        properties
     }
 }
 

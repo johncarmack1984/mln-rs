@@ -11,7 +11,7 @@ use mln_plugin::{
     TileBuildCx, TileCx, TileGeometry, TileGeometryBuilder, UpdateCx,
 };
 use mln_style::error::Error as StyleError;
-use mln_style::feature::{FeatureState, GeometryCollection, GeometryTileFeature};
+use mln_style::feature::{FeatureState, GeometryRef, GeometryTileFeature};
 
 use crate::draw::draws::Draws;
 use crate::layer::dynamic::{
@@ -236,7 +236,7 @@ impl<I: LayerInstance> DynamicLayerInstance for PluginLayerInstance<I> {
         values: &DynamicLayerValues,
         region: &QueryRegion<'_>,
         feature: &dyn GeometryTileFeature,
-        geometry: &GeometryCollection,
+        geometry: GeometryRef<'_>,
         feature_state: &FeatureState,
     ) -> Hit {
         let backend = EngineHitCx::new(values, region, feature, geometry, feature_state);

@@ -33,7 +33,7 @@ use mln_style::StyleValue as _;
 use mln_style::bitmap::PremultipliedImage;
 use mln_style::constants::EXTENT;
 use mln_style::expression::EvaluationContext;
-use mln_style::feature::{FeatureState, GeometryCollection, GeometryTileFeature, classify_rings, signed_area};
+use mln_style::feature::{FeatureState, GeometryRef, GeometryTileFeature, classify_rings, signed_area};
 use mln_style::geometry::{FeatureType, Point};
 use mln_style::layers::Heatmap;
 use mln_style::layers::heatmap_layer_properties::{HeatmapPaintProperties, default_heatmap_color};
@@ -187,15 +187,15 @@ fn texture_shader(res: &Resources<'_>, values: &LayerValues<Heatmap>, projection
     shader
 }
 
-fn intersects_buffered_rings(
+fn intersects_buffered_rings<'a>(
     region: &QueryRegion<'_>,
-    geometry: &GeometryCollection,
+    geometry: impl Into<GeometryRef<'a>>,
     radius: f32,
     close: bool,
 ) -> bool {
     let shape_radius = radius.max(1.0);
     let is_globe = region.view.is_globe();
-    for ring in geometry.iter() {
+    for ring in geometry.into() {
         if ring.len() < 2 {
             continue;
         }
@@ -433,7 +433,7 @@ impl Layer for RenderHeatmapLayer {
         values: &LayerValues<Heatmap>,
         region: &QueryRegion<'_>,
         feature: &dyn GeometryTileFeature,
-        geometry: &GeometryCollection,
+        geometry: GeometryRef<'_>,
         feature_state: &FeatureState,
     ) -> Hit {
         let context =

@@ -11,8 +11,8 @@ use std::sync::Arc;
 
 use mln_style::constants::EXTENT;
 use mln_style::feature::{
-    GeometryCollection, GeometryCoordinates, GeometryTileFeature, Heights, Identifier, PropertyMap, Value, ValueRef,
-    classify_rings,
+    GeometryCollection, GeometryCoordinates, GeometryRef, GeometryTileFeature, Heights, Identifier, PropertyMap, Value,
+    ValueRef, classify_rings,
 };
 use mln_style::geometry::{FeatureType, Point};
 use mln_style::hash::HashMap;
@@ -116,6 +116,16 @@ impl GeometryPool {
     fn feature_heights(&self, feature: usize) -> Option<(HeightMode, &[f32])> {
         let (mode, meters) = self.heights.as_ref()?;
         Some((*mode, meters.get(self.feature_point_range(feature)).unwrap_or(&[])))
+    }
+
+    fn feature_geometry_ref(&self, feature: usize) -> GeometryRef<'_> {
+        let rings = end_range(&self.feature_ring_ends, feature);
+        if rings.is_empty() {
+            return GeometryRef::EMPTY;
+        }
+        let points_start = rings.start.checked_sub(1).and_then(|prev| self.ring_ends.get(prev).copied()).unwrap_or(0);
+        let ring_ends = self.ring_ends.get(rings).unwrap_or(&[]);
+        GeometryRef::from_flat(&self.points, ring_ends, points_start, self.feature_heights(feature))
     }
 
     fn to_geometry_collection(&self, feature: usize) -> GeometryCollection {
@@ -982,19 +992,10 @@ impl CutFeature<'_> {
         self.layer.geometries.to_geometry_collection(self.index)
     }
 
-    /// Writes this feature's geometry into `dst`, reusing ring allocations from
-    /// `dst` and `spares`.
-    pub(crate) fn copy_geometry_into(&self, dst: &mut GeometryCollection, spares: &mut Vec<GeometryCoordinates>) {
-        spares.extend(dst.drain(..));
-        for slice in self.layer.geometries.feature_rings(self.index) {
-            let mut ring = spares.pop().unwrap_or_default();
-            ring.clear();
-            ring.extend_from_slice(slice);
-            dst.push(ring);
-        }
-        if let Some((mode, meters)) = self.layer.geometries.feature_heights(self.index) {
-            let _ = dst.set_heights(Arc::new(Heights { mode, meters: meters.to_vec() }));
-        }
+    /// Borrows this feature's rings and optional heights straight from the cut
+    /// layer's flat geometry pool without copying.
+    pub(crate) fn geometry_ref(&self) -> GeometryRef<'_> {
+        self.layer.geometries.feature_geometry_ref(self.index)
     }
 
     pub(crate) fn whole_polygons(&self) -> Option<GeometryCollection> {
@@ -1309,6 +1310,22 @@ mod tests {
                 let vals: Vec<_> = keys.iter().map(|k| feature.value(k)).collect();
                 assert_eq!(vals, first_vals);
             }
+        }
+    }
+
+    #[test]
+    fn cut_feature_geometry_ref_matches_owned_geometry() {
+        use crate::tile::MvtTile;
+        use crate::tile::vector_tile_test::MVT;
+
+        let data = TileData::Mvt(MvtTile::new(Arc::new(MVT.clone())));
+        let cut = Cut::of(&CanonicalTileID::new(1, 0, 0), 0).unwrap();
+        let cut_data = CutData::new(Arc::new(Ancestor::new(data)), cut);
+        let layer = cut_data.layer("admin").unwrap().unwrap();
+        assert!(layer.len() > 0);
+        for i in 0..layer.len() {
+            let feature = layer.feature(i).unwrap();
+            assert_eq!(feature.geometry_ref().to_owned_collection(), feature.geometry());
         }
     }
 }

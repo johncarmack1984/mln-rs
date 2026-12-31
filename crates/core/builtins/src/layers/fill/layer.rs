@@ -882,7 +882,7 @@ impl Layer for RenderFillLayer {
         values: &LayerValues<Fill>,
         region: &QueryRegion<'_>,
         _feature: &dyn mln_style::feature::GeometryTileFeature,
-        geometry: &mln_style::feature::GeometryCollection,
+        geometry: mln_style::feature::GeometryRef<'_>,
         _feature_state: &mln_style::feature::FeatureState,
     ) -> Hit {
         let evaluated = &values.evaluated.paint;

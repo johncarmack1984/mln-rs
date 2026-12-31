@@ -141,6 +141,183 @@ impl Wire for GeometryCollection {
     }
 }
 
+/// A borrowed view of a feature's tile-coordinate lines or rings and optional Z
+/// heights, whether stored as a [`GeometryCollection`] or in a flat coordinate
+/// pool.
+#[derive(Clone, Copy, Debug)]
+pub struct GeometryRef<'a> {
+    rings: RingsRef<'a>,
+    heights: Option<(HeightMode, &'a [f32])>,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum RingsRef<'a> {
+    Slices(&'a [GeometryCoordinates]),
+    Flat { points: &'a [GeometryCoordinate], ring_ends: &'a [u32], points_start: u32 },
+}
+
+impl<'a> GeometryRef<'a> {
+    /// An empty geometry with no rings or heights.
+    pub const EMPTY: Self = Self { rings: RingsRef::Slices(&[]), heights: None };
+
+    /// Borrows `rings` with optional per-point Z `heights`.
+    #[must_use]
+    pub const fn from_slices(rings: &'a [GeometryCoordinates], heights: Option<(HeightMode, &'a [f32])>) -> Self {
+        Self { rings: RingsRef::Slices(rings), heights }
+    }
+
+    /// Borrows rings stored contiguously in `points`, with each ring ending at
+    /// the corresponding exclusive offset in `ring_ends` and the first ring
+    /// starting at `points_start`.
+    #[must_use]
+    pub const fn from_flat(
+        points: &'a [GeometryCoordinate],
+        ring_ends: &'a [u32],
+        points_start: u32,
+        heights: Option<(HeightMode, &'a [f32])>,
+    ) -> Self {
+        Self { rings: RingsRef::Flat { points, ring_ends, points_start }, heights }
+    }
+
+    /// Number of rings or lines in this geometry.
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        match self.rings {
+            RingsRef::Slices(rings) => rings.len(),
+            RingsRef::Flat { ring_ends, .. } => ring_ends.len(),
+        }
+    }
+
+    /// Whether this geometry has no rings or lines.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// The ring at `index`, or `None` if out of range.
+    #[must_use]
+    pub fn get(&self, index: usize) -> Option<&'a [GeometryCoordinate]> {
+        match self.rings {
+            RingsRef::Slices(rings) => rings.get(index).map(Vec::as_slice),
+            RingsRef::Flat { points, ring_ends, points_start } => {
+                let end = *ring_ends.get(index)? as usize;
+                let start =
+                    index.checked_sub(1).and_then(|prev| ring_ends.get(prev).copied()).unwrap_or(points_start) as usize;
+                Some(points.get(start..end).unwrap_or(&[]))
+            }
+        }
+    }
+
+    /// The first ring, if any.
+    #[must_use]
+    pub fn first(&self) -> Option<&'a [GeometryCoordinate]> {
+        self.get(0)
+    }
+
+    /// Iterates over each ring's point slice without allocating.
+    #[must_use]
+    pub fn iter(&self) -> GeometryRings<'a> {
+        match self.rings {
+            RingsRef::Slices(rings) => GeometryRings::Slices(rings.iter()),
+            RingsRef::Flat { points, ring_ends, points_start } => {
+                GeometryRings::Flat { points, ring_ends: ring_ends.iter(), prev: points_start as usize }
+            }
+        }
+    }
+
+    /// The geometry's heights, if its positions carry Z.
+    #[must_use]
+    pub const fn heights(&self) -> Option<(HeightMode, &'a [f32])> {
+        self.heights
+    }
+
+    /// Copies the borrowed rings and heights into an owned [`GeometryCollection`].
+    #[must_use]
+    pub fn to_owned_collection(self) -> GeometryCollection {
+        let rings: Vec<GeometryCoordinates> = self.iter().map(<[GeometryCoordinate]>::to_vec).collect();
+        let mut collection = GeometryCollection::from(rings);
+        if let Some((mode, meters)) = self.heights {
+            let _ = collection.set_heights(Arc::new(Heights { mode, meters: meters.to_vec() }));
+        }
+        collection
+    }
+}
+
+/// Iterator over the rings of a [`GeometryRef`].
+#[derive(Clone, Debug)]
+pub enum GeometryRings<'a> {
+    Slices(std::slice::Iter<'a, GeometryCoordinates>),
+    Flat { points: &'a [GeometryCoordinate], ring_ends: std::slice::Iter<'a, u32>, prev: usize },
+}
+
+impl<'a> Iterator for GeometryRings<'a> {
+    type Item = &'a [GeometryCoordinate];
+
+    fn next(&mut self) -> Option<Self::Item> {
+        match self {
+            Self::Slices(iter) => iter.next().map(Vec::as_slice),
+            Self::Flat { points, ring_ends, prev } => {
+                let end = *ring_ends.next()? as usize;
+                let start = *prev;
+                *prev = end;
+                Some(points.get(start..end).unwrap_or(&[]))
+            }
+        }
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        match self {
+            Self::Slices(iter) => iter.size_hint(),
+            Self::Flat { ring_ends, .. } => ring_ends.size_hint(),
+        }
+    }
+}
+
+impl ExactSizeIterator for GeometryRings<'_> {}
+impl std::iter::FusedIterator for GeometryRings<'_> {}
+
+impl<'a> IntoIterator for GeometryRef<'a> {
+    type Item = &'a [GeometryCoordinate];
+    type IntoIter = GeometryRings<'a>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+impl<'a> IntoIterator for &GeometryRef<'a> {
+    type Item = &'a [GeometryCoordinate];
+    type IntoIter = GeometryRings<'a>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+impl<'a> From<&'a GeometryCollection> for GeometryRef<'a> {
+    fn from(geometry: &'a GeometryCollection) -> Self {
+        Self::from_slices(geometry.as_slice(), geometry.heights().map(|h| (h.mode, h.meters.as_slice())))
+    }
+}
+
+impl<'a> From<&'a Cow<'_, GeometryCollection>> for GeometryRef<'a> {
+    fn from(geometry: &'a Cow<'_, GeometryCollection>) -> Self {
+        Self::from(geometry.as_ref())
+    }
+}
+
+impl<'a> From<&'a [GeometryCoordinates]> for GeometryRef<'a> {
+    fn from(rings: &'a [GeometryCoordinates]) -> Self {
+        Self::from_slices(rings, None)
+    }
+}
+
+impl<'a> From<&'a Vec<GeometryCoordinates>> for GeometryRef<'a> {
+    fn from(rings: &'a Vec<GeometryCoordinates>) -> Self {
+        Self::from_slices(rings.as_slice(), None)
+    }
+}
+
 static EMPTY_PROPERTIES: PropertyMap = PropertyMap::new();
 static EMPTY_GEOMETRIES: GeometryCollection = GeometryCollection::new();
 
@@ -243,5 +420,30 @@ mod tests {
         c.set_triangles(Arc::from([0, 1, 2]));
         assert_eq!(c.clone().triangles(), &[0, 1, 2]);
         assert_eq!(c, GeometryCollection::from(c.to_vec()));
+    }
+
+    #[test]
+    fn flat_geometry_ref_matches_owned_collection_and_bounds_checks() {
+        let points = [Point::new(9, 9), Point::new(1, 2), Point::new(3, 4), Point::new(5, 6)];
+        let ring_ends = [3u32, 4u32];
+        let heights = [10.0f32, 20.0, 30.0];
+        let flat = GeometryRef::from_flat(&points, &ring_ends, 1, Some((HeightMode::Absolute, &heights)));
+        assert_eq!(flat.len(), 2);
+        assert!(!flat.is_empty());
+        assert_eq!(flat.get(0), Some(&points[1..3]));
+        assert_eq!(flat.get(1), Some(&points[3..4]));
+        assert_eq!(flat.get(2), None);
+        assert_eq!(flat.heights(), Some((HeightMode::Absolute, &heights[..])));
+        let collected: Vec<&[Point<i16>]> = flat.iter().collect();
+        assert_eq!(collected, vec![&points[1..3], &points[3..4]]);
+
+        let owned = flat.to_owned_collection();
+        assert_eq!(GeometryRef::from(&owned).iter().collect::<Vec<_>>(), collected);
+        assert_eq!(owned.heights().map(|h| (h.mode, h.meters.as_slice())), flat.heights());
+
+        // Malformed offsets never panic.
+        let malformed = GeometryRef::from_flat(&points, &[99, 2], 5, None);
+        assert_eq!(malformed.get(0), Some(&[][..]));
+        assert_eq!(malformed.iter().collect::<Vec<_>>(), vec![&[][..], &[][..]]);
     }
 }

@@ -355,7 +355,7 @@ impl Layer for RenderCircleLayer {
         values: &LayerValues<Circle>,
         region: &QueryRegion<'_>,
         feature: &dyn mln_style::feature::GeometryTileFeature,
-        geometry: &mln_style::feature::GeometryCollection,
+        geometry: mln_style::feature::GeometryRef<'_>,
         feature_state: &mln_style::feature::FeatureState,
     ) -> Hit {
         let QueryRegion { geometry: query_geometry, screen, ground, view, projector, pixels_to_tile_units, .. } =
@@ -423,7 +423,7 @@ impl Layer for RenderCircleLayer {
         let drawn_translation = RenderTile::tile_unit_translation(projector.tile_id(), translate, anchor, view);
         let pitch_scale = *evaluated.circle_pitch_scale.uniform();
         let pitch_alignment = *evaluated.circle_pitch_alignment.uniform();
-        for ring in geometry.iter() {
+        for ring in geometry {
             for point in ring {
                 let elevation = region.ground_height(*point);
                 let drawn = Point::new(

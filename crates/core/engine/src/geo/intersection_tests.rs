@@ -4,6 +4,7 @@
 // enough for any product of differences of `i16` coordinates.
 
 use glam::Vec2;
+use mln_style::feature::GeometryRef;
 use mln_style::geometry::Point;
 
 use crate::geo::math::{dist_sqr_i16, dist_sqr_i16_f32};
@@ -166,12 +167,12 @@ pub fn polygon_intersects_buffered_line(
 }
 
 #[must_use]
-pub fn polygon_intersects_buffered_multi_line(
+pub fn polygon_intersects_buffered_multi_line<'a>(
     polygon: &[GeometryCoordinate],
-    multi_line: &[Vec<GeometryCoordinate>],
+    multi_line: impl Into<GeometryRef<'a>>,
     radius: f32,
 ) -> bool {
-    multi_line.iter().any(|line| polygon_intersects_buffered_line(polygon, line, radius))
+    multi_line.into().iter().any(|line| polygon_intersects_buffered_line(polygon, line, radius))
 }
 
 #[must_use]
@@ -192,11 +193,11 @@ pub(crate) fn polygon_intersects_polygon(polygon_a: &[GeometryCoordinate], polyg
 }
 
 #[must_use]
-pub fn polygon_intersects_multi_polygon(
+pub fn polygon_intersects_multi_polygon<'a>(
     polygon: &[GeometryCoordinate],
-    multi_polygon: &[Vec<GeometryCoordinate>],
+    multi_polygon: impl Into<GeometryRef<'a>>,
 ) -> bool {
-    for ring in multi_polygon {
+    for ring in multi_polygon.into() {
         if polygon_intersects_polygon(polygon, ring) {
             return true;
         }

@@ -60,6 +60,11 @@ impl<K, V> VecMap<K, V> {
     }
 
     #[must_use]
+    pub fn with_capacity(capacity: usize) -> Self {
+        VecMap { keys: Vec::with_capacity(capacity), values: Vec::with_capacity(capacity) }
+    }
+
+    #[must_use]
     pub fn len(&self) -> usize {
         self.keys.len()
     }

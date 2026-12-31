@@ -331,7 +331,7 @@ pub(super) mod gpu_tests {
             _values: &LayerValues<Fill>,
             _region: &QueryRegion<'_>,
             _feature: &dyn mln_style::feature::GeometryTileFeature,
-            _geometry: &mln_style::feature::GeometryCollection,
+            _geometry: mln_style::feature::GeometryRef<'_>,
             _feature_state: &mln_style::feature::FeatureState,
         ) -> Hit {
             Hit::InPlace

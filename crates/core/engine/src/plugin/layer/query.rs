@@ -11,7 +11,7 @@ use mln_plugin::{
     Result as PluginResult, ScreenPoint, TileId, Vec2 as PluginVec2, View as PluginView,
 };
 use mln_style::expression::{EvaluationContext, ValueConverter};
-use mln_style::feature::{FeatureState, GeometryCollection, GeometryCoordinate, GeometryTileFeature};
+use mln_style::feature::{FeatureState, GeometryCoordinate, GeometryRef, GeometryTileFeature};
 use mln_style::geometry::Point;
 use mln_style::layer::dynamic::{DynamicDefault, DynamicPropertyValue};
 use mln_style::property::value::PropertyValue;
@@ -46,7 +46,7 @@ impl<'a> EngineHitCx<'a> {
         values: &'a DynamicLayerValues,
         region: &'a QueryRegion<'a>,
         feature: &'a dyn GeometryTileFeature,
-        geometry: &'a GeometryCollection,
+        geometry: GeometryRef<'_>,
         feature_state: &'a FeatureState,
     ) -> Self {
         let query_geometry = region.geometry.iter().map(|p| PointI16::new(p.x, p.y)).collect();

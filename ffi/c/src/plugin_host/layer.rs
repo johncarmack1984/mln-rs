@@ -36,7 +36,7 @@ use mln_plugin_abi::pod::{
 use mln_plugin_abi::wire::{DecodeResourceReq, LayerHitReply};
 use mln_plugin_abi::{GuestOp, decode_json, decode_wire, encode_wire, pod};
 use mln_style::error::{Error as StyleError, ErrorKind};
-use mln_style::feature::{FeatureState, GeometryCollection, GeometryTileFeature};
+use mln_style::feature::{FeatureState, GeometryRef, GeometryTileFeature};
 
 use crate::error::Error;
 use crate::generated::types::MLN_STATUS_UNSUPPORTED;
@@ -476,7 +476,7 @@ impl DynamicLayerInstance for PluginLayerInstance {
         values: &DynamicLayerValues,
         region: &QueryRegion<'_>,
         feature: &dyn GeometryTileFeature,
-        geometry: &GeometryCollection,
+        geometry: GeometryRef<'_>,
         feature_state: &FeatureState,
     ) -> Hit {
         let host_cx = EngineHitCx::new(values, region, feature, geometry, feature_state);

@@ -9,7 +9,7 @@ use i_overlay::i_float::int::point::IntPoint;
 use mln_style::constants::EXTENT;
 use mln_style::crs::WorldMapping;
 use mln_style::feature::{
-    Feature, GeometryCollection, GeometryCoordinates, GeometryTileFeature, convert_geometry, signed_area,
+    Feature, GeometryCollection, GeometryCoordinates, GeometryRef, GeometryTileFeature, convert_geometry, signed_area,
 };
 use mln_style::geometry::Point;
 use mln_style::tile_id::CanonicalTileID;
@@ -74,9 +74,9 @@ pub fn limit_holes(polygon: &mut GeometryCollection, max_holes: u32) {
 /// `Feature` in longitude/latitude, with its properties and id: through
 /// `world`, the mapping of the map whose tile it is, from that map's world
 /// square. Fails as [`convert_geometry`] does.
-pub(crate) fn convert_feature(
+pub(crate) fn convert_feature<'a>(
     feature: &dyn GeometryTileFeature,
-    geometries: &GeometryCollection,
+    geometries: impl Into<GeometryRef<'a>>,
     tile_id: &CanonicalTileID,
     world: &WorldMapping,
 ) -> Result<Feature<f64>, TileError> {

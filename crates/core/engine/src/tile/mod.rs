@@ -35,7 +35,7 @@ pub use mvt::{MvtFeature, MvtLayer, MvtTile};
 #[cfg(feature = "mvt")]
 pub(crate) use mvt::{MvtKeyCodes, group_from_mvt_codes};
 pub use tile_data::{Feature, FeatureGroups, FeatureParts, GeoJsonFeature, TileData, TileLayer, WholePolygon};
-pub(crate) use tile_data::{LayerSource, TileLayers};
+pub(crate) use tile_data::{FeatureGeometry, LayerSource, TileLayers};
 pub use tile_id::{DataTileID, OverscaledTileID, UnwrappedTileID};
 
 #[cfg(test)]

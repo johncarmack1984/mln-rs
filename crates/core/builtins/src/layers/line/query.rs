@@ -7,7 +7,7 @@ use mln_engine::geo::intersection_tests::ring_contains;
 use mln_engine::layer::{Hit, LayerValues, QueryRegion};
 use mln_style::constants::EXTENT;
 use mln_style::expression::EvaluationContext;
-use mln_style::feature::{GeometryCollection, GeometryTileFeature, Heights};
+use mln_style::feature::{GeometryRef, GeometryTileFeature};
 use mln_style::geometry::{FeatureType, Point};
 use mln_style::layers::Line;
 use mln_style::types::HeightMode;
@@ -294,12 +294,14 @@ fn facing_right(mut incoming: DVec2, mut outgoing: DVec2, side: f64, turn: f64, 
     way.perp()
 }
 
+#[expect(clippy::too_many_arguments, reason = "borrowed height mode and meters avoid allocating a Heights wrapper")]
 pub(crate) fn hit(
     values: &LayerValues<Line>,
     region: &QueryRegion<'_>,
     feature: &dyn GeometryTileFeature,
-    geometry: &GeometryCollection,
-    heights: &Heights,
+    geometry: GeometryRef<'_>,
+    height_mode: HeightMode,
+    mut meters: &[f32],
     width: f32,
     offset: f32,
 ) -> Hit {
@@ -319,7 +321,7 @@ pub(crate) fn hit(
         translate: Vec2::from_array(translation).as_dvec2(),
         half_width: f64::from(width) / 2.0,
         offset: f64::from(offset),
-        relative: heights.mode == HeightMode::Ground,
+        relative: height_mode == HeightMode::Ground,
         size: DVec2::new(f64::from(size.width), f64::from(size.height)),
     };
     let query: SmallVec<[Vec2; 5]> =
@@ -341,16 +343,15 @@ pub(crate) fn hit(
     let units_per_meter = raised.units_per_meter;
     let subdivision = &bucket.subdivision_granularity;
     let granularity = super::mesh::pieces(
-        heights.mode,
+        height_mode,
         subdivision.line.granularity_for_zoom_level(tile.canonical.z),
         subdivision.terrain > 1,
     );
     let (mut positions, mut vertices, mut shown) = (Vec::new(), Vec::new(), Vec::new());
     let (mut facing, mut corners) = (Vec::new(), Vec::new());
     let mut scratch = LineScratch::default();
-    let mut meters = heights.meters.as_slice();
     let mut nearest = f64::INFINITY;
-    for line in geometry.iter() {
+    for line in geometry {
         let Some(meters) = meters.split_off(..line.len()) else { return Hit::Miss };
         positions.clear();
         vertices.clear();

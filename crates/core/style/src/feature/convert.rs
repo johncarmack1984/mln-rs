@@ -5,7 +5,7 @@ use std::f64::consts::PI;
 
 use geo_types::{Coord, CoordNum, Geometry, LineString, MultiLineString, MultiPolygon, Polygon};
 
-use super::GeometryCollection;
+use super::{GeometryCollection, GeometryRef};
 use crate::constants::EXTENT;
 use crate::crs::WorldMapping;
 use crate::geometry::{FeatureType, Point};
@@ -37,21 +37,22 @@ pub fn signed_area(ring: &[Point<i16>]) -> f64 {
 
 /// Classifies an array of rings into polygons with outer rings and holes.
 #[must_use]
-pub fn classify_rings(rings: &GeometryCollection) -> Vec<GeometryCollection> {
+pub fn classify_rings<'a>(rings: impl Into<GeometryRef<'a>>) -> Vec<GeometryCollection> {
     classify_rings_if(rings, |_| true)
 }
 
 /// Classifies only the polygons whose outer ring passes `include`, keeping
 /// each selected polygon's holes.
-pub fn classify_rings_if(
-    rings: &GeometryCollection,
+pub fn classify_rings_if<'a>(
+    rings: impl Into<GeometryRef<'a>>,
     mut include: impl FnMut(&[Point<i16>]) -> bool,
 ) -> Vec<GeometryCollection> {
+    let rings = rings.into();
     let mut polygons: Vec<GeometryCollection> = Vec::new();
 
     if rings.len() <= 1 {
-        if rings.first().is_none_or(|ring| include(ring)) {
-            polygons.push(rings.clone());
+        if rings.first().is_none_or(&mut include) {
+            polygons.push(rings.to_owned_collection());
         }
         return polygons;
     }
@@ -59,7 +60,7 @@ pub fn classify_rings_if(
     let mut polygon = GeometryCollection::new();
     let mut exterior = None;
     let mut keep = false;
-    for ring in rings.iter() {
+    for ring in rings {
         let area = signed_area(ring);
         if area == 0.0 {
             continue;
@@ -72,7 +73,7 @@ pub fn classify_rings_if(
             keep = include(ring);
         }
         if keep {
-            polygon.push(ring.clone());
+            polygon.push(ring.to_vec());
         }
     }
 
@@ -90,15 +91,15 @@ pub fn classify_rings_if(
 /// [`OutOfRange`] for a point feature without rings. A feature of
 /// `FeatureType::Unknown` fails a debug assertion and otherwise converts to
 /// `Point(NaN, NaN)`.
-pub fn convert_geometry_to_world(
+pub fn convert_geometry_to_world<'a>(
     feature_type: FeatureType,
-    geometries: &GeometryCollection,
+    geometries: impl Into<GeometryRef<'a>>,
     tile_id: &CanonicalTileID,
 ) -> Result<Geometry<f64>, OutOfRange> {
     let size = f64::from(EXTENT) * 2f64.powi(i32::from(tile_id.z));
     let x0 = f64::from(EXTENT) * f64::from(tile_id.x);
     let y0 = f64::from(EXTENT) * f64::from(tile_id.y);
-    tile_geometry(feature_type, geometries, |p: &Point<i16>| Coord {
+    tile_geometry(feature_type, geometries.into(), |p: &Point<i16>| Coord {
         x: (f64::from(p.x) + x0) / size,
         y: (f64::from(p.y) + y0) / size,
     })
@@ -108,9 +109,9 @@ pub fn convert_geometry_to_world(
 /// in `tile_id`, a tile of the world square of `world`, from tile
 /// coordinates to longitude/latitude, every point in one batch: NaN where
 /// `world` has none. Fails as [`convert_geometry_to_world`] does.
-pub fn convert_geometry(
+pub fn convert_geometry<'a>(
     feature_type: FeatureType,
-    geometries: &GeometryCollection,
+    geometries: impl Into<GeometryRef<'a>>,
     tile_id: &CanonicalTileID,
     world: &WorldMapping,
 ) -> Result<Geometry<f64>, OutOfRange> {
@@ -155,7 +156,7 @@ fn polygon_coords_mut(polygon: &mut Polygon<f64>, f: &mut impl FnMut(&mut Coord<
 /// [`convert_geometry_to_world`] does.
 fn tile_geometry(
     feature_type: FeatureType,
-    geometries: &GeometryCollection,
+    geometries: GeometryRef<'_>,
     point: impl Fn(&Point<i16>) -> Coord<f64>,
 ) -> Result<Geometry<f64>, OutOfRange> {
     let line_string = |points: &[Point<i16>]| LineString(points.iter().map(&point).collect());
@@ -175,7 +176,7 @@ fn tile_geometry(
                 return Ok(Geometry::MultiPoint(geo_types::MultiPoint::new(Vec::new())));
             };
             if let Some(second) = points.next() {
-                let mut all = Vec::with_capacity(geometries.iter().map(Vec::len).sum());
+                let mut all = Vec::with_capacity(geometries.iter().map(<[Point<i16>]>::len).sum());
                 all.push(first);
                 all.push(second);
                 all.extend(points);
@@ -186,22 +187,41 @@ fn tile_geometry(
         }
 
         FeatureType::LineString => {
-            if let [g] = geometries.as_slice() {
+            if geometries.len() == 1
+                && let Some(g) = geometries.first()
+            {
                 Ok(Geometry::LineString(line_string(g)))
             } else {
-                Ok(Geometry::MultiLineString(MultiLineString(geometries.iter().map(|g| line_string(g)).collect())))
+                Ok(Geometry::MultiLineString(MultiLineString(geometries.iter().map(line_string).collect())))
             }
         }
 
         FeatureType::Polygon => {
-            let mut multi_polygon: Vec<Polygon<f64>> = classify_rings(geometries)
-                .iter()
-                .map(|pg| {
-                    let mut rings = pg.iter().map(|r| line_string(r));
-                    let exterior = rings.next().unwrap_or_else(|| LineString(Vec::new()));
-                    Polygon::new(exterior, rings.collect())
-                })
-                .collect();
+            if geometries.len() <= 1 {
+                let exterior = geometries.first().map_or_else(|| LineString(Vec::new()), line_string);
+                return Ok(Geometry::Polygon(Polygon::new(exterior, Vec::new())));
+            }
+            let mut multi_polygon: Vec<Polygon<f64>> = Vec::new();
+            let mut current_exterior: Option<LineString<f64>> = None;
+            let mut current_interiors: Vec<LineString<f64>> = Vec::new();
+            let mut exterior_winding = None;
+            for ring in geometries {
+                let area = signed_area(ring);
+                if area == 0.0 {
+                    continue;
+                }
+                let clockwise = area > 0.0;
+                if *exterior_winding.get_or_insert(clockwise) == clockwise {
+                    if let Some(exterior) = current_exterior.replace(line_string(ring)) {
+                        multi_polygon.push(Polygon::new(exterior, std::mem::take(&mut current_interiors)));
+                    }
+                } else if current_exterior.is_some() {
+                    current_interiors.push(line_string(ring));
+                }
+            }
+            if let Some(exterior) = current_exterior {
+                multi_polygon.push(Polygon::new(exterior, current_interiors));
+            }
             if multi_polygon.len() == 1 {
                 Ok(Geometry::Polygon(multi_polygon.swap_remove(0)))
             } else {
@@ -312,14 +332,14 @@ mod tests {
 
     #[test]
     fn tile_geometry_flattens_multi_ring_points() {
-        let single = tile_geometry(FeatureType::Point, &collection(&[&[(10, 20)]]), |p| Coord {
+        let single = tile_geometry(FeatureType::Point, (&collection(&[&[(10, 20)]])).into(), |p| Coord {
             x: f64::from(p.x),
             y: f64::from(p.y),
         })
         .unwrap();
         assert_eq!(single, Geometry::Point(geo_types::Point::new(10.0, 20.0)));
 
-        let multi = tile_geometry(FeatureType::Point, &collection(&[&[(10, 20)], &[(30, 40)]]), |p| Coord {
+        let multi = tile_geometry(FeatureType::Point, (&collection(&[&[(10, 20)], &[(30, 40)]])).into(), |p| Coord {
             x: f64::from(p.x),
             y: f64::from(p.y),
         })
@@ -330,6 +350,25 @@ mod tests {
                 geo_types::Point::new(10.0, 20.0),
                 geo_types::Point::new(30.0, 40.0),
             ]))
+        );
+    }
+
+    #[test]
+    fn tile_geometry_classifies_flat_polygons_matching_classify_rings() {
+        let exterior = [(0, 0), (0, 40), (40, 40), (40, 0), (0, 0)];
+        let hole = [(10, 10), (20, 10), (20, 20), (10, 10)];
+        let second = [(50, 0), (50, 40), (90, 40), (90, 0), (50, 0)];
+        let points: Vec<Point<i16>> =
+            exterior.into_iter().chain(hole).chain(second).map(|(x, y)| Point::new(x, y)).collect();
+        let ring_ends = [exterior.len() as u32, (exterior.len() + hole.len()) as u32, points.len() as u32];
+        let flat = GeometryRef::from_flat(&points, &ring_ends, 0, None);
+        let tile = CanonicalTileID::new(14, 100, 200);
+        let world_flat = convert_geometry_to_world(FeatureType::Polygon, flat, &tile).unwrap();
+        let owned = flat.to_owned_collection();
+        let world_owned = convert_geometry_to_world(FeatureType::Polygon, &owned, &tile).unwrap();
+        assert_eq!(world_flat, world_owned);
+        assert!(
+            matches!(world_flat, Geometry::MultiPolygon(ref mp) if mp.0.len() == 2 && mp.0[0].interiors().len() == 1)
         );
     }
 }

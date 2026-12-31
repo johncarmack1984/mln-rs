@@ -1123,7 +1123,7 @@ impl Layer for RenderFillExtrusionLayer {
         values: &LayerValues<FillExtrusion>,
         region: &QueryRegion<'_>,
         feature: &dyn mln_style::feature::GeometryTileFeature,
-        geometry: &mln_style::feature::GeometryCollection,
+        geometry: mln_style::feature::GeometryRef<'_>,
         feature_state: &mln_style::feature::FeatureState,
     ) -> Hit {
         let evaluated = &values.evaluated.paint;
@@ -1167,7 +1167,7 @@ impl Layer for RenderFillExtrusionLayer {
         };
         let roof = RoofStyle { shape, direction, orientation, world: region.view.world() };
         let whole = roof.footprints(feature);
-        let geometry = whole.as_deref().unwrap_or(geometry);
+        let geometry = whole.as_deref().map_or(geometry, mln_style::feature::GeometryRef::from);
         super::query::hit(region, geometry, &super::query::Extrusion { base, height, roof, roof_height, offset })
     }
 }

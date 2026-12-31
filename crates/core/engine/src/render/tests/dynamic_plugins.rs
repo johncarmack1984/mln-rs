@@ -10,7 +10,7 @@ use std::time::Duration;
 use mln_gfx::projection_variant::ProjectionVariant;
 use mln_style::Style;
 use mln_style::error::Error;
-use mln_style::feature::{FeatureState, GeometryCollection, GeometryTileFeature, Identifier, PropertyMap, Value};
+use mln_style::feature::{FeatureState, GeometryRef, GeometryTileFeature, Identifier, PropertyMap, Value};
 use mln_style::layer::dynamic::{DynamicDefault, DynamicLayerDesc, DynamicPropertyDesc, DynamicStyleLayerType};
 use mln_style::layer::{LayerTypeInfo, PropertyScope, SourceKind};
 use mln_style::size::Size;
@@ -196,7 +196,7 @@ impl DynamicLayerInstance for GeomLayerInstance {
         _values: &DynamicLayerValues,
         _region: &QueryRegion<'_>,
         _feature: &dyn GeometryTileFeature,
-        _geometry: &GeometryCollection,
+        _geometry: GeometryRef<'_>,
         _feature_state: &FeatureState,
     ) -> Hit {
         self.probe.lock().hits_checked += 1;

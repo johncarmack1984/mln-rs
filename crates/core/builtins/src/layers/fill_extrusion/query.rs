@@ -5,7 +5,7 @@ use glam::{DVec2, Vec2};
 use mln_engine::camera::TileCoordinate;
 use mln_engine::geo::intersection_tests::{polygons_intersect, ring_contains, rings_cross};
 use mln_engine::layer::{Hit, QueryRegion, TileMask};
-use mln_style::feature::{GeometryCollection, GeometryCoordinate, classify_rings, classify_rings_if};
+use mln_style::feature::{GeometryCoordinate, GeometryRef, classify_rings, classify_rings_if};
 use mln_style::geometry::Point;
 use mln_style::types::FillExtrusionRoofShapeType;
 use smallvec::SmallVec;
@@ -79,7 +79,7 @@ fn point_bounds(region: &QueryRegion<'_>, extrusion: &Extrusion<'_>) -> Option<(
 /// each polygon stands on the ground under its centroid, as the layer draws
 /// it, its base 10 m lower where it is at the ground. Like the layer, it has
 /// no walls along the lines the tile was clipped at.
-pub(crate) fn hit(region: &QueryRegion<'_>, geometry: &GeometryCollection, extrusion: &Extrusion<'_>) -> Hit {
+pub(crate) fn hit(region: &QueryRegion<'_>, geometry: GeometryRef<'_>, extrusion: &Extrusion<'_>) -> Hit {
     if region.mask.is_empty() {
         return Hit::Miss;
     }

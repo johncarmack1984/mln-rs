@@ -22,7 +22,8 @@ pub use convert::{
 };
 pub use item::{Feature, Identifier, PropertyMap};
 pub use tile_feature::{
-    GeometryCollection, GeometryCoordinate, GeometryCoordinates, GeometryTileFeature, Heights, LineDistances,
+    GeometryCollection, GeometryCoordinate, GeometryCoordinates, GeometryRef, GeometryRings, GeometryTileFeature,
+    Heights, LineDistances,
 };
 pub use value::{Value, ValueObject, ValueRef};
 

@@ -542,22 +542,37 @@ pub enum Feature<'a> {
     Transformed(Box<Feature<'a>>, Option<&'a FeatureEdit>),
 }
 
-impl Feature<'_> {
-    /// Writes a cut feature's geometry into `dst`, reusing ring allocations
-    /// from `dst` and `spares`. Returns `false` for non-cut or edited features.
-    pub(crate) fn copy_cut_geometry_into(
-        &self,
-        dst: &mut GeometryCollection,
-        spares: &mut Vec<mln_style::feature::GeometryCoordinates>,
-    ) -> bool {
+/// A feature's tile-coordinate geometry, either borrowed directly from flat or
+/// edited storage or freshly decoded into an owned [`GeometryCollection`].
+pub(crate) enum FeatureGeometry<'a> {
+    Borrowed(mln_style::feature::GeometryRef<'a>),
+    Owned(GeometryCollection),
+}
+
+impl FeatureGeometry<'_> {
+    pub(crate) fn as_ref(&self) -> mln_style::feature::GeometryRef<'_> {
         match self {
-            Feature::Cut(cut) => {
-                cut.copy_geometry_into(dst, spares);
-                true
-            }
-            Feature::Transformed(inner, None) => inner.copy_cut_geometry_into(dst, spares),
-            _ => false,
+            Self::Borrowed(geometry) => *geometry,
+            Self::Owned(geometry) => mln_style::feature::GeometryRef::from(geometry),
         }
+    }
+}
+
+impl Feature<'_> {
+    /// Borrows a cut or edited feature's geometry without copying, or decodes
+    /// an encoded feature's geometry on demand.
+    pub(crate) fn geometry_view(&self) -> Result<FeatureGeometry<'_>, TileError> {
+        Ok(match self {
+            Feature::Cut(cut) => FeatureGeometry::Borrowed(cut.geometry_ref()),
+            Feature::Transformed(inner, None) => inner.geometry_view()?,
+            Feature::Transformed(_, Some(FeatureEdit::Dropped)) => {
+                FeatureGeometry::Borrowed(mln_style::feature::GeometryRef::EMPTY)
+            }
+            Feature::Transformed(_, Some(FeatureEdit::Geometry { rings, .. })) => {
+                FeatureGeometry::Borrowed(mln_style::feature::GeometryRef::from(rings))
+            }
+            _ => FeatureGeometry::Owned(self.geometry()?.into_owned()),
+        })
     }
 
     /// The feature's lines or rings, decoded, or borrowed if it holds them
