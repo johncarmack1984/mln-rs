@@ -306,7 +306,9 @@ fn stub(function: &Signature, aliases: &BTreeMap<String, Type>) -> Result<Item, 
             }
         }
         ReturnType::Type(_, ty) => match resolve(ty, aliases) {
-            Type::Ptr(pointer) if pointer.mutability.is_some() => quote! { core::ptr::null_mut() },
+            Type::Ptr(pointer) if matches!(pointer.mutability, syn::PointerMutability::Mut(_)) => {
+                quote! { core::ptr::null_mut() }
+            }
             Type::Ptr(_) => quote! { core::ptr::null() },
             Type::Path(path) if path.path.segments.last().is_some_and(|segment| segment.ident == "Option") => {
                 quote! { None }
@@ -355,13 +357,13 @@ fn signature_check(function: &Signature, module: &str) -> Result<Item, Box<dyn E
 }
 
 fn write(path: &Path, prelude: &str, items: Vec<Item>) -> Result<(), Box<dyn Error>> {
-    let file = syn::File { shebang: None, attrs: Vec::new(), items };
+    let file = syn::File { shebang: None, frontmatter: None, attrs: Vec::new(), items };
     fs::write(path, format!("{HEADER_LINE}\n{prelude}{}", prettyplease::unparse(&file)))?;
     Ok(())
 }
 
 /// The callback typedefs: `Option<unsafe extern "C" fn(...)>` aliases.
-fn callback_types(types: &[Item]) -> Vec<(&syn::Ident, &syn::TypeBareFn)> {
+fn callback_types(types: &[Item]) -> Vec<(&syn::Ident, &syn::TypeFnPtr)> {
     types
         .iter()
         .filter_map(|item| match item {
@@ -372,12 +374,12 @@ fn callback_types(types: &[Item]) -> Vec<(&syn::Ident, &syn::TypeBareFn)> {
 }
 
 /// The function type of an `Option<fn>`.
-fn option_fn(ty: &Type) -> Option<&syn::TypeBareFn> {
+fn option_fn(ty: &Type) -> Option<&syn::TypeFnPtr> {
     let Type::Path(path) = ty else { return None };
     let segment = path.path.segments.last().filter(|segment| segment.ident == "Option")?;
     let syn::PathArguments::AngleBracketed(arguments) = &segment.arguments else { return None };
     match arguments.args.first()? {
-        syn::GenericArgument::Type(Type::BareFn(function)) => Some(function),
+        syn::GenericArgument::Type(Type::FnPtr(function)) => Some(function),
         _ => None,
     }
 }
@@ -619,6 +621,7 @@ mod tests {
         );
         let generated = prettyplease::unparse(&syn::File {
             shebang: None,
+            frontmatter: None,
             attrs: Vec::new(),
             items: versioned_impls(&types, &aliases).unwrap(),
         });
@@ -649,6 +652,7 @@ mod tests {
         );
         let generated = prettyplease::unparse(&syn::File {
             shebang: None,
+            frontmatter: None,
             attrs: Vec::new(),
             items: known_masks(&types, &aliases).unwrap(),
         });

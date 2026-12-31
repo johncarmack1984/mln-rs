@@ -292,7 +292,7 @@ fn stage_parameter(input: &DeriveInput, scope: Scope) -> syn::Result<Ident> {
         (None, None) => return Err(Error::new_spanned(&input.ident, message)),
     };
     let expected = scope.default_stage();
-    let Some(default_ty) = &param.default else {
+    let Some((_, default_ty)) = &param.default else {
         let ident = &param.ident;
         return Err(Error::new_spanned(
             param,
