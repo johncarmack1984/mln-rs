@@ -12,6 +12,7 @@ import {
   Layers,
   Map as MapIcon,
   Minus,
+  PieChart,
   Plus,
   SlidersHorizontal,
   X,
@@ -185,6 +186,14 @@ export function App({ bridge }: { bridge: MapBridge }) {
         active={state.capDrapeMemory}
         onClick={() => bridge.actions.setCapDrapeMemory(!state.capDrapeMemory)}
       />
+
+      <a
+        href="./size.html"
+        className="flex h-9 w-full items-center justify-center gap-2 rounded-[8px] border border-rule bg-surface px-2.5 text-[12px] font-medium text-ink transition-colors hover:bg-hover"
+      >
+        <PieChart className="size-3.5" />
+        <span className="truncate">Wasm size</span>
+      </a>
 
       {(state.canSwitchBackend ||
         (state.backend === "webgl2" && state.webgpuUnavailableReason)) && (

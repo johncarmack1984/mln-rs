@@ -19,8 +19,14 @@ export default defineConfig({
     outDir: "../dist",
     emptyOutDir: true,
     target: "es2023",
-    // GL JS, which only a comparison loads, is a chunk of about 1 MB.
+    // GL JS (loaded on demand) and ECharts (only on size.html) are ~1 MB chunks.
     chunkSizeWarningLimit: 1100,
+    rollupOptions: {
+      input: {
+        main: "web/index.html",
+        size: "web/size.html",
+      },
+    },
   },
   worker: {
     format: "es",

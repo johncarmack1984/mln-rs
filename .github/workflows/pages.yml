@@ -45,7 +45,20 @@ jobs:
           rust-cache: "false"
 
       - name: Build
-        run: mise run web:build --profile release
+        env:
+          MLN_WASM_KEEP_NAMES_DIR: ${{ runner.temp }}/wasm-named
+        run: |
+          mise run web:build --profile release
+          mise run c-web:build --profile release webgpu
+          mise run c-web:build --profile release gl
+          mkdir -p examples/web/dist/size
+          for wasm in "$RUNNER_TEMP/wasm-named"/maplibre_native_c*.wasm "$RUNNER_TEMP/wasm-named"/mln_web_shaper*.wasm; do
+            [[ -f "$wasm" ]] || continue
+            name=$(basename "$wasm" .wasm)
+            cargo run --release -q -p mln-rs-binary-size -- \
+              "$wasm" --emit-json "examples/web/dist/size/${name}.json" >/dev/null
+          done
+          node examples/web/size-manifest.mjs examples/web/dist/size
 
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:

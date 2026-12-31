@@ -32,9 +32,19 @@ pub(crate) struct Sizes {
     /// The size of that module compressed with brotli at its best quality
     /// and largest window, the `brotli` command's defaults.
     pub(crate) brotli: u64,
+    /// Raw byte totals for the code, data, and remaining sections.
+    pub(crate) sections: SectionSizes,
     /// Each function name, the data segments and each other section.
     /// Functions of the same name, closures among them, add up.
     pub(crate) items: BTreeMap<String, Item>,
+}
+
+/// Raw byte totals for the major WebAssembly section groups.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct SectionSizes {
+    pub(crate) code: u64,
+    pub(crate) data: u64,
+    pub(crate) other: u64,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -53,8 +63,16 @@ struct Snapshot {
     name: String,
     total: u64,
     brotli: u64,
+    #[serde(default, skip_serializing_if = "SectionSizes::is_empty")]
+    sections: SectionSizes,
     crates: BTreeMap<String, u64>,
     items: BTreeMap<String, Item>,
+}
+
+impl SectionSizes {
+    fn is_empty(&self) -> bool {
+        self.code == 0 && self.data == 0 && self.other == 0
+    }
 }
 
 impl Item {
@@ -67,7 +85,10 @@ impl Sizes {
     pub(crate) fn from_snapshot_json(bytes: &[u8], fallback_title: String) -> Result<(String, Self), String> {
         let snapshot: Snapshot = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
         let title = if snapshot.name.is_empty() { fallback_title } else { snapshot.name };
-        Ok((title, Self { total: snapshot.total, brotli: snapshot.brotli, items: snapshot.items }))
+        Ok((
+            title,
+            Self { total: snapshot.total, brotli: snapshot.brotli, sections: snapshot.sections, items: snapshot.items },
+        ))
     }
 
     pub(crate) fn to_snapshot_json(&self, name: &str) -> Result<String, String> {
@@ -78,6 +99,7 @@ impl Sizes {
             name: name.to_owned(),
             total: self.total,
             brotli: self.brotli,
+            sections: self.sections.clone(),
             crates,
             items: self.items.clone(),
         };
@@ -88,8 +110,9 @@ impl Sizes {
         let mut imported_functions = 0;
         let mut bodies = Vec::new();
         let mut names = BTreeMap::new();
-        let shipped = without_names(bytes)?;
-        let mut sizes = Sizes { total: shipped.len() as u64, brotli: brotli_len(&shipped)?, ..Sizes::default() };
+        let (shipped, sections) = strip_names_and_measure_sections(bytes)?;
+        let mut sizes =
+            Sizes { total: shipped.len() as u64, brotli: brotli_len(&shipped)?, sections, ..Sizes::default() };
         for payload in Parser::new(0).parse_all(bytes) {
             match payload.map_err(|e| e.to_string())? {
                 Payload::ImportSection(imports) => {
@@ -132,7 +155,8 @@ impl Sizes {
             match names.get(&index) {
                 Some(name) => {
                     let (name, krate) = without_disambiguators(name);
-                    sizes.add(&name, Some(krate.unwrap_or("(other functions)")), size);
+                    let krate = krate.or_else(|| infer_unmangled_crate(&name)).unwrap_or("(other functions)");
+                    sizes.add(&name, Some(krate), size);
                 }
                 None => sizes.add("(unnamed functions)", None, size),
             }
@@ -171,11 +195,14 @@ fn len(range: Range<u64>) -> u64 {
     range.end - range.start
 }
 
-/// The module without its name section, as it ships.
-fn without_names(bytes: &[u8]) -> Result<Vec<u8>, String> {
+/// Strips the `name` custom section and tallies the raw bytes in the code,
+/// data, and remaining sections of the shipped module.
+fn strip_names_and_measure_sections(bytes: &[u8]) -> Result<(Vec<u8>, SectionSizes), String> {
     let error = |e: wasmparser::BinaryReaderError| e.to_string();
     let mut reader = BinaryReader::new(bytes, 0);
-    let mut out = reader.read_bytes(8).map_err(error)?.to_vec();
+    let header = reader.read_bytes(8).map_err(error)?;
+    let mut shipped = header.to_vec();
+    let mut sections = SectionSizes { other: header.len() as u64, ..SectionSizes::default() };
     while !reader.eof() {
         let start = reader.original_position() as usize;
         let id = reader.read_u8().map_err(error)?;
@@ -183,10 +210,31 @@ fn without_names(bytes: &[u8]) -> Result<Vec<u8>, String> {
         let payload = reader.read_bytes(size as usize).map_err(error)?;
         let names = id == 0 && BinaryReader::new(payload, 0).read_string().is_ok_and(|name| name == "name");
         if !names {
-            out.extend_from_slice(&bytes[start..reader.original_position() as usize]);
+            let slice = &bytes[start..reader.original_position() as usize];
+            shipped.extend_from_slice(slice);
+            let len = slice.len() as u64;
+            match id {
+                10 => sections.code += len,
+                11 => sections.data += len,
+                _ => sections.other += len,
+            }
         }
     }
-    Ok(out)
+    Ok((shipped, sections))
+}
+
+/// Attributes unmangled (`#[no_mangle]` / `extern "C"`) symbol names that carry
+/// no rustc crate disambiguator to their owning crate.
+fn infer_unmangled_crate(name: &str) -> Option<&'static str> {
+    if name.starts_with("mln_") {
+        Some("maplibre_native_c")
+    } else if name.starts_with("mlnWeb") {
+        Some("mln_engine")
+    } else if name.starts_with("__wbindgen") || name.starts_with("__wbg_") {
+        Some("wasm_bindgen")
+    } else {
+        None
+    }
 }
 
 fn brotli_len(bytes: &[u8]) -> Result<u64, String> {
@@ -314,10 +362,19 @@ pub(crate) mod tests {
         assert_eq!((groups["mln_util"], groups["mln_map"], groups["(data segments)"]), (12, 6, 5));
         assert_eq!(groups.values().sum::<u64>(), sizes.total, "the groups add up to the module");
         assert!(sizes.total < bytes.len() as u64, "the name section is left out");
-        let shipped = without_names(&bytes).unwrap();
+        let (shipped, sections) = strip_names_and_measure_sections(&bytes).unwrap();
         assert_eq!(shipped.len() as u64, sizes.total);
         assert_eq!(shipped, module([10, 4], false), "only the name section is left out");
         assert!(sizes.brotli > 0);
+        assert_eq!(sections.code + sections.data + sections.other, sizes.total);
+    }
+
+    #[test]
+    fn infers_crates_for_unmangled_exports() {
+        assert_eq!(infer_unmangled_crate("mln_map_create"), Some("maplibre_native_c"));
+        assert_eq!(infer_unmangled_crate("mlnWebConfigureTileWorkers"), Some("mln_engine"));
+        assert_eq!(infer_unmangled_crate("__wbindgen_malloc"), Some("wasm_bindgen"));
+        assert_eq!(infer_unmangled_crate("custom_fn"), None);
     }
 
     #[test]

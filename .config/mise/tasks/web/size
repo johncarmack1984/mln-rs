@@ -2,7 +2,7 @@
 #MISE description="Report the browser build's size by crate and function, or compare it with another commit's"
 #USAGE flag "--module <module>" default="maplibre_native_c" help="The module: maplibre_native_c or maplibre_native_c_gl (the C library's browser package for WebGPU or WebGL2), mln_web_shaper, or mln_web or mln_web_webgl (the browser demo)"
 #USAGE flag "--top <n>" default="20" help="Rows per table"
-#USAGE flag "--open" help="Also open a zoomable treemap of it in the browser"
+#USAGE flag "--json <path>" help="Write a JSON snapshot for the browser demo's size inspector (size.html)"
 #USAGE arg "[base]" help="A Git ref to compare with, uncommitted changes against it"
 # The module is built as `c-web:build --profile release` or `web:build
 # --profile release` builds it, but keeps its function names (wasm-opt -g),
@@ -35,10 +35,8 @@ build() {
 
 build . target "$work/candidate"
 args=("$work/candidate/${crate}_bg.wasm" --top "$usage_top")
-if [[ "${usage_open:-}" == true ]]; then
-    # A directory of its own, which the browser can read after the task ends.
-    page="$(mktemp -d)/web-size.html"
-    args+=(--html "$page")
+if [[ -n "${usage_json:-}" ]]; then
+    args+=(--emit-json "$usage_json")
 fi
 if [[ -n "${usage_base:-}" ]]; then
     commit=$(git rev-parse --verify "$usage_base^{commit}")
@@ -58,10 +56,3 @@ if [[ -t 1 ]]; then
     export COLUMNS
 fi
 cargo run --release -q -p mln-rs-binary-size -- "${args[@]}"
-if [[ -n "${page:-}" ]]; then
-    case "$(uname -s)" in
-        Darwin) open "$page" ;;
-        MINGW* | MSYS* | CYGWIN*) start "" "$page" ;;
-        *) xdg-open "$page" > /dev/null 2>&1 || echo "Open $page in a browser" >&2 ;;
-    esac
-fi

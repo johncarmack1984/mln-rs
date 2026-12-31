@@ -1,4 +1,4 @@
-//! `binary-size <binary-or-json> [--base <binary-or-json>] [--top <n>] [--html <path>] [--emit-json <path>] [--name <label>]`:
+//! `binary-size <binary-or-json> [--base <binary-or-json>] [--top <n>] [--emit-json <path>] [--name <label>]`:
 //! measure a browser `.wasm` module (by crate and function, with brotli) or a
 //! native ELF shared library (stripped, by tracked ELF sections, with gzip), or
 //! compare it against a baseline binary or JSON snapshot previously written by
@@ -6,7 +6,6 @@
 
 mod native;
 mod text;
-mod treemap;
 mod wasm;
 
 use std::collections::BTreeMap;
@@ -18,7 +17,8 @@ use serde::Deserialize;
 
 pub(crate) const SNAPSHOT_FORMAT: u32 = 1;
 
-const USAGE: &str = "usage: binary-size <binary-or-json> [--base <binary-or-json>] [--top <n>] [--html <path>] [--emit-json <path>] [--name <label>]
+const USAGE: &str =
+    "usage: binary-size <binary-or-json> [--base <binary-or-json>] [--top <n>] [--emit-json <path>] [--name <label>]
 
 Reads COLUMNS for the width to cut names to, and colors changes on a terminal
 unless NO_COLOR is set.";
@@ -51,7 +51,6 @@ fn main() -> ExitCode {
 fn run() -> Result<String, String> {
     let mut input = None;
     let mut base = None;
-    let mut html = None;
     let mut emit_json = None;
     let mut name = None;
     let mut top = 20;
@@ -59,7 +58,6 @@ fn run() -> Result<String, String> {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--base" => base = Some(args.next().ok_or(USAGE)?),
-            "--html" => html = Some(args.next().ok_or(USAGE)?),
             "--emit-json" => emit_json = Some(args.next().ok_or(USAGE)?),
             "--name" => name = Some(args.next().ok_or(USAGE)?),
             "--top" => top = args.next().and_then(|n| n.parse().ok()).ok_or(USAGE)?,
@@ -90,40 +88,18 @@ fn run() -> Result<String, String> {
     };
 
     match (&current, &base) {
-        (Measurement::Wasm(sizes), None) => {
-            if let Some(path) = html {
-                write_treemap(&path, &title, sizes, None)?;
-            }
-            Ok(text::report_wasm(&title, sizes, top, style))
-        }
+        (Measurement::Wasm(sizes), None) => Ok(text::report_wasm(&title, sizes, top, style)),
         (Measurement::Wasm(sizes), Some(Measurement::Wasm(base))) => {
-            if let Some(path) = html {
-                write_treemap(&path, &title, sizes, Some(base))?;
-            }
             Ok(text::compare_wasm(&title, base, sizes, top, style))
         }
-        (Measurement::Native(sizes), None) => {
-            if html.is_some() {
-                return Err("--html treemap output is only supported for WebAssembly modules".into());
-            }
-            Ok(text::report_native(&title, sizes, style))
-        }
+        (Measurement::Native(sizes), None) => Ok(text::report_native(&title, sizes, style)),
         (Measurement::Native(sizes), Some(Measurement::Native(base))) => {
-            if html.is_some() {
-                return Err("--html treemap output is only supported for WebAssembly modules".into());
-            }
             Ok(text::compare_native(&title, base, sizes, style))
         }
         (Measurement::Wasm(_), Some(Measurement::Native(_))) | (Measurement::Native(_), Some(Measurement::Wasm(_))) => {
             Err("cannot compare a WebAssembly module against a native binary".into())
         }
     }
-}
-
-fn write_treemap(path: &str, title: &str, sizes: &wasm::Sizes, base: Option<&wasm::Sizes>) -> Result<(), String> {
-    std::fs::write(path, treemap::page(title, sizes, base)).map_err(|e| format!("{path}: {e}"))?;
-    eprintln!("binary-size: wrote {path}");
-    Ok(())
 }
 
 fn read_input(path: &Path) -> Result<(String, Measurement), String> {
