@@ -159,11 +159,12 @@ struct Distances {
 
 impl Distances {
     const REACH: f32 = (PAD + 1) as f32;
+    const REACH_SQ: Vec4 = Vec4::splat(Self::REACH * Self::REACH);
 
     fn reset(&mut self, size: Size) {
         self.stride = (size.width as usize).div_ceil(4);
         self.squared.clear();
-        self.squared.resize(self.stride * size.height as usize, Vec4::splat(Self::REACH * Self::REACH));
+        self.squared.resize(self.stride * size.height as usize, Self::REACH_SQ);
         // Cap work on pathological paths. Past this many distance comparisons
         // the already accumulated coverage supplies a bounded-cost field.
         self.budget = 2_000_000;
@@ -190,9 +191,12 @@ impl Distances {
         if self.budget == 0 {
             return;
         }
-        let first = Vec4::new(0.5, 1.5, 2.5, 3.5) + Vec4::splat((xs.start * 4) as f32 - a.x);
+        // Keep scalar operands rather than `Vec4::splat`: glam's SSE2/NEON
+        // `splat` lowers `[v; 4]` as a 4-iteration stack-store loop under
+        // `opt-level = "s"`, whereas scalar ops emit direct SIMD broadcasts.
+        let first = Vec4::new(0.5, 1.5, 2.5, 3.5) + ((xs.start * 4) as f32 - a.x);
         for y in ys {
-            let dy = Vec4::splat(y as f32 + 0.5 - a.y);
+            let dy = y as f32 + 0.5 - a.y;
             let row = y * self.stride;
             let mut dx = first;
             for distance in &mut self.squared[row + xs.start..row + xs.end] {
@@ -200,7 +204,7 @@ impl Distances {
                 let x = dx - t * delta.x;
                 let y = dy - t * delta.y;
                 *distance = distance.min(x * x + y * y);
-                dx += Vec4::splat(4.0);
+                dx += 4.0;
             }
         }
     }
