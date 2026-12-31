@@ -560,8 +560,11 @@ impl FeatureIndex {
     // Area queries may visit a whole tile, so don't retain what they decode.
     fn multipart_for_query(&self, screen: &[ScreenCoordinate]) -> Option<&HashMap<u32, OnceLock<GeometryCollection>>> {
         const MIN_RINGS: usize = 16;
-        if screen.len() != 1 || !matches!(self.tile_data, Some(TileData::Mvt(_) | TileData::Mlt(_) | TileData::Cut(_)))
-        {
+        let is_encoded_or_cut = self
+            .tile_data
+            .as_ref()
+            .is_some_and(|data| data.encoded_bytes().is_some() || matches!(data, TileData::Cut(_)));
+        if screen.len() != 1 || !is_encoded_or_cut {
             return None;
         }
         Some(self.multipart.get_or_init(|| {

@@ -34,12 +34,15 @@ path = "tests/main.rs"
 [features]
 default = [
   "default-backends",
+  "mvt",
   "sqlite-cache",
   "font-face-shaper",
   "system-fonts",
   "layers",
   "video",
 ]
+# Mapbox Vector Tiles (MVT) decoding.
+mvt = ["mln_engine/mvt"]
 # The target's default render backends: Metal only on Apple platforms, and
 # the platform's native backends elsewhere (and WebGL2 in the browser).
 default-backends = [

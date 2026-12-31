@@ -711,7 +711,9 @@ impl DataCache {
 /// their structs and coordinates.
 fn data_bytes(data: &TileData) -> usize {
     match data {
+        #[cfg(feature = "mvt")]
         TileData::Mvt(tile) => tile.bytes().len(),
+        #[cfg(feature = "mlt")]
         TileData::Mlt(tile) => tile.bytes().len(),
         TileData::Features(features) => features_bytes(features),
         TileData::Parts(parts) => {

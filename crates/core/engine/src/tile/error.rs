@@ -4,6 +4,7 @@
 pub enum TileError {
     /// A tile, layer or feature fast-mvt can't decode, or a feature's
     /// malformed tags.
+    #[cfg(feature = "mvt")]
     #[error(transparent)]
     Mvt(#[from] fast_mvt::MvtError),
     /// A feature's geometry that can't be decoded.

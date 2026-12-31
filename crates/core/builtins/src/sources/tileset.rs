@@ -180,12 +180,12 @@ enum VectorTileEncoding {
 
 impl VectorTileEncoding {
     /// `data`, whose features take their ids from the properties that
-    /// `promote_id` names.
-    fn decode(self, data: Data, promote_id: Option<&Arc<PromoteId>>) -> TileData {
+    /// `promote_id` names. `None` when the codec feature is disabled.
+    fn decode(self, data: Data, promote_id: Option<&Arc<PromoteId>>) -> Option<TileData> {
         let promote_id = promote_id.cloned();
         match self {
-            VectorTileEncoding::Mvt => TileData::Mvt(mln_engine::tile::MvtTile::with_promote_id(data, promote_id)),
-            VectorTileEncoding::Mlt => TileData::Mlt(mln_engine::tile::MltTile::with_promote_id(data, promote_id)),
+            VectorTileEncoding::Mvt => TileData::from_mvt(data, promote_id),
+            VectorTileEncoding::Mlt => TileData::from_mlt(data, promote_id),
         }
     }
 }
@@ -638,10 +638,10 @@ impl TilesetData {
         }
         let (payload, held) = match res.data().cloned() {
             Some(data) => match tiles {
-                Tiles::Vector => {
-                    let (data, held) = self.decode(cx.id(), url, data, network.then(|| Fetched::of(res)));
-                    (Some(TilePayload::Geometry(data)), held)
-                }
+                Tiles::Vector => match self.decode(cx.id(), url, data, network.then(|| Fetched::of(res))) {
+                    Some((data, held)) => (Some(TilePayload::Geometry(data)), held),
+                    None => (None, None),
+                },
                 Tiles::Raster | Tiles::Dem => (Some(TilePayload::Image(data)), None),
             },
             None => (None, None),
@@ -660,20 +660,20 @@ impl TilesetData {
         url: &str,
         data: Data,
         fetched: Option<Fetched>,
-    ) -> (TileData, Option<Arc<Ancestor>>) {
+    ) -> Option<(TileData, Option<Arc<Ancestor>>)> {
         let loaded = loaded_tile(&self.tileset, id);
         let (encoding, promote_id) = (self.encoding, self.promote_id.as_ref());
         let decode = |data| encoding.decode(data, promote_id);
         match Cut::of(&id.canonical, self.tileset.zoom_range.max) {
             Some(cut) => {
-                let ancestor = self.ancestors.get(loaded, url, data, decode, fetched);
-                (TileData::Cut(Arc::new(CutData::new(ancestor, cut))), None)
+                let ancestor = self.ancestors.get(loaded, url, data, decode, fetched)?;
+                Some((TileData::Cut(Arc::new(CutData::new(ancestor, cut))), None))
             }
             None if loaded.z == self.tileset.zoom_range.max => {
-                let ancestor = self.ancestors.get(loaded, url, data, decode, fetched);
-                (ancestor.data().clone(), Some(ancestor))
+                let ancestor = self.ancestors.get(loaded, url, data, decode, fetched)?;
+                Some((ancestor.data().clone(), Some(ancestor)))
             }
-            None => (decode(data), None),
+            None => Some((decode(data)?, None)),
         }
     }
 
@@ -736,16 +736,16 @@ impl Ancestors {
         id: CanonicalTileID,
         url: &str,
         data: Data,
-        decode: impl FnOnce(Data) -> TileData,
+        decode: impl FnOnce(Data) -> Option<TileData>,
         fetched: Option<Fetched>,
-    ) -> Arc<Ancestor> {
+    ) -> Option<Arc<Ancestor>> {
         self.0.retain(|_, held| held.ancestor.strong_count() > 0);
         let ancestor = match self.0.get(&id).and_then(|held| held.ancestor.upgrade()) {
-            Some(ancestor) if encoded(ancestor.data()) == Some(data.as_slice()) => ancestor,
-            _ => Arc::new(Ancestor::new(decode(data))),
+            Some(ancestor) if ancestor.data().encoded_bytes() == Some(data.as_slice()) => ancestor,
+            _ => Arc::new(Ancestor::new(decode(data)?)),
         };
         self.0.insert(id, Held { ancestor: Arc::downgrade(&ancestor), url: url.to_owned(), fetched });
-        ancestor
+        Some(ancestor)
     }
 
     /// Ancestor `id`, if it is held, its data came from `url`, and its data
@@ -754,15 +754,6 @@ impl Ancestors {
         let held = self.0.get(&id).filter(|held| held.url == url)?;
         let fetched = held.fetched.as_ref().filter(|fetched| fetched.caching.is_fresh(now))?;
         Some((held.ancestor.upgrade()?, fetched.clone()))
-    }
-}
-
-/// The bytes `data` was decoded from, if it was.
-fn encoded(data: &TileData) -> Option<&[u8]> {
-    match data {
-        TileData::Mvt(tile) => Some(tile.bytes().as_slice()),
-        TileData::Mlt(tile) => Some(tile.bytes().as_slice()),
-        TileData::Features(_) | TileData::Parts(_) | TileData::Cut(_) => None,
     }
 }
 

@@ -60,6 +60,7 @@ mln_engine = { package = "mln-rs-engine", path = "../../crates/core/engine", def
   "bench",
   "font-face-shaper",
   "mlt",
+  "mvt",
 ] }
 # The style, and its edits.
 mln_style = { package = "mln-rs-style", path = "../../crates/core/style" }

@@ -35,6 +35,7 @@ mln_debug_overlays = { workspace = true, default-features = true }
 mln_engine = { workspace = true, features = [
   "font-face-shaper",
   "mlt-v2",
+  "mvt",
   "metal",
   "vulkan",
   "d3d12",

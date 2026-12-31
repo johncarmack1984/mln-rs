@@ -254,7 +254,7 @@ pub(crate) fn discover(input: &LayoutInput<'_>) -> Result<Discovered, Error> {
     // appear on this source layer). Only source layers with multiple distinct
     // key sets benefit from extracting a shared MVT key-code table once.
     let mut seen: Vec<(&str, FilterKeys<'_>, bool)> = Vec::new();
-    let collect_planned = matches!(data, TileData::Mvt(_));
+    let collect_planned = data.supports_planned_filter_keys();
     for layers in input.groups {
         let base = layers[0].style().base();
         let in_zoom = zoom >= base.min_zoom.floor() && zoom < base.max_zoom.ceil();

@@ -21,6 +21,7 @@ use crate::tile::TileError;
 /// fill. Gives each polygon's outer ring, wound clockwise with y down as
 /// version 2 wants, followed by its holes, wound the other way; every ring
 /// is closed.
+#[cfg(any(feature = "mvt", test))]
 #[must_use]
 pub(crate) fn fixup_polygons(rings: &GeometryCollection) -> GeometryCollection {
     overlay_rings(rings, OverlayRule::Subject)

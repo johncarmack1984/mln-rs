@@ -20,10 +20,13 @@ use mln_style::tile_id::CanonicalTileID;
 use mln_style::types::HeightMode;
 use mln_wire::{Reader, Wire, Writer, shared};
 use parking_lot::Mutex;
+#[cfg(feature = "mvt")]
 use smallvec::SmallVec;
 
+use crate::tile::TileError;
+#[cfg(feature = "mvt")]
+use crate::tile::mvt;
 use crate::tile::tile_data::{FeatureGroups, TileData, TileLayer};
-use crate::tile::{TileError, mvt};
 
 /// How far a cut tile's geometry reaches past its edges, in its units, for
 /// a source layer of `extent` units across: 128 of these, and no less than 16
@@ -597,6 +600,7 @@ pub struct Ancestor {
 
 /// Properties for all features in an [`AncestorLayer`].
 enum AncestorProperties {
+    #[cfg(feature = "mvt")]
     Mvt(mvt::MvtTagPool),
     Maps(Vec<PropertyMap>),
 }
@@ -604,6 +608,7 @@ enum AncestorProperties {
 impl AncestorProperties {
     fn value_ref(&self, feature: usize, key: &str) -> Option<ValueRef<'_>> {
         let value = match self {
+            #[cfg(feature = "mvt")]
             Self::Mvt(pool) => pool.get(feature, key)?,
             Self::Maps(maps) => maps.get(feature)?.get(key)?,
         };
@@ -613,6 +618,7 @@ impl AncestorProperties {
     fn all(&self, feature: usize) -> Cow<'_, PropertyMap> {
         match self {
             Self::Maps(maps) => maps.get(feature).map_or_else(|| Cow::Owned(PropertyMap::new()), Cow::Borrowed),
+            #[cfg(feature = "mvt")]
             Self::Mvt(pool) => Cow::Owned(pool.properties(feature)),
         }
     }
@@ -679,6 +685,7 @@ impl AncestorLayer {
         let mut ids = Vec::with_capacity(len);
         let mut bounds = Vec::with_capacity(len);
         let mut geometries = GeometryPool::with_feature_capacity(len);
+        #[cfg(feature = "mvt")]
         let properties = if let TileLayer::Mvt(mvt_layer, promote_id) = layer {
             let mut tags = mvt::MvtTagPool::new(mvt_layer);
             for index in 0..len {
@@ -697,6 +704,20 @@ impl AncestorLayer {
             tags.shrink_to_fit();
             AncestorProperties::Mvt(tags)
         } else {
+            let mut maps = Vec::with_capacity(len);
+            for index in 0..len {
+                let feature = layer.feature(index)?;
+                let geometry = feature.geometry()?;
+                geometries.push_collection(&geometry)?;
+                bounds.push(FeatureBounds::of(geometries.feature_points(index).iter().copied()));
+                kinds.push(feature.feature_type());
+                ids.push(feature.id());
+                maps.push(feature.properties().into_owned());
+            }
+            AncestorProperties::Maps(maps)
+        };
+        #[cfg(not(feature = "mvt"))]
+        let properties = {
             let mut maps = Vec::with_capacity(len);
             for index in 0..len {
                 let feature = layer.feature(index)?;
@@ -799,7 +820,16 @@ impl CutLayer {
     }
 
     /// Groups cut features by geometry type and MVT dictionary value index for
+    /// each key in `keys`, reusing the ancestor's flat MVT tag pool when present.
+    #[cfg(not(feature = "mvt"))]
+    #[expect(clippy::unused_self, reason = "matches CutLayer::group_features when mvt is enabled")]
+    pub(crate) fn group_features(&self, _keys: &[String]) -> Option<FeatureGroups> {
+        None
+    }
+
+    /// Groups cut features by geometry type and MVT dictionary value index for
     /// each key in `keys`, reusing the ancestor's flat [`mvt::MvtTagPool`].
+    #[cfg(feature = "mvt")]
     pub(crate) fn group_features(&self, keys: &[String]) -> Option<FeatureGroups> {
         const ABSENT: u32 = u32::MAX;
         let AncestorProperties::Mvt(pool) = &self.ancestor.properties else {

@@ -31,6 +31,7 @@ mln_bench_workload.workspace = true
 mln_engine = { workspace = true, features = [
   "font-face-shaper",
   "mlt",
+  "mvt",
   "sqlite-cache",
   "system-fonts",
   "metal",

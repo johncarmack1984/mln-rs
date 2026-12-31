@@ -3,8 +3,8 @@
 use std::sync::Arc;
 
 use geojson::GeoJson;
-use mln_engine::source::{TileReply, TileRequest, TileSourceOptions, TileTimes};
-use mln_engine::tile::{MltTile, MvtTile, TileData};
+use mln_engine::source::{TilePayload, TileReply, TileRequest, TileSourceOptions, TileTimes};
+use mln_engine::tile::TileData;
 use mln_style::constants;
 use mln_style::conversion::Convertible;
 use mln_style::crs::WorldMapping;
@@ -195,19 +195,17 @@ pub fn deliver(
             let size = options.grid.tile_size;
             request.build(times, move |req| {
                 let features = tile_features(geojson, &req.canonical(), &geometry, size, req.world());
-                TileReply::Data(mln_engine::source::TilePayload::Geometry(TileData::Features(Arc::new(features))))
+                TileReply::Data(TilePayload::Geometry(TileData::Features(Arc::new(features))))
             });
             return Ok(());
         }
-        (SourceKind::Geometry, Response::Mvt(bytes)) => TileReply::Data(mln_engine::source::TilePayload::Geometry(
-            TileData::Mvt(MvtTile::new(Arc::new(bytes.to_vec()))),
-        )),
-        (SourceKind::Geometry, Response::Mlt(bytes)) => TileReply::Data(mln_engine::source::TilePayload::Geometry(
-            TileData::Mlt(MltTile::new(Arc::new(bytes.to_vec()))),
-        )),
+        (SourceKind::Geometry, Response::Mvt(bytes)) => TileData::from_mvt(Arc::new(bytes.to_vec()), None)
+            .map_or(TileReply::Empty, |data| TileReply::Data(TilePayload::Geometry(data))),
+        (SourceKind::Geometry, Response::Mlt(bytes)) => TileData::from_mlt(Arc::new(bytes.to_vec()), None)
+            .map_or(TileReply::Empty, |data| TileReply::Data(TilePayload::Geometry(data))),
         (_, Response::Image([])) => return Err(Error::invalid_argument("image bytes must not be empty")),
         (SourceKind::Raster | SourceKind::RasterDem, Response::Image(bytes)) => {
-            TileReply::Data(mln_engine::source::TilePayload::Image(Arc::new(bytes.to_vec())))
+            TileReply::Data(TilePayload::Image(Arc::new(bytes.to_vec())))
         }
         _ => return Err(Error::invalid_argument("tile format does not match source kind")),
     };

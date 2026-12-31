@@ -1,5 +1,7 @@
 use std::borrow::Cow;
 use std::sync::Arc;
+#[cfg(not(all(feature = "mvt", feature = "mlt")))]
+use std::sync::Once;
 
 use geo_types::{Geometry, Polygon};
 use mln_style::feature::{
@@ -9,12 +11,18 @@ use mln_style::feature::{
 use mln_style::geometry::{FeatureType, to_feature_type};
 use mln_style::sources::tileset::PromoteId;
 use mln_style::types::HeightMode;
-use mln_wire::{Reader, Wire, Writer, payload};
+#[cfg(any(feature = "mvt", feature = "mlt"))]
+use mln_wire::payload;
+use mln_wire::{Reader, Wire, Writer};
 
 use crate::layer::feature_transform::{FeatureEdit, TransformedFeatures};
+#[cfg(not(all(feature = "mvt", feature = "mlt")))]
+use crate::log_target;
 use crate::tile::TileError;
 use crate::tile::cut::{CutData, CutFeature, CutLayer, Uncut};
+#[cfg(feature = "mlt")]
 use crate::tile::mlt::{MltFeature, MltLayer, MltTile};
+#[cfg(feature = "mvt")]
 use crate::tile::mvt::{MvtFeature, MvtLayer, MvtLayers, MvtTile};
 
 /// A feature in tile coordinates, as GeoJSON and custom geometry sources cut
@@ -57,7 +65,9 @@ pub struct WholePolygon {
 /// MVT or MLT tile, as a payload (`mln_wire::payload`), or the features.
 #[derive(Clone)]
 pub enum TileData {
+    #[cfg(feature = "mvt")]
     Mvt(MvtTile),
+    #[cfg(feature = "mlt")]
     Mlt(MltTile),
     /// One layer, which every layer name finds.
     Features(Arc<Vec<GeoJsonFeature>>),
@@ -70,13 +80,82 @@ pub enum TileData {
 }
 
 impl TileData {
+    /// Builds MVT tile data from encoded bytes, or logs once and returns
+    /// `None` when built without the `mvt` feature.
+    #[cfg_attr(feature = "mvt", expect(clippy::unnecessary_wraps, reason = "returns None when mvt is disabled"))]
+    #[must_use]
+    pub fn from_mvt(bytes: Arc<Vec<u8>>, promote_id: Option<Arc<PromoteId>>) -> Option<Self> {
+        #[cfg(feature = "mvt")]
+        {
+            Some(TileData::Mvt(MvtTile::with_promote_id(bytes, promote_id)))
+        }
+        #[cfg(not(feature = "mvt"))]
+        {
+            static UNSUPPORTED: Once = Once::new();
+            let _ = (bytes, promote_id);
+            UNSUPPORTED.call_once(|| {
+                tracing::warn!(target: log_target::PARSE_TILE, "MVT tiles draw nothing: built without the mvt feature");
+            });
+            None
+        }
+    }
+
+    /// Builds MLT tile data from encoded bytes, or logs once and returns
+    /// `None` when built without the `mlt` feature.
+    #[cfg_attr(feature = "mlt", expect(clippy::unnecessary_wraps, reason = "returns None when mlt is disabled"))]
+    #[must_use]
+    pub fn from_mlt(bytes: Arc<Vec<u8>>, promote_id: Option<Arc<PromoteId>>) -> Option<Self> {
+        #[cfg(feature = "mlt")]
+        {
+            Some(TileData::Mlt(MltTile::with_promote_id(bytes, promote_id)))
+        }
+        #[cfg(not(feature = "mlt"))]
+        {
+            static UNSUPPORTED: Once = Once::new();
+            let _ = (bytes, promote_id);
+            UNSUPPORTED.call_once(|| {
+                tracing::warn!(target: log_target::PARSE_TILE, "MLT tiles draw nothing: built without the mlt feature");
+            });
+            None
+        }
+    }
+
+    /// The raw encoded bytes this tile was constructed from, if it is an
+    /// encoded vector tile (MVT or MLT).
+    #[must_use]
+    pub fn encoded_bytes(&self) -> Option<&[u8]> {
+        match self {
+            #[cfg(feature = "mvt")]
+            TileData::Mvt(tile) => Some(tile.bytes().as_slice()),
+            #[cfg(feature = "mlt")]
+            TileData::Mlt(tile) => Some(tile.bytes().as_slice()),
+            TileData::Features(_) | TileData::Parts(_) | TileData::Cut(_) => None,
+        }
+    }
+
+    /// Whether this tile data supports planned filter-key extraction (MVT).
+    #[must_use]
+    pub(crate) fn supports_planned_filter_keys(&self) -> bool {
+        #[cfg(feature = "mvt")]
+        {
+            matches!(self, TileData::Mvt(_))
+        }
+        #[cfg(not(feature = "mvt"))]
+        {
+            let _ = self;
+            false
+        }
+    }
+
     /// The first layer named `name`; `None` if the data has none. Fails for
     /// a tile whose layers can't be found, or a layer that can't be decoded.
     pub fn layer(&self, name: &str) -> Result<Option<TileLayer<'_>>, TileError> {
         Ok(match self {
+            #[cfg(feature = "mvt")]
             TileData::Mvt(tile) => {
                 tile.layer(name)?.map(|layer| TileLayer::Mvt(layer, id_property(tile.promote_id(), name)))
             }
+            #[cfg(feature = "mlt")]
             TileData::Mlt(tile) => {
                 tile.layer(name).map(|layer| TileLayer::Mlt(layer, id_property(tile.promote_id(), name)))
             }
@@ -92,7 +171,9 @@ impl TileData {
     /// layer where the data can. Fails as [`layer`](Self::layer) does.
     pub(crate) fn has_layer(&self, name: &str) -> Result<bool, TileError> {
         match self {
+            #[cfg(feature = "mvt")]
             TileData::Mvt(tile) => tile.has_layer(name),
+            #[cfg(feature = "mlt")]
             TileData::Mlt(tile) => Ok(tile.has_layer(name)),
             TileData::Features(_) | TileData::Parts(_) => Ok(true),
             TileData::Cut(data) => data.has_layer(name),
@@ -107,7 +188,9 @@ impl TileData {
         match self {
             TileData::Features(features) => features.is_empty(),
             TileData::Parts(parts) => parts.features.is_empty(),
+            #[cfg(feature = "mvt")]
             TileData::Mvt(tile) => tile.bytes().is_empty(),
+            #[cfg(feature = "mlt")]
             TileData::Mlt(tile) => tile.bytes().is_empty(),
             TileData::Cut(data) => data.ancestor().data().is_known_empty(),
         }
@@ -119,6 +202,7 @@ enum TileLayersInner<'a> {
         data: &'a TileData,
         /// The layers of MVT data. Other data keeps what it decodes, or has
         /// nothing to decode.
+        #[cfg(feature = "mvt")]
         mvt: Option<MvtLayers<'a>>,
     },
     Overridden {
@@ -136,11 +220,18 @@ pub struct TileLayers<'a> {
 
 impl<'a> TileLayers<'a> {
     pub(crate) fn new(data: &'a TileData) -> Self {
+        #[cfg(feature = "mvt")]
         let mvt = match data {
             TileData::Mvt(tile) => Some(MvtLayers::new(tile)),
             _ => None,
         };
-        TileLayers { inner: TileLayersInner::Raw { data, mvt } }
+        TileLayers {
+            inner: TileLayersInner::Raw {
+                data,
+                #[cfg(feature = "mvt")]
+                mvt,
+            },
+        }
     }
 
     /// Returns a view over `self` that applies sparse [`TransformedFeatures`]
@@ -159,6 +250,7 @@ impl<'a> TileLayers<'a> {
     /// [`TileData::layer`].
     pub(crate) fn layer(&self, name: &str) -> Result<Option<TileLayer<'_>>, TileError> {
         match &self.inner {
+            #[cfg(feature = "mvt")]
             TileLayersInner::Raw { data: TileData::Mvt(tile), mvt: Some(layers) } => {
                 Ok(layers.layer(name)?.map(|layer| TileLayer::Mvt(layer, id_property(tile.promote_id(), name))))
             }
@@ -185,6 +277,7 @@ impl LayerSource for TileLayers<'_> {
 
 /// The property whose value is the id of the features of source layer
 /// `name`, if `promote_id` names one.
+#[cfg(any(feature = "mvt", feature = "mlt"))]
 fn id_property<'a>(promote_id: Option<&'a Arc<PromoteId>>, name: &str) -> Option<&'a str> {
     promote_id?.property(name)
 }
@@ -192,7 +285,9 @@ fn id_property<'a>(promote_id: Option<&'a Arc<PromoteId>>, name: &str) -> Option
 /// A layer of a [`TileData`]. An MVT or MLT layer has the property whose
 /// value is its features' id, if its source promotes one.
 pub enum TileLayer<'a> {
+    #[cfg(feature = "mvt")]
     Mvt(MvtLayer<'a>, Option<&'a str>),
+    #[cfg(feature = "mlt")]
     Mlt(MltLayer<'a>, Option<&'a str>),
     /// Features with their source's whole polygons, heights and line distances.
     Features(&'a [GeoJsonFeature], &'a [WholePolygon], &'a [Arc<Heights>], &'a [Option<LineDistances>]),
@@ -247,10 +342,11 @@ impl TileLayer<'_> {
     /// transform replaces every feature or returns only XY coordinates.
     pub(crate) fn height_mode(&self) -> Option<HeightMode> {
         match self {
+            #[cfg(feature = "mvt")]
             Self::Mvt(..) => None,
-            #[cfg(feature = "mlt-v2")]
+            #[cfg(all(feature = "mlt", feature = "mlt-v2"))]
             Self::Mlt(layer, _) => layer.height_mode(),
-            #[cfg(not(feature = "mlt-v2"))]
+            #[cfg(all(feature = "mlt", not(feature = "mlt-v2")))]
             Self::Mlt(..) => None,
             Self::Features(_, _, heights, _) => heights.first().map(|h| h.mode),
             Self::Cut(layer) => layer.height_mode(),
@@ -262,7 +358,9 @@ impl TileLayer<'_> {
     #[must_use]
     pub(crate) fn name(&self) -> &str {
         match self {
+            #[cfg(feature = "mvt")]
             TileLayer::Mvt(layer, _) => layer.name(),
+            #[cfg(feature = "mlt")]
             TileLayer::Mlt(layer, _) => layer.name(),
             TileLayer::Features(..) => "",
             TileLayer::Cut(layer) => layer.name(),
@@ -275,7 +373,9 @@ impl TileLayer<'_> {
     #[must_use]
     pub(crate) fn extent(&self) -> u32 {
         match self {
+            #[cfg(feature = "mvt")]
             TileLayer::Mvt(layer, _) => layer.extent(),
+            #[cfg(feature = "mlt")]
             TileLayer::Mlt(layer, _) => layer.extent(),
             TileLayer::Features(..) | TileLayer::Cut(_) => mln_style::constants::EXTENT as u32,
             TileLayer::Transformed(inner, _) => inner.extent(),
@@ -286,7 +386,9 @@ impl TileLayer<'_> {
     #[must_use]
     pub fn len(&self) -> usize {
         match self {
+            #[cfg(feature = "mvt")]
             TileLayer::Mvt(layer, _) => layer.len(),
+            #[cfg(feature = "mlt")]
             TileLayer::Mlt(layer, _) => layer.len(),
             TileLayer::Features(features, ..) => features.len(),
             TileLayer::Cut(layer) => layer.len(),
@@ -308,7 +410,11 @@ impl TileLayer<'_> {
         match self {
             TileLayer::Cut(layer) => Some(layer.uncut()),
             TileLayer::Transformed(inner, _) => inner.uncut(),
-            TileLayer::Mvt(..) | TileLayer::Mlt(..) | TileLayer::Features(..) => None,
+            #[cfg(feature = "mvt")]
+            TileLayer::Mvt(..) => None,
+            #[cfg(feature = "mlt")]
+            TileLayer::Mlt(..) => None,
+            TileLayer::Features(..) => None,
         }
     }
 
@@ -317,7 +423,9 @@ impl TileLayer<'_> {
     /// the feature's values can't fail.
     pub fn feature(&self, index: usize) -> Result<Feature<'_>, TileError> {
         match self {
+            #[cfg(feature = "mvt")]
             TileLayer::Mvt(layer, id) => layer.feature(index).map(|feature| Feature::Mvt(feature, *id)),
+            #[cfg(feature = "mlt")]
             TileLayer::Mlt(layer, id) => layer.feature(index).map(|feature| Feature::Mlt(feature, *id)),
             TileLayer::Features(features, whole, heights, distances) => match features.get(index) {
                 Some(feature) => {
@@ -360,7 +468,9 @@ impl TileLayer<'_> {
     #[must_use]
     pub(crate) fn group_features(&self, keys: &[String]) -> Option<FeatureGroups> {
         match self {
+            #[cfg(feature = "mvt")]
             TileLayer::Mvt(layer, _) => layer.group_features(keys),
+            #[cfg(feature = "mlt")]
             TileLayer::Mlt(layer, _) => layer.group_features(keys),
             TileLayer::Cut(layer) => layer.group_features(keys),
             TileLayer::Features(..) | TileLayer::Transformed(..) => None,
@@ -385,6 +495,7 @@ pub struct FeatureGroups {
 impl FeatureGroups {
     /// Packs per-feature group assignments into CSR-style per-group member
     /// slices, preserving ascending feature order within each group.
+    #[cfg(any(feature = "mvt", feature = "mlt", test))]
     pub(crate) fn from_assignments(of_feature: &[u32], first: Vec<usize>) -> Self {
         let group_count = first.len();
         let mut offsets = vec![0u32; group_count + 1];
@@ -417,7 +528,9 @@ impl FeatureGroups {
 /// [`GeometryTileFeature`]. An MVT or MLT feature has the property whose
 /// value is its id, if its source promotes one.
 pub enum Feature<'a> {
+    #[cfg(feature = "mvt")]
     Mvt(MvtFeature<'a>, Option<&'a str>),
+    #[cfg(feature = "mlt")]
     Mlt(MltFeature<'a>, Option<&'a str>),
     /// A feature with its source's whole polygons, heights and line distances.
     Features(&'a GeoJsonFeature, &'a [WholePolygon], Option<&'a Arc<Heights>>, Option<&'a LineDistances>),
@@ -451,7 +564,9 @@ impl Feature<'_> {
     /// decoded. Fails for a geometry that can't be decoded.
     pub fn geometry(&self) -> Result<Cow<'_, GeometryCollection>, TileError> {
         Ok(match self {
+            #[cfg(feature = "mvt")]
             Feature::Mvt(feature, _) => Cow::Owned(feature.geometry()?),
+            #[cfg(feature = "mlt")]
             Feature::Mlt(feature, _) => Cow::Owned(feature.geometry()?),
             Feature::Features(feature, _, heights, _) => {
                 let mut geometry = to_geometry_collection(feature.geometry.as_ref());
@@ -471,7 +586,9 @@ impl Feature<'_> {
 impl GeometryTileFeature for Feature<'_> {
     fn feature_type(&self) -> FeatureType {
         match self {
+            #[cfg(feature = "mvt")]
             Feature::Mvt(feature, _) => feature.feature_type(),
+            #[cfg(feature = "mlt")]
             Feature::Mlt(feature, _) => feature.feature_type(),
             Feature::Features(feature, ..) => to_feature_type(feature.geometry.as_ref()),
             Feature::Cut(feature) => feature.feature_type(),
@@ -483,7 +600,9 @@ impl GeometryTileFeature for Feature<'_> {
 
     fn value_ref(&self, key: &str) -> Option<ValueRef<'_>> {
         match self {
+            #[cfg(feature = "mvt")]
             Feature::Mvt(feature, _) => feature.value_ref(key),
+            #[cfg(feature = "mlt")]
             Feature::Mlt(feature, _) => feature.value_ref(key),
             Feature::Features(feature, ..) => feature.properties.get(key).map(ValueRef::from),
             Feature::Cut(feature) => feature.value_ref(key),
@@ -493,7 +612,9 @@ impl GeometryTileFeature for Feature<'_> {
 
     fn properties(&self) -> Cow<'_, PropertyMap> {
         match self {
+            #[cfg(feature = "mvt")]
             Feature::Mvt(feature, _) => Cow::Owned(feature.properties()),
+            #[cfg(feature = "mlt")]
             Feature::Mlt(feature, _) => Cow::Owned(feature.properties()),
             Feature::Features(feature, ..) => Cow::Borrowed(&feature.properties),
             Feature::Cut(feature) => feature.properties(),
@@ -503,10 +624,13 @@ impl GeometryTileFeature for Feature<'_> {
 
     fn id(&self) -> Identifier {
         match self {
-            Feature::Mvt(_, Some(property)) | Feature::Mlt(_, Some(property)) => {
-                Identifier::promoted(self.value(property).as_ref())
-            }
+            #[cfg(feature = "mvt")]
+            Feature::Mvt(_, Some(property)) => Identifier::promoted(self.value(property).as_ref()),
+            #[cfg(feature = "mlt")]
+            Feature::Mlt(_, Some(property)) => Identifier::promoted(self.value(property).as_ref()),
+            #[cfg(feature = "mvt")]
             Feature::Mvt(feature, None) => feature.id(),
+            #[cfg(feature = "mlt")]
             Feature::Mlt(feature, None) => feature.id(),
             Feature::Features(feature, ..) => feature.id.clone(),
             Feature::Cut(feature) => feature.id(),
@@ -528,7 +652,11 @@ impl GeometryTileFeature for Feature<'_> {
 
     fn whole_polygons(&self) -> Option<Cow<'_, GeometryCollection>> {
         match self {
-            Feature::Mvt(..) | Feature::Mlt(..) | Feature::Transformed(..) => None,
+            #[cfg(feature = "mvt")]
+            Feature::Mvt(..) => None,
+            #[cfg(feature = "mlt")]
+            Feature::Mlt(..) => None,
+            Feature::Transformed(..) => None,
             Feature::Features(feature, whole, ..) => with_whole_polygons(feature, whole).map(Cow::Owned),
             Feature::Cut(feature) => feature.whole_polygons().map(Cow::Owned),
         }
@@ -558,11 +686,13 @@ fn with_whole_polygons(feature: &GeoJsonFeature, whole: &[WholePolygon]) -> Opti
 impl Wire for TileData {
     fn write(&self, w: &mut Writer<'_>) {
         match self {
+            #[cfg(feature = "mvt")]
             TileData::Mvt(tile) => {
                 w.push(0);
                 tile.promote_id().cloned().write(w);
                 payload::shared_bytes::write(tile.bytes(), w);
             }
+            #[cfg(feature = "mlt")]
             TileData::Mlt(tile) => {
                 w.push(1);
                 tile.promote_id().cloned().write(w);
@@ -588,10 +718,12 @@ impl Wire for TileData {
 
     fn read(r: &mut Reader<'_>) -> Option<Self> {
         Some(match r.byte()? {
+            #[cfg(feature = "mvt")]
             0 => {
                 let promote_id = Option::read(r)?;
                 TileData::Mvt(MvtTile::with_promote_id(payload::shared_bytes::read(r)?, promote_id))
             }
+            #[cfg(feature = "mlt")]
             1 => {
                 let promote_id = Option::read(r)?;
                 TileData::Mlt(MltTile::with_promote_id(payload::shared_bytes::read(r)?, promote_id))
@@ -705,15 +837,33 @@ mod tests {
     fn data_crosses_as_what_it_is_made_from() {
         let round_trip =
             |data: &TileData| -> TileData { mln_wire::from_slice(&mln_wire::to_vec(data).unwrap()).unwrap() };
-        let mvt = fixture("0-0-0.mvt");
-        let TileData::Mvt(tile) = round_trip(&TileData::Mvt(MvtTile::new(Arc::clone(&mvt)))) else { panic!("not MVT") };
-        assert_eq!(tile.bytes(), &mvt);
+        #[cfg(any(feature = "mvt", feature = "mlt"))]
+        let promote_id = Some(Arc::new(PromoteId::Property("disputed".to_owned())));
 
-        let mlt = fixture("0-0-0-fastpfor.mlt");
-        let TileData::Mlt(tile) = round_trip(&TileData::Mlt(MltTile::new(Arc::clone(&mlt)))) else { panic!("not MLT") };
-        assert_eq!(tile.bytes(), &mlt);
+        #[cfg(feature = "mvt")]
+        {
+            let mvt = fixture("0-0-0.mvt");
+            let TileData::Mvt(tile) = round_trip(&TileData::Mvt(MvtTile::new(Arc::clone(&mvt)))) else {
+                panic!("not MVT");
+            };
+            assert_eq!(tile.bytes(), &mvt);
+            let promoted = TileData::Mvt(MvtTile::with_promote_id(Arc::clone(&mvt), promote_id.clone()));
+            let TileData::Mvt(tile) = round_trip(&promoted) else { panic!("not MVT") };
+            assert_eq!(tile.promote_id(), promote_id.as_ref());
+        }
+
         #[cfg(feature = "mlt")]
-        assert!(tile.layer("admin").is_some());
+        {
+            let mlt = fixture("0-0-0-fastpfor.mlt");
+            let TileData::Mlt(tile) = round_trip(&TileData::Mlt(MltTile::new(Arc::clone(&mlt)))) else {
+                panic!("not MLT");
+            };
+            assert_eq!(tile.bytes(), &mlt);
+            assert!(tile.layer("admin").is_some());
+            let promoted = TileData::Mlt(MltTile::with_promote_id(Arc::clone(&mlt), promote_id.clone()));
+            let TileData::Mlt(tile) = round_trip(&promoted) else { panic!("not MLT") };
+            assert_eq!(tile.promote_id(), promote_id.as_ref());
+        }
 
         let TileData::Features(read) = round_trip(&TileData::Features(features())) else { panic!("not features") };
         assert_eq!(read, features());
@@ -721,14 +871,6 @@ mod tests {
         let parts = Arc::new(parts());
         let TileData::Parts(read) = round_trip(&TileData::Parts(Arc::clone(&parts))) else { panic!("not parts") };
         assert_eq!(read, parts);
-
-        let promote_id = Some(Arc::new(PromoteId::Property("disputed".to_owned())));
-        let promoted = TileData::Mvt(MvtTile::with_promote_id(Arc::clone(&mvt), promote_id.clone()));
-        let TileData::Mvt(tile) = round_trip(&promoted) else { panic!("not MVT") };
-        assert_eq!(tile.promote_id(), promote_id.as_ref());
-        let promoted = TileData::Mlt(MltTile::with_promote_id(Arc::clone(&mlt), promote_id.clone()));
-        let TileData::Mlt(tile) = round_trip(&promoted) else { panic!("not MLT") };
-        assert_eq!(tile.promote_id(), promote_id.as_ref());
     }
 
     /// A promoted property's value is the feature's id, in the layers that
@@ -746,11 +888,14 @@ mod tests {
                 TileData::Mlt(MltTile::new(mlt)),
             ));
         }
-        let mvt = fixture("0-0-0.mvt");
-        cases.push((
-            TileData::Mvt(MvtTile::with_promote_id(Arc::clone(&mvt), promote_id)),
-            TileData::Mvt(MvtTile::new(mvt)),
-        ));
+        #[cfg(feature = "mvt")]
+        {
+            let mvt = fixture("0-0-0.mvt");
+            cases.push((
+                TileData::Mvt(MvtTile::with_promote_id(Arc::clone(&mvt), promote_id)),
+                TileData::Mvt(MvtTile::new(mvt)),
+            ));
+        }
         for (data, plain) in cases {
             let admin = data.layer("admin").unwrap().unwrap();
             let level = admin.feature(0).unwrap().value("admin_level").expect("an admin level");

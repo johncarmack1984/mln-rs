@@ -23,10 +23,14 @@ doctest = false
 default = [
   "font-face-shaper",
   "mlt",
+  "mvt",
   "sqlite-cache",
   "system-fonts",
   "web-exports",
 ]
+# Mapbox Vector Tiles (MVT), decoded with fast-mvt. Without it, MVT sources
+# draw nothing.
+mvt = ["dep:fast-mvt"]
 # Exports the browser host's `mlnWeb*` `wasm-bindgen` entry points
 # (`mlnWebConfigureTileWorkers`, `mlnWebEnsureTileWorkers`,
 # `mlnWebTileWorkerMessage`, `mlnWebSetPanicHook`, `mlnWebSetShaperLoader`,
@@ -118,7 +122,7 @@ bytemuck = { workspace = true, features = ["extern_crate_alloc"] }
 buffa.workspace = true
 bytes.workspace = true
 etagere.workspace = true
-fast-mvt.workspace = true
+fast-mvt = { workspace = true, optional = true }
 flate2.workspace = true
 geo-types.workspace = true
 geo-index.workspace = true

@@ -20,9 +20,7 @@ pub mod feature;
 pub mod geometry_tile_data;
 #[cfg(feature = "mlt")]
 mod mlt;
-#[cfg(not(feature = "mlt"))]
-#[path = "no_mlt.rs"]
-mod mlt;
+#[cfg(feature = "mvt")]
 mod mvt;
 mod tile_data;
 pub(crate) mod tile_id;
@@ -30,8 +28,11 @@ pub mod tile_range;
 
 pub(crate) use error::TileError;
 pub(crate) use geometry_tile_data::convert_feature;
+#[cfg(feature = "mlt")]
 pub use mlt::{MltFeature, MltLayer, MltTile};
+#[cfg(feature = "mvt")]
 pub use mvt::{MvtFeature, MvtLayer, MvtTile};
+#[cfg(feature = "mvt")]
 pub(crate) use mvt::{MvtKeyCodes, group_from_mvt_codes};
 pub use tile_data::{Feature, FeatureGroups, FeatureParts, GeoJsonFeature, TileData, TileLayer, WholePolygon};
 pub(crate) use tile_data::{LayerSource, TileLayers};

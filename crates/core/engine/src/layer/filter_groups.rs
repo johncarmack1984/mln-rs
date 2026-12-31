@@ -11,7 +11,9 @@ use mln_style::feature::{GeometryTileFeature, ValueRef};
 use mln_style::filter::Filter;
 use mln_style::hash::HashMap;
 
-use crate::tile::{FeatureGroups, MvtKeyCodes, TileLayer, group_from_mvt_codes};
+use crate::tile::{FeatureGroups, TileLayer};
+#[cfg(feature = "mvt")]
+use crate::tile::{MvtKeyCodes, group_from_mvt_codes};
 
 /// Which features of a source layer a filter selected, stored sparsely so
 /// layouts don't scan rejected features or allocate a per-feature `Vec<bool>`.
@@ -247,21 +249,30 @@ pub(crate) struct FilterGroups {
     /// Union of filter property keys planned per source layer, so an MVT
     /// layer extracts all needed columns in one scan instead of once per
     /// distinct key subset.
+    #[cfg(feature = "mvt")]
     planned_keys: HashMap<String, Vec<String>>,
     /// Extracted MVT geometry types and value-table codes per source layer;
     /// `None` marks a layer with a malformed feature.
+    #[cfg(feature = "mvt")]
     mvt_codes: HashMap<String, Option<MvtKeyCodes>>,
 }
 
 impl FilterGroups {
     /// Creates a `FilterGroups` pre-seeded with the union of property keys
     /// each source layer's filters read, so MVT layers scan features once.
+    #[cfg(feature = "mvt")]
     pub(crate) fn with_planned_keys(planned_keys: HashMap<String, Vec<String>>) -> Self {
         FilterGroups { planned_keys, ..FilterGroups::default() }
     }
 
+    #[cfg(not(feature = "mvt"))]
+    pub(crate) fn with_planned_keys(_planned_keys: HashMap<String, Vec<String>>) -> Self {
+        FilterGroups::default()
+    }
+
     /// Ensures `mvt_codes` for `name` has extracted `keys` (plus any planned
     /// keys on first scan of `name`). Returns `None` if a feature is malformed.
+    #[cfg(feature = "mvt")]
     fn mvt_codes_for(&mut self, name: &str, mvt: &crate::tile::MvtLayer<'_>, keys: &[String]) -> Option<&MvtKeyCodes> {
         if !self.mvt_codes.contains_key(name) {
             let mut extracted = MvtKeyCodes { geom_types: Box::new([]), columns: HashMap::default() };
@@ -338,13 +349,18 @@ impl FilterGroups {
         let at = if let Some(at) = self.sets.iter().position(|(n, k, _)| n == name && **k == *keys) {
             at
         } else {
-            let use_mvt_cache = self.planned_keys.contains_key(name) || self.mvt_codes.contains_key(name);
-            let grouped = match layer {
-                TileLayer::Mvt(mvt, _) if use_mvt_cache => {
-                    self.mvt_codes_for(name, mvt, keys).and_then(|codes| group_from_mvt_codes(codes, keys, mvt.len()))
+            #[cfg(feature = "mvt")]
+            let grouped = {
+                let use_mvt_cache = self.planned_keys.contains_key(name) || self.mvt_codes.contains_key(name);
+                match layer {
+                    TileLayer::Mvt(mvt, _) if use_mvt_cache => self
+                        .mvt_codes_for(name, mvt, keys)
+                        .and_then(|codes| group_from_mvt_codes(codes, keys, mvt.len())),
+                    _ => layer.group_features(keys),
                 }
-                _ => layer.group_features(keys),
             };
+            #[cfg(not(feature = "mvt"))]
+            let grouped = layer.group_features(keys);
             self.sets.push((name.to_owned(), keys.into(), grouped));
             self.sets.len() - 1
         };
@@ -412,6 +428,7 @@ impl FilterGroups {
         }
     }
 
+    #[cfg_attr(not(feature = "mvt"), expect(clippy::unused_self, reason = "uses self.mvt_codes when mvt is enabled"))]
     fn build_index(
         &mut self,
         name: &str,
@@ -420,6 +437,7 @@ impl FilterGroups {
         context: &EvaluationContext<'_>,
     ) -> Option<FeatureIndex> {
         if let Some(prop) = operand.as_property_get() {
+            #[cfg(feature = "mvt")]
             if let TileLayer::Mvt(mvt, _) = layer
                 && (self.planned_keys.contains_key(name) || self.mvt_codes.contains_key(name))
             {
@@ -440,6 +458,8 @@ impl FilterGroups {
                 }
                 return Some(builder.finish(count));
             }
+            #[cfg(not(feature = "mvt"))]
+            let _ = name;
             let mut builder = FeatureIndexBuilder::default();
             for i in 0..layer.len() {
                 let feature = layer.feature(i).ok()?;
