@@ -62,6 +62,7 @@ mln_engine = { package = "mln-rs-engine", path = "../../crates/core/engine", def
   "mlt",
   "mvt",
   "pmtiles",
+  "spatial-expressions",
 ] }
 # The style, and its edits.
 mln_style = { package = "mln-rs-style", path = "../../crates/core/style" }

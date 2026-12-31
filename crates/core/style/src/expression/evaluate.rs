@@ -4,7 +4,9 @@
 use std::fmt;
 
 use crate::collections::VecSet;
-use crate::crs::{MERCATOR, WorldMapping};
+#[cfg(feature = "spatial-expressions")]
+use crate::crs::MERCATOR;
+use crate::crs::WorldMapping;
 use crate::expression::Expr;
 use crate::expression::forms::image::UnavailableImages;
 use crate::expression::type_::Type;
@@ -217,6 +219,7 @@ impl<'a> EvaluationContext<'a> {
 
     /// The mapping of the world square that the canonical tile divides:
     /// Web Mercator's where the context names none.
+    #[cfg(feature = "spatial-expressions")]
     pub(crate) fn world(&self) -> &'a WorldMapping {
         self.world.unwrap_or(&MERCATOR)
     }

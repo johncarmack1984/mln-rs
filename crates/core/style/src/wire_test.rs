@@ -152,6 +152,7 @@ fn the_style_parser_fixtures_layers_cross() {
 /// same dependencies.
 #[test]
 fn expressions_cross_as_their_nodes() {
+    #[cfg(feature = "spatial-expressions")]
     let polygon = r#"{"type": "Polygon", "coordinates": [[[0, 0], [1, 0], [1, 1], [0, 0]]]}"#;
     let expressions = [
         r#"["get", "a"]"#.to_owned(),
@@ -164,7 +165,9 @@ fn expressions_cross_as_their_nodes() {
         r#"["format", ["get", "name"], {"font-scale": 1.2}]"#.to_owned(),
         r#"["number-format", ["get", "n"], {"locale": "de"}]"#.to_owned(),
         r#"["image", ["get", "icon"]]"#.to_owned(),
+        #[cfg(feature = "spatial-expressions")]
         format!(r#"["within", {polygon}]"#),
+        #[cfg(feature = "spatial-expressions")]
         format!(r#"["distance", {polygon}]"#),
     ];
     for json in expressions {

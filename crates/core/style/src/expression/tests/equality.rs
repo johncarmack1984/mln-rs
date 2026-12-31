@@ -46,6 +46,8 @@ fn expressions_equal_only_what_they_parse_alike() {
         })
         .collect();
     names.sort();
+    #[cfg(not(feature = "spatial-expressions"))]
+    names.retain(|name| !matches!(name.as_str(), "distance" | "within"));
     assert_ne!(names, Vec::<String>::new());
     let failures: Vec<String> = names.iter().filter_map(|name| check(name).err()).collect();
     assert!(failures.is_empty(), "{}", failures.join("\n"));

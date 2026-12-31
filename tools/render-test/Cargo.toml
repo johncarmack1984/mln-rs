@@ -37,6 +37,7 @@ mln_engine = { workspace = true, features = [
   "mlt-v2",
   "mvt",
   "pmtiles",
+  "spatial-expressions",
   "metal",
   "vulkan",
   "d3d12",

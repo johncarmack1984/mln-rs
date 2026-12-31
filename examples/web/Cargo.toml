@@ -41,6 +41,7 @@ mln_engine = { workspace = true, features = [
   "mlt",
   "mvt",
   "pmtiles",
+  "spatial-expressions",
   "web-exports",
 ] }
 # Shared example helpers: EPSG:3413 projection, runtime registry, terrain and projection edits.

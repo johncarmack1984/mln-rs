@@ -36,12 +36,15 @@ default = [
   "default-backends",
   "mvt",
   "pmtiles",
+  "spatial-expressions",
   "sqlite-cache",
   "font-face-shaper",
   "system-fonts",
   "layers",
   "video",
 ]
+# Spatial expressions (`within`, `distance`).
+spatial-expressions = ["mln_engine/spatial-expressions"]
 # PMTiles archive file source (`pmtiles://` URLs).
 pmtiles = ["mln_engine/pmtiles"]
 # Mapbox Vector Tiles (MVT) decoding.

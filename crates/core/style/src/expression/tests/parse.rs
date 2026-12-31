@@ -10,6 +10,10 @@ fn every_operator_of_the_style_spec_is_an_expression() {
     let spec: serde_json::Value = serde_json::from_str(text).unwrap();
     let operators = spec["expression_name"]["values"].as_object().expect("expression_name.values");
     for name in operators.keys() {
+        #[cfg(not(feature = "spatial-expressions"))]
+        if matches!(name.as_str(), "distance" | "within") {
+            continue;
+        }
         let document = serde_json::json!([name]);
         assert!(is_expression(&Convertible::from(&document), &Functions::with_builtins()), "{name}");
     }

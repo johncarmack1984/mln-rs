@@ -16,12 +16,15 @@ name = "mln_style"
 doctest = false
 
 [features]
+default = ["spatial-expressions"]
+# `within` and `distance` spatial expressions (`cheap-ruler`).
+spatial-expressions = ["dep:cheap-ruler"]
 # `dsl`, the functions that build expressions (`expression::dsl`) in the
 # tests of mln_style's dependents.
 dsl = []
 
 [dependencies]
-cheap-ruler.workspace = true
+cheap-ruler = { workspace = true, optional = true }
 foldhash.workspace = true
 geojson.workspace = true
 geo-types.workspace = true

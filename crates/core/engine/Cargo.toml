@@ -25,10 +25,13 @@ default = [
   "mlt",
   "mvt",
   "pmtiles",
+  "spatial-expressions",
   "sqlite-cache",
   "system-fonts",
   "web-exports",
 ]
+# Spatial expressions (`within`, `distance`).
+spatial-expressions = ["mln_style/spatial-expressions"]
 # PMTiles archive file source (`pmtiles://` URLs).
 pmtiles = ["dep:bytes", "dep:pmtiles"]
 # Mapbox Vector Tiles (MVT), decoded with fast-mvt. Without it, MVT sources
@@ -138,7 +141,7 @@ i_overlay.workspace = true
 tracing.workspace = true
 mln_gfx.workspace = true
 mln_plugin.workspace = true
-mln_style.workspace = true
+mln_style = { package = "mln-rs-style", path = "../style", version = "=0.0.28", default-features = false }
 mln_wire = { workspace = true, features = [
   "geo-types",
   "glam",

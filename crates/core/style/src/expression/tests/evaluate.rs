@@ -3,6 +3,7 @@ use crate::expression::value::Value;
 use crate::expression::{EvaluationContext, EvaluationError, GlobalStateMap, evaluate_feature_with_context};
 use crate::feature::{Feature, FeatureState, Value as FeatureValue};
 use crate::font_face::{FontFace, FontFaces};
+#[cfg(feature = "spatial-expressions")]
 use crate::tile_id::CanonicalTileID;
 
 #[test]
@@ -36,7 +37,6 @@ fn evaluate_feature_with_context_uses_every_input() {
     let feature_state: FeatureState = [("hover".to_owned(), FeatureValue::Bool(true))].into_iter().collect();
     let global_state: GlobalStateMap =
         [("mode".to_owned(), FeatureValue::String("dark".to_owned()))].into_iter().collect();
-    let canonical = CanonicalTileID::new(0, 0, 0);
     let params = EvaluationContext::new(3.0)
         .with_feature_state(Some(&feature_state))
         .with_global_state(Some(&global_state))
@@ -53,17 +53,21 @@ fn evaluate_feature_with_context_uses_every_input() {
     .unwrap();
     assert_eq!(evaluate_feature_with_context(&all, &feature, params), Ok(Value::Bool(true)));
 
-    let polygon = serde_json::json!({
-        "type": "Polygon",
-        "coordinates": [[[0, 0], [5, 0], [5, 5], [0, 5], [0, 0]]],
-    });
-    let within = parse_expression(&serde_json::json!(["within", polygon])).unwrap();
-    assert_eq!(
-        evaluate_feature_with_context(&within, &feature, params.with_canonical_tile_id(Some(&canonical))),
-        Ok(Value::Bool(true))
-    );
-    // Without a canonical tile, the feature has no tile geometry to test.
-    assert_eq!(evaluate_feature_with_context(&within, &feature, params), Ok(Value::Bool(false)));
+    #[cfg(feature = "spatial-expressions")]
+    {
+        let canonical = CanonicalTileID::new(0, 0, 0);
+        let polygon = serde_json::json!({
+            "type": "Polygon",
+            "coordinates": [[[0, 0], [5, 0], [5, 5], [0, 5], [0, 0]]],
+        });
+        let within = parse_expression(&serde_json::json!(["within", polygon])).unwrap();
+        assert_eq!(
+            evaluate_feature_with_context(&within, &feature, params.with_canonical_tile_id(Some(&canonical))),
+            Ok(Value::Bool(true))
+        );
+        // Without a canonical tile, the feature has no tile geometry to test.
+        assert_eq!(evaluate_feature_with_context(&within, &feature, params), Ok(Value::Bool(false)));
+    }
 }
 
 /// `upcase` and `downcase` map case with Unicode's full, locale-independent

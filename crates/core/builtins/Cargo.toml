@@ -84,7 +84,7 @@ half = { workspace = true, optional = true }
 tracing.workspace = true
 mln_engine.workspace = true
 mln_gfx.workspace = true
-mln_style.workspace = true
+mln_style = { package = "mln-rs-style", path = "../style", version = "=0.0.28", default-features = false }
 mln_wire = { workspace = true, features = ["geo-types", "glam", "parking_lot"] }
 parking_lot.workspace = true
 serde_json.workspace = true
@@ -169,6 +169,7 @@ mln_engine = { workspace = true, features = [
   "mlt",
   "mvt",
   "pmtiles",
+  "spatial-expressions",
   "testing",
 ] }
 # Cross-backend shader define-parity tests inspect every target source.

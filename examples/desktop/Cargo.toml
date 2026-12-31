@@ -33,6 +33,7 @@ mln_engine = { workspace = true, features = [
   "mlt",
   "mvt",
   "pmtiles",
+  "spatial-expressions",
   "sqlite-cache",
   "system-fonts",
   "metal",

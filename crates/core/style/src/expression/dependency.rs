@@ -191,7 +191,9 @@ pub fn feature_property_keys(expression: &Expr) -> Option<Vec<String>> {
 
 fn collect_feature_property_keys(expression: &Expr, keys: &mut Vec<String>) -> bool {
     match expression.node() {
-        Node::Within(_) | Node::Distance(_) | Node::FormatSectionOverride(_) => return false,
+        #[cfg(feature = "spatial-expressions")]
+        Node::Within(_) | Node::Distance(_) => return false,
+        Node::FormatSectionOverride(_) => return false,
         Node::Compound(e) => {
             let overload = e.overload();
             if overload.dependencies.intersects(Dependency::FEATURE) {

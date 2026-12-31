@@ -5,7 +5,9 @@ fn parse(json: &str) -> Expr {
     create_expression_from_str(json, &Functions::with_builtins()).unwrap_or_else(|| panic!("{json} fails to parse"))
 }
 
+#[cfg(feature = "spatial-expressions")]
 const POINT: &str = r#"{"type": "Point", "coordinates": [24.9, 60.2]}"#;
+#[cfg(feature = "spatial-expressions")]
 const POLYGON: &str = r#"{"type": "Polygon", "coordinates": [[[0, 0], [5, 0], [5, 5], [0, 0]]]}"#;
 
 /// An expression depends on what its operators read, and on what its
@@ -29,7 +31,9 @@ fn dependencies_are_the_inputs_an_expression_reads() {
         (r#"["image", "airport-11"]"#.to_owned(), Dependency::IMAGE),
         (r#"["image", ["get", "icon"]]"#.to_owned(), Dependency::IMAGE | feature),
         (r#"["semiliteral", [["get", "x"], ["zoom"]]]"#.to_owned(), feature | Dependency::ZOOM),
+        #[cfg(feature = "spatial-expressions")]
         (format!(r#"["distance", {POINT}]"#), feature),
+        #[cfg(feature = "spatial-expressions")]
         (format!(r#"["within", {POLYGON}]"#), feature),
         // A collator's locale resolves where the expression evaluates, so
         // it doesn't fold.
@@ -82,6 +86,7 @@ fn feature_property_keys_are_all_a_groupable_expression_reads() {
         (r#"["==", ["feature-state", "hover"], true]"#.to_owned(), None),
         (r#"["==", ["get", ["to-string", ["get", "key"]]], 1]"#.to_owned(), None),
         (r#"["to-boolean", ["properties"]]"#.to_owned(), None),
+        #[cfg(feature = "spatial-expressions")]
         (format!(r#"["within", {POLYGON}]"#), None),
     ];
     for (json, expected) in cases {

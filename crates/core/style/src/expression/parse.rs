@@ -13,6 +13,7 @@ use crate::expression::forms::coercion::Coercion;
 use crate::expression::forms::collator::CollatorExpression;
 use crate::expression::forms::comparison::parse_comparison;
 use crate::expression::forms::compound::parse_compound_expression;
+#[cfg(feature = "spatial-expressions")]
 use crate::expression::forms::distance::Distance;
 use crate::expression::forms::format::FormatExpression;
 use crate::expression::forms::image::ImageExpression;
@@ -26,6 +27,7 @@ use crate::expression::forms::number_format::NumberFormat;
 use crate::expression::forms::semiliteral::Semiliteral;
 use crate::expression::forms::slice::Slice;
 use crate::expression::forms::step::Step;
+#[cfg(feature = "spatial-expressions")]
 use crate::expression::forms::within::Within;
 use crate::expression::functions::Functions;
 use crate::expression::type_::{Type, TypeMismatch, check_subtype};
@@ -172,6 +174,7 @@ fn expression_registry(name: &str) -> Option<ParseFunction> {
         "case" => Case::parse,
         "coalesce" => Coalesce::parse,
         "collator" => CollatorExpression::parse,
+        #[cfg(feature = "spatial-expressions")]
         "distance" => Distance::parse,
         "format" => FormatExpression::parse,
         "image" => ImageExpression::parse,
@@ -186,6 +189,7 @@ fn expression_registry(name: &str) -> Option<ParseFunction> {
         "step" => Step::parse,
         "to-boolean" | "to-color" | "to-padding" | "to-number" | "to-string" => Coercion::parse,
         "var" => Var::parse,
+        #[cfg(feature = "spatial-expressions")]
         "within" => Within::parse,
         "index-of" => IndexOf::parse,
         "slice" => Slice::parse,
@@ -221,6 +225,7 @@ impl ParsingContext {
 
     /// A context that resolves no function names, for parsing values that
     /// have none, such as GeoJSON.
+    #[cfg(any(feature = "spatial-expressions", test))]
     pub(crate) fn without_functions() -> Self {
         ParsingContext::new(&Arc::new(Functions::new()))
     }

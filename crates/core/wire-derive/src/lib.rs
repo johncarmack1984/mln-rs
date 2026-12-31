@@ -266,10 +266,13 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
             let mut tag_arms = Vec::new();
             let mut write_arms = Vec::new();
             let mut read_arms = Vec::new();
+            let has_variant_cfg =
+                data.variants.iter().any(|variant| variant.attrs.iter().any(|attr| attr.path().is_ident("cfg")));
             let unit_only = data.variants.iter().all(|variant| matches!(variant.fields, Fields::Unit));
             for (index, variant) in data.variants.iter().enumerate() {
                 let index =
                     u32::try_from(index).map_err(|_| syn::Error::new(Span::call_site(), "too many variants"))?;
+                let cfgs: Vec<_> = variant.attrs.iter().filter(|attr| attr.path().is_ident("cfg")).collect();
                 let variant_name = &variant.ident;
                 let names = bindings(&variant.fields);
                 let pattern = pattern(&variant.fields, &names);
@@ -280,11 +283,11 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
                     Fields::Unnamed(_) => quote! { (..) },
                     Fields::Unit => quote! {},
                 };
-                tag_arms.push(quote! { Self::#variant_name #ignore => #index, });
+                tag_arms.push(quote! { #(#cfgs)* Self::#variant_name #ignore => #index, });
                 if !write.is_empty() {
-                    write_arms.push(quote! { Self::#variant_name #pattern => { #write } });
+                    write_arms.push(quote! { #(#cfgs)* Self::#variant_name #pattern => { #write } });
                 }
-                read_arms.push(quote! { #index => ::core::option::Option::Some(Self::#variant_name #read), });
+                read_arms.push(quote! { #(#cfgs)* #index => ::core::option::Option::Some(Self::#variant_name #read), });
             }
             // The tag is written once, after a match that only finds it.
             let write = if data.variants.is_empty() {
@@ -299,7 +302,8 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
                 }
             };
             // A fieldless enum is read from a table of its variants.
-            let read = if unit_only && !data.variants.is_empty() && input.generics.params.is_empty() {
+            let read = if unit_only && !has_variant_cfg && !data.variants.is_empty() && input.generics.params.is_empty()
+            {
                 let variants = data.variants.iter().map(|variant| &variant.ident);
                 quote! {
                     const VARIANTS: &[#name] = &[#(#name::#variants),*];

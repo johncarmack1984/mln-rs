@@ -22,6 +22,7 @@ use crate::expression::forms::coercion::Coercion;
 use crate::expression::forms::collator::CollatorExpression;
 use crate::expression::forms::comparison::Comparison;
 use crate::expression::forms::compound::CompoundExpression;
+#[cfg(feature = "spatial-expressions")]
 use crate::expression::forms::distance::Distance;
 use crate::expression::forms::format::FormatExpression;
 use crate::expression::forms::format_section_override::FormatSectionOverride;
@@ -36,6 +37,7 @@ use crate::expression::forms::number_format::NumberFormat;
 use crate::expression::forms::semiliteral::Semiliteral;
 use crate::expression::forms::slice::Slice;
 use crate::expression::forms::step::Step;
+#[cfg(feature = "spatial-expressions")]
 use crate::expression::forms::within::Within;
 use crate::expression::type_::Type;
 use crate::expression::value::{Value, hash_value, type_of};
@@ -68,7 +70,9 @@ pub(crate) enum Node {
     Format(Box<FormatExpression>),
     Image(Box<ImageExpression>),
     NumberFormat(Box<NumberFormat>),
+    #[cfg(feature = "spatial-expressions")]
     Within(Box<Within>),
+    #[cfg(feature = "spatial-expressions")]
     Distance(Box<Distance>),
     Semiliteral(Box<Semiliteral>),
     FormatSectionOverride(Box<FormatSectionOverride>),
@@ -262,9 +266,13 @@ impl Expr {
             Node::Compound(c) => &c.overload().result == ty,
             Node::Assertion(a) => a.ty() == ty,
             Node::Coercion(c) => c.ty() == ty,
-            Node::Comparison(_) | Node::All(_) | Node::Any(_) | Node::In(_) | Node::Within(_) => *ty == Type::Boolean,
+            Node::Comparison(_) | Node::All(_) | Node::Any(_) | Node::In(_) => *ty == Type::Boolean,
+            #[cfg(feature = "spatial-expressions")]
+            Node::Within(_) => *ty == Type::Boolean,
             Node::At(a) => a.ty() == *ty,
-            Node::IndexOf(_) | Node::Length(_) | Node::Distance(_) => *ty == Type::Number,
+            Node::IndexOf(_) | Node::Length(_) => *ty == Type::Number,
+            #[cfg(feature = "spatial-expressions")]
+            Node::Distance(_) => *ty == Type::Number,
             Node::Slice(s) => s.ty() == *ty,
             Node::Case(c) => c.ty() == ty,
             Node::Coalesce(c) => c.ty() == ty,
@@ -290,9 +298,13 @@ impl Expr {
             Node::Compound(c) => c.overload().result.clone(),
             Node::Assertion(a) => a.ty().clone(),
             Node::Coercion(c) => c.ty().clone(),
-            Node::Comparison(_) | Node::All(_) | Node::Any(_) | Node::In(_) | Node::Within(_) => Type::Boolean,
+            Node::Comparison(_) | Node::All(_) | Node::Any(_) | Node::In(_) => Type::Boolean,
+            #[cfg(feature = "spatial-expressions")]
+            Node::Within(_) => Type::Boolean,
             Node::At(a) => a.ty(),
-            Node::IndexOf(_) | Node::Length(_) | Node::Distance(_) => Type::Number,
+            Node::IndexOf(_) | Node::Length(_) => Type::Number,
+            #[cfg(feature = "spatial-expressions")]
+            Node::Distance(_) => Type::Number,
             Node::Slice(s) => s.ty(),
             Node::Case(c) => c.ty().clone(),
             Node::Coalesce(c) => c.ty().clone(),
@@ -365,7 +377,9 @@ impl Expr {
             Node::Format(_) => "format",
             Node::Image(_) => "image",
             Node::NumberFormat(_) => "number-format",
+            #[cfg(feature = "spatial-expressions")]
             Node::Within(_) => "within",
+            #[cfg(feature = "spatial-expressions")]
             Node::Distance(_) => "distance",
             Node::Semiliteral(_) => "semiliteral",
             Node::FormatSectionOverride(_) => "format-section-override",
@@ -391,7 +405,9 @@ impl Expr {
             Node::Format(f) => f.serialize(),
             Node::Image(i) => i.serialize(),
             Node::NumberFormat(n) => n.serialize(),
+            #[cfg(feature = "spatial-expressions")]
             Node::Within(w) => w.serialize(),
+            #[cfg(feature = "spatial-expressions")]
             Node::Distance(d) => d.serialize(),
             Node::Semiliteral(s) => s.serialize(),
             Node::FormatSectionOverride(o) => o.serialize(),
@@ -427,9 +443,11 @@ impl Expr {
                     vec![None]
                 }
             }
-            Node::All(_) | Node::Any(_) | Node::In(_) | Node::Comparison(_) | Node::Within(_) => {
+            Node::All(_) | Node::Any(_) | Node::In(_) | Node::Comparison(_) => {
                 vec![Some(Value::Bool(true)), Some(Value::Bool(false))]
             }
+            #[cfg(feature = "spatial-expressions")]
+            Node::Within(_) => vec![Some(Value::Bool(true)), Some(Value::Bool(false))],
             Node::Assertion(_)
             | Node::Coercion(_)
             | Node::Case(_)
@@ -534,8 +552,12 @@ impl Expr {
             Node::Assertion(a) => a.evaluate(cx),
             Node::Coercion(c) => c.evaluate(cx),
             Node::Comparison(c) => c.eval_bool(cx).map(Value::Bool),
-            Node::All(_) | Node::Any(_) | Node::In(_) | Node::Within(_) => self.eval_bool(cx).map(Value::Bool),
-            Node::IndexOf(_) | Node::Length(_) | Node::Distance(_) => self.eval_num(cx).map(Value::Number),
+            Node::All(_) | Node::Any(_) | Node::In(_) => self.eval_bool(cx).map(Value::Bool),
+            #[cfg(feature = "spatial-expressions")]
+            Node::Within(_) => self.eval_bool(cx).map(Value::Bool),
+            Node::IndexOf(_) | Node::Length(_) => self.eval_num(cx).map(Value::Number),
+            #[cfg(feature = "spatial-expressions")]
+            Node::Distance(_) => self.eval_num(cx).map(Value::Number),
             Node::NumberFormat(_) => self.eval_str(cx).map(|s| Value::String(s.into_owned())),
             Node::FormatSectionOverride(_) => self.eval_color(cx).map(Value::Color),
             Node::At(a) => a.evaluate(cx),
@@ -601,6 +623,7 @@ impl Expr {
             Node::Var(v) => v.bound_expression().eval_num(cx),
             Node::Length(input) => crate::expression::forms::length::evaluate(input, cx),
             Node::IndexOf(i) => i.eval_num(cx),
+            #[cfg(feature = "spatial-expressions")]
             Node::Distance(d) => d.eval_num(cx),
             _ => via_value(self, cx),
         }
@@ -640,6 +663,7 @@ impl Expr {
             Node::Let(l) => l.result().eval_bool(cx),
             Node::Var(v) => v.bound_expression().eval_bool(cx),
             Node::In(i) => i.eval_bool(cx),
+            #[cfg(feature = "spatial-expressions")]
             Node::Within(w) => Ok(w.eval_bool(cx)),
             _ => via_value(self, cx),
         }
@@ -695,7 +719,9 @@ impl Node {
             Node::Compound(c) => c.overload().dependencies,
             Node::Let(_) => Dependency::BIND,
             Node::Var(v) => Dependency::VAR | v.bound_expression().deps,
-            Node::Collator(_) | Node::Within(_) | Node::Distance(_) => Dependency::FEATURE,
+            Node::Collator(_) => Dependency::FEATURE,
+            #[cfg(feature = "spatial-expressions")]
+            Node::Within(_) | Node::Distance(_) => Dependency::FEATURE,
             Node::Image(_) => Dependency::IMAGE,
             Node::FormatSectionOverride(_) => Dependency::OVERRIDE | Dependency::FEATURE,
             _ => Dependency::NONE,
@@ -704,7 +730,9 @@ impl Node {
 
     fn each_child<'a>(&'a self, visit: &mut dyn FnMut(&'a Expr)) {
         match self {
-            Node::Literal(_) | Node::Var(_) | Node::Within(_) | Node::Distance(_) => {}
+            Node::Literal(_) | Node::Var(_) => {}
+            #[cfg(feature = "spatial-expressions")]
+            Node::Within(_) | Node::Distance(_) => {}
             Node::FormatSectionOverride(o) => o.each_child(visit),
             Node::Compound(c) => c.args().iter().for_each(visit),
             Node::Assertion(a) => a.inputs().iter().for_each(visit),
