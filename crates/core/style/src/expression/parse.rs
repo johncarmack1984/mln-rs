@@ -10,6 +10,7 @@ use crate::expression::forms::boolean_operator::{parse_all, parse_any};
 use crate::expression::forms::case::Case;
 use crate::expression::forms::coalesce::Coalesce;
 use crate::expression::forms::coercion::Coercion;
+#[cfg(feature = "locale")]
 use crate::expression::forms::collator::CollatorExpression;
 use crate::expression::forms::comparison::parse_comparison;
 use crate::expression::forms::compound::parse_compound_expression;
@@ -23,6 +24,7 @@ use crate::expression::forms::interpolate::parse_interpolate;
 use crate::expression::forms::let_::{Let, Var};
 use crate::expression::forms::literal::Literal;
 use crate::expression::forms::match_::parse_match;
+#[cfg(feature = "locale")]
 use crate::expression::forms::number_format::NumberFormat;
 use crate::expression::forms::semiliteral::Semiliteral;
 use crate::expression::forms::slice::Slice;
@@ -173,6 +175,7 @@ fn expression_registry(name: &str) -> Option<ParseFunction> {
         "in" => In::parse,
         "case" => Case::parse,
         "coalesce" => Coalesce::parse,
+        #[cfg(feature = "locale")]
         "collator" => CollatorExpression::parse,
         #[cfg(feature = "spatial-expressions")]
         "distance" => Distance::parse,
@@ -185,6 +188,7 @@ fn expression_registry(name: &str) -> Option<ParseFunction> {
         "let" => Let::parse,
         "literal" => Literal::parse,
         "match" => parse_match,
+        #[cfg(feature = "locale")]
         "number-format" => NumberFormat::parse,
         "step" => Step::parse,
         "to-boolean" | "to-color" | "to-padding" | "to-number" | "to-string" => Coercion::parse,

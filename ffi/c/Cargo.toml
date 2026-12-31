@@ -29,6 +29,7 @@ doctest = false
 [features]
 default = [
   "default-backends",
+  "locale",
   "mlt",
   "mvt",
   "pmtiles",
@@ -54,6 +55,8 @@ metal = ["mln_runtime/metal", "dep:mln_mtl", "dep:objc2"]
 vulkan = ["mln_runtime/vulkan", "dep:mln_vulkan", "mln_vulkan?/macos"]
 d3d12 = ["mln_runtime/d3d12", "dep:mln_d3d12"]
 gl = ["mln_runtime/gl", "dep:mln_gl", "mln_gl?/macos"]
+# Locale-sensitive expressions (`collator`, `number-format`, `resolved-locale`).
+locale = ["mln_runtime/locale", "mln_engine/locale"]
 # Spatial expressions (`within`, `distance`).
 spatial-expressions = [
   "mln_runtime/spatial-expressions",

@@ -7,6 +7,7 @@ pub(crate) mod boolean_operator;
 pub(crate) mod case;
 pub(crate) mod coalesce;
 pub(crate) mod coercion;
+#[cfg(feature = "locale")]
 pub(crate) mod collator;
 pub(crate) mod comparison;
 pub(crate) mod compound;
@@ -22,6 +23,7 @@ pub(crate) mod length;
 pub(crate) mod let_;
 pub(crate) mod literal;
 pub(crate) mod match_;
+#[cfg(feature = "locale")]
 pub(crate) mod number_format;
 pub(crate) mod semiliteral;
 pub(crate) mod slice;

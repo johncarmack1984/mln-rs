@@ -22,6 +22,7 @@ doctest = false
 [features]
 default = [
   "font-face-shaper",
+  "locale",
   "mlt",
   "mvt",
   "pmtiles",
@@ -30,6 +31,8 @@ default = [
   "system-fonts",
   "web-exports",
 ]
+# Locale-sensitive expressions (`collator`, `number-format`, `resolved-locale`).
+locale = ["mln_style/locale"]
 # Spatial expressions (`within`, `distance`).
 spatial-expressions = ["mln_style/spatial-expressions"]
 # PMTiles archive file source (`pmtiles://` URLs).

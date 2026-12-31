@@ -161,8 +161,10 @@ fn expressions_cross_as_their_nodes() {
         r#"["interpolate", ["cubic-bezier", 0.1, 0, 0.9, 1], ["zoom"], 0, 1, 10, ["get", "a"]]"#.to_owned(),
         r#"["let", "x", ["get", "a"], ["*", ["var", "x"], 2]]"#.to_owned(),
         r#"["match", ["get", "k"], ["a", "b"], 1, "c", 2, 0]"#.to_owned(),
+        #[cfg(feature = "locale")]
         r#"["==", ["get", "s"], "x", ["collator", {"case-sensitive": false}]]"#.to_owned(),
         r#"["format", ["get", "name"], {"font-scale": 1.2}]"#.to_owned(),
+        #[cfg(feature = "locale")]
         r#"["number-format", ["get", "n"], {"locale": "de"}]"#.to_owned(),
         r#"["image", ["get", "icon"]]"#.to_owned(),
         #[cfg(feature = "spatial-expressions")]

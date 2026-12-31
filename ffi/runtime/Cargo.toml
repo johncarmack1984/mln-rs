@@ -34,6 +34,7 @@ path = "tests/main.rs"
 [features]
 default = [
   "default-backends",
+  "locale",
   "mvt",
   "pmtiles",
   "spatial-expressions",
@@ -43,6 +44,8 @@ default = [
   "layers",
   "video",
 ]
+# Locale-sensitive expressions (`collator`, `number-format`, `resolved-locale`).
+locale = ["mln_engine/locale"]
 # Spatial expressions (`within`, `distance`).
 spatial-expressions = ["mln_engine/spatial-expressions"]
 # PMTiles archive file source (`pmtiles://` URLs).

@@ -38,6 +38,7 @@ js-sys.workspace = true
 # The video sources' players (`WebPlayers`).
 mln_builtins = { workspace = true, default-features = true }
 mln_engine = { workspace = true, features = [
+  "locale",
   "mlt",
   "mvt",
   "pmtiles",

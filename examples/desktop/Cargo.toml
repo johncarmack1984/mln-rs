@@ -30,6 +30,7 @@ tracing-subscriber.workspace = true
 mln_bench_workload.workspace = true
 mln_engine = { workspace = true, features = [
   "font-face-shaper",
+  "locale",
   "mlt",
   "mvt",
   "pmtiles",

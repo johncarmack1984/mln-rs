@@ -14,6 +14,10 @@ fn every_operator_of_the_style_spec_is_an_expression() {
         if matches!(name.as_str(), "distance" | "within") {
             continue;
         }
+        #[cfg(not(feature = "locale"))]
+        if matches!(name.as_str(), "collator" | "number-format") {
+            continue;
+        }
         let document = serde_json::json!([name]);
         assert!(is_expression(&Convertible::from(&document), &Functions::with_builtins()), "{name}");
     }
@@ -41,6 +45,7 @@ fn constant_expressions_fold_to_literals() {
         (serde_json::json!(["+", 1, ["*", 2, 3]]), true),
         (serde_json::json!(["semiliteral", [1, ["+", 2, 3]]]), true),
         (serde_json::json!(["global-state", "showLabels"]), false),
+        #[cfg(feature = "locale")]
         (serde_json::json!(["resolved-locale", ["collator", {"locale": "de"}]]), false),
         (serde_json::json!(["image", "airport-11"]), false),
     ] {
@@ -60,6 +65,7 @@ fn every_operands_errors_are_reported_and_no_others() {
         (serde_json::json!(["at", "x", ["get", "a"]]), vec![("[1]", not_a_number)]),
         (serde_json::json!(["index-of", ["nope"], ["get", "a"]]), vec![("[1][0]", unknown)]),
         (serde_json::json!(["slice", ["nope"], ["get", "a"]]), vec![("[1][0]", unknown)]),
+        #[cfg(feature = "locale")]
         (serde_json::json!(["index-of", ["nope"], ["concat", ["number-format", 1, {}]]]), vec![("[1][0]", unknown)]),
         (serde_json::json!(["slice", ["nope"], "x"]), vec![("[1][0]", unknown), ("[2]", not_a_number)]),
     ] {

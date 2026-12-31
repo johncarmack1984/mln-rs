@@ -166,6 +166,7 @@ glam = { workspace = true, features = ["approx-05"] }
 # MLT tiles they upload and decode with.
 mln_engine = { workspace = true, features = [
   "bench",
+  "locale",
   "mlt",
   "mvt",
   "pmtiles",

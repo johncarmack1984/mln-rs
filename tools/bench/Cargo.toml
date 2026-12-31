@@ -59,6 +59,7 @@ mln_rs = { package = "mln-rs", path = "../..", default-features = false, feature
 mln_engine = { package = "mln-rs-engine", path = "../../crates/core/engine", default-features = false, features = [
   "bench",
   "font-face-shaper",
+  "locale",
   "mlt",
   "mvt",
   "pmtiles",

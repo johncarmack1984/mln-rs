@@ -37,7 +37,9 @@ fn dependencies_are_the_inputs_an_expression_reads() {
         (format!(r#"["within", {POLYGON}]"#), feature),
         // A collator's locale resolves where the expression evaluates, so
         // it doesn't fold.
+        #[cfg(feature = "locale")]
         (r#"["resolved-locale", ["collator", {"locale": "de"}]]"#.to_owned(), feature),
+        #[cfg(feature = "locale")]
         (
             r#"["resolved-locale", ["collator", {"case-sensitive": [">", 1, ["zoom"]], "locale": "en-us"}]]"#
                 .to_owned(),

@@ -85,6 +85,7 @@ impl Value {
         }
     }
 
+    #[cfg(feature = "locale")]
     #[must_use]
     pub(crate) fn as_bool(&self) -> Option<bool> {
         match self {

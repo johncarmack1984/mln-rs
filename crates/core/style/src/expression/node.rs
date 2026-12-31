@@ -19,6 +19,7 @@ use crate::expression::forms::at::At;
 use crate::expression::forms::case::Case;
 use crate::expression::forms::coalesce::Coalesce;
 use crate::expression::forms::coercion::Coercion;
+#[cfg(feature = "locale")]
 use crate::expression::forms::collator::CollatorExpression;
 use crate::expression::forms::comparison::Comparison;
 use crate::expression::forms::compound::CompoundExpression;
@@ -33,6 +34,7 @@ use crate::expression::forms::interpolate::Interpolate;
 use crate::expression::forms::let_::{Let, Var};
 use crate::expression::forms::literal::Literal;
 use crate::expression::forms::match_::Match;
+#[cfg(feature = "locale")]
 use crate::expression::forms::number_format::NumberFormat;
 use crate::expression::forms::semiliteral::Semiliteral;
 use crate::expression::forms::slice::Slice;
@@ -66,9 +68,11 @@ pub(crate) enum Node {
     Interpolate(Box<Interpolate>),
     Let(Box<Let>),
     Var(Box<Var>),
+    #[cfg(feature = "locale")]
     Collator(Box<CollatorExpression>),
     Format(Box<FormatExpression>),
     Image(Box<ImageExpression>),
+    #[cfg(feature = "locale")]
     NumberFormat(Box<NumberFormat>),
     #[cfg(feature = "spatial-expressions")]
     Within(Box<Within>),
@@ -281,9 +285,11 @@ impl Expr {
             Node::Interpolate(i) => i.ty() == ty,
             Node::Let(l) => l.result().has_type(ty),
             Node::Var(v) => v.bound_expression().has_type(ty),
+            #[cfg(feature = "locale")]
             Node::Collator(_) => *ty == Type::Collator,
             Node::Format(_) => *ty == Type::Formatted,
             Node::Image(_) => *ty == Type::Image,
+            #[cfg(feature = "locale")]
             Node::NumberFormat(_) => *ty == Type::String,
             Node::Semiliteral(s) => s.ty() == *ty,
             Node::FormatSectionOverride(_) => *ty == Type::Color,
@@ -313,9 +319,11 @@ impl Expr {
             Node::Interpolate(i) => i.ty().clone(),
             Node::Let(l) => l.result().ty(),
             Node::Var(v) => v.bound_expression().ty(),
+            #[cfg(feature = "locale")]
             Node::Collator(_) => Type::Collator,
             Node::Format(_) => Type::Formatted,
             Node::Image(_) => Type::Image,
+            #[cfg(feature = "locale")]
             Node::NumberFormat(_) => Type::String,
             Node::Semiliteral(s) => s.ty(),
             Node::FormatSectionOverride(_) => Type::Color,
@@ -373,9 +381,11 @@ impl Expr {
             Node::Interpolate(i) => i.operator(),
             Node::Let(_) => "let",
             Node::Var(_) => "var",
+            #[cfg(feature = "locale")]
             Node::Collator(_) => "collator",
             Node::Format(_) => "format",
             Node::Image(_) => "image",
+            #[cfg(feature = "locale")]
             Node::NumberFormat(_) => "number-format",
             #[cfg(feature = "spatial-expressions")]
             Node::Within(_) => "within",
@@ -401,9 +411,11 @@ impl Expr {
             Node::Match(m) => m.serialize(),
             Node::Let(l) => l.serialize(),
             Node::Var(v) => v.serialize(),
+            #[cfg(feature = "locale")]
             Node::Collator(c) => c.serialize(),
             Node::Format(f) => f.serialize(),
             Node::Image(i) => i.serialize(),
+            #[cfg(feature = "locale")]
             Node::NumberFormat(n) => n.serialize(),
             #[cfg(feature = "spatial-expressions")]
             Node::Within(w) => w.serialize(),
@@ -558,6 +570,7 @@ impl Expr {
             Node::IndexOf(_) | Node::Length(_) => self.eval_num(cx).map(Value::Number),
             #[cfg(feature = "spatial-expressions")]
             Node::Distance(_) => self.eval_num(cx).map(Value::Number),
+            #[cfg(feature = "locale")]
             Node::NumberFormat(_) => self.eval_str(cx).map(|s| Value::String(s.into_owned())),
             Node::FormatSectionOverride(_) => self.eval_color(cx).map(Value::Color),
             Node::At(a) => a.evaluate(cx),
@@ -569,6 +582,7 @@ impl Expr {
             Node::Interpolate(i) => i.evaluate(cx),
             Node::Let(l) => l.result().evaluate(cx),
             Node::Var(v) => v.bound_expression().evaluate(cx),
+            #[cfg(feature = "locale")]
             Node::Collator(c) => c.evaluate(cx),
             Node::Format(f) => f.evaluate(cx),
             Node::Image(i) => i.evaluate(cx),
@@ -685,6 +699,7 @@ impl Expr {
             Node::Coalesce(c) => c.eval_typed(cx, &Type::String),
             Node::Let(l) => l.result().eval_str(cx),
             Node::Var(v) => v.bound_expression().eval_str(cx),
+            #[cfg(feature = "locale")]
             Node::NumberFormat(n) => n.eval_str(cx).map(Cow::Owned),
             _ => via_value(self, cx),
         }
@@ -719,6 +734,7 @@ impl Node {
             Node::Compound(c) => c.overload().dependencies,
             Node::Let(_) => Dependency::BIND,
             Node::Var(v) => Dependency::VAR | v.bound_expression().deps,
+            #[cfg(feature = "locale")]
             Node::Collator(_) => Dependency::FEATURE,
             #[cfg(feature = "spatial-expressions")]
             Node::Within(_) | Node::Distance(_) => Dependency::FEATURE,
@@ -750,9 +766,11 @@ impl Node {
             Node::Step(s) => s.each_child(visit),
             Node::Interpolate(i) => i.each_child(visit),
             Node::Let(l) => l.each_child(visit),
+            #[cfg(feature = "locale")]
             Node::Collator(c) => c.each_child(visit),
             Node::Format(f) => f.each_child(visit),
             Node::Image(i) => visit(i.image_id()),
+            #[cfg(feature = "locale")]
             Node::NumberFormat(n) => n.each_child(visit),
             Node::Semiliteral(s) => s.elements().iter().for_each(visit),
         }

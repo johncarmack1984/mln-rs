@@ -16,9 +16,28 @@ name = "mln_style"
 doctest = false
 
 [features]
-default = ["spatial-expressions"]
+default = ["locale", "spatial-expressions"]
 # `within` and `distance` spatial expressions (`cheap-ruler`).
 spatial-expressions = ["dep:cheap-ruler"]
+# `collator`, `number-format` and `resolved-locale` expressions (platform locale
+# services or ICU4X).
+locale = [
+  "dep:objc2",
+  "dep:objc2-foundation",
+  "dep:jni",
+  "dep:libc",
+  "dep:parking_lot",
+  "dep:js-sys",
+  "dep:wasm-bindgen",
+  "dep:fixed_decimal",
+  "dep:icu_collator",
+  "dep:icu_decimal",
+  "dep:icu_experimental",
+  "dep:icu_locale",
+  "dep:icu_plurals",
+  "dep:icu_provider",
+  "dep:writeable",
+]
 # `dsl`, the functions that build expressions (`expression::dsl`) in the
 # tests of mln_style's dependents.
 dsl = []
@@ -44,8 +63,8 @@ web-time.workspace = true
 # Apple platforms, android.icu through JNI on Android, the browser's Intl on
 # wasm), else ICU4X with the CLDR data it compiles in.
 [target.'cfg(target_vendor = "apple")'.dependencies]
-objc2.workspace = true
-objc2-foundation = { workspace = true, features = [
+objc2 = { workspace = true, optional = true }
+objc2-foundation = { workspace = true, optional = true, features = [
   "NSArray",
   "NSFormatter",
   "NSLocale",
@@ -62,23 +81,23 @@ objc2-foundation = { workspace = true, features = [
 # android: the Java VM of the crates' Android services, which the locale
 # services call too.
 [target.'cfg(target_os = "android")'.dependencies]
-jni.workspace = true
-libc.workspace = true
-parking_lot.workspace = true
+jni = { workspace = true, optional = true }
+libc = { workspace = true, optional = true }
+parking_lot = { workspace = true, optional = true }
 
 [target.'cfg(target_family = "wasm")'.dependencies]
-js-sys.workspace = true
-wasm-bindgen.workspace = true
+js-sys = { workspace = true, optional = true }
+wasm-bindgen = { workspace = true, optional = true }
 
 [target.'cfg(not(any(target_family = "wasm", target_vendor = "apple", target_os = "android")))'.dependencies]
-fixed_decimal.workspace = true
-icu_collator.workspace = true
-icu_decimal.workspace = true
-icu_experimental.workspace = true
-icu_locale.workspace = true
-icu_plurals.workspace = true
-icu_provider.workspace = true
-writeable.workspace = true
+fixed_decimal = { workspace = true, optional = true }
+icu_collator = { workspace = true, optional = true }
+icu_decimal = { workspace = true, optional = true }
+icu_experimental = { workspace = true, optional = true }
+icu_locale = { workspace = true, optional = true }
+icu_plurals = { workspace = true, optional = true }
+icu_provider = { workspace = true, optional = true }
+writeable = { workspace = true, optional = true }
 
 [dev-dependencies]
 approx.workspace = true

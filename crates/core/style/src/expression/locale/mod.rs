@@ -34,28 +34,47 @@
 
 use std::sync::OnceLock;
 
-#[cfg(target_os = "android")]
+#[cfg(all(feature = "locale", target_os = "android"))]
 mod android;
-#[cfg(target_vendor = "apple")]
+#[cfg(all(feature = "locale", target_vendor = "apple"))]
 mod apple;
 pub(crate) mod collator;
-#[cfg(not(any(target_family = "wasm", target_vendor = "apple", target_os = "android")))]
+#[cfg(all(feature = "locale", not(any(target_family = "wasm", target_vendor = "apple", target_os = "android"))))]
 mod icu4x;
-#[cfg(any(target_family = "wasm", target_vendor = "apple", target_os = "android", test))]
+#[cfg(all(feature = "locale", any(target_family = "wasm", target_vendor = "apple", target_os = "android", test)))]
 mod keywords;
+#[cfg(feature = "locale")]
 mod unit;
-#[cfg(target_family = "wasm")]
+#[cfg(all(feature = "locale", target_family = "wasm"))]
 mod web;
 
-#[cfg(target_os = "android")]
+#[cfg(all(feature = "locale", target_os = "android"))]
 pub(crate) use android::{Collator, format_number};
-#[cfg(target_vendor = "apple")]
+#[cfg(all(feature = "locale", target_vendor = "apple"))]
 pub(crate) use apple::{Collator, format_number};
-#[cfg(not(any(target_family = "wasm", target_vendor = "apple", target_os = "android")))]
+#[cfg(all(feature = "locale", not(any(target_family = "wasm", target_vendor = "apple", target_os = "android"))))]
 pub(crate) use icu4x::{Collator, format_number};
+#[cfg(feature = "locale")]
 pub(crate) use unit::Unit;
-#[cfg(target_family = "wasm")]
+#[cfg(all(feature = "locale", target_family = "wasm"))]
 pub(crate) use web::{Collator, format_number};
+
+#[cfg(not(feature = "locale"))]
+#[derive(Debug)]
+pub(crate) struct Collator;
+
+#[cfg(not(feature = "locale"))]
+impl Collator {
+    #[expect(clippy::unused_self, reason = "matches Collator API when locale feature is enabled")]
+    pub(crate) fn compare(&self, a: &str, b: &str) -> std::cmp::Ordering {
+        a.cmp(b)
+    }
+
+    #[expect(clippy::unused_self, reason = "matches Collator API when locale feature is enabled")]
+    pub(crate) fn resolved_locale(&self) -> &'static str {
+        ""
+    }
+}
 
 static DEFAULT_LOCALE: OnceLock<String> = OnceLock::new();
 
@@ -74,11 +93,13 @@ pub fn set_default_locale(tag: &str) -> Result<(), String> {
 }
 
 /// The tag that [`set_default_locale`] set.
+#[cfg(feature = "locale")]
 fn default_locale_override() -> Option<&'static str> {
     DEFAULT_LOCALE.get().map(String::as_str)
 }
 
 /// What a collator tells apart beyond base letters.
+#[cfg(feature = "locale")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct Sensitivity {
     pub(crate) case: bool,
@@ -86,6 +107,7 @@ pub(crate) struct Sensitivity {
 }
 
 /// What `number-format` formats a number as.
+#[cfg(feature = "locale")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Style<'a> {
     Decimal,
@@ -96,17 +118,20 @@ pub(crate) enum Style<'a> {
 }
 
 /// The most fraction digits a number formats with, as in `Intl.NumberFormat`.
+#[cfg(feature = "locale")]
 pub(crate) const MAX_FRACTION_DIGITS: u8 = 100;
 
 /// The fraction digit limits of a number format, as the expression gives
 /// them. Each is at most [`MAX_FRACTION_DIGITS`], and a minimum given with a
 /// maximum is at most that maximum.
+#[cfg(any(feature = "locale", test))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) struct FractionDigits {
     pub(crate) min: Option<u8>,
     pub(crate) max: Option<u8>,
 }
 
+#[cfg(any(feature = "locale", test))]
 impl FractionDigits {
     /// The limits `min` and `max`.
     ///
@@ -145,6 +170,7 @@ impl FractionDigits {
 /// # Errors
 ///
 /// When the currency isn't three ASCII letters.
+#[cfg(any(feature = "locale", test))]
 pub(crate) fn currency_code(currency: &str) -> Result<Option<String>, String> {
     if currency.is_empty() {
         return Ok(None);
