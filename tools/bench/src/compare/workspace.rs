@@ -93,12 +93,20 @@ pub(super) fn has_layout_probe(tree: &Path) -> bool {
 /// the last comparison.
 pub(super) fn prepare_tree(root: &Path, tree: &Path, commit: &str, overlay: bool) -> Result<(), String> {
     if tree.join(".git").exists() {
+        let switched = git(tree, &["rev-parse", "HEAD"]).ok().as_deref() != Some(commit);
         // With the overlay, the tree keeps the harness of the last
         // comparison when it has the commit already. Without, it goes back
         // to the commit's: checking out writes only the files that differ.
-        if !overlay || git(tree, &["rev-parse", "HEAD"]).ok().as_deref() != Some(commit) {
+        if !overlay || switched {
             git(tree, &["checkout", "-q", "--force", "--detach", commit])?;
-            git(tree, &["clean", "-q", "-d", "--force"])?;
+            if switched {
+                // Purge gitignored generated outputs (such as SPIR-V packs)
+                // from the previous commit while keeping `target/` for
+                // `mln-rs-spirv`'s incremental builds.
+                git(tree, &["clean", "-q", "-d", "-x", "--force", "-e", "/target/"])?;
+            } else {
+                git(tree, &["clean", "-q", "-d", "--force"])?;
+            }
         }
     } else {
         if tree.exists() {
@@ -137,12 +145,21 @@ pub(super) fn prepare_tree(root: &Path, tree: &Path, commit: &str, overlay: bool
     let manifest_path = tree.join("Cargo.toml");
     let manifest = std::fs::read_to_string(&manifest_path).map_err(|error| error.to_string())?;
     write_if_changed(&manifest_path, with_member(&manifest)?.as_bytes())?;
-    if tree.join("tools/spirv/Cargo.toml").is_file()
-        && !tree.join("crates/core/engine/src/spirv/SkyShader.br").is_file()
-    {
+    if tree.join("tools/spirv/Cargo.toml").is_file() && !spirv_is_current(tree, commit) {
+        // Purge any gitignored packs left from an unstamped run or an
+        // interrupted generation without removing overlaid untracked files or
+        // `target/`.
+        git(tree, &["clean", "-q", "-d", "-X", "--force", "-e", "!/target/"])?;
         generate_spirv(root, &manifest_path, tree)?;
+        write_if_changed(&tree.join("tools/spirv/.generated"), commit.as_bytes())?;
     }
     Ok(())
+}
+
+/// Whether `tree`'s generated Vulkan SPIR-V packs belong to `commit`.
+fn spirv_is_current(tree: &Path, commit: &str) -> bool {
+    std::fs::read_to_string(tree.join("tools/spirv/.generated")).is_ok_and(|stamp| stamp.trim() == commit)
+        && tree.join("crates/core/engine/src/spirv/SkyShader.br").is_file()
 }
 
 /// Generates gitignored Vulkan SPIR-V packs in a base comparison worktree when
@@ -390,5 +407,59 @@ mod tests {
         let with = with_member(manifest).unwrap();
         assert!(with.contains("\"tools/bench\""));
         assert_eq!(with_member(&with).unwrap(), with);
+    }
+
+    #[test]
+    fn purges_stale_gitignored_spirv_packs_when_switching_commits() {
+        let (repository, work) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (root, tree) = (repository.path(), work.path().join("tree"));
+        git_in(root, &["init", "-q"]);
+        write(
+            &root.join(".gitignore"),
+            "/target/\n/crates/core/engine/src/spirv/\n/crates/plugins/*/src/*.br\n/tools/spirv/.generated\n",
+        );
+        write(&root.join("Cargo.toml"), "[workspace]\nmembers = [\n  \"crates/*\",\n]\n");
+        write(&root.join("crates/lib/src/bench.rs"), "v1");
+        write(&root.join("tools/bench/src/main.rs"), "v1");
+        write(&root.join("crates/core/engine/src/lib.rs"), "v1");
+        write(&root.join("crates/plugins/gltf/src/lib.rs"), "v1");
+        git_in(root, &["add", "-A"]);
+        git_in(root, &["commit", "-q", "-m", "first"]);
+        let first = git_in(root, &["rev-parse", "HEAD"]);
+
+        write(&root.join("crates/core/engine/src/lib.rs"), "v2");
+        git_in(root, &["add", "-A"]);
+        git_in(root, &["commit", "-q", "-m", "second"]);
+        let second = git_in(root, &["rev-parse", "HEAD"]);
+
+        prepare_tree(root, &tree, &first, true).unwrap();
+        let engine_pack = tree.join("crates/core/engine/src/spirv/SkyShader.br");
+        let plugin_pack = tree.join("crates/plugins/gltf/src/shader.br");
+        let stamp = tree.join("tools/spirv/.generated");
+        let cached_target = tree.join("target/debug/cached");
+        write(&engine_pack, "first's engine pack");
+        write(&plugin_pack, "first's plugin pack");
+        write(&cached_target, "keep");
+
+        // Unstamped packs aren't treated as current even when SkyShader.br exists.
+        assert!(!spirv_is_current(&tree, &first));
+        write(&stamp, &first);
+        assert!(spirv_is_current(&tree, &first));
+        assert!(!spirv_is_current(&tree, &second));
+
+        // Staying on the same commit without the overlay keeps valid packs and target/.
+        prepare_tree(root, &tree, &first, false).unwrap();
+        assert!(engine_pack.exists());
+        assert!(plugin_pack.exists());
+        assert!(stamp.exists());
+        assert!(cached_target.exists());
+
+        // Switching commits purges gitignored packs and stamp while keeping target/.
+        prepare_tree(root, &tree, &second, true).unwrap();
+        assert!(!engine_pack.exists());
+        assert!(!plugin_pack.exists());
+        assert!(!stamp.exists());
+        assert!(!spirv_is_current(&tree, &second));
+        assert!(cached_target.exists());
     }
 }
