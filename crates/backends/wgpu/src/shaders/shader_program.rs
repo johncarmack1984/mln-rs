@@ -437,7 +437,7 @@ impl ShaderProgram {
                     module: &self.fragment_shader_module,
                     entry_point: Some("main"),
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    targets: &targets,
+                    targets: crate::gpu::color_slots(&targets),
                 }),
                 multiview_mask: None,
                 cache: None,

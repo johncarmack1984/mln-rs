@@ -11,9 +11,35 @@
 #import <UIKit/UIKit.h>
 #include <crt_externs.h>
 #include <dlfcn.h>
+#include <execinfo.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
+
+// Prints the backtrace of the thread that a signal stops, such as malloc's
+// abort at a bad free, and lets the signal end the app: a test run on a phone
+// keeps the app's output, not its crash report. SA_RESETHAND took the handler
+// off, so the signal raised again gets its default action.
+static void print_backtrace(int signal) {
+  static const char message[] = "test-host: stopped by a signal at\n";
+  write(STDERR_FILENO, message, sizeof(message) - 1);
+  void* frames[128];
+  backtrace_symbols_fd(frames, backtrace(frames, 128), STDERR_FILENO);
+  raise(signal);
+}
+
+// Not for SIGSEGV and SIGBUS, for which Rust's standard library has a handler
+// that reports stack overflows, then aborts.
+static void print_backtraces(void) {
+  struct sigaction action = {
+    .sa_handler = print_backtrace, .sa_flags = SA_RESETHAND
+  };
+  sigemptyset(&action.sa_mask);
+  sigaction(SIGABRT, &action, NULL);
+  sigaction(SIGILL, &action, NULL);
+  sigaction(SIGTRAP, &action, NULL);
+}
 
 // Loads the binary and calls its main. Rust's standard library reads the
 // arguments of a process on Apple platforms from _NSGetArgv rather than from
@@ -23,6 +49,7 @@ static int run_test(int argc, char** argv) {
     fprintf(stderr, "test-host: no test binary given\n");
     return 127;
   }
+  print_backtraces();
   NSBundle* bundle = NSBundle.mainBundle;
   const char* package = getenv("CARGO_MANIFEST_DIR");
   if (package && package[0] != '/') {

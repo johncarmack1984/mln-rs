@@ -12,7 +12,8 @@ in its Frameworks with a copy of the workspace
 foreground, and calls its `main` with the rest of its arguments, which it makes
 the process's, where the Rust standard library reads them on Apple platforms.
 The test harness runs all of the binary's tests in the app's process, as
-`cargo test` runs them, and the app exits with its status. A relative
+`cargo test` runs them, and the app exits with its status. A crash that aborts
+the app prints the backtrace of its thread first. A relative
 `CARGO_MANIFEST_DIR` names the test's package in the copy of the workspace,
 where the test runs, and `MLN_TEST_OUTPUT` is in the app's data container.
 
