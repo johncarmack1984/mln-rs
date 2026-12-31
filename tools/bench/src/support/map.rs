@@ -102,7 +102,7 @@ impl Frontend {
             BackendRef::Metal(metal) => {
                 Gpu { name: metal.device().name(), backend: "Metal".to_owned(), software: false }
             }
-            #[cfg(not(any(target_vendor = "apple", target_family = "wasm")))]
+            #[cfg(not(any(all(target_vendor = "apple", not(target_os = "macos")), target_family = "wasm")))]
             BackendRef::Vulkan(vulkan) => {
                 Gpu { name: vulkan.device_name(), backend: "Vulkan".to_owned(), software: vulkan.is_software_device() }
             }

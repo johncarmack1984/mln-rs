@@ -93,7 +93,7 @@ tempfile = "3"
 # have to use its version of wgpu, including in a comparison's base.
 wgpu.workspace = true
 
-[target.'cfg(not(any(target_vendor = "apple", target_family = "wasm")))'.dependencies]
+[target.'cfg(not(any(all(target_vendor = "apple", not(target_os = "macos")), target_family = "wasm")))'.dependencies]
 mln_vulkan = { package = "mln-rs-vulkan", path = "../../crates/backends/vulkan" }
 
 [target.'cfg(target_vendor = "apple")'.dependencies]

@@ -117,7 +117,10 @@ pub(crate) fn process_cpu() -> Duration {
 /// [`gpu_time`] reads.
 pub(crate) fn measure_render_passes() {
     mln_wgpu::bench::measure_render_passes();
-    #[cfg(all(mln_bench_vulkan, not(any(target_vendor = "apple", target_family = "wasm"))))]
+    #[cfg(all(
+        mln_bench_vulkan,
+        not(any(all(target_vendor = "apple", not(target_os = "macos")), target_family = "wasm"))
+    ))]
     mln_vulkan::bench::measure_render_passes();
     #[cfg(mln_bench_gl)]
     mln_gl::bench::measure_render_passes();
@@ -132,7 +135,10 @@ pub(crate) fn measure_render_passes() {
 /// timestamps. Their pipeline statistics stay counted.
 pub(crate) fn leave_gpu_untimed() {
     mln_wgpu::bench::leave_render_passes_untimed();
-    #[cfg(all(mln_bench_vulkan, not(any(target_vendor = "apple", target_family = "wasm"))))]
+    #[cfg(all(
+        mln_bench_vulkan,
+        not(any(all(target_vendor = "apple", not(target_os = "macos")), target_family = "wasm"))
+    ))]
     mln_vulkan::bench::leave_render_passes_untimed();
     #[cfg(mln_bench_gl)]
     mln_gl::bench::leave_render_passes_untimed();
@@ -156,7 +162,10 @@ pub(crate) fn gpu_time() -> Option<Duration> {
     let (total, timed, unknown) = &mut *TOTAL.lock();
     let taken = [
         mln_wgpu::bench::take_gpu_time(),
-        #[cfg(all(mln_bench_vulkan, not(any(target_vendor = "apple", target_family = "wasm"))))]
+        #[cfg(all(
+            mln_bench_vulkan,
+            not(any(all(target_vendor = "apple", not(target_os = "macos")), target_family = "wasm"))
+        ))]
         mln_vulkan::bench::take_gpu_time(),
         #[cfg(mln_bench_gl)]
         mln_gl::bench::take_gpu_time(),
