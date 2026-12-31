@@ -2208,6 +2208,7 @@ impl<L: Layer> RenderLayer for Hosted<L> {
 
     fn clear_offscreen(&mut self) {
         self.tiles.clear_offscreen();
+        self.draws.sweep_bindings();
     }
 
     fn main_group(&mut self) -> &mut Group {

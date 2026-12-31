@@ -1493,6 +1493,26 @@ impl Drapes {
         }
     }
 
+    /// Drops offscreen cached drapes and pooled textures while preserving
+    /// active drapes and any retired ancestors currently sampled as stand-ins.
+    pub(crate) fn clear_offscreen(&mut self) {
+        self.cached.clear();
+        self.cache_deadline = None;
+        self.pool.clear();
+        self.pool_deadline = None;
+        for layer in self.drapes.iter_mut().flat_map(|drape| &mut drape.stacks).flat_map(|stack| &mut stack.layers) {
+            layer.draws.sweep_bindings();
+        }
+        let has_deferred = self
+            .drapes
+            .iter()
+            .flat_map(|drape| &drape.stacks)
+            .any(|stack| stack.budget_deferred || stack.zoom_deferred || stack.size_deferred);
+        if !has_deferred {
+            self.repaint = Repaint::Idle;
+        }
+    }
+
     /// Makes every drape draw again: what they show changed in a way that
     /// their keys don't tell, such as the style's images, or the frame that
     /// drew them failed.

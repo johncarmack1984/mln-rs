@@ -1415,3 +1415,80 @@ fn hidpi_drape_sizes_track_per_tile_screen_span_and_hysteresis() {
     assert!(sides.contains(&2048), "expected 2048 for near pitched tiles: {sides:?}");
     assert!(sides.contains(&1024), "expected 1024 for distant pitched tiles: {sides:?}");
 }
+
+/// `reduce_memory_use` immediately frees off-screen cached drapes and clears
+/// idle cleanup timers while keeping active drapes and active retired stand-ins
+/// intact.
+#[test]
+fn reduce_memory_use_drops_offscreen_drape_cache_and_keeps_active_and_stand_ins() {
+    let mut map = DrapedMap::new(Tiles::default());
+    let start = crate::tests::start_time();
+    map.time_point = Some(start);
+    map.transform.jump_to(&CameraOptions {
+        center: Some(LatLng::new(0.0, 90.0).unwrap()),
+        zoom: Some(3.0),
+        ..Default::default()
+    });
+    map.settle();
+
+    // Pan onto 1 of the 4 tiles so 3 tiles move into the off-screen LRU cache.
+    map.camera_moving = true;
+    map.time_point = Some(start + Duration::from_secs(1));
+    map.transform.jump_to(&CameraOptions {
+        center: Some(LatLng::new(21.0, 67.5).unwrap()),
+        zoom: Some(3.0),
+        ..Default::default()
+    });
+    map.frame_info();
+    assert_eq!(3, map.renderer.renderer.terrain().drapes().cached_count());
+    let stats_before = map.renderer.renderer.rendering_stats();
+    assert_eq!(4 * DRAPE_BYTES + DEPTH_STENCIL_BYTES, stats_before.terrain.mem_drapes as u64);
+
+    // `reduce_memory_use` releases the 3 cached off-screen drapes immediately
+    // without disturbing the active drape or leaving a pending cleanup timer.
+    map.renderer.renderer.reduce_memory_use(&mut map.renderer.gpu);
+    assert_eq!(0, map.renderer.renderer.terrain().drapes().cached_count());
+    assert_eq!(0, map.renderer.renderer.terrain().drapes().pooled_count());
+    assert_eq!(Repaint::Idle, map.renderer.renderer.terrain().drapes().repaint());
+    let stats_after = map.renderer.renderer.rendering_stats();
+    assert_eq!(1, stats_after.terrain.drapes);
+    assert_eq!(DRAPE_BYTES + DEPTH_STENCIL_BYTES, stats_after.terrain.mem_drapes as u64);
+    assert!(
+        stats_before.mem_textures.saturating_sub(stats_after.mem_textures) as u64 >= 3 * DRAPE_BYTES,
+        "GPU texture memory should drop by at least the 3 freed off-screen drapes: {} -> {}",
+        stats_before.mem_textures,
+        stats_after.mem_textures
+    );
+
+    // Drawing the same view again reuses the active drape with zero redraws.
+    map.camera_moving = false;
+    map.time_point = Some(start + Duration::from_secs(2));
+    let (_, _, _, drawn_after) = map.frame_info();
+    assert!(drawn_after.is_empty(), "active drape must stay intact: {drawn_after:?}");
+
+    // During progressive child rendering, `reduce_memory_use` drops unreferenced
+    // off-screen cached parents while keeping active retired stand-ins intact.
+    map.transform.jump_to(&CameraOptions {
+        center: Some(LatLng::new(0.0, 0.0).unwrap()),
+        zoom: Some(2.0),
+        ..Default::default()
+    });
+    map.settle();
+    map.transform.jump_to(&CameraOptions { zoom: Some(3.5), ..Default::default() });
+    map.frame_status();
+    assert_eq!(2, map.renderer.renderer.terrain().drapes().retired_count());
+    assert!(map.renderer.renderer.terrain().drapes().cached_count() >= 2);
+    assert_eq!(Repaint::Now, map.renderer.renderer.terrain().drapes().repaint());
+
+    map.renderer.renderer.reduce_memory_use(&mut map.renderer.gpu);
+    assert_eq!(0, map.renderer.renderer.terrain().drapes().cached_count());
+    assert_eq!(0, map.renderer.renderer.terrain().drapes().pooled_count());
+    assert_eq!(2, map.renderer.renderer.terrain().drapes().retired_count());
+    assert_eq!(2, map.renderer.renderer.terrain().drapes().stand_ins().len());
+    assert_eq!(Repaint::Now, map.renderer.renderer.terrain().drapes().repaint());
+
+    let (_, repaint, drawn_finish) = map.frame_status();
+    assert_eq!(2, drawn_finish.len());
+    assert!(!repaint);
+    assert_eq!(0, map.renderer.renderer.terrain().drapes().retired_count());
+}

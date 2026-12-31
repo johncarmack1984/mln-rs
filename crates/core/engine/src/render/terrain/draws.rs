@@ -430,10 +430,12 @@ impl TerrainDraws {
         }
     }
 
-    /// Drops offscreen cached terrain tile meshes while preserving active tiles.
+    /// Drops offscreen cached terrain tile meshes and their cached bindings
+    /// while preserving active tiles.
     pub(crate) fn clear_offscreen(&mut self) {
         for stack in self.stacks.iter_mut().chain(&mut self.depth).chain(&mut self.ground).chain(&mut self.shadow) {
             stack.tiles.clear_offscreen();
+            stack.frame.sweep_bindings();
         }
     }
 

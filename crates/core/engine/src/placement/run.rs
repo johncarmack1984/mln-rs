@@ -51,6 +51,7 @@ pub(crate) trait ErasedPlacement {
     fn update(&mut self, cx: &mut UpdateCx<'_>);
     fn forget_buckets(&mut self);
     fn forget_placement(&mut self);
+    fn clear_offscreen(&mut self) {}
     fn handle_wrap_jump(&mut self, wrap_delta: i16);
     fn as_any(&self) -> &dyn Any;
 }
@@ -117,6 +118,10 @@ impl<P: Placement> ErasedPlacement for P {
 
     fn forget_placement(&mut self) {
         Placement::forget_placement(self);
+    }
+
+    fn clear_offscreen(&mut self) {
+        Placement::clear_offscreen(self);
     }
 
     fn handle_wrap_jump(&mut self, wrap_delta: i16) {
@@ -404,6 +409,14 @@ impl Placements {
         for participant in &mut self.participants {
             participant.forget_buckets();
             participant.forget_placement();
+        }
+    }
+
+    /// Drops offscreen cached placement state across all participants while
+    /// preserving active tiles.
+    pub(crate) fn clear_offscreen(&mut self) {
+        for participant in &mut self.participants {
+            participant.clear_offscreen();
         }
     }
 

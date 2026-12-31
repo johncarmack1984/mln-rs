@@ -905,6 +905,7 @@ impl RenderOrchestrator {
         for layer in &mut self.layers {
             layer.clear_offscreen();
         }
+        self.placements.clear_offscreen();
         self.terrain.clear_offscreen();
         self.tile_store.reduce_memory_use();
         let used = self.tile_store.images_used();

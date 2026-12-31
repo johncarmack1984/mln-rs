@@ -970,6 +970,14 @@ impl Group {
         self.clear_pushed();
     }
 
+    /// Drops cached bindings of meshes that have been released.
+    pub(crate) fn sweep_bindings(&mut self) {
+        self.buffers.sweep();
+        if let Some(depth) = &mut self.late_depth {
+            depth.sweep_bindings();
+        }
+    }
+
     /// The tiles whose masks the stencil buffer holds when the group draws;
     /// `None` for a group that needs no masks.
     #[must_use]
@@ -1497,6 +1505,17 @@ impl Draws {
         self.reset();
         self.targets.clear();
         self.shadow = None;
+    }
+
+    /// Drops cached bindings of meshes that have been released across all groups.
+    pub(crate) fn sweep_bindings(&mut self) {
+        self.main.sweep_bindings();
+        for (_, group) in &mut self.targets {
+            group.sweep_bindings();
+        }
+        if let Some(shadow) = &mut self.shadow {
+            shadow.sweep_bindings();
+        }
     }
 
     /// Drops the frame's draws and lends.

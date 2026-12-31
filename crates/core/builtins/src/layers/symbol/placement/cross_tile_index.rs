@@ -180,6 +180,20 @@ impl CrossTileSymbolIndex {
         }
     }
 
+    /// Forgets indexed buckets across every layer whose `bucket_instance_id`
+    /// is not in `live`.
+    pub(crate) fn remove_stale_buckets(&mut self, live: &HashSet<u32>) {
+        for layer in self.layers.values_mut() {
+            layer.remove_stale_buckets(live);
+        }
+    }
+
+    /// How many tiles are currently indexed for layer `id`.
+    #[cfg(test)]
+    pub(crate) fn indexed_tile_count(&self, id: &str) -> usize {
+        self.layers.get(id).map_or(0, |layer| layer.tiles.len())
+    }
+
     /// Forgets the layers whose ids `keep` refuses.
     pub(crate) fn retain_layers(&mut self, mut keep: impl FnMut(&str) -> bool) {
         self.layers.retain(|id, _| keep(id));
@@ -613,7 +627,7 @@ fn key_of<'a>(keys: &'a [u8], symbol: &IndexedSymbol) -> &'a [u8] {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use mln_engine::camera::ViewProjection;
     use mln_style::collections::VecMap;
     use mln_style::geo::UnwrappedLatLng;
@@ -629,7 +643,10 @@ mod tests {
 
     /// A bucket and its placement state, numbered `bucket_instance_id`, of
     /// symbols at `(x, y)` with the text `key`.
-    fn bucket(symbols: &[(f32, f32, &str)], bucket_instance_id: u32) -> (SymbolBucket, SymbolPlacementState) {
+    pub(crate) fn bucket(
+        symbols: &[(f32, f32, &str)],
+        bucket_instance_id: u32,
+    ) -> (SymbolBucket, SymbolPlacementState) {
         let mut pools = SymbolInstancePools::default();
         let instances = symbols
             .iter()

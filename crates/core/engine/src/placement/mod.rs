@@ -178,6 +178,9 @@ pub trait Placement: Default + 'static {
     /// showed is gone.
     fn forget_placement(&mut self);
 
+    /// Drops offscreen cached placement state while preserving active tiles.
+    fn clear_offscreen(&mut self) {}
+
     /// Shifts wrap-keyed placement state by `wrap_delta` world copies east when
     /// the camera's longitude wraps across the antimeridian.
     fn handle_wrap_jump(&mut self, _wrap_delta: i16) {}

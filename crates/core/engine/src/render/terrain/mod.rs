@@ -366,9 +366,11 @@ impl RenderTerrain {
         Some(Rc::new(FrameGround::new(elevation?, depth)))
     }
 
-    /// Drops offscreen cached terrain tile meshes while preserving active tiles.
+    /// Drops offscreen cached terrain tile meshes, offscreen cached drapes,
+    /// and pooled drape textures while preserving active tiles and drapes.
     pub(crate) fn clear_offscreen(&mut self) {
         self.draws.clear_offscreen();
+        self.drapes.clear_offscreen();
     }
 
     /// The drapes of the last frame.

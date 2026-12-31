@@ -951,10 +951,20 @@ impl Placement for SymbolPlacement {
     fn forget_placement(&mut self) {
         self.placed = None;
         self.bucket_states.clear();
+        self.active_bucket_states.clear();
+        self.live_bucket_ids.clear();
         self.positions_inputs.forget_placement();
         if !self.current.placements.is_empty() || !self.current.opacities.is_empty() {
             self.current = Symbols::default();
         }
+    }
+
+    fn clear_offscreen(&mut self) {
+        self.bucket_states.retain(|key, _| self.active_bucket_states.contains(key));
+        self.live_bucket_ids.clear();
+        self.live_bucket_ids
+            .extend(self.bucket_states.values().map(|state| state.bucket_instance_id).filter(|&id| id != 0));
+        self.index.remove_stale_buckets(&self.live_bucket_ids);
     }
 
     fn handle_wrap_jump(&mut self, wrap_delta: i16) {
@@ -964,6 +974,9 @@ impl Placement for SymbolPlacement {
             .into_iter()
             .map(|((bucket_id, wrap), state)| ((bucket_id, wrap.wrapping_add(wrap_delta)), state))
             .collect();
+        let old_active = std::mem::take(&mut self.active_bucket_states);
+        self.active_bucket_states =
+            old_active.into_iter().map(|(bucket_id, wrap)| (bucket_id, wrap.wrapping_add(wrap_delta))).collect();
     }
 }
 
@@ -1273,6 +1286,89 @@ mod tests {
         let evicted_buckets = FakeBuckets { live: None };
         placement.sync_bucket_states(&evicted_buckets, false);
         assert!(placement.bucket_states.is_empty());
+    }
+
+    #[test]
+    fn clear_offscreen_drops_inactive_states_and_index_entries() {
+        use glam::DMat4;
+        use mln_engine::camera::ProjectionData;
+        use mln_engine::layer::bucket::{ErasedBucket, erase};
+        use mln_engine::placement::{CollisionGroup, SourceKey};
+        use mln_engine::tile::{DataTileID, OverscaledTileID, UnwrappedTileID};
+        use mln_style::tile_id::CanonicalTileID;
+
+        struct MapBuckets(HashMap<BucketKey, (SimpleIdentity, Box<dyn ErasedBucket>)>);
+        impl LaidBuckets for MapBuckets {
+            fn id(&self, key: &BucketKey) -> Option<SimpleIdentity> {
+                self.0.get(key).map(|(id, _)| *id)
+            }
+            fn bucket(&self, key: &BucketKey) -> Option<&dyn ErasedBucket> {
+                self.0.get(key).map(|(_, b)| b.as_ref())
+            }
+        }
+
+        let make = |canonical: CanonicalTileID, label: &str| {
+            let (bucket, _) = cross_tile_index::tests::bucket(&[(1000.0, 1000.0, label)], 0);
+            let erased = erase(bucket);
+            let id = erased.id();
+            let key =
+                BucketKey { bucket: 0, slot: None, tile: DataTileID::new(1, canonical), source: SourceKey::default() };
+            let data = BucketPlacementData {
+                bucket: key,
+                tile: PlacedTile {
+                    id: UnwrappedTileID::with_wrap(0, canonical),
+                    overscaled_id: OverscaledTileID::new(canonical.z, 0, canonical),
+                    hold_for_fade: false,
+                    projection: ProjectionData::default(),
+                    matrix: DMat4::IDENTITY,
+                },
+                feature_index: None,
+                source_id: Arc::from("src"),
+                sort_key_range: None,
+                text_translate: SymbolTranslate::default(),
+                icon_translate: SymbolTranslate::default(),
+            };
+            (key, id, erased, data)
+        };
+
+        let (active_key, active_id, active_bucket, active_data) = make(CanonicalTileID::new(2, 1, 1), "Active");
+        let (offscreen_key, offscreen_id, offscreen_bucket, offscreen_data) =
+            make(CanonicalTileID::new(2, 2, 1), "Offscreen");
+        let buckets = MapBuckets(HashMap::from_iter([
+            (active_key, (active_id, active_bucket)),
+            (offscreen_key, (offscreen_id, offscreen_bucket)),
+        ]));
+
+        let mut placement = SymbolPlacement::default();
+        let style = Arc::new(LayerStyle::<Symbol>::new("test".to_owned(), "src".to_owned()));
+        let view = View::default();
+        let placing = [PlacingLayer { key: 0, position: 0, group: CollisionGroup::default() }];
+        let prepare = |placement: &mut SymbolPlacement, tiles: &[BucketPlacementData]| {
+            placement.begin_frame();
+            placement.next_layer(0, &style).placement_data.extend_from_slice(tiles);
+            placement.prepare(&placing, &mut PrepareCx { view: &view, ground: None, buckets: &buckets })
+        };
+
+        // Frame 1: both tiles active; Frame 2: offscreen tile leaves view while staying cached.
+        prepare(&mut placement, &[active_data.clone(), offscreen_data.clone()]);
+        let active_instance_id = placement.bucket_state(active_id, 0).unwrap().bucket_instance_id;
+        prepare(&mut placement, std::slice::from_ref(&active_data));
+        assert_eq!(2, placement.bucket_states.len());
+        assert_eq!(2, placement.index.indexed_tile_count("test"));
+
+        // `clear_offscreen` drops inactive state and index entry while keeping active state intact.
+        Placement::clear_offscreen(&mut placement);
+        assert_eq!(1, placement.bucket_states.len());
+        assert!(placement.bucket_state(offscreen_id, 0).is_none());
+        assert_eq!(active_instance_id, placement.bucket_state(active_id, 0).unwrap().bucket_instance_id);
+        assert_eq!(1, placement.index.indexed_tile_count("test"));
+
+        // Frame 3: returning offscreen tile re-indexes cleanly while active state is preserved.
+        let prepared = prepare(&mut placement, &[active_data, offscreen_data]);
+        assert!(prepared.added);
+        assert_eq!(2, placement.bucket_states.len());
+        assert_eq!(2, placement.index.indexed_tile_count("test"));
+        assert_eq!(active_instance_id, placement.bucket_state(active_id, 0).unwrap().bucket_instance_id);
     }
 }
 
