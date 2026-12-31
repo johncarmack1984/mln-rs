@@ -18,11 +18,14 @@
 # already requires Safari 16.4+, Chromium, or Firefox, all of which support
 # `simd128`, shrinking the modules and offsetting `HOT_CRATES`'s size cost.
 # Release builds optimize std for size, strip caller location metadata
-# (`-Z location-detail=none`), and use opt-level "s" except for the leaf crates
-# whose hot loops decode, decompress and triangulate tiles (`HOT_CRATES`),
-# which take opt-level 3. The C library's release builds (`c-webgpu`, `c-gl`)
-# also use immediate-abort panics (`-C panic=immediate-abort`), while the browser
-# demo keeps panic messages.
+# (`-Z location-detail=none`), parallelize rustc's frontend
+# (`--jobs-frontend=4`), mark large mostly-unused dependencies with
+# `-Z profile-hint-mostly-unused` so rustc skips compiling uncalled functions,
+# and use opt-level "s" except for the leaf crates whose hot loops decode,
+# decompress and triangulate tiles (`HOT_CRATES`), which take opt-level 3. The
+# C library's release builds (`c-webgpu`, `c-gl`) and shapers also use
+# immediate-abort panics (`-C panic=immediate-abort`), while the browser demo
+# keeps panic messages.
 #
 # `web_bind <target dir> <profile> <crate> <out dir> [flag]...` makes
 # wasm-bindgen's output for a crate's module into the out directory. In a
@@ -42,14 +45,19 @@ HOT_CRATES=(earcut fast-mvt zlib-rs)
 web_build() {
     local checkout="$1" target="$2" profile="$3" build="$4"
     local packages cargo=(cargo) config=() crate immediate_abort=false
+    # Crates of which browser builds call only a small fraction; scoped per
+    # build to the packages present in its dependency graph.
+    local hint_unused=(web-sys js-sys)
     shift 4
     case "$build" in
         c-webgpu)
             packages=(-p mln-rs-c --no-default-features --features "mln-rs-c/webgpu,mln-rs-c/mlt,mln-rs-c/layers,mln-rs-c/video,mln-rs-c/plugins")
+            hint_unused+=(hotpath)
             immediate_abort=true
             ;;
         c-gl)
             packages=(-p mln-rs-c --no-default-features --features "mln-rs-c/gl,mln-rs-c/mlt,mln-rs-c/layers,mln-rs-c/video,mln-rs-c/plugins")
+            hint_unused+=(hotpath)
             immediate_abort=true
             ;;
         c-shaper-webgpu | c-shaper-gl)
@@ -58,9 +66,11 @@ web_build() {
             ;;
         demo)
             packages=(-p mln-rs-web)
+            hint_unused+=(hotpath naga object)
             ;;
         demo-webgl)
             packages=(-p mln-rs-web --no-default-features --features webgl)
+            hint_unused+=(hotpath naga object)
             ;;
         demo-shaper)
             packages=(-p mln-rs-web-shaper)
@@ -80,14 +90,17 @@ web_build() {
             { echo "error: wasm-opt not found: put binaryen's wasm-opt on the PATH (examples/web/README.md)" >&2; return 1; }
         # Only nightly can rebuild std with its smaller implementations.
         cargo+=("+$MLN_NIGHTLY")
-        config+=("-Zbuild-std=std,panic_abort" -Zbuild-std-features=optimize_for_size)
+        config+=("-Zbuild-std=std,panic_abort" -Zbuild-std-features=optimize_for_size -Zprofile-hint-mostly-unused)
         local -x CARGO_PROFILE_RELEASE_OPT_LEVEL=s
         for crate in "${HOT_CRATES[@]}"; do
             config+=(--config "profile.release.package.\"$crate\".opt-level=3")
         done
-        RUSTFLAGS="${RUSTFLAGS} -Z location-detail=none"
+        for crate in "${hint_unused[@]}"; do
+            config+=(--config "profile.release.package.\"$crate\".hint-mostly-unused=true")
+        done
+        RUSTFLAGS="${RUSTFLAGS} -Z location-detail=none -Z unstable-options --jobs-frontend=4"
         if [[ "$immediate_abort" == true ]]; then
-            RUSTFLAGS="${RUSTFLAGS} -Z unstable-options -C panic=immediate-abort"
+            RUSTFLAGS="${RUSTFLAGS} -C panic=immediate-abort"
         fi
     fi
     "${cargo[@]}" build --profile "$profile" --target wasm32-unknown-unknown "${packages[@]}" ${config[@]+"${config[@]}"} "$@" \
