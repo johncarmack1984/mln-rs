@@ -1154,18 +1154,28 @@ pub(crate) const FILL_EXTRUSION_UNIFIED: WgslSource = WgslSource {
 fn main(in: VertexInput) -> VertexOutput {
     var out: VertexOutput;
     let drawable = drawableVector[globalIndex.value];
+    let packed_normal = u32(in.normal_t.x);
+    let feature = u32(in.normal_t.y);
 "#,
-        coalesced_base_and_height!("in.feature"),
-        opacity!(),
+        coalesced_base_and_height!("feature"),
         r#"
-    let is_roof = in.normal_t.x == 0 && in.normal_t.y == 0;
-    let t = select(f32(in.normal_t.x & 1), 1.0, is_roof);
+#ifndef HAS_UNIFORM_u_opacity
+    let opacity = clamp(row_number(feature, drawable.row_layout, 12u, drawable.opacity_t), 0.0, 1.0) * props.opacity;
+    if (opacity <= 0.0) {
+        return out;
+    }
+#else
+    let opacity = props.opacity;
+#endif
+    let is_roof = packed_normal == 0u;
+    let t = select(f32(packed_normal & 1u), 1.0, is_roof);
 #ifndef DEPTH_ONLY
-    let normal = select(
-        vec3<f32>(f32(in.normal_t.x >> 1u) / 16383.0, f32(in.normal_t.y) / 32767.0, 0.0),
-        vec3<f32>(0.0, 0.0, 1.0),
-        is_roof,
-    );
+    var normal = vec3<f32>(0.0, 0.0, 1.0);
+    if (!is_roof) {
+        let py = (f32(packed_normal >> 3u) - 4095.0) / 4095.0;
+        let px = (1.0 - abs(py)) * select(1.0, -1.0, (packed_normal & 4u) != 0u);
+        normal = vec3<f32>(normalize(vec2<f32>(px, py)), 0.0);
+    }
 #endif
 #ifdef TERRAIN
     let ele = in.ground_height.x;
@@ -1179,7 +1189,7 @@ fn main(in: VertexInput) -> VertexOutput {
     let at = vec2<f32>(in.pos);
     let z = select(baseZ, heightZ, t > 0.0);
 "#,
-        unified_plain_finish!("in.feature", "in.ground_height.y"),
+        unified_plain_finish!("feature", "in.ground_height.y"),
         r#"
 }
 "#

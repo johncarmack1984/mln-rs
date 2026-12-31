@@ -279,53 +279,62 @@ fn a_roof_too_large_for_a_segment_is_flat() {
 fn wall_indices_skip_discarded_edges_and_split_across_chunks() {
     use super::build_wall_indices;
 
-    // Two closed squares: indices 0..4 and 5..9 are real walls; index 4 and
-    // the trailing closing vertex 9 are discarded.
-    let (indices, segments) = build_wall_indices([0u16, 0, 0, 0, 1, 2, 0, 0, 0, 1].into_iter());
+    // Two closed squares separated by unused discarded vertices (e.g. pitched
+    // roof surface vertices): indices 0..4 and 7..11 are real walls; 4 and 11
+    // are kept as end vertices; 5, 6, 12, 13 are omitted entirely.
+    let verts: Vec<([i16; 2], u16)> = [0u16, 0, 0, 0, 1, 1, 1, 2, 0, 0, 0, 1, 1, 1]
+        .into_iter()
+        .enumerate()
+        .map(|(i, w)| ([i as i16, 0], w))
+        .collect();
+    let (indices, segments, _keep, kept_count) = build_wall_indices(&verts, |&v| v);
+    assert_eq!(kept_count, 10);
     assert_eq!(segments.len(), 1);
     assert_eq!(segments[0].vertex_offset, 0);
     assert_eq!(segments[0].index_offset, 0);
     assert_eq!(segments[0].index_length, 8 * 6);
     assert_eq!(indices.len(), 8 * 6);
-    // Wall 4 (vertices 16..20) is skipped; wall 5 starts at vertex 20.
+    // Wall 4 is the end vertex of square 0 (slot 4); square 1's first wall
+    // starts immediately after at compacted slot 5 (vertices 20..24).
     assert_eq!(&indices[4 * 6..5 * 6], &[20, 22, 21, 21, 22, 23]);
 
-    // All-discarded vertices produce no segments.
-    let (empty_indices, empty_segments) = build_wall_indices([1u16, 1, 1].into_iter());
+    // All-discarded vertices produce no segments and retain no vertices.
+    let empty_verts = [([0, 0], 1u16), ([1, 0], 1), ([2, 0], 1)];
+    let (empty_indices, empty_segments, _, empty_kept) = build_wall_indices(&empty_verts, |&v| v);
     assert_eq!(empty_indices.len(), 0);
     assert_eq!(empty_segments.len(), 0);
+    assert_eq!(empty_kept, 0);
 
-    // Vertices exceeding one 16-bit quad chunk split cleanly with a chunk-local
-    // index offset and exact base vertex offset.
+    // Compacted wall vertices exceeding one 16-bit quad chunk split cleanly
+    // with chunk-local indices and exact base vertex offsets.
     let chunk_quads = MAX_SEGMENT_VERTICES / 4;
-    let mut words = vec![1u16; chunk_quads + 3];
-    words[0] = 0;
-    words[chunk_quads] = 0;
-    words[chunk_quads + 1] = 0;
-    let (chunked_indices, chunked_segments) = build_wall_indices(words.into_iter());
+    let mut chunk_verts: Vec<([i16; 2], u16)> =
+        (0..chunk_quads + 4).map(|i| ([(i % 1000) as i16, (i / 1000) as i16], 0u16)).collect();
+    chunk_verts[chunk_quads + 3].1 = 1;
+    let (chunked_indices, chunked_segments, _, chunk_kept) = build_wall_indices(&chunk_verts, |&v| v);
+    assert_eq!(chunk_kept, chunk_quads + 4);
     assert_eq!(chunked_segments.len(), 2);
     assert_eq!(
         (chunked_segments[0].vertex_offset, chunked_segments[0].index_offset, chunked_segments[0].index_length),
-        (0, 0, 6)
+        (0, 0, chunk_quads * 6)
     );
     assert_eq!(
         (chunked_segments[1].vertex_offset, chunked_segments[1].index_offset, chunked_segments[1].index_length),
-        (4 * chunk_quads, 6, 12),
+        (4 * chunk_quads, chunk_quads * 6, 3 * 6),
     );
-    assert_eq!(&chunked_indices[6..12], &[0, 2, 1, 1, 2, 3]);
-    assert_eq!(&chunked_indices[12..18], &[4, 6, 5, 5, 6, 7]);
+    assert_eq!(&chunked_indices[chunk_quads * 6..chunk_quads * 6 + 6], &[0, 2, 1, 1, 2, 3]);
+    assert_eq!(&chunked_indices[chunk_quads * 6 + 6..chunk_quads * 6 + 12], &[4, 6, 5, 5, 6, 7]);
 }
 
 #[test]
 fn unified_quad_mesh_aligns_centroids_positions_and_index_bounds() {
-    use super::{ExtrusionUnifiedVertex, build_unified_quad_mesh};
+    use super::build_unified_quad_mesh;
 
     let bucket = roofed(&[square(0, 0, 100, 100), square(200, 0, 300, 100)], Flat);
     let verts = bucket.vertices.data();
     let (out_verts, out_indices, out_segs, out_centroids, out_positions) = build_unified_quad_mesh(
         &verts,
         |v| (v.a1, v.a2[0], 0),
-        |pos, normal_t, _| ExtrusionUnifiedVertex { pos, normal_t },
         &bucket.triangles.data(),
         &bucket.triangle_segments,
         &bucket.centroids,
@@ -376,4 +385,22 @@ fn unified_pulled_indices_use_wide_roof_bit_for_oversized_polygon() {
     assert_eq!(ranges.iter().map(|r| r.index_count as usize).sum::<usize>(), indices.len());
     assert!(ranges.iter().any(|r| (r.first_instance & PULLED_ROOF_WIDE_BIT) != 0));
     assert!(ranges.iter().any(|r| (r.first_instance & PULLED_ROOF_WIDE_BIT) == 0));
+}
+
+#[test]
+fn packed_wall_normal_round_trips_accurately() {
+    use super::pack_wall_normal_bottom;
+
+    for deg in 0..360 {
+        let rad = f32::from(deg as i16).to_radians();
+        let (ny, nx) = rad.sin_cos();
+        let packed = pack_wall_normal_bottom([nx, ny]);
+        assert_ne!(packed, 0, "wall normal must never collide with roof sentinel 0");
+        assert_eq!(packed & 3, 2, "bottom wall normal sets wall bit and clears top bit");
+        let py = (f32::from(packed >> 3) - 4095.0) / 4095.0;
+        let px = (1.0 - py.abs()) * if (packed & 4) != 0 { -1.0 } else { 1.0 };
+        let len = px.hypot(py);
+        let (dx, dy) = (px / len - nx, py / len - ny);
+        assert!(dx.hypot(dy) < 5e-4, "deg={deg}: decoded ({}, {}) vs ({nx}, {ny})", px / len, py / len);
+    }
 }

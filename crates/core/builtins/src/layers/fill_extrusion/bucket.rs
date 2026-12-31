@@ -104,32 +104,22 @@ pub(crate) struct WallRowVertex {
     pub(crate) vertex: ExtrusionRowVertex,
 }
 
-/// A vertex of a unified flat roof+wall mesh without per-vertex feature rows.
-/// `normal_t == [0, 0]` marks a roof vertex (normal `(0, 0, 1)`, `t = 1`).
-/// Otherwise `normal_t[0] >> 1` is `nx * 16383`, `normal_t[0] & 1` is `t`,
-/// and `normal_t[1]` is `ny * 32767`.
+/// A vertex of a unified flat roof+wall mesh (`FILL_EXTRUSION_UNIFIED`).
+/// `normal_t[0] == 0` marks a roof vertex (normal `(0, 0, 1)`, `t = 1`).
+/// Otherwise bit 0 is `t`, bit 1 is `1` (wall), bit 2 is `nx < 0`, and
+/// bits 3..16 hold the diamond projection `ny / (|nx| + |ny|)` mapped to
+/// `0..=8190`. `normal_t[1]` holds the per-vertex feature row index (`0` for
+/// layers without per-vertex paint rows).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, bytemuck::Pod, bytemuck::Zeroable)]
 #[repr(C)]
 pub(crate) struct ExtrusionUnifiedVertex {
     pub(crate) pos: [i16; 2],
-    pub(crate) normal_t: [i16; 2],
+    pub(crate) normal_t: [u16; 2],
 }
 
-mln_engine::vertex_attributes!(ExtrusionUnifiedVertex { pos => "pos": Short2, normal_t => "normal_t": Short2 });
-
-/// [`ExtrusionUnifiedVertex`] with a per-vertex feature row index.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, bytemuck::Pod, bytemuck::Zeroable)]
-#[repr(C)]
-pub(crate) struct ExtrusionUnifiedRowVertex {
-    pub(crate) pos: [i16; 2],
-    pub(crate) normal_t: [i16; 2],
-    pub(crate) feature: u32,
-}
-
-mln_engine::vertex_attributes!(ExtrusionUnifiedRowVertex {
+mln_engine::vertex_attributes!(ExtrusionUnifiedVertex {
     pos => "pos": Short2,
-    normal_t => "normal_t": Short2,
-    feature => "feature": UInt
+    normal_t => "normal_t": UShort2
 });
 
 /// Index stride per bucket vertex inside a unified pulled chunk (`5 * local + slot`):
@@ -329,69 +319,130 @@ pub(crate) struct FillExtrusionWallVertex {
 
 pub(crate) use mln_engine::draw::EvaluatedLight;
 
-/// The roof vertices of the quads of [`wall_quad_vertices`]: each of `roofs`
-/// for each corner of its wall.
-pub(crate) fn wall_quad_roofs(roofs: &[FillExtrusionRoofVertex]) -> Vec<FillExtrusionRoofVertex> {
-    let mut out = Vec::with_capacity(roofs.len() * 4);
-    for &roof in roofs {
-        out.extend_from_slice(&[roof; 4]);
+#[inline]
+fn keeps_bit(bits: &[u64], index: usize) -> bool {
+    bits.get(index >> 6).is_some_and(|&word| (word & (1u64 << (index & 63))) != 0)
+}
+
+/// The roof vertices of the compacted wall quads: each kept entry of `roofs`
+/// repeated for the four corners of its wall.
+pub(crate) fn wall_quad_roofs(
+    roofs: &[FillExtrusionRoofVertex],
+    keep: &[u64],
+    kept_count: usize,
+) -> Vec<FillExtrusionRoofVertex> {
+    let mut out = Vec::with_capacity(kept_count * 4);
+    for (i, &roof) in roofs.iter().enumerate() {
+        if keeps_bit(keep, i) {
+            out.extend_from_slice(&[roof; 4]);
+        }
     }
     out
 }
 
-/// The quads of the walls of `vertices`: each vertex with each corner of the
-/// static quad, in its order. The quad of the wall from a vertex is its four
-/// corners, and the next four are the next vertex's.
-pub(crate) fn wall_quad_vertices(vertices: &[FillExtrusionLayoutVertex]) -> Vec<FillExtrusionWallVertex> {
+/// The quads of the kept walls of `vertices`: each kept vertex with each corner
+/// of the static quad, in its order. Every non-discarded wall keeps both its
+/// start vertex and its immediate successor so `starting_at(4)` still reads the
+/// wall's end vertex while roof-surface and unused discarded vertices are omitted.
+pub(crate) fn wall_quad_vertices(
+    vertices: &[FillExtrusionLayoutVertex],
+    keep: &[u64],
+    kept_count: usize,
+) -> Vec<FillExtrusionWallVertex> {
     let corners = crate::layers::fill_extrusion::fill_extrusion_vertices();
-    let mut quads = Vec::with_capacity(vertices.len() * 4);
-    for &vertex in vertices {
-        for &corner in &corners {
-            quads.push(FillExtrusionWallVertex { corner, vertex });
-        }
-    }
-    quads
-}
-
-fn wall_row_vertices(vertices: &[ExtrusionRowVertex]) -> Vec<WallRowVertex> {
-    let corners = crate::layers::fill_extrusion::fill_extrusion_vertices();
-    let mut quads = Vec::with_capacity(vertices.len() * 4);
-    for &vertex in vertices {
-        for &corner in &corners {
-            quads.push(WallRowVertex { corner, vertex });
-        }
-    }
-    quads
-}
-
-/// Builds quad triangle indices and per-chunk segments for non-discarded wall
-/// edges only (lowest bit of `decimals_ed[0]` clear), avoiding wasted GPU
-/// triangles and vertex shader invocations on ring-closing vertices and
-/// tile-boundary clip edges.
-pub(crate) fn build_wall_indices(decimals_ed: impl ExactSizeIterator<Item = u16>) -> (Vec<u16>, Vec<SegmentBase>) {
-    const SEGMENT_QUADS: usize = MAX_SEGMENT_VERTICES / 4;
-    let walls = decimals_ed.len().saturating_sub(1);
-    let mut indices = Vec::with_capacity(walls * 6);
-    let mut segments = Vec::new();
-    let mut iter = decimals_ed.take(walls);
-    for chunk_start in (0..walls).step_by(SEGMENT_QUADS) {
-        let count = SEGMENT_QUADS.min(walls - chunk_start);
-        let index_offset = indices.len();
-        for local in 0..count {
-            if let Some(word) = iter.next()
-                && (word & 1) == 0
-            {
-                let base = 4 * local as u16;
-                // Counter-clockwise quad winding matching `RenderStaticData::quad_indices`.
-                indices.extend_from_slice(&[base, base + 2, base + 1, base + 1, base + 2, base + 3]);
+    let mut quads = Vec::with_capacity(kept_count * 4);
+    for (i, &vertex) in vertices.iter().enumerate() {
+        if keeps_bit(keep, i) {
+            for &corner in &corners {
+                quads.push(FillExtrusionWallVertex { corner, vertex });
             }
         }
-        let index_length = indices.len() - index_offset;
-        if index_length > 0 {
-            segments.push(SegmentBase::with_lengths(4 * chunk_start, index_offset, 4 * count, index_length));
+    }
+    quads
+}
+
+fn wall_row_vertices(vertices: &[ExtrusionRowVertex], keep: &[u64], kept_count: usize) -> Vec<WallRowVertex> {
+    let corners = crate::layers::fill_extrusion::fill_extrusion_vertices();
+    let mut quads = Vec::with_capacity(kept_count * 4);
+    for (i, &vertex) in vertices.iter().enumerate() {
+        if keeps_bit(keep, i) {
+            for &corner in &corners {
+                quads.push(WallRowVertex { corner, vertex });
+            }
         }
     }
-    (indices, segments)
+    quads
+}
+
+/// Identifies vertices participating in at least one non-discarded,
+/// non-zero-length wall edge (either as start or end vertex) and builds
+/// compacted quad triangle indices and per-chunk segments over only those kept
+/// vertices. Returns `(indices, segments, keep_bitset, kept_vertex_count)`.
+pub(crate) fn build_wall_indices<Src>(
+    src: &[Src],
+    read: impl Fn(&Src) -> ([i16; 2], u16),
+) -> (Vec<u16>, Vec<SegmentBase>, Vec<u64>, usize) {
+    const SEGMENT_QUADS: usize = MAX_SEGMENT_VERTICES / 4;
+    let n = src.len();
+    if n < 2 {
+        return (Vec::new(), Vec::new(), Vec::new(), 0);
+    }
+    let mut keep = vec![0u64; n.div_ceil(64)];
+    let mut indices = Vec::new();
+    let mut segments = Vec::new();
+    let mut kept_count = 0usize;
+    let mut chunk_start = 0usize;
+    let mut chunk_end_slot = 0usize;
+    let mut chunk_index_offset = 0usize;
+    let mut prev_started = false;
+
+    for i in 0..n {
+        let starts = if i + 1 < n {
+            let (p1, word) = read(&src[i]);
+            (word & 1) == 0 && p1 != read(&src[i + 1]).0
+        } else {
+            false
+        };
+        if starts || prev_started {
+            keep[i >> 6] |= 1u64 << (i & 63);
+            let slot = kept_count;
+            kept_count += 1;
+            if starts {
+                if slot - chunk_start >= SEGMENT_QUADS {
+                    let index_length = indices.len() - chunk_index_offset;
+                    if index_length > 0 {
+                        segments.push(SegmentBase::with_lengths(
+                            4 * chunk_start,
+                            chunk_index_offset,
+                            4 * (chunk_end_slot - chunk_start),
+                            index_length,
+                        ));
+                    }
+                    chunk_start = slot;
+                    chunk_index_offset = indices.len();
+                }
+                let base = (4 * (slot - chunk_start)) as u16;
+                // Counter-clockwise quad winding matching `RenderStaticData::quad_indices`.
+                indices.extend_from_slice(&[base, base + 2, base + 1, base + 1, base + 2, base + 3]);
+                chunk_end_slot = slot + 1;
+            }
+        }
+        prev_started = starts;
+    }
+
+    let index_length = indices.len() - chunk_index_offset;
+    if index_length > 0 {
+        segments.push(SegmentBase::with_lengths(
+            4 * chunk_start,
+            chunk_index_offset,
+            4 * (chunk_end_slot - chunk_start),
+            index_length,
+        ));
+    }
+    if kept_count == 0 {
+        keep.clear();
+    }
+    (indices, segments, keep, kept_count)
 }
 
 #[inline]
@@ -404,11 +455,16 @@ fn unpack_wall_normal(bits: u16, own: [f32; 2]) -> [f32; 2] {
     [cos, sin]
 }
 
+/// Packs a 2D unit wall normal into bits 2..16 (bit 2: `nx < 0`, bits 3..16:
+/// diamond projection `ny / (|nx| + |ny|)` in `0..=8190`) with wall marker
+/// bit 1 set and `t = 0` in bit 0 (`| 1` selects the wall's top).
 #[inline]
-fn pack_wall_normal_even(normal: [f32; 2]) -> [i16; 2] {
-    let nx = (normal[0] * 16383.0).round_ties_even().clamp(-16383.0, 16383.0) as i16;
-    let ny = (normal[1] * 32767.0).round_ties_even().clamp(-32767.0, 32767.0) as i16;
-    [nx << 1, ny]
+fn pack_wall_normal_bottom(normal: [f32; 2]) -> u16 {
+    let denom = (normal[0].abs() + normal[1].abs()).max(1e-6);
+    let p = (normal[1] / denom).clamp(-1.0, 1.0);
+    let q = ((p * 4095.0).round_ties_even() as i32 + 4095).clamp(0, 8190) as u16;
+    let nx_neg = u16::from(normal[0] < 0.0) << 2;
+    (q << 3) | nx_neg | 2
 }
 
 struct TriCursor<'a> {
@@ -465,13 +521,11 @@ impl<'a> TriCursor<'a> {
 }
 
 #[inline]
-#[expect(clippy::too_many_arguments, reason = "hot inner helper avoiding closure capture overhead")]
-fn emit_wall_quad<Src, V: Copy>(
+fn emit_wall_quad<Src>(
     src: &[Src],
     w: usize,
-    read: &impl Fn(&Src) -> ([i16; 2], u16, u32),
-    make: &impl Fn([i16; 2], [i16; 2], u32) -> V,
-    out_vertices: &mut Vec<V>,
+    read: &impl Fn(&Src) -> ([i16; 2], u16, u16),
+    out_vertices: &mut Vec<ExtrusionUnifiedVertex>,
     out_indices: &mut Vec<u16>,
     seg: &mut SegmentBase,
     positions: Option<&mut Vec<[i16; 2]>>,
@@ -490,20 +544,20 @@ fn emit_wall_quad<Src, V: Copy>(
     let inv_len = len_sq.sqrt().recip();
     let own = [-dy * inv_len, dx * inv_len];
     let (n1_bot, n2_bot) = if ((d1 | d2) & 2) == 0 {
-        let n = pack_wall_normal_even(own);
+        let n = pack_wall_normal_bottom(own);
         (n, n)
     } else {
-        (pack_wall_normal_even(unpack_wall_normal(d1, own)), pack_wall_normal_even(unpack_wall_normal(d2, own)))
+        (pack_wall_normal_bottom(unpack_wall_normal(d1, own)), pack_wall_normal_bottom(unpack_wall_normal(d2, own)))
     };
-    let n1_top = [n1_bot[0] | 1, n1_bot[1]];
-    let n2_top = [n2_bot[0] | 1, n2_bot[1]];
+    let n1_top = n1_bot | 1;
+    let n2_top = n2_bot | 1;
     let base = seg.vertex_length as u16;
     // Corner order matches `fill_extrusion_vertices()`: `[1,0], [1,1], [0,0], [0,1]`.
     out_vertices.extend_from_slice(&[
-        make(p2, n2_bot, feature),
-        make(p2, n2_top, feature),
-        make(p1, n1_bot, feature),
-        make(p1, n1_top, feature),
+        ExtrusionUnifiedVertex { pos: p2, normal_t: [n2_bot, feature] },
+        ExtrusionUnifiedVertex { pos: p2, normal_t: [n2_top, feature] },
+        ExtrusionUnifiedVertex { pos: p1, normal_t: [n1_bot, feature] },
+        ExtrusionUnifiedVertex { pos: p1, normal_t: [n1_top, feature] },
     ]);
     if let Some(positions) = positions {
         positions.extend_from_slice(&[p2, p2, p1, p1]);
@@ -673,31 +727,42 @@ pub(crate) fn build_unified_pulled_indices<Src>(
     (indices, ranges)
 }
 
-type UnifiedQuadMesh<V> = (Vec<V>, Vec<u16>, Vec<SegmentBase>, Vec<([i16; 2], u32)>, Vec<[i16; 2]>);
+type UnifiedQuadMesh = (Vec<ExtrusionUnifiedVertex>, Vec<u16>, Vec<SegmentBase>, Vec<([i16; 2], u32)>, Vec<[i16; 2]>);
 
 /// Builds a compact unified roof+wall vertex and index buffer for backends
 /// without storage-buffer vertex pulling (WebGL 2 / OpenGL ES). Only referenced
 /// roof vertices and non-discarded, non-zero-length wall quads are emitted in a
 /// single linear pass with pre-sized buffers.
-pub(crate) fn build_unified_quad_mesh<Src, V: Copy>(
+pub(crate) fn build_unified_quad_mesh<Src>(
     src: &[Src],
-    read: impl Fn(&Src) -> ([i16; 2], u16, u32),
-    make: impl Fn([i16; 2], [i16; 2], u32) -> V,
+    read: impl Fn(&Src) -> ([i16; 2], u16, u16),
     triangles: &[u16],
     triangle_segments: &[SegmentBase],
     centroids: &[([i16; 2], u32)],
     keep_positions: bool,
-) -> UnifiedQuadMesh<V> {
+) -> UnifiedQuadMesh {
     let vertex_count = src.len();
     if vertex_count == 0 {
         return (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
     }
 
     let roof_index_count: usize = triangle_segments.iter().map(|s| s.index_length).sum();
-    let max_walls = vertex_count.saturating_sub(centroids.len());
-    let vert_cap = vertex_count + max_walls * 4;
+    let mut real_walls = 0usize;
+    let mut scan_start = 0usize;
+    for &(_, count) in centroids {
+        let poly_end = (scan_start + count as usize).min(vertex_count);
+        let wall_end = poly_end.saturating_sub(1);
+        for w in scan_start..wall_end {
+            let (p1, d1, _) = read(&src[w]);
+            if (d1 & 1) == 0 && p1 != read(&src[w + 1]).0 {
+                real_walls += 1;
+            }
+        }
+        scan_start = poly_end;
+    }
+    let vert_cap = vertex_count.saturating_sub(centroids.len()) + real_walls * 4;
     let mut out_vertices = Vec::with_capacity(vert_cap);
-    let mut out_indices = Vec::with_capacity(roof_index_count + max_walls * 6);
+    let mut out_indices = Vec::with_capacity(roof_index_count + real_walls * 6);
     let mut out_segments: Vec<SegmentBase> = Vec::with_capacity(vert_cap / MAX_SEGMENT_VERTICES + 1);
     let mut out_centroids: Vec<([i16; 2], u32)> = Vec::with_capacity(centroids.len());
     let mut out_positions: Vec<[i16; 2]> = if keep_positions { Vec::with_capacity(vert_cap) } else { Vec::new() };
@@ -742,7 +807,7 @@ pub(crate) fn build_unified_quad_mesh<Src, V: Copy>(
                             let seg_v = seg.vertex_length as u16;
                             remap[v] = u32::from(seg_v) + 1;
                             let (pos, _, feature) = read(&src[v]);
-                            out_vertices.push(make(pos, [0, 0], feature));
+                            out_vertices.push(ExtrusionUnifiedVertex { pos, normal_t: [0, feature] });
                             if keep_positions {
                                 out_positions.push(pos);
                             }
@@ -761,7 +826,6 @@ pub(crate) fn build_unified_quad_mesh<Src, V: Copy>(
                     src,
                     w,
                     &read,
-                    &make,
                     &mut out_vertices,
                     &mut out_indices,
                     seg,
@@ -787,7 +851,7 @@ pub(crate) fn build_unified_quad_mesh<Src, V: Copy>(
                 let roof_first = out_vertices.len();
                 for vertex in &src[poly_start..poly_end] {
                     let (pos, _, feature) = read(vertex);
-                    out_vertices.push(make(pos, [0, 0], feature));
+                    out_vertices.push(ExtrusionUnifiedVertex { pos, normal_t: [0, feature] });
                     if keep_positions {
                         out_positions.push(pos);
                     }
@@ -822,7 +886,6 @@ pub(crate) fn build_unified_quad_mesh<Src, V: Copy>(
                     src,
                     w,
                     &read,
-                    &make,
                     &mut out_vertices,
                     &mut out_indices,
                     seg,
@@ -839,6 +902,12 @@ pub(crate) fn build_unified_quad_mesh<Src, V: Copy>(
     }
 
     out_segments.retain(|s| s.index_length > 0);
+    if out_vertices.capacity() - out_vertices.len() > out_vertices.len() / 16 {
+        out_vertices.shrink_to_fit();
+    }
+    if out_positions.capacity() - out_positions.len() > out_positions.len() / 16 {
+        out_positions.shrink_to_fit();
+    }
     (out_vertices, out_indices, out_segments, out_centroids, out_positions)
 }
 
@@ -888,22 +957,27 @@ pub(crate) struct FillExtrusionBucket {
     pub(crate) wall_indices: GeometryVec<u16>,
     #[wire(skip)]
     pub(crate) wall_segments: Vec<SegmentBase>,
+    /// Bitset of source vertices retained in compacted split wall quad buffers,
+    /// used to align terrain `quad_heights` with `wall_quad_vertices`.
+    #[wire(skip)]
+    wall_quad_keep: Vec<u64>,
     /// Compact unified roof+wall vertices built on upload for backends without
-    /// storage-buffer vertex pulling.
+    /// storage-buffer vertex pulling (8 bytes for both constant and data-driven).
     #[wire(skip)]
     pub(crate) unified_vertices: GeometryVec<ExtrusionUnifiedVertex>,
+    /// True when the bucket has more than `u16::MAX` feature rows and must fall
+    /// back from 16-bit `feature` unified quads to 32-bit split wall quads.
     #[wire(skip)]
-    pub(crate) unified_row_vertices: GeometryVec<ExtrusionUnifiedRowVertex>,
+    pub(crate) unified_feature_overflow: bool,
     /// Combined roof+wall indices for unified quad draws.
     #[wire(skip)]
     pub(crate) unified_indices: GeometryVec<u16>,
     #[wire(skip)]
     pub(crate) unified_ranges: Vec<DrawRange>,
-    /// Polygon centroids aligned to `unified_vertices` / `unified_row_vertices`.
+    /// Polygon centroids aligned to `unified_vertices`.
     #[wire(skip)]
     pub(crate) unified_centroids: Vec<([i16; 2], u32)>,
-    /// Positions aligned to `unified_vertices` / `unified_row_vertices` when
-    /// `keep_positions` is set.
+    /// Positions aligned to `unified_vertices` when `keep_positions` is set.
     #[wire(skip)]
     pub(crate) unified_positions: Vec<[i16; 2]>,
     pub(crate) subdivision_granularity: SubdivisionGranularitySetting,
@@ -1008,8 +1082,9 @@ impl FillExtrusionBucket {
             triangle_segments: Vec::new(),
             wall_indices: GeometryVec::default(),
             wall_segments: Vec::new(),
+            wall_quad_keep: Vec::new(),
             unified_vertices: GeometryVec::default(),
-            unified_row_vertices: GeometryVec::default(),
+            unified_feature_overflow: false,
             unified_indices: GeometryVec::default(),
             unified_ranges: Vec::new(),
             unified_centroids: Vec::new(),
@@ -1143,6 +1218,13 @@ impl FillExtrusionBucket {
     #[must_use]
     pub(crate) fn has_pitched_roofs(&self) -> bool {
         !self.roofs.is_empty()
+    }
+
+    /// Whether source vertex `index` was retained in the compacted split wall
+    /// quad buffer.
+    #[must_use]
+    pub(crate) fn keeps_wall_quad_vertex(&self, index: usize) -> bool {
+        keeps_bit(&self.wall_quad_keep, index)
     }
 
     /// Adds the extrusions of the polygons of `geometry`, a feature's in
@@ -1303,19 +1385,23 @@ impl Bucket for FillExtrusionBucket {
             up.rows(&mut self.paint_property_binders);
             return;
         };
-        let indexed = !self.row_vertices.is_empty() || !self.unified_row_vertices.is_empty();
+        let indexed = !self.row_vertices.is_empty();
         let flat = !self.has_pitched_roofs();
-        let build_unified_pulled = flat && self.has_plain_layer && caps.binds_vertex_buffers;
-        let build_unified_quads = flat && self.has_plain_layer && !caps.binds_vertex_buffers;
-        let needs_split = self.has_pitched_roofs() || self.has_pattern_layer;
-        let needs_outline_buffer = build_unified_pulled || needs_split || self.keep_outline_for_ground;
-        let needs_triangles_buffer = needs_split;
-        let needs_split_wall_quads = needs_split && !instanced_walls(caps);
-
         let not_moved = !self.vertices.is_moved()
             && !self.row_vertices.is_moved()
             && !self.unified_indices.is_moved()
             && (!self.vertices.is_empty() || !self.row_vertices.is_empty());
+        if not_moved && indexed && !caps.binds_vertex_buffers {
+            self.unified_feature_overflow = self.row_vertices.data().iter().any(|v| v.feature > u32::from(u16::MAX));
+        }
+        let build_unified_pulled = flat && self.has_plain_layer && caps.binds_vertex_buffers;
+        let build_unified_quads =
+            flat && self.has_plain_layer && !caps.binds_vertex_buffers && !self.unified_feature_overflow;
+        let needs_split = self.has_pitched_roofs() || self.has_pattern_layer || self.unified_feature_overflow;
+        let needs_outline_buffer = build_unified_pulled || needs_split || self.keep_outline_for_ground;
+        let needs_triangles_buffer = needs_split;
+        let needs_split_wall_quads = needs_split && !instanced_walls(caps);
+
         if not_moved {
             if build_unified_pulled {
                 let (indices, ranges) = if indexed {
@@ -1339,51 +1425,50 @@ impl Bucket for FillExtrusionBucket {
                 self.unified_ranges = ranges;
             }
             if build_unified_quads {
-                let (indices, ranges, centroids, positions) = if indexed {
-                    let (verts, indices, segs, centroids, positions) = build_unified_quad_mesh(
+                let (verts, indices, segs, centroids, positions) = if indexed {
+                    build_unified_quad_mesh(
                         &self.row_vertices.data(),
-                        |v| (v.pos, v.decimals_ed[0], v.feature),
-                        |pos, normal_t, feature| ExtrusionUnifiedRowVertex { pos, normal_t, feature },
+                        |v| (v.pos, v.decimals_ed[0], v.feature as u16),
                         &self.triangles.data(),
                         &self.triangle_segments,
                         &self.centroids,
                         self.keep_positions,
-                    );
-                    *self.unified_row_vertices.get_mut() = verts;
-                    (indices, segs.iter().map(SegmentBase::range).collect(), centroids, positions)
+                    )
                 } else {
-                    let (verts, indices, segs, centroids, positions) = build_unified_quad_mesh(
+                    build_unified_quad_mesh(
                         &self.vertices.data(),
                         |v| (v.a1, v.a2[0], 0),
-                        |pos, normal_t, _| ExtrusionUnifiedVertex { pos, normal_t },
                         &self.triangles.data(),
                         &self.triangle_segments,
                         &self.centroids,
                         self.keep_positions,
-                    );
-                    *self.unified_vertices.get_mut() = verts;
-                    (indices, segs.iter().map(SegmentBase::range).collect(), centroids, positions)
+                    )
                 };
+                *self.unified_vertices.get_mut() = verts;
                 *self.unified_indices.get_mut() = indices;
-                self.unified_ranges = ranges;
+                self.unified_ranges = segs.iter().map(SegmentBase::range).collect();
                 self.unified_centroids = centroids;
                 self.unified_positions = positions;
             }
             if needs_split_wall_quads {
-                let (indices, segments) = if indexed {
-                    build_wall_indices(self.row_vertices.data().iter().map(|v| v.decimals_ed[0]))
+                let (indices, segments, keep, kept_count) = if indexed {
+                    build_wall_indices(&self.row_vertices.data(), |v| (v.pos, v.decimals_ed[0]))
                 } else {
-                    build_wall_indices(self.vertices.data().iter().map(|v| v.a2[0]))
+                    build_wall_indices(&self.vertices.data(), |v| (v.a1, v.a2[0]))
                 };
                 *self.wall_indices.get_mut() = indices;
                 self.wall_segments = segments;
-                if indexed {
-                    up.derive(&self.row_vertices, wall_row_vertices);
-                } else {
-                    up.derive(&self.vertices, wall_quad_vertices);
-                }
-                if self.has_pitched_roofs() {
-                    up.derive(&self.roofs, wall_quad_roofs);
+                self.wall_quad_keep = keep;
+                if kept_count > 0 {
+                    let keep = &self.wall_quad_keep;
+                    if indexed {
+                        up.derive(&self.row_vertices, |v| wall_row_vertices(v, keep, kept_count));
+                    } else {
+                        up.derive(&self.vertices, |v| wall_quad_vertices(v, keep, kept_count));
+                    }
+                    if self.has_pitched_roofs() {
+                        up.derive(&self.roofs, |r| wall_quad_roofs(r, keep, kept_count));
+                    }
                 }
             }
             let keep_split_positions = self.keep_positions && (build_unified_pulled || needs_split);
@@ -1429,11 +1514,7 @@ impl Bucket for FillExtrusionBucket {
             up.indexes(&mut self.wall_indices);
         }
         if build_unified_quads {
-            if indexed {
-                up.vec(&mut self.unified_row_vertices);
-            } else {
-                up.vec(&mut self.unified_vertices);
-            }
+            up.vec(&mut self.unified_vertices);
         }
         if (build_unified_pulled || build_unified_quads) && !self.unified_ranges.is_empty() {
             up.indexes(&mut self.unified_indices);

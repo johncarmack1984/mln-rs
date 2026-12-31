@@ -796,21 +796,26 @@ pub(crate) const FILL_EXTRUSION_UNIFIED: MslSource = MslSource {
 FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_VERTEX_BINDINGS) {
     device const FillExtrusionDrawableUBO& drawable = drawableVector[uboIndex];
     device const ProjectionUBO& projection = projectionVector[uboIndex];
+    const uint packed_normal = uint(vertx.normal_t.x);
+    const uint feature = uint(vertx.normal_t.y);
 ",
-        coalesced_base_and_height_msl!("vertx.feature"),
+        coalesced_base_and_height_msl!("feature"),
         r"
 #if defined(HAS_UNIFORM_u_opacity)
     const float opacity = props.opacity;
 #else
-    const float opacity = clamp(row_number(ROW_DATA, vertx.feature, drawable.row_layout, 12u, drawable.opacity_t), 0.0, 1.0) * props.opacity;
+    const float opacity = clamp(row_number(ROW_DATA, feature, drawable.row_layout, 12u, drawable.opacity_t), 0.0, 1.0) * props.opacity;
 #endif
 
-    const bool is_roof = vertx.normal_t.x == 0 && vertx.normal_t.y == 0;
-    const float t = is_roof ? 1.0 : float(vertx.normal_t.x & 1);
+    const bool is_roof = packed_normal == 0u;
+    const float t = is_roof ? 1.0 : float(packed_normal & 1u);
 #if !defined(DEPTH_ONLY)
-    const float3 normal = is_roof
-        ? float3(0.0, 0.0, 1.0)
-        : float3(float(vertx.normal_t.x >> 1) / 16383.0, float(vertx.normal_t.y) / 32767.0, 0.0);
+    float3 normal = float3(0.0, 0.0, 1.0);
+    if (!is_roof) {
+        const float py = (float(packed_normal >> 3u) - 4095.0) / 4095.0;
+        const float px = (1.0 - abs(py)) * ((packed_normal & 4u) != 0u ? -1.0 : 1.0);
+        normal = float3(normalize(float2(px, py)), 0.0);
+    }
 #endif
 
 #if defined(TERRAIN)
@@ -824,7 +829,7 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_
     const float2 at = float2(vertx.pos);
     const float4 position = opacity > 0.0 ? projectTileFor3D(at, z, projection) : float4(0.0);
 ",
-        unified_plain_finish_msl!("vertx.feature", "vertx.ground_height.y"),
+        unified_plain_finish_msl!("feature", "vertx.ground_height.y"),
         r"
 }
 "

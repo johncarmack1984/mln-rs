@@ -589,13 +589,10 @@ fn properties_have_a_source_and_binding_names_are_unique() {
             program.textures.iter().filter(|texture| !texture.is_unused()).map(|texture| texture.name).collect();
         let distinct: BTreeSet<&str> = textures.iter().copied().collect();
         assert_eq!(distinct.len(), textures.len(), "{}: two textures have a name", program.name);
+        let reads_rows = textures.contains(&"feature_rows") || program.buffers.iter().any(|b| b.name == "featureRows");
         if attributes.contains(&"feature") {
-            assert!(
-                textures.contains(&"feature_rows") || program.buffers.iter().any(|b| b.name == "featureRows"),
-                "{}: no feature rows",
-                program.name
-            );
-        } else if !attributes.is_empty() {
+            assert!(reads_rows, "{}: no feature rows", program.name);
+        } else if !attributes.is_empty() && !reads_rows {
             for property in program.properties {
                 assert!(attributes.contains(&property.name), "{}: no attribute {}", program.name, property.name);
             }

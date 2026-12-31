@@ -89,9 +89,9 @@ use mln_style::types::{FillExtrusionRoofOrientationType, FillExtrusionRoofShapeT
 
 use crate::layers::atlas_binding::AtlasBinding;
 use crate::layers::fill_extrusion::bucket::{
-    ExtrusionRowVertex, ExtrusionUnifiedRowVertex, ExtrusionUnifiedVertex, FillExtrusionBinders, FillExtrusionBucket,
-    FillExtrusionLayoutSpec, FillExtrusionLayoutVertex, FillExtrusionRoofVertex, FillExtrusionStaticVertex,
-    FillExtrusionWallVertex, RoofStyle, WallRowVertex,
+    ExtrusionRowVertex, ExtrusionUnifiedVertex, FillExtrusionBinders, FillExtrusionBucket, FillExtrusionLayoutSpec,
+    FillExtrusionLayoutVertex, FillExtrusionRoofVertex, FillExtrusionStaticVertex, FillExtrusionWallVertex, RoofStyle,
+    WallRowVertex,
 };
 use crate::layers::fill_extrusion::elevation::reads_elevation;
 use crate::layers::fill_extrusion::programs;
@@ -337,9 +337,12 @@ impl ExtrusionTile {
             .then(|| {
                 heights
                     .chunks_exact(stride)
-                    .flat_map(|wall| std::iter::repeat_n(wall, 4).flatten().copied())
+                    .enumerate()
+                    .filter(|&(i, _)| bucket.keeps_wall_quad_vertex(i))
+                    .flat_map(|(_, wall)| std::iter::repeat_n(wall, 4).flatten().copied())
                     .collect::<Vec<f32>>()
             })
+            .filter(|quad_heights| !quad_heights.is_empty())
             .and_then(|quad_heights| self.quad_heights.write_for(res, ground, tile, bounds, &quad_heights));
         let heights = self.heights.write_for(res, ground, tile, bounds, &heights);
         for draw in self.draws.iter_mut().chain(self.shadow_casters.iter_mut()) {
@@ -416,10 +419,17 @@ impl Walls {
     }
 
     /// How a layer's walls draw on `res`'s device, of a bucket whose roofs
-    /// are all flat unless `pitched`.
-    fn of(res: &Resources<'_>, has_pattern: bool, pitched: bool) -> Walls {
+    /// are all flat unless `pitched`. `feature_overflow` forces the 32-bit
+    /// split quad path when a tile has more than `u16::MAX` feature rows.
+    fn of(res: &Resources<'_>, has_pattern: bool, pitched: bool, feature_overflow: bool) -> Walls {
         if !has_pattern && !pitched {
-            if res.caps().binds_vertex_buffers { Walls::UnifiedPulled } else { Walls::UnifiedQuads }
+            if res.caps().binds_vertex_buffers {
+                Walls::UnifiedPulled
+            } else if !feature_overflow {
+                Walls::UnifiedQuads
+            } else {
+                Walls::Quads
+            }
         } else if instanced_walls(res.caps()) {
             Walls::Instanced
         } else {
@@ -821,7 +831,7 @@ impl Layer for RenderFillExtrusionLayer {
         };
         let depth_pass = translucent(&cx.values.evaluated) || has_pattern;
         for pitched in roof_variants(cx.values) {
-            let walls = Walls::of(&cx.res, has_pattern, pitched);
+            let walls = Walls::of(&cx.res, has_pattern, pitched, false);
             let shaders = ExtrusionShaders {
                 source_only,
                 has_pattern,
@@ -1229,7 +1239,7 @@ impl TileBuilder<'_> {
         // A wall from each vertex to the next, but from the last, which
         // ends a ring.
         let walls = vertex_count.saturating_sub(1);
-        let quads = (self.walls == Walls::Quads).then(|| {
+        let quads = (self.walls == Walls::Quads && !bucket.wall_segments.is_empty()).then(|| {
             if indexed {
                 derived_vertices(geometry, &bucket.row_vertices)
             } else {
@@ -1242,7 +1252,9 @@ impl TileBuilder<'_> {
         let roofs = bucket.has_pitched_roofs().then(|| bucket_vertices(geometry, &bucket.roofs)).flatten();
         let pitched = roofs.is_some();
         let wall_roofs = match &roofs {
-            Some(_) if self.walls == Walls::Quads => derived_vertices(geometry, &bucket.roofs),
+            Some(_) if self.walls == Walls::Quads => {
+                (!bucket.wall_segments.is_empty()).then(|| derived_vertices(geometry, &bucket.roofs)).flatten()
+            }
             roofs => roofs.clone(),
         };
         let wall_roofs = wall_roofs.as_ref().map(VertexBinding::of::<FillExtrusionRoofVertex>);
@@ -1251,14 +1263,16 @@ impl TileBuilder<'_> {
         let row_layout = binders.row_layout(self.has_pattern) | u32::from(indexed) << 31;
         let mut wall_vertices: Vec<VertexBinding> = Vec::new();
         let (wall_instances, wall_vertex_count, wall_indexes, wall_ranges) = if let Some(quad_vertices) = &quads {
+            let mut quad_vcount = 0;
             if let Some(quad_vertices) = quad_vertices {
+                quad_vcount = quad_vertices.count().saturating_sub(4);
                 wall_vertices.extend(read_wall_quads(quad_vertices, indexed));
             }
             wall_vertices.extend(wall_roofs);
             let indexes =
                 (!bucket.wall_segments.is_empty()).then(|| bucket_indexes(geometry, &bucket.wall_indices)).flatten();
             let ranges: Vec<DrawRange> = bucket.wall_segments.iter().map(SegmentBase::range).collect();
-            (None, 4 * walls, indexes, ranges)
+            (None, quad_vcount, indexes, ranges)
         } else if let (Some(static_vertices), Some(static_indices)) = (self.static_vertices, self.static_indices) {
             let (corners, outline) = read_wall_instances(static_vertices, &vertices, indexed);
             wall_vertices.push(corners);
@@ -1473,21 +1487,12 @@ impl TileBuilder<'_> {
                 (indexed, Some(vertices), Vec::new(), count)
             }
             Walls::UnifiedQuads => {
-                let indexed = !bucket.unified_row_vertices.is_empty();
-                let Some(vertices) = (if indexed {
-                    bucket_vertices(geometry, &bucket.unified_row_vertices)
-                } else {
-                    bucket_vertices(geometry, &bucket.unified_vertices)
-                }) else {
+                let Some(vertices) = bucket_vertices(geometry, &bucket.unified_vertices) else {
                     return self.empty_tile();
                 };
                 let count = vertices.count();
-                let binding = if indexed {
-                    VertexBinding::of::<ExtrusionUnifiedRowVertex>(&vertices)
-                } else {
-                    VertexBinding::of::<ExtrusionUnifiedVertex>(&vertices)
-                };
-                (indexed, None, vec![binding], count)
+                let binding = VertexBinding::of::<ExtrusionUnifiedVertex>(&vertices);
+                (false, None, vec![binding], count)
             }
             Walls::Instanced | Walls::Quads => return self.empty_tile(),
         };
@@ -1807,7 +1812,12 @@ impl RenderFillExtrusionLayer {
         occludes: Occludes,
         shadow_map: Option<&Texture>,
     ) -> ExtrusionTile {
-        let walls = Walls::of(res, has_pattern, render_data.bucket.has_pitched_roofs());
+        let walls = Walls::of(
+            res,
+            has_pattern,
+            render_data.bucket.has_pitched_roofs(),
+            render_data.bucket.unified_feature_overflow,
+        );
         let (static_vertices, static_indices) = if walls == Walls::Instanced {
             let v = &*self
                 .static_data_vertices

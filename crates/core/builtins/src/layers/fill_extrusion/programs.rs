@@ -122,8 +122,9 @@ const FILL_EXTRUSION_ROOF: Attribute = Attribute::new("roof", UShort4).only_in(V
 
 const FILL_EXTRUSION_DECIMALS_ED: Attribute = Attribute::new("decimals_ed", UShort2);
 
-/// Packed wall normal + top/bottom flag (`normal_t == [0, 0]` for roofs).
-const FILL_EXTRUSION_NORMAL_T: Attribute = Attribute::new("normal_t", Short2);
+/// Packed wall normal + top/bottom flag (`x == 0` for roofs) and 16-bit feature
+/// row index (`y`).
+const FILL_EXTRUSION_NORMAL_T: Attribute = Attribute::new("normal_t", UShort2);
 
 /// Anchor height and, with wall occlusion, local ground height at a unified vertex.
 const UNIFIED_GROUND: Attribute = Attribute::new("ground_height", Float2).only_in(Variants::Standing);
@@ -344,7 +345,7 @@ pub static FILL_EXTRUSION_UNIFIED: Program = Program {
     paint_params: Some(Stages::Fragment),
     projection: Projection::PerDraw,
     clip_layer_depth: false,
-    attributes: &[POS, FILL_EXTRUSION_NORMAL_T, FEATURE, UNIFIED_GROUND],
+    attributes: &[POS, FILL_EXTRUSION_NORMAL_T, UNIFIED_GROUND],
     instance_attributes: &[],
     textures: &[ELEVATION_COLORS, SHADOW_MAP, ROW_TEXTURE],
     properties: FILL_EXTRUSION_PULLED_PROPERTIES,

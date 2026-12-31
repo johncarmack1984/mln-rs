@@ -900,6 +900,8 @@ pub(crate) const FILL_EXTRUSION_UNIFIED: GlslSource = GlslSource {
         unified_plain_vertex!(),
         r"
 void main() {
+    highp uint packed_normal = uint(a_normal_t.x);
+    highp uint a_feature = uint(a_normal_t.y);
 ",
         coalesced_base_and_height_glsl!("a_feature"),
         r"
@@ -907,20 +909,24 @@ void main() {
 #if defined(HAS_UNIFORM_u_opacity)
     opacity = props.opacity;
 #else
-    opacity = clamp(row_number(uint(a_feature), MLN_drawableVector_row_layout, 12u, MLN_drawableVector_opacity_t), 0.0, 1.0) * props.opacity;
+    opacity = clamp(row_number(a_feature, MLN_drawableVector_row_layout, 12u, MLN_drawableVector_opacity_t), 0.0, 1.0) * props.opacity;
     if (opacity <= 0.0) {
         gl_Position = vec4(0.0);
         return;
     }
 #endif
 
-    highp ivec2 normal_t = ivec2(a_normal_t);
-    bool is_roof = normal_t.x == 0 && normal_t.y == 0;
-    float t = is_roof ? 1.0 : float(normal_t.x & 1);
+    bool is_roof = packed_normal == 0u;
+    float t = is_roof ? 1.0 : float(packed_normal & 1u);
 #ifndef DEPTH_ONLY
-    vec3 normal = is_roof
-        ? vec3(0.0, 0.0, 1.0)
-        : vec3(float(normal_t.x >> 1) / 16383.0, float(normal_t.y) / 32767.0, 0.0);
+    vec3 normal;
+    if (is_roof) {
+        normal = vec3(0.0, 0.0, 1.0);
+    } else {
+        float py = (float(packed_normal >> 3u) - 4095.0) / 4095.0;
+        float px = (1.0 - abs(py)) * ((packed_normal & 4u) != 0u ? -1.0 : 1.0);
+        normal = vec3(normalize(vec2(px, py)), 0.0);
+    }
 #endif
 
 #ifdef TERRAIN

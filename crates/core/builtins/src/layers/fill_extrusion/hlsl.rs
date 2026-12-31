@@ -818,25 +818,30 @@ pub(crate) const FILL_EXTRUSION_UNIFIED: HlslSource = HlslSource {
 
 Varyings main(VertexInput input) {
     Varyings output = (Varyings)0;
+    uint packed_normal = uint(input.a_normal_t.x);
+    uint feature = uint(input.a_normal_t.y);
 ",
-        coalesced_base_and_height_hlsl!("input.a_feature"),
+        coalesced_base_and_height_hlsl!("feature"),
         r"
 #if defined(HAS_UNIFORM_u_opacity)
     float opacity = props.opacity;
 #else
-    float opacity = clamp(row_number(ROW_DATA, input.a_feature, drawableVector[ubo_index].row_layout, 12u, drawableVector[ubo_index].opacity_t), 0.0, 1.0) * props.opacity;
+    float opacity = clamp(row_number(ROW_DATA, feature, drawableVector[ubo_index].row_layout, 12u, drawableVector[ubo_index].opacity_t), 0.0, 1.0) * props.opacity;
     if (opacity <= 0.0) {
         output.position = (float4)0.0;
         return output;
     }
 #endif
 
-    bool is_roof = input.a_normal_t.x == 0 && input.a_normal_t.y == 0;
-    float t = is_roof ? 1.0 : float(input.a_normal_t.x & 1);
+    bool is_roof = packed_normal == 0u;
+    float t = is_roof ? 1.0 : float(packed_normal & 1u);
 #ifndef DEPTH_ONLY
-    float3 normal = is_roof
-        ? float3(0.0, 0.0, 1.0)
-        : float3(float(input.a_normal_t.x >> 1) / 16383.0, float(input.a_normal_t.y) / 32767.0, 0.0);
+    float3 normal = float3(0.0, 0.0, 1.0);
+    if (!is_roof) {
+        float py = (float(packed_normal >> 3u) - 4095.0) / 4095.0;
+        float px = (1.0 - abs(py)) * ((packed_normal & 4u) != 0u ? -1.0 : 1.0);
+        normal = float3(normalize(float2(px, py)), 0.0);
+    }
 #endif
 
 #ifdef TERRAIN
@@ -849,7 +854,7 @@ Varyings main(VertexInput input) {
 
     float2 at = float2(input.a_pos);
 ",
-        unified_plain_finish_hlsl!("input.a_feature", "input.a_ground_height.y"),
+        unified_plain_finish_hlsl!("feature", "input.a_ground_height.y"),
         r"
 }
 ",
