@@ -22,7 +22,8 @@
 # (`--jobs-frontend=4`), mark large mostly-unused dependencies with
 # `-Z profile-hint-mostly-unused` so rustc skips compiling uncalled functions,
 # and use opt-level "s" except for the leaf crates whose hot loops decode,
-# decompress and triangulate tiles (`HOT_CRATES`), which take opt-level 3.
+# decompress and triangulate tiles (`HOT_CRATES`), which take opt-level 3, and
+# each build's cold glue crates (`cold_crates`), which take opt-level "z".
 # Release map builds also enable MIR move elimination
 # (`-Z mir-move-elimination=yes`) to avoid redundant stack copies; shapers
 # leave it off because shrinking helpers pushes `skrifa` and `read-fonts`
@@ -52,6 +53,8 @@ web_build() {
     # Crates of which browser builds call only a small fraction; scoped per
     # build to the packages present in its dependency graph.
     local hint_unused=(web-sys js-sys)
+    # Non-rendering glue crates scoped to each build's dependency graph.
+    local cold_crates=()
     shift 4
     case "$build" in
         c-webgpu)
@@ -59,12 +62,14 @@ web_build() {
             hint_unused+=(hotpath)
             immediate_abort=true
             mir_move_elimination=true
+            cold_crates=(mln-rs-c mln-rs-runtime mln-rs-plugin-abi)
             ;;
         c-gl)
             packages=(-p mln-rs-c --no-default-features --features "mln-rs-c/gl,mln-rs-c/mvt,mln-rs-c/pmtiles,mln-rs-c/spatial-expressions,mln-rs-c/locale,mln-rs-c/mlt,mln-rs-c/layers,mln-rs-c/video,mln-rs-c/plugins")
             hint_unused+=(hotpath)
             immediate_abort=true
             mir_move_elimination=true
+            cold_crates=(mln-rs-c mln-rs-runtime mln-rs-plugin-abi)
             ;;
         c-shaper-webgpu | c-shaper-gl)
             packages=(-p mln-rs-web-shaper)
@@ -74,11 +79,13 @@ web_build() {
             packages=(-p mln-rs-web)
             hint_unused+=(hotpath naga object)
             mir_move_elimination=true
+            cold_crates=(mln-rs-web mln-rs-example-common)
             ;;
         demo-webgl)
             packages=(-p mln-rs-web --no-default-features --features webgl)
             hint_unused+=(hotpath naga object)
             mir_move_elimination=true
+            cold_crates=(mln-rs-web mln-rs-example-common)
             ;;
         demo-shaper)
             packages=(-p mln-rs-web-shaper)
@@ -102,6 +109,9 @@ web_build() {
         local -x CARGO_PROFILE_RELEASE_OPT_LEVEL=s
         for crate in "${HOT_CRATES[@]}"; do
             config+=(--config "profile.release.package.\"$crate\".opt-level=3")
+        done
+        for crate in ${cold_crates[@]+"${cold_crates[@]}"}; do
+            config+=(--config "profile.release.package.\"$crate\".opt-level=\"z\"")
         done
         for crate in "${hint_unused[@]}"; do
             config+=(--config "profile.release.package.\"$crate\".hint-mostly-unused=true")
