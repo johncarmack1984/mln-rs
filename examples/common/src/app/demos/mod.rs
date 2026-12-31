@@ -21,6 +21,7 @@ mod street_names;
 mod sunlight;
 mod true_width;
 mod weather;
+mod world_flags;
 
 use crate::app::Entry;
 
@@ -43,6 +44,7 @@ pub(super) fn gallery() -> Vec<Entry> {
         Entry::of::<true_width::TrueWidth>(),
         Entry::of::<street_names::StreetNames>(),
         Entry::of::<highway_shields::HighwayShields>(),
+        Entry::of::<world_flags::WorldFlags>(),
         Entry::of::<open_now::OpenNow>(),
         Entry::of::<city_flights::CityFlights>(),
         Entry::of::<roof_gallery::RoofGallery>(),
@@ -142,6 +144,9 @@ mod tests {
 
         let heat = heat_spread::HeatSpread::default();
         Style::from_json(style_reg, &heat.build_style_json()).expect("heat-spread style parses");
+
+        let flags = world_flags::WorldFlags::default();
+        Style::from_json(style_reg, &flags.build_style_json()).expect("world-flags style parses");
     }
 
     #[test]

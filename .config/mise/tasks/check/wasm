@@ -45,7 +45,10 @@ lacks '^rusqlite ' -p mln-rs-web --edges normal
 lacks '^cc ' -p mln-rs-web --edges normal,build,no-proc-macro
 lacks '^(mln-rs-gl|glow|mln-rs-wgpu|wgpu) ' -p mln-rs-web --edges normal
 lacks '^(mln-rs-webgpu|mln-rs-wgpu|wgpu) ' -p mln-rs-web --no-default-features --features webgl --edges normal
-lacks '^(png|image-webp|harfrust|skrifa|ab_glyph_rasterizer|wuff) ' -p mln-rs-web --edges normal
+# `resvg` 0.50 enables `tiny-skia`'s default `png-format` feature, bringing
+# `png` into `mln-rs-web` via `mln-rs-vector-sprites` (stripped by LTO in
+# release builds); `mln-rs-c` below still forbids `png` outright.
+lacks '^(image-webp|harfrust|skrifa|ab_glyph_rasterizer|wuff) ' -p mln-rs-web --edges normal
 lacks '^icu_' -p mln-rs-web --edges normal
 lacks '^tracing-subscriber ' -p mln-rs-web --edges normal
 for backend in webgpu gl; do

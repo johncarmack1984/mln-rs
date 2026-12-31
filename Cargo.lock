@@ -2951,6 +2951,7 @@ dependencies = [
  "mln-rs-regex",
  "mln-rs-space",
  "mln-rs-style",
+ "mln-rs-vector-sprites",
  "parking_lot",
  "serde",
  "serde_json",

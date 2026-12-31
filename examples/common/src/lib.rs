@@ -70,6 +70,7 @@ pub fn registry_with_clock(clock: OpeningHoursClock) -> Arc<Registry> {
 
     // Sprite plugins
     builder.add_sprite_plugin(app::forecast_sprite::ForecastSprites).expect("forecast sprites register once");
+    mln_vector_sprites::register(&mut builder).expect("vector-sprites registers once");
 
     // Expression plugins
     builder.add_expression_plugin(CameraScalePlugin::new()).expect("camera-scale registers once");
@@ -137,6 +138,7 @@ mod tests {
         assert!(style.layer_type(mln_particles::LAYER_TYPE).is_some());
         assert!(style.layer_type(mln_clip::LAYER_TYPE).is_some());
         assert!(registry.sprite_type("forecast").is_some());
+        assert!(registry.sprite_type("svg").is_some());
         assert!(style.functions().get(mln_camera_scale::CAMERA_SCALE_EXPRESSION).is_some());
         assert!(style.functions().get(mln_debug_overlays::TILE_DEBUG_COLOR_EXPRESSION).is_some());
         assert!(style.functions().get(mln_regex::REGEX_MATCH_EXPRESSION).is_some());
