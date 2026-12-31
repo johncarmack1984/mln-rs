@@ -306,6 +306,107 @@ fn draws_read_the_element_at_their_global_index() {
     }
 }
 
+/// Draws red through the projection that its draw binds.
+static OWN_PROJECTION: Program = Program {
+    name: "OwnProjectionShader",
+    buffers: &[],
+    paint_params: None,
+    projection: Projection::Own,
+    clip_layer_depth: false,
+    attributes: &[Attribute { name: "pos", format: AttributeDataType::Short2, variants: Variants::All }],
+    instance_attributes: &[],
+    textures: &[],
+    properties: &[],
+    defines: &[],
+    sources: Sources::NONE.glsl_es(&GlslEsSource {
+        vertex: "\nvoid main() { gl_Position = MLN_PROJECTION_matrix * vec4(a_pos, 0.0, 1.0); }\n",
+        fragment: "\nvoid main() { fragColor = vec4(1.0, 0.0, 0.0, 1.0); }\n",
+        declarations: &GlslEsDeclarations::DEFAULT,
+    }),
+};
+
+/// A program with a projection of its own, as a plugin's can have, draws
+/// through the one its draw binds, and a write of it reaches the next draw,
+/// under both UBOs and default-block uniforms.
+#[test]
+fn draws_read_their_own_projection() {
+    for windows in [StorageWindows::Single, StorageWindows::DefaultUniforms] {
+        let Some(mut gpu) = gpu() else {
+            return;
+        };
+        gpu.set_storage_windows(windows);
+        let size = Size { width: 4, height: 4 };
+        let color = gpu
+            .create_texture(&TextureDesc {
+                label: "color",
+                size,
+                format: TextureFormat::Rgba8Unorm,
+                usage: TextureUsage { render_target: true, copy_src: true, ..TextureUsage::default() },
+                mipmapped: false,
+                sample_count: 1,
+            })
+            .unwrap();
+        let shader = gpu.create_shader(&ShaderKey::new(&OWN_PROJECTION)).unwrap();
+        let quad =
+            buffer(&mut gpu, BufferUsage::Vertex, bytemuck::cast_slice(&[[-1i16, -1], [1, -1], [-1, 1], [1, 1]]));
+        let indices = buffer(&mut gpu, BufferUsage::Index, bytemuck::cast_slice(&[0u16, 1, 2, 1, 2, 3]));
+        let projection = buffer(&mut gpu, BufferUsage::Uniform, bytemuck::bytes_of(&SHOWN));
+        let bindings = gpu
+            .create_bindings(&BindingsDesc {
+                label: "own projection",
+                shader,
+                entries: &[whole(PROJECTION_ID.into(), projection, bytemuck::bytes_of(&SHOWN))],
+            })
+            .unwrap();
+        let layouts = layouts();
+        let geometry = gpu
+            .create_geometry(&GeometryDesc {
+                shader,
+                vertex_buffers: &[VertexBufferBinding {
+                    layout: &layouts[0],
+                    slice: BufferSlice { buffer: quad, offset: 0 },
+                }],
+                index_buffer: indices,
+            })
+            .unwrap();
+        let targets = TargetFormats::single(Some(TextureFormat::Rgba8Unorm), None);
+        let pipeline = gpu
+            .create_pipeline(&PipelineDesc { shader, vertex_buffers: &layouts, state: background_state(), targets })
+            .unwrap();
+        let pass = PassDesc {
+            label: "own",
+            color: Some(ColorAttachment::stored(color, LoadOp::Clear(Rgba::new(0.0, 0.0, 0.0, 1.0)))),
+            depth_stencil: None,
+        };
+        let draw = Draw {
+            pipeline,
+            bindings,
+            geometry,
+            first_index: 0,
+            index_count: 6,
+            base_vertex: 0,
+            first_instance: 0,
+            instance_count: 1,
+            global_index: 0,
+            dynamic: DynamicState {
+                depth_range: (0.0, 1.0),
+                scissor: Scissor { x: 0, y: 0, width: size.width, height: size.height },
+                stencil_reference: 0,
+                blend_constant: Rgba::new(0.0, 0.0, 0.0, 1.0),
+                line_width: 1.0,
+            },
+        };
+        // A projection of zeros draws nothing.
+        for (written, expected) in [(SHOWN, [255, 0, 0, 255]), (ProjectionUBO::default(), [0, 0, 0, 255])] {
+            gpu.write_buffer(projection, 0, bytemuck::bytes_of(&written)).unwrap();
+            gpu.begin_pass(&pass).unwrap();
+            gpu.draw(&draw).unwrap();
+            gpu.end_pass().unwrap();
+            assert_eq!(read_texels(&mut gpu, color, TextureRegion::whole(size)).unwrap()[..4], expected, "{windows:?}");
+        }
+    }
+}
+
 mln_gfx::uniform_block! {
     /// A storage block mixing signed/unsigned integers, floats, vectors, a
     /// matrix, a `Vec4Array`, and a trailing pad to exercise every member type
