@@ -16,14 +16,17 @@
 #
 # All browser builds enable wasm's 128-bit SIMD (`simd128`): `OffscreenCanvas`
 # already requires Safari 16.4+, Chromium, or Firefox, all of which support
-# `simd128`, shrinking the modules and offsetting `HOT_CRATES`'s size cost.
+# `simd128`, shrinking the modules and offsetting `hot_crates`'s size cost.
 # Release builds optimize std for size, strip caller location metadata
 # (`-Z location-detail=none`), parallelize rustc's frontend
 # (`--jobs-frontend=4`), mark large mostly-unused dependencies with
 # `-Z profile-hint-mostly-unused` so rustc skips compiling uncalled functions,
-# and use opt-level "s" except for the leaf crates whose hot loops decode,
-# decompress and triangulate tiles (`HOT_CRATES`), which take opt-level 3, and
-# each build's cold glue crates (`cold_crates`), which take opt-level "z".
+# and default to opt-level "z" everywhere. Only small pure-compute leaf crates
+# (`hot_crates`) take opt-level 3, while `--cfg mln_wasm_opt_speed` enables
+# function-level `#[optimize(speed)]` on the small set of hot inner loops in
+# `mln_engine`, `mln_builtins`, and `mln_style`. `simdutf8` is kept at
+# opt-level 3 so LLVM inlines its `v128` helpers instead of emitting
+# `(param ... v128)` functions (JSC ARM64 JIT safety).
 # Release map builds also enable MIR move elimination
 # (`-Z mir-move-elimination=yes`) to avoid redundant stack copies; shapers
 # leave it off because shrinking helpers pushes `skrifa` and `read-fonts`
@@ -43,10 +46,11 @@
 # what they share. The flags go to wasm-opt: `--strip-debug` to ship, or `-g`
 # to keep the function names.
 
-# Leaf crates whose inner loops decompress, decode, and triangulate tile
-# geometry; small enough for opt-level 3 while larger engine crates stay at
-# opt-level "s".
-HOT_CRATES=(earcut fast-mvt zlib-rs)
+# Pure-compute leaf crates whose inner loops decode tiles, validate UTF-8, or
+# decompress streams. Scoped per build inside `web_build`. (`earcut` is
+# omitted because `Earcut<N>` is generic and monomorphized in `mln_builtins`.)
+MAP_HOT_CRATES=(buffa fast-mvt mlt-core simdutf8 zlib-rs)
+SHAPER_HOT_CRATES=(ab_glyph_rasterizer zlib-rs)
 
 web_build() {
     local checkout="$1" target="$2" profile="$3" build="$4"
@@ -54,42 +58,44 @@ web_build() {
     # Crates of which browser builds call only a small fraction; scoped per
     # build to the packages present in its dependency graph.
     local hint_unused=(web-sys js-sys)
-    # Non-rendering glue crates scoped to each build's dependency graph.
-    local cold_crates=()
+    # Leaf compute crates compiled at opt-level 3, scoped per build.
+    local hot_crates=()
     shift 4
     case "$build" in
         c-webgpu)
             packages=(-p mln-rs-c --no-default-features --features "mln-rs-c/webgpu,mln-rs-c/mvt,mln-rs-c/pmtiles,mln-rs-c/spatial-expressions,mln-rs-c/locale,mln-rs-c/mlt,mln-rs-c/layers,mln-rs-c/video,mln-rs-c/plugins")
             hint_unused+=(hotpath)
+            hot_crates=("${MAP_HOT_CRATES[@]}")
             immediate_abort=true
             mir_move_elimination=true
-            cold_crates=(mln-rs-c mln-rs-runtime mln-rs-plugin-abi)
             ;;
         c-gl)
             packages=(-p mln-rs-c --no-default-features --features "mln-rs-c/gl,mln-rs-c/mvt,mln-rs-c/pmtiles,mln-rs-c/spatial-expressions,mln-rs-c/locale,mln-rs-c/mlt,mln-rs-c/layers,mln-rs-c/video,mln-rs-c/plugins")
             hint_unused+=(hotpath)
+            hot_crates=("${MAP_HOT_CRATES[@]}")
             immediate_abort=true
             mir_move_elimination=true
-            cold_crates=(mln-rs-c mln-rs-runtime mln-rs-plugin-abi)
             ;;
         c-shaper-webgpu | c-shaper-gl)
             packages=(-p mln-rs-web-shaper)
+            hot_crates=("${SHAPER_HOT_CRATES[@]}")
             immediate_abort=true
             ;;
         demo)
             packages=(-p mln-rs-web)
             hint_unused+=(hotpath naga object)
+            hot_crates=("${MAP_HOT_CRATES[@]}")
             mir_move_elimination=true
-            cold_crates=(mln-rs-web mln-rs-example-common)
             ;;
         demo-webgl)
             packages=(-p mln-rs-web --no-default-features --features webgl)
             hint_unused+=(hotpath naga object)
+            hot_crates=("${MAP_HOT_CRATES[@]}")
             mir_move_elimination=true
-            cold_crates=(mln-rs-web mln-rs-example-common)
             ;;
         demo-shaper)
             packages=(-p mln-rs-web-shaper)
+            hot_crates=("${SHAPER_HOT_CRATES[@]}")
             immediate_abort=true
             ;;
         *)
@@ -107,17 +113,14 @@ web_build() {
         # Only nightly can rebuild std with its smaller implementations.
         cargo+=("+$MLN_NIGHTLY")
         config+=("-Zbuild-std=std,panic_abort" -Zbuild-std-features=optimize_for_size -Zprofile-hint-mostly-unused)
-        local -x CARGO_PROFILE_RELEASE_OPT_LEVEL=s
-        for crate in "${HOT_CRATES[@]}"; do
+        local -x CARGO_PROFILE_RELEASE_OPT_LEVEL=z
+        for crate in ${hot_crates[@]+"${hot_crates[@]}"}; do
             config+=(--config "profile.release.package.\"$crate\".opt-level=3")
-        done
-        for crate in ${cold_crates[@]+"${cold_crates[@]}"}; do
-            config+=(--config "profile.release.package.\"$crate\".opt-level=\"z\"")
         done
         for crate in "${hint_unused[@]}"; do
             config+=(--config "profile.release.package.\"$crate\".hint-mostly-unused=true")
         done
-        RUSTFLAGS="${RUSTFLAGS} -Z location-detail=none -Z unstable-options --jobs-frontend=4"
+        RUSTFLAGS="${RUSTFLAGS} --cfg mln_wasm_opt_speed -Z location-detail=none -Z unstable-options --jobs-frontend=4"
         if [[ "$mir_move_elimination" == true ]]; then
             RUSTFLAGS="${RUSTFLAGS} -Z mir-move-elimination=yes"
         fi

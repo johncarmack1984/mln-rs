@@ -43,6 +43,7 @@ pub fn classify_rings<'a>(rings: impl Into<GeometryRef<'a>>) -> Vec<GeometryColl
 
 /// Classifies only the polygons whose outer ring passes `include`, keeping
 /// each selected polygon's holes.
+#[cfg_attr(mln_wasm_opt_speed, optimize(speed))]
 pub fn classify_rings_if<'a>(
     rings: impl Into<GeometryRef<'a>>,
     mut include: impl FnMut(&[Point<i16>]) -> bool,

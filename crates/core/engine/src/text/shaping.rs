@@ -1365,6 +1365,7 @@ fn break_lines(
 
 /// Shapes `text` with `options` into `out`, reusing `out`'s glyph buffer
 /// across labels.
+#[cfg_attr(mln_wasm_opt_speed, optimize(speed))]
 pub fn shape_text_into(
     text: &TaggedString,
     options: &ShapingOptions,

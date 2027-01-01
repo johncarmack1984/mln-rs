@@ -644,6 +644,7 @@ impl Expr {
     }
 
     /// Evaluates a boolean-typed expression, such as a filter.
+    #[cfg_attr(mln_wasm_opt_speed, optimize(speed))]
     pub fn eval_bool(&self, cx: &EvaluationContext<'_>) -> EvalResult<bool> {
         match &self.node {
             Node::Literal(l) => match l.value() {

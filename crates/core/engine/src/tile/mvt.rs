@@ -310,6 +310,7 @@ impl MvtLayer<'_> {
     /// first tag, as `value` reads it: equal indices are equal values.
     /// Equal values at distinct indices only split a group. `None` for a
     /// malformed feature, leaving its error to `feature`.
+    #[cfg_attr(mln_wasm_opt_speed, optimize(speed))]
     pub(crate) fn group_features(&self, keys: &[String]) -> Option<FeatureGroups> {
         const ABSENT: u32 = ValueCode::ABSENT.0;
         let count = self.layer.feature_count();
@@ -531,6 +532,7 @@ impl MvtFeature<'_> {
 
     /// The value of the first tag whose key is `key`; `None` for none or a
     /// null value.
+    #[cfg_attr(mln_wasm_opt_speed, optimize(speed))]
     pub(crate) fn value_ref(&self, key: &str) -> Option<ValueRef<'_>> {
         let (_, value) = self.tags().find(|&(tag_key, _)| tag_key == key)?;
         match to_value_ref(value) {
@@ -649,6 +651,7 @@ impl DecodeTarget<'_> {
 /// multipoint is a ring of its own), a `ClosePath` repeats the ring's first
 /// point, and no commands give one empty ring. Fails for an unknown command,
 /// a command short of its parameters, or a coordinate outside the `i16` range.
+#[cfg_attr(mln_wasm_opt_speed, optimize(speed))]
 fn decode_commands(
     mut commands: impl Iterator<Item = u32>,
     scale: f32,

@@ -557,12 +557,15 @@ elided_lifetimes_in_paths = "warn"
 redundant_imports = "warn"
 # The benchmarks' builds give hash maps a fixed seed (tools/bench/profile.toml),
 # the Android tests' builds take the Java VM from the test host
-# (.config/mise/config.target-android.toml), and `tools/spirv` compiles the
-# shader-owning crates before their `.br` packs exist on disk.
+# (.config/mise/config.target-android.toml), `tools/spirv` compiles the
+# shader-owning crates before their `.br` packs exist on disk, and release
+# browser Wasm builds (`tools/web-build.sh`) set `mln_wasm_opt_speed` to apply
+# `#[optimize(speed)]` to hot inner loops under `opt-level = "z"`.
 unexpected_cfgs = { level = "warn", check-cfg = [
   "cfg(mln_bench_fixed_hash)",
   "cfg(mln_android_test_host)",
   "cfg(mln_generate_spirv)",
+  "cfg(mln_wasm_opt_speed)",
 ] }
 
 [workspace.lints.clippy]
@@ -771,7 +774,7 @@ codegen-units = 16
 opt-level = 2
 
 # Fat LTO with one codegen unit: smaller release binaries, for a longer
-# build. The browser build adds opt-level "s" (`mise run web:build`).
+# build. The browser build adds opt-level "z" (`mise run web:build`).
 #
 # A panic aborts the process instead of unwinding. Hosts link the C library
 # and plugins as static libraries, often beside other Rust libraries, and an

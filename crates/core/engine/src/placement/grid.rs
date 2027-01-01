@@ -153,6 +153,7 @@ impl<T> Grid<T> {
         self.elements.is_empty()
     }
 
+    #[cfg_attr(mln_wasm_opt_speed, optimize(speed))]
     pub(crate) fn insert(&mut self, value: T, shape: Shape) {
         debug_assert!(self.elements.len() < u32::MAX as usize);
         let id = self.elements.len() as u32;
@@ -207,6 +208,7 @@ impl<T> Grid<T> {
     /// Calls `f` with the index of every shape in a cell that `bounds`
     /// touches, until it returns true, and returns whether it did. A shape
     /// in several of those cells comes up for each.
+    #[cfg_attr(mln_wasm_opt_speed, optimize(speed))]
     fn find_candidate(&self, bounds: &Aabb, mut f: impl FnMut(u32) -> bool) -> bool {
         if self.elements.is_empty() || bounds.max.cmplt(Vec2::ZERO).any() || bounds.min.cmpge(self.size).any() {
             return false;

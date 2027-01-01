@@ -8,6 +8,7 @@ use crate::text::glyph::{Glyph, GlyphID, GlyphRange};
 
 /// The valid glyphs of a glyph PBF within `glyph_range`. Fails on a
 /// malformed protobuf (varints, truncated data).
+#[cfg_attr(mln_wasm_opt_speed, optimize(speed))]
 pub fn parse_glyph_pbf(glyph_range: GlyphRange, data: &[u8]) -> Result<Vec<Glyph>, DecodeError> {
     let mut result = Vec::with_capacity(256);
     // glyphs { repeated fontstack stacks = 1; }

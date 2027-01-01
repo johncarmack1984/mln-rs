@@ -170,6 +170,7 @@ impl Distances {
         self.budget = 2_000_000;
     }
 
+    #[cfg_attr(mln_wasm_opt_speed, optimize(speed))]
     fn add_line(&mut self, a: Point, b: Point) {
         let delta = b - a;
         let len2 = delta.x * delta.x + delta.y * delta.y;
@@ -209,6 +210,7 @@ impl Distances {
         }
     }
 
+    #[cfg_attr(mln_wasm_opt_speed, optimize(speed))]
     fn finish(&self, size: Size, coverage: &Rasterizer) -> AlphaImage {
         let mut bitmap = AlphaImage::new(size);
         // A contour inside another filled contour isn't an edge of the
@@ -297,6 +299,7 @@ pub(super) fn atlas_glyph(
     })
 }
 
+#[cfg_attr(mln_wasm_opt_speed, optimize(speed))]
 fn outline_glyph(face: &Face, glyph: GlyphID, scratch: &mut RasterScratch) -> Glyph {
     let border = u32::from(Glyph::BORDER_SIZE);
     let mut fixed_metrics = Glyph { id: glyph, ..Glyph::default() };
