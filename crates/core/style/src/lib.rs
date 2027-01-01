@@ -67,6 +67,8 @@ pub mod geo;
 pub mod geometry;
 pub mod hash;
 pub mod i18n;
+#[rustfmt::skip]
+mod i18n_tables;
 pub mod image;
 pub mod interpolate;
 pub mod layer;

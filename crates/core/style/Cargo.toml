@@ -4,7 +4,9 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 description.workspace = true
-license = "BSD-2-Clause AND ISC"
+# The Unicode tables of src/i18n_tables.rs are generated from the Unicode
+# Character Database.
+license = "BSD-2-Clause AND ISC AND Unicode-3.0"
 repository.workspace = true
 keywords.workspace = true
 categories.workspace = true
@@ -51,7 +53,6 @@ mln_style_derive.workspace = true
 mln_wire = { workspace = true, features = ["geo-types"] }
 smallvec.workspace = true
 thiserror.workspace = true
-unicode-properties.workspace = true
 web-time.workspace = true
 
 # The locale services of the locale-sensitive expressions

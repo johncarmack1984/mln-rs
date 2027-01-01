@@ -1,26 +1,25 @@
-//! `unicode-tables <directory>`: writes the tables that `mln_engine` reads from
-//! the Unicode Character Database, `crates/core/engine/src/text/arabic_tables.rs` and
-//! `bidi_mirroring.rs`, from the directory's `ArabicShaping.txt`,
-//! `UnicodeData.txt` and `BidiMirroring.txt`.
+//! `unicode-tables <bidi-dir> <i18n-dir>`: writes the tables that `mln_style`
+//! and `mln_engine` read from the Unicode Character Database:
+//! `crates/core/style/src/i18n_tables.rs` (from `<i18n-dir>/DerivedGeneralCategory.txt`,
+//! in `unicode-segmentation`/`harfrust`'s Unicode version) and
+//! `crates/core/engine/src/text/{arabic_tables,bidi_mirroring}.rs` (from
+//! `<bidi-dir>/{ArabicShaping,UnicodeData,BidiMirroring}.txt`, in
+//! `unicode-bidi`'s Unicode version).
 //! `mise run generate:unicode-tables` runs it on the files that `mise deps`
 //! downloads.
-//!
-//! The files must be of unicode-bidi's Unicode version, which
-//! `.config/mise/config.toml`'s `unicode_version` names, so that the characters
-//! unicode-bidi resolves as right to left and the ones that the tables mirror
-//! and shape come from one version. The tables store UTF-16 code units, so
-//! every character in them must be in the BMP.
 
 mod arabic_shaping;
 mod bidi_mirroring;
+mod i18n;
 
 use std::path::Path;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: unicode-tables <directory>
+const USAGE: &str = "usage: unicode-tables <bidi-dir> <i18n-dir>
 
-<directory> holds the UCD's ArabicShaping.txt, UnicodeData.txt and
-BidiMirroring.txt, of unicode-bidi's Unicode version.";
+<bidi-dir> holds ArabicShaping.txt, UnicodeData.txt and BidiMirroring.txt of
+unicode-bidi's Unicode version; <i18n-dir> holds DerivedGeneralCategory.txt of
+unicode-segmentation's Unicode version.";
 
 fn main() -> ExitCode {
     match run() {
@@ -34,19 +33,33 @@ fn main() -> ExitCode {
 
 fn run() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let directory = match &args[..] {
-        [directory] if !directory.starts_with('-') => Path::new(directory),
+    let (bidi_dir, i18n_dir) = match &args[..] {
+        [bidi_dir, i18n_dir] if !bidi_dir.starts_with('-') && !i18n_dir.starts_with('-') => {
+            (Path::new(bidi_dir), Path::new(i18n_dir))
+        }
         _ => return Err(USAGE.into()),
     };
-    let read = |name: &str| {
-        let path = directory.join(name);
+    let read = |dir: &Path, name: &str| {
+        let path = dir.join(name);
         std::fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()))
     };
-    let arabic_tables = arabic_shaping::table(&read("ArabicShaping.txt")?, &read("UnicodeData.txt")?)?;
-    let bidi_mirroring = bidi_mirroring::table(&read("BidiMirroring.txt")?)?;
-    let out = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/core/engine/src/text");
-    for (file, table) in [("arabic_tables.rs", arabic_tables), ("bidi_mirroring.rs", bidi_mirroring)] {
-        let path = out.join(file);
+    let arabic_shaping_txt = read(bidi_dir, "ArabicShaping.txt")?;
+    let bidi_mirroring_txt = read(bidi_dir, "BidiMirroring.txt")?;
+    let unicode_data_txt = read(bidi_dir, "UnicodeData.txt")?;
+    let derived_general_category_txt = read(i18n_dir, "DerivedGeneralCategory.txt")?;
+
+    let i18n_tables = i18n::table(&derived_general_category_txt)?;
+    let arabic_tables = arabic_shaping::table(&arabic_shaping_txt, &unicode_data_txt)?;
+    let bidi_mirroring = bidi_mirroring::table(&bidi_mirroring_txt)?;
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let outputs = [
+        ("crates/core/style/src/i18n_tables.rs", i18n_tables),
+        ("crates/core/engine/src/text/arabic_tables.rs", arabic_tables),
+        ("crates/core/engine/src/text/bidi_mirroring.rs", bidi_mirroring),
+    ];
+    for (relative, table) in outputs {
+        let path = root.join(relative);
         std::fs::write(&path, table).map_err(|error| format!("{}: {error}", path.display()))?;
     }
     Ok(())
@@ -55,15 +68,27 @@ fn run() -> Result<(), String> {
 /// The version that a UCD file's header line names, `# <name>-<version>.txt`,
 /// if it's unicode-bidi's.
 fn ucd_version(text: &str, name: &str) -> Result<String, String> {
+    ucd_version_for(text, name, unicode_bidi::UNICODE_VERSION, "unicode-bidi", "unicode_version")
+}
+
+/// The version that a UCD file's header line names, `# <name>-<version>.txt`,
+/// verified against `expected_version`.
+fn ucd_version_for(
+    text: &str,
+    name: &str,
+    expected_version: (u64, u64, u64),
+    crate_name: &str,
+    var_name: &str,
+) -> Result<String, String> {
     let version = text
         .lines()
         .find_map(|line| line.strip_prefix("# ")?.strip_prefix(name)?.strip_prefix('-')?.strip_suffix(".txt"))
         .ok_or_else(|| format!("not a {name}.txt"))?;
-    let (major, minor, update) = unicode_bidi::UNICODE_VERSION;
+    let (major, minor, update) = expected_version;
     let expected = format!("{major}.{minor}.{update}");
     if version != expected {
         return Err(format!(
-            "{name}.txt is of Unicode {version}, not unicode-bidi's {expected}: set unicode_version in .config/mise/config.toml to it"
+            "{name}.txt is of Unicode {version}, not {crate_name}'s {expected}: set {var_name} in .config/mise/config.toml to it"
         ));
     }
     Ok(expected)

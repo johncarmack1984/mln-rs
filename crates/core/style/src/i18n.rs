@@ -1,7 +1,29 @@
 // The block tables cover the Basic Multilingual Plane: a character beyond it
 // is in none of them.
 
-use unicode_properties::{GeneralCategory, GeneralCategoryGroup, UnicodeGeneralCategory};
+use crate::i18n_tables::{
+    DECIMAL_NUMBERS, ENCLOSING_MARKS, FORMAT_CHARS, NONSPACING_MARKS, PUNCTUATION_OR_SYMBOLS, SPACING_MARKS,
+};
+
+/// Whether `chr` falls within a sorted table of packed `(start << 8) | (len - 1)`
+/// inclusive Unicode ranges.
+#[inline]
+fn in_packed_ranges(table: &[u32], chr: char) -> bool {
+    let cp = u32::from(chr);
+    table
+        .binary_search_by(|&entry| {
+            let lo = entry >> 8;
+            let hi = lo + (entry & 0xFF);
+            if cp < lo {
+                std::cmp::Ordering::Greater
+            } else if cp > hi {
+                std::cmp::Ordering::Less
+            } else {
+                std::cmp::Ordering::Equal
+            }
+        })
+        .is_ok()
+}
 
 /// Whether `codepoint` is in `first..=last`.
 #[inline]
@@ -565,19 +587,37 @@ pub fn is_whitespace(chr: char) -> bool {
 
 #[must_use]
 pub fn is_digit(chr: char) -> bool {
-    chr.general_category() == GeneralCategory::DecimalNumber
+    if chr.is_ascii() {
+        return chr.is_ascii_digit();
+    }
+    in_packed_ranges(&DECIMAL_NUMBERS, chr)
 }
 
 #[must_use]
 pub fn is_uppercase(chr: char) -> bool {
-    chr.general_category() == GeneralCategory::UppercaseLetter
+    // `char::is_uppercase` is the Unicode `Uppercase` property (`Lu | Other_Uppercase`).
+    // Excluding the five `Other_Uppercase` ranges (Roman numerals and enclosed/squared
+    // Latin capitals) leaves exact `General_Category=Uppercase_Letter` (`Lu`) without
+    // shipping an extra table alongside std's already-linked `Uppercase` data.
+    chr.is_uppercase()
+        && !matches!(
+            chr,
+            '\u{2160}'..='\u{216F}'
+                | '\u{24B6}'..='\u{24CF}'
+                | '\u{1F130}'..='\u{1F149}'
+                | '\u{1F150}'..='\u{1F169}'
+                | '\u{1F170}'..='\u{1F189}'
+        )
 }
 
 /// `(U_GET_GC_MASK(chr) & (U_GC_P_MASK | U_GC_S_MASK)) != 0`
 /// (platform/default).
 #[must_use]
 pub fn is_punctuation_or_symbol(chr: char) -> bool {
-    matches!(chr.general_category_group(), GeneralCategoryGroup::Punctuation | GeneralCategoryGroup::Symbol)
+    if chr.is_ascii() {
+        return chr.is_ascii_punctuation();
+    }
+    in_packed_ranges(&PUNCTUATION_OR_SYMBOLS, chr)
 }
 
 /// Whether `chr` has the Unicode `Variation_Selector` property, so it selects
@@ -616,10 +656,40 @@ pub fn breaks_or_stands_upright(chr: char) -> bool {
             || has_upright_vertical_orientation(chr))
 }
 
-/// Whether `chr` is a Unicode combining mark.
+/// Whether `chr` is a Unicode nonspacing combining mark (`Mn`).
+#[must_use]
+pub fn is_nonspacing_mark(chr: char) -> bool {
+    if chr < '\u{0300}' {
+        return false;
+    }
+    in_packed_ranges(&NONSPACING_MARKS, chr)
+}
+
+/// Whether `chr` is a Unicode enclosing combining mark (`Me`).
+#[must_use]
+pub fn is_enclosing_mark(chr: char) -> bool {
+    if chr < '\u{0488}' {
+        return false;
+    }
+    in_packed_ranges(&ENCLOSING_MARKS, chr)
+}
+
+/// Whether `chr` is a Unicode combining mark (`Mn`, `Mc` or `Me`).
 #[must_use]
 pub fn is_mark(chr: char) -> bool {
-    chr.general_category_group() == GeneralCategoryGroup::Mark
+    if chr < '\u{0300}' {
+        return false;
+    }
+    is_nonspacing_mark(chr) || in_packed_ranges(&SPACING_MARKS, chr) || is_enclosing_mark(chr)
+}
+
+/// Whether `chr` is a Unicode format character (`Cf`).
+#[must_use]
+pub fn is_format(chr: char) -> bool {
+    if chr < '\u{00AD}' {
+        return false;
+    }
+    in_packed_ranges(&FORMAT_CHARS, chr)
 }
 
 /// Whether `chr` belongs with the character before it, so that the font
@@ -656,7 +726,47 @@ mod tests {
         // Characters beyond the BMP have categories too.
         assert!(is_digit('\u{1D7CE}')); // MATHEMATICAL BOLD DIGIT ZERO
         assert!(is_uppercase('\u{10400}')); // DESERET CAPITAL LETTER LONG I
+        assert!(!is_uppercase('\u{2160}')); // ROMAN NUMERAL ONE (Nl, Other_Uppercase)
+        assert!(!is_uppercase('\u{24B6}')); // CIRCLED LATIN CAPITAL LETTER A (So, Other_Uppercase)
         assert!(is_punctuation_or_symbol('\u{1F600}'));
+        assert!(is_nonspacing_mark('\u{0301}'));
+        assert!(is_nonspacing_mark('\u{05C8}')); // Unicode 18.0 Mn
+        assert!(is_nonspacing_mark('\u{1ACF}')); // Unicode 17.0 Mn
+        assert!(is_nonspacing_mark('\u{10EFA}')); // Unicode 17.0 Mn
+        assert!(is_nonspacing_mark('\u{E0100}'));
+        assert!(!is_nonspacing_mark('\u{0903}')); // Devanagari sign visarga (Mc)
+        assert!(is_mark('\u{0903}'));
+        assert!(is_enclosing_mark('\u{20DD}'));
+        assert!(is_mark('\u{20DD}'));
+        assert!(is_format('\u{200E}')); // LRM
+        assert!(!is_format(' '));
+    }
+
+    #[test]
+    fn packed_category_tables_are_sorted_and_non_overlapping() {
+        for table in [
+            DECIMAL_NUMBERS.as_slice(),
+            PUNCTUATION_OR_SYMBOLS.as_slice(),
+            NONSPACING_MARKS.as_slice(),
+            SPACING_MARKS.as_slice(),
+            ENCLOSING_MARKS.as_slice(),
+            FORMAT_CHARS.as_slice(),
+        ] {
+            for w in table.windows(2) {
+                let prev_hi = (w[0] >> 8) + (w[0] & 0xFF);
+                let next_lo = w[1] >> 8;
+                assert!(prev_hi < next_lo, "unsorted or overlapping entry: {:#010x} before {:#010x}", w[0], w[1]);
+            }
+        }
+        // ASCII fast paths agree with the tables for every ASCII byte.
+        for b in 0_u8..=127 {
+            let c = char::from(b);
+            assert_eq!(is_digit(c), in_packed_ranges(&DECIMAL_NUMBERS, c), "U+{b:04X}");
+            assert_eq!(is_punctuation_or_symbol(c), in_packed_ranges(&PUNCTUATION_OR_SYMBOLS, c), "U+{b:04X}");
+            assert_eq!(is_nonspacing_mark(c), in_packed_ranges(&NONSPACING_MARKS, c), "U+{b:04X}");
+            assert_eq!(is_enclosing_mark(c), in_packed_ranges(&ENCLOSING_MARKS, c), "U+{b:04X}");
+            assert_eq!(is_format(c), in_packed_ranges(&FORMAT_CHARS, c), "U+{b:04X}");
+        }
     }
 
     #[test]

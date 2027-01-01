@@ -281,11 +281,6 @@ wasmparser = { version = "0.264.0", default-features = false, features = [
 unicode-bidi = { version = "0.3.18" }
 # Where label text may break into lines (mln_engine's text/line_breaks.rs): UAX #14.
 unicode-linebreak = { version = "0.1.5" }
-# General_Category (mln_engine's script runs, mln_style's i18n), in the Unicode
-# version of harfrust's own tables.
-unicode-properties = { version = "0.1.5", default-features = false, features = [
-  "general-category",
-] }
 # Extended grapheme clusters (UAX #29, including Indic conjunct clusters) for
 # HarfRust initial cluster assignment (mln_engine's text/shaper.rs).
 unicode-segmentation = { version = "1.14.0" }

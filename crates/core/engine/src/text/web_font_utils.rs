@@ -40,10 +40,7 @@ pub(crate) fn run_needs_harfrust(
 }
 
 fn char_needs_harfrust(c: char) -> bool {
-    if crate::text::shaper::is_nonspacing_mark(c)
-        || mln_style::i18n::extends_previous(c)
-        || mln_style::i18n::is_variation_selector(c)
-    {
+    if mln_style::i18n::extends_previous(c) || mln_style::i18n::is_variation_selector(c) {
         return true;
     }
     match c {

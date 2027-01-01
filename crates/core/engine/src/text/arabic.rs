@@ -11,7 +11,7 @@
 
 use std::borrow::Cow;
 
-use unicode_properties::{GeneralCategory, UnicodeGeneralCategory};
+use mln_style::i18n;
 
 use crate::text::arabic_tables::{LAM_ALEF_FORMS, LETTER_FORMS, MARK_FORMS};
 
@@ -63,12 +63,10 @@ impl Joining {
             | '\u{2066}'..='\u{2069}'
             | '\u{110BD}'
             | '\u{110CD}' => Joining::NONE,
-            _ => match c.general_category() {
-                GeneralCategory::NonspacingMark | GeneralCategory::EnclosingMark | GeneralCategory::Format => {
-                    Joining::Transparent
-                }
-                _ => Joining::NONE,
-            },
+            _ if i18n::is_nonspacing_mark(c) || i18n::is_enclosing_mark(c) || i18n::is_format(c) => {
+                Joining::Transparent
+            }
+            _ => Joining::NONE,
         }
     }
 

@@ -2780,7 +2780,6 @@ dependencies = [
  "tracing-subscriber",
  "unicode-bidi",
  "unicode-linebreak",
- "unicode-properties",
  "unicode-segmentation",
  "ureq",
  "vello_common 0.5.0",
@@ -3202,7 +3201,6 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "trybuild",
- "unicode-properties",
  "wasm-bindgen",
  "web-time",
  "writeable",
@@ -3235,6 +3233,7 @@ name = "mln-rs-unicode-tables"
 version = "0.0.28"
 dependencies = [
  "unicode-bidi",
+ "unicode-segmentation",
 ]
 
 [[package]]

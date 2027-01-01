@@ -15,8 +15,11 @@ name = "unicode-tables"
 path = "src/main.rs"
 
 [dependencies]
-# The Unicode version of its tables, which mln_engine's must match.
+# The Unicode versions of unicode-bidi (Arabic/mirroring) and
+# unicode-segmentation/harfrust (i18n General_Category), which the generated
+# tables match.
 unicode-bidi.workspace = true
+unicode-segmentation.workspace = true
 
 [lints]
 workspace = true
