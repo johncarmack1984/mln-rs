@@ -2,7 +2,6 @@
 // the source's rendered tiles from the tile store to set their feature
 // state.
 
-use std::collections::BTreeMap;
 use std::sync::{Arc, LazyLock};
 
 use mln_style::collections::VecMap;
@@ -27,7 +26,7 @@ pub(crate) trait FeatureStateTarget {
 /// source layer stands for none. A source without state has no entry. An
 /// update shares the state of the sources it leaves alone with the update
 /// before.
-pub(crate) type FeatureStatesBySource = BTreeMap<String, SourceFeatureStates>;
+pub(crate) type FeatureStatesBySource = VecMap<String, SourceFeatureStates>;
 
 /// A source's feature state, as of its newest change: a whole state, and the
 /// changes made since it, newest first. A renderer that holds an older

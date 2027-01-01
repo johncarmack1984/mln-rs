@@ -8,7 +8,6 @@
 //! A job that answers `NeedsDeps` waits until the stores have its glyphs and
 //! images, packed into the atlas, and runs again with their positions.
 
-use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -364,7 +363,7 @@ pub(crate) struct TileStore {
     next_source: u64,
     cache_enabled: bool,
     inbox: Inbox,
-    pending_replies: VecDeque<PendingReply>,
+    pending_replies: Vec<PendingReply>,
     ingest_budget: IngestBudget,
     ctx: StoreContext,
 }
@@ -402,7 +401,7 @@ impl TileStore {
             next_source: 0,
             cache_enabled: true,
             inbox,
-            pending_replies: VecDeque::new(),
+            pending_replies: Vec::new(),
             ingest_budget: IngestBudget::default(),
             ctx,
         }
@@ -630,9 +629,8 @@ impl TileStore {
         if !sprites.is_empty() {
             self.images_changed(&sprites);
         }
-        while !self.ingest_budget.exhausted()
-            && let Some(reply) = self.pending_replies.pop_front()
-        {
+        while !self.ingest_budget.exhausted() && !self.pending_replies.is_empty() {
+            let reply = self.pending_replies.remove(0);
             self.apply_tile_reply(reply, true);
         }
         if !self.pending_replies.is_empty() && !self.ingest_budget.notified_backlog {
@@ -687,7 +685,7 @@ impl TileStore {
                 if matches!(&body, ReplyBody::Result(result) if matches!(**result, JobResult::Failed(_))) {
                     self.apply_tile_reply(PendingReply { lane, id, body, times }, false);
                 } else {
-                    self.pending_replies.push_back(PendingReply { lane, id, body, times });
+                    self.pending_replies.push(PendingReply { lane, id, body, times });
                 }
             }
             TileEvent::Reply { lane, id: id @ JobId::Resource(job_id), body, times } => {

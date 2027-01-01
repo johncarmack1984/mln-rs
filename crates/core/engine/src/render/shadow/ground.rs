@@ -1,8 +1,6 @@
 //! Engine ground-shadow pass for flat Mercator and globe surfaces (when terrain
 //! is not active; terrain samples the shadow map directly in `TERRAIN` under `SHADOWS`).
 
-use std::collections::BTreeMap;
-
 use glam::{DMat4, DVec4};
 use mln_gfx::color_mode::{BlendFunction, ColorMode, LinearBlend, Mask, Rgba};
 use mln_gfx::cull_face_mode::CullFaceMode;
@@ -11,6 +9,7 @@ use mln_gfx::projection_variant::ProjectionVariant;
 use mln_gfx::shaders::layer_ubo::ProjectionUBO;
 use mln_gfx::types::ColorBlendFactorType;
 use mln_gfx::{AttributeDataType, DepthMaskType, DrawMode};
+use mln_style::collections::VecMap;
 use mln_style::constants::EXTENT;
 use mln_style::tile_id::CanonicalTileID;
 
@@ -62,7 +61,7 @@ struct GroundMeshes {
     /// Single unit quad covering `[0, EXTENT]^2` for flat Mercator ground.
     flat_mesh: Option<Mesh>,
     /// Cached globe tile meshes keyed by `(zoom, touches_north, touches_south)`.
-    globe_meshes: BTreeMap<MeshKey, (Mesh, u64)>,
+    globe_meshes: VecMap<MeshKey, (Mesh, u64)>,
     frames: u64,
 }
 

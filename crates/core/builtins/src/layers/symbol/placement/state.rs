@@ -2,12 +2,12 @@
 //! owned by [`SymbolPlacement`](super::SymbolPlacement) and keyed by
 //! `(bucket_id, wrap)`.
 
-use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use glam::Vec2;
 use mln_engine::placement::BucketKey;
+use mln_style::collections::VecMap;
 
 use super::PositionsStamp;
 use crate::layers::symbol::alignment::Alignment;
@@ -24,7 +24,7 @@ pub(crate) struct BufferPlacementState {
     pub(crate) dynamic_attribute_data: Vec<SymbolDynamicLayoutVertex>,
     /// Positions for each follower layer that shares the bucket at another
     /// translation than its leader's.
-    pub(crate) layer_dynamic_attribute_data: BTreeMap<String, Vec<SymbolDynamicLayoutVertex>>,
+    pub(crate) layer_dynamic_attribute_data: VecMap<String, Vec<SymbolDynamicLayoutVertex>>,
     /// Per-vertex opacity values written by placement; empty until the first
     /// opacity update.
     pub(crate) opacity_attribute_data: Vec<SymbolOpacityVertex>,
@@ -47,7 +47,7 @@ pub(crate) struct BufferPlacementState {
     pub(crate) all_clipped: bool,
     /// Per-follower `all_clipped` flags for follower layers that compute their
     /// own translated dynamic positions.
-    pub(crate) layer_all_clipped: BTreeMap<String, bool>,
+    pub(crate) layer_all_clipped: VecMap<String, bool>,
     /// Sorted indices for non-map-aligned triangles when `sort_features_by_y`
     /// has sorted this world copy.
     pub(crate) sorted_indexes: Option<Vec<u16>>,
@@ -181,7 +181,7 @@ pub(crate) struct SymbolPlacementState {
     /// What placement laid the leader's dynamic positions out from, and each
     /// follower layer's own; `None` until it lays them out.
     pub(crate) positions_stamp: Option<PositionsStamp>,
-    pub(crate) layer_positions_stamps: BTreeMap<String, PositionsStamp>,
+    pub(crate) layer_positions_stamps: VecMap<String, PositionsStamp>,
     pub(crate) feature_sort_order: Option<Arc<Vec<usize>>>,
     pub(crate) text: BufferPlacementState,
     pub(crate) icon: BufferPlacementState,
@@ -203,7 +203,7 @@ impl SymbolPlacementState {
             dynamic_text_translation: Vec2::ZERO,
             dynamic_icon_translation: Vec2::ZERO,
             positions_stamp: None,
-            layer_positions_stamps: BTreeMap::new(),
+            layer_positions_stamps: VecMap::new(),
             feature_sort_order: None,
             text: BufferPlacementState::new(bucket.text.placed_symbols.len()),
             icon: BufferPlacementState::new(bucket.icon.placed_symbols.len()),

@@ -15,7 +15,6 @@
 //! failure is one that a retry may fix. A load whose waiters all dropped is
 //! cancelled (`sweep`).
 
-use std::collections::VecDeque;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Weak};
 
@@ -86,7 +85,7 @@ pub(crate) struct LayerResourceStore {
     /// Active decode pipelines, keyed by `Arc::as_ptr(&resource).addr()`.
     decodes: HashMap<usize, DecodeState>,
     /// Resource addresses ready to submit as `Job::Resource` on `TileWorkers`.
-    queued_decodes: VecDeque<usize>,
+    queued_decodes: Vec<usize>,
     /// In-flight `Job::Resource` jobs, mapping `job_id` to resource address.
     in_flight_jobs: HashMap<u64, usize>,
     /// Layout resources (`(layer_type, kind, url)`) that failed while a tile
@@ -343,7 +342,7 @@ impl LayerResourceStore {
         let addr = resource.addr();
         self.remove_decode(addr);
         self.decodes.insert(addr, DecodeState { resource, bytes, in_flight: None });
-        self.queued_decodes.push_back(addr);
+        self.queued_decodes.push(addr);
     }
 
     /// Starts (or joins) a `FileSource` fetch for `url` with `waiter`.
@@ -430,17 +429,17 @@ impl LayerResourceStore {
 
     /// Submits queued `Job::Resource` decodes onto `jobs` while lanes have room.
     pub(crate) fn drive(&mut self, jobs: &mut Jobs, inbox: &InboxSender) {
-        while let Some(&addr) = self.queued_decodes.front() {
+        while let Some(&addr) = self.queued_decodes.first() {
             let Some(state) = self.decodes.get(&addr) else {
-                self.queued_decodes.pop_front();
+                self.queued_decodes.remove(0);
                 continue;
             };
             if state.in_flight.is_some() {
-                self.queued_decodes.pop_front();
+                self.queued_decodes.remove(0);
                 continue;
             }
             let Some(lane) = jobs.lane() else { break };
-            self.queued_decodes.pop_front();
+            self.queued_decodes.remove(0);
             let Some(job) = state.resource.job(&state.bytes) else {
                 self.decodes.remove(&addr);
                 continue;
@@ -530,7 +529,7 @@ impl LayerResourceStore {
             if let Some(state) = self.decodes.get_mut(&addr) {
                 state.in_flight = None;
                 if state.resource.alive() {
-                    self.queued_decodes.push_back(addr);
+                    self.queued_decodes.push(addr);
                 }
             }
         }
@@ -544,7 +543,7 @@ impl LayerResourceStore {
             if let Some(state) = self.decodes.get_mut(&addr) {
                 state.in_flight = None;
                 if state.resource.alive() {
-                    self.queued_decodes.push_back(addr);
+                    self.queued_decodes.push(addr);
                 }
             }
         }

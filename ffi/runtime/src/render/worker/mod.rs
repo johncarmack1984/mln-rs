@@ -112,11 +112,11 @@ pub(crate) struct Worker {
     resizes_landed: u64,
     /// The demands in the order they came, each waiting until the map ran
     /// the commands sent before it.
-    queue: VecDeque<PendingDemand>,
+    queue: Vec<PendingDemand>,
     /// Demands waiting for an update newer than the one they saw.
     waiting: Vec<(PendingDemand, u64)>,
     /// Demands waiting for a ring slot, in arrival order.
-    parked: VecDeque<PendingDemand>,
+    parked: Vec<PendingDemand>,
     /// Keep the guard through panic recovery until the failure is published.
     rendering: Option<PendingDemand>,
     /// Core tasks leave draws after a frame or barrier to another turn.
@@ -226,9 +226,9 @@ impl Worker {
             events,
             channel: None,
             resizes_landed: 0,
-            queue: VecDeque::new(),
+            queue: Vec::new(),
             waiting: Vec::new(),
-            parked: VecDeque::new(),
+            parked: Vec::new(),
             rendering: None,
             yielding: false,
             still: None,

@@ -1,4 +1,3 @@
-use std::collections::VecDeque;
 use std::sync::atomic::Ordering;
 
 use mln_engine::target::{
@@ -41,7 +40,7 @@ pub(super) struct Behind {
 
 /// The first command after `applied` that a demand in `queue` waits for, or
 /// `u64::MAX` for none.
-fn first_awaited(queue: &VecDeque<PendingDemand>, applied: u64) -> u64 {
+fn first_awaited(queue: &[PendingDemand], applied: u64) -> u64 {
     queue.iter().map(|pending| pending.demand.sequence).filter(|sequence| *sequence > applied).min().unwrap_or(u64::MAX)
 }
 
@@ -69,7 +68,7 @@ impl Worker {
             self.waiting.retain(|(pending, _)| keep(pending));
         }
         self.demands_received += 1;
-        self.queue.push_back(PendingDemand { demand, serial: self.demands_received, retry: false });
+        self.queue.push(PendingDemand { demand, serial: self.demands_received, retry: false });
         self.pump(turn);
     }
 
@@ -86,11 +85,10 @@ impl Worker {
             }
             return self.run_queued(turn);
         }
-        while !self.yielding
-            && let Some(pending) = self.parked.pop_front()
-        {
+        while !self.yielding && !self.parked.is_empty() {
+            let pending = self.parked.remove(0);
             if let Some(pending) = self.evaluate(pending, turn) {
-                self.parked.push_front(pending);
+                self.parked.insert(0, pending);
                 self.run_queued(turn);
                 return self.still_image_changed(turn);
             }
@@ -110,7 +108,7 @@ impl Worker {
                 break;
             };
             if let Some(pending) = self.evaluate_with(pending, latest.as_ref(), turn) {
-                self.parked.push_back(pending);
+                self.parked.push(pending);
             }
         }
     }
@@ -153,15 +151,14 @@ impl Worker {
             let ran = |demand: &PreparedDemand| {
                 demand.resizes <= self.resizes_landed && demand.sequence <= applied && demand.sample <= sampled
             };
-            let front = self.queue.front().map(|pending| (pending.serial, ran(&pending.demand)));
+            let front = self.queue.first().map(|pending| (pending.serial, ran(&pending.demand)));
             let work_first =
                 self.behind.front().is_some_and(|behind| front.is_none_or(|(serial, _)| behind.demands < serial));
             let evaluable = !self.torn_down && self.channel.is_some() && self.parked.is_empty();
             if !work_first && evaluable && front.is_some_and(|(_, ready)| ready) {
-                if let Some(pending) = self.queue.pop_front()
-                    && let Some(pending) = self.evaluate(pending, turn)
-                {
-                    self.parked.push_back(pending);
+                let pending = self.queue.remove(0);
+                if let Some(pending) = self.evaluate(pending, turn) {
+                    self.parked.push(pending);
                 }
                 continue;
             }
@@ -175,7 +172,7 @@ impl Worker {
                     if let Some(behind) = self.behind.pop_front() {
                         // Keep later demands on the worker so panic recovery can fail them.
                         (behind.task)(self, behind.demands, turn);
-                        if self.queue.back().is_some_and(|pending| pending.serial > behind.demands) {
+                        if self.queue.last().is_some_and(|pending| pending.serial > behind.demands) {
                             self.yielding = self.shared.driver == Driver::CoreWorker;
                         }
                     }

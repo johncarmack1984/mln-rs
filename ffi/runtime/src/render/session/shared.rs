@@ -1,5 +1,4 @@
 use std::any::Any;
-use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 use std::thread::ThreadId;
@@ -7,6 +6,7 @@ use std::time::Duration;
 
 use mln_engine::exec::queue::PostEffect;
 use mln_engine::target::{DemandMode, DemandOrigin, FrameResult, RingState, TargetKind};
+use mln_style::collections::VecMap;
 use mln_style::error::Error;
 use mln_style::size::Size;
 use parking_lot::Mutex;
@@ -79,7 +79,7 @@ pub(crate) struct SessionState {
     /// The completions of the releases on their way.
     pub(crate) release_waiters: Vec<Resolver<()>>,
     /// The completions of the work that waits for the session's worker.
-    pub(super) pending: BTreeMap<WorkId, Box<dyn PendingWork>>,
+    pub(super) pending: VecMap<WorkId, Box<dyn PendingWork>>,
     pub(super) next_work: u64,
     /// The target's map, until the target lets go of it.
     pub(crate) map: Option<Arc<MapShared>>,

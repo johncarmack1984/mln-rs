@@ -1193,13 +1193,12 @@ mod tests {
 
     #[test]
     fn sync_bucket_states_evicts_distant_inactive_world_copies() {
-        use std::collections::BTreeMap;
-
         use glam::{DMat4, Vec2};
         use mln_engine::camera::ProjectionData;
         use mln_engine::layer::bucket::{Bucket, ErasedBucket, Upload, erase};
         use mln_engine::placement::SourceKey;
         use mln_engine::tile::{DataTileID, OverscaledTileID, UnwrappedTileID};
+        use mln_style::collections::VecMap;
         use mln_style::tile_id::CanonicalTileID;
 
         use super::state::BufferPlacementState;
@@ -1242,7 +1241,7 @@ mod tests {
             dynamic_text_translation: Vec2::ZERO,
             dynamic_icon_translation: Vec2::ZERO,
             positions_stamp: None,
-            layer_positions_stamps: BTreeMap::new(),
+            layer_positions_stamps: VecMap::new(),
             feature_sort_order: None,
             text: BufferPlacementState::default(),
             icon: BufferPlacementState::default(),

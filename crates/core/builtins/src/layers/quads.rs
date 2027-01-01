@@ -2,13 +2,12 @@
 //! a raster or raster-dem tile that its mask keeps, and their grids on the
 //! globe, which the layers that draw whole tiles share.
 
-use std::collections::BTreeMap;
-
 use mln_engine::draw::globe::{NORTH_POLE_Y, SOUTH_POLE_Y, tile_mesh};
 use mln_engine::draw::{DrawRange, IndexBuffer, Resources, VertexAttribute, VertexBinding, VertexBuffer};
 use mln_engine::layer::{RasterLayoutVertex, TileMask};
 use mln_gfx::AttributeDataType;
 use mln_gfx::projection_variant::ProjectionVariant;
+use mln_style::collections::VecMap;
 use mln_style::constants::EXTENT;
 use mln_style::geometry::Point;
 use mln_style::subdivision_granularity::SubdivisionGranularitySetting;
@@ -242,7 +241,7 @@ struct Entry {
 /// mesh depends on nothing else.
 struct GlobeTileMeshCache {
     uses: u64,
-    meshes: BTreeMap<(u8, bool, bool, TileMask), Entry>,
+    meshes: VecMap<(u8, bool, bool, TileMask), Entry>,
 }
 
 impl GlobeTileMeshCache {
@@ -251,7 +250,7 @@ impl GlobeTileMeshCache {
     /// An empty cache.
     #[must_use]
     fn new() -> Self {
-        GlobeTileMeshCache { uses: 0, meshes: BTreeMap::new() }
+        GlobeTileMeshCache { uses: 0, meshes: VecMap::new() }
     }
 
     /// The globe grid of the parts of the tile `canonical` that `mask`

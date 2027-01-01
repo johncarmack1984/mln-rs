@@ -1,9 +1,9 @@
 //! The feature state that a map keeps for its sources' features, and sends to
 //! its renderer with each update.
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use mln_style::collections::VecMap;
 use mln_style::feature::FeatureState;
 
 use crate::layer::bucket::LayerFeatureStates;
@@ -20,7 +20,7 @@ use crate::source::source_state::{FeatureStatesBySource, SourceFeatureStates};
 /// changes kept and the work a renderer that missed them redoes.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct FeatureStateStore {
-    sources: BTreeMap<String, Source>,
+    sources: VecMap<String, Source>,
     /// The state as updates carry it, shared until the store changes.
     shared: Arc<FeatureStatesBySource>,
 }

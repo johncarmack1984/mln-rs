@@ -31,9 +31,9 @@ impl Worker {
         if !self.parked.is_empty()
             && self.channel.as_ref().is_some_and(|channel| channel.published.applied() < sequence)
         {
-            while let Some(mut pending) = self.parked.pop_back() {
+            while let Some(mut pending) = self.parked.pop() {
                 pending.demand.sequence = pending.demand.sequence.max(sequence);
-                self.queue.push_front(pending);
+                self.queue.insert(0, pending);
             }
         }
         let kind = consumer.sync.kind;

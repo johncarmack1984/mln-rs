@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use mln_engine::draw::globe::tile_mesh;
@@ -17,6 +16,7 @@ use mln_gfx::projection_variant::ProjectionVariant;
 use mln_gfx::shaders::layer_ubo::ProjectionUBO;
 use mln_gfx::shaders::program::Program;
 use mln_gfx::{ColorMode, CullFaceMode, DepthMaskType, DrawMode};
+use mln_style::collections::VecMap;
 use mln_style::image::StyleImage;
 use mln_style::layers::Background;
 use mln_style::range::Range;
@@ -56,7 +56,7 @@ struct TileBuffers {
 #[derive(Default)]
 struct BackgroundGeometry {
     quad: Option<TileBuffers>,
-    globe_meshes: BTreeMap<(u32, bool, bool), TileBuffers>,
+    globe_meshes: VecMap<(u32, bool, bool), TileBuffers>,
 }
 
 impl BackgroundGeometry {

@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use mln_style::collections::VecMap;
 
 use super::{MAX_MESHES, MeshKey, evict_meshes};
 
@@ -16,10 +16,10 @@ fn eviction_keeps_the_frames_meshes_and_those_drawn_most_recently() {
         (vec![5; over], 5, (0..over).collect()),
     ];
     for (last_drawn, frame, kept) in cases {
-        let mut meshes: BTreeMap<MeshKey, ((), u64)> =
+        let mut meshes: VecMap<MeshKey, ((), u64)> =
             last_drawn.iter().enumerate().map(|(index, &last)| (key(index), ((), last))).collect();
         evict_meshes(&mut meshes, frame);
         let expected: Vec<MeshKey> = kept.into_iter().map(key).collect();
-        assert_eq!(meshes.into_keys().collect::<Vec<_>>(), expected, "last drawn {last_drawn:?}, frame {frame}");
+        assert_eq!(meshes.keys().copied().collect::<Vec<_>>(), expected, "last drawn {last_drawn:?}, frame {frame}");
     }
 }

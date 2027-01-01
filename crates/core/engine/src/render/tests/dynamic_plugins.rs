@@ -1065,7 +1065,7 @@ fn feature_state_change_updates_dynamic_paint_binders_and_signals_tile_paint_cha
     by_feature.insert("1".to_owned(), state_map);
     let mut by_layer = HashMap::default();
     by_layer.insert("pts".to_owned(), by_feature);
-    let mut by_source = std::collections::BTreeMap::new();
+    let mut by_source = mln_style::collections::VecMap::new();
     by_source.insert("s".to_owned(), crate::source::source_state::SourceFeatureStates::new(by_layer));
 
     let params = UpdateParameters {

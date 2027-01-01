@@ -11,8 +11,6 @@
 // at the surface, the planet would hide that geometry, in patches that depend
 // on the GPU's rounding.
 
-use std::collections::BTreeMap;
-
 use glam::{DMat4, DVec3};
 use mln_gfx::color_mode::ColorMode;
 use mln_gfx::cull_face_mode::CullFaceMode;
@@ -20,6 +18,7 @@ use mln_gfx::gpu::{Gpu, ShaderKey};
 use mln_gfx::projection_variant::ProjectionVariant;
 use mln_gfx::shaders::layer_ubo::ProjectionUBO;
 use mln_gfx::{AttributeDataType, DepthMaskType, DrawMode};
+use mln_style::collections::VecMap;
 use mln_style::range::Range;
 use mln_style::subdivision_granularity::SubdivisionGranularitySetting;
 use mln_style::tile_id::CanonicalTileID;
@@ -46,7 +45,7 @@ use crate::tile_store::tile_cover::{TileCoverParameters, tile_cover};
 pub(crate) struct GlobeDepthPass {
     /// The planet's meshes by [`MeshKey`], each drawn for every tile of the
     /// cover that has its key, with the frame it was last drawn in.
-    meshes: BTreeMap<MeshKey, (Mesh, u64)>,
+    meshes: VecMap<MeshKey, (Mesh, u64)>,
     /// The frames the pass has drawn.
     frames: u64,
     /// The frame's draws of them, which draw into depth in the translucent
@@ -192,7 +191,7 @@ fn globe_depth_mesh(context: &mut Context, shader: &ShaderKey, canonical: &Canon
 
 /// Drops the meshes drawn longest ago, never one drawn in `frame`, until at
 /// most [`MAX_MESHES`] remain.
-pub(crate) fn evict_meshes<T>(meshes: &mut BTreeMap<MeshKey, (T, u64)>, frame: u64) {
+pub(crate) fn evict_meshes<T>(meshes: &mut VecMap<MeshKey, (T, u64)>, frame: u64) {
     while meshes.len() > MAX_MESHES {
         let oldest = meshes
             .iter()

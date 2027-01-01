@@ -1,8 +1,8 @@
 // Rendered and source feature queries, symbol queries, and feature extensions.
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use mln_style::collections::VecMap;
 use mln_style::error::Error;
 use mln_style::expression::{EvaluationContext, with_geojson_feature};
 use mln_style::feature::PropertyMap;
@@ -70,7 +70,7 @@ struct QueryGroup<'a> {
     layers: QueryLayers<'a>,
     /// The layers that draw each source. A source's tiles answer for these
     /// only, whatever buckets they still hold of a layer that has left it.
-    of_source: BTreeMap<&'a str, QueryLayers<'a>>,
+    of_source: VecMap<&'a str, QueryLayers<'a>>,
 }
 
 impl RenderOrchestrator {

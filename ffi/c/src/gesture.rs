@@ -4,7 +4,6 @@
 //! map it moves, behind a lock: calls run on the caller's thread, and the
 //! camera moves they make go to the map as commands.
 
-use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -64,7 +63,7 @@ use crate::{geo, map};
 /// in its result, which the next one reports first.
 struct Recognizer {
     gestures: GestureRecognizer<::mln_runtime::Map>,
-    events: VecDeque<GestureEvent>,
+    events: Vec<GestureEvent>,
 }
 
 static RECOGNIZERS: HandleTable<Mutex<Recognizer>> = HandleTable::new(HandleKind::GestureRecognizer);
@@ -655,7 +654,7 @@ pub(crate) unsafe extern "C" fn mln_gesture_recognizer_create(
         let gesture_options = unsafe { over_defaults(options) }?;
         let gestures = GestureRecognizer::with_options(map, gesture_options)
             .map_err(|error| Error::invalid_argument(error.to_string()))?;
-        let recognizer = Recognizer { gestures, events: VecDeque::new() };
+        let recognizer = Recognizer { gestures, events: Vec::new() };
         *out_recognizer = RECOGNIZERS.insert(Arc::new(Mutex::new(recognizer)))?;
         Ok(())
     })

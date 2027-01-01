@@ -9,7 +9,6 @@
 //! discovers again and builds. A raster or raster-dem tile's job decodes
 //! its image.
 
-use std::collections::VecDeque;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -592,7 +591,7 @@ fn layout(
 pub(crate) struct DiscoveryMemo {
     capacity: usize,
     /// Oldest first.
-    entries: Mutex<VecDeque<(JobId, Memoized)>>,
+    entries: Mutex<Vec<(JobId, Memoized)>>,
 }
 
 struct Memoized {
@@ -607,7 +606,7 @@ struct Memoized {
 impl DiscoveryMemo {
     /// A memo of the last `capacity` jobs that answered `NeedsDeps`.
     pub(crate) fn new(capacity: usize) -> Self {
-        DiscoveryMemo { capacity, entries: Mutex::new(VecDeque::new()) }
+        DiscoveryMemo { capacity, entries: Mutex::new(Vec::new()) }
     }
 
     /// Takes the entry of job `id`'s tile: what the job of the same
@@ -622,7 +621,7 @@ impl DiscoveryMemo {
         let (kept, memoized) = {
             let mut entries = self.entries.lock();
             let index = entries.iter().position(|(kept, _)| kept.tile() == id.tile())?;
-            entries.remove(index)?
+            entries.remove(index)
         };
         let same = kept == *id
             && Arc::ptr_eq(&memoized.style, style)
@@ -633,7 +632,7 @@ impl DiscoveryMemo {
     fn keep(&self, id: JobId, memoized: Memoized) {
         let evicted = {
             let mut entries = self.entries.lock();
-            entries.push_back((id, memoized));
+            entries.push((id, memoized));
             let excess = entries.len().saturating_sub(self.capacity);
             entries.drain(..excess).collect::<Vec<_>>()
         };

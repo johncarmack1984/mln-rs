@@ -1,7 +1,7 @@
 //! A runtime: the thread that its maps and core-worker render sessions live on,
 //! backed by a passive [`mln_engine::Context`].
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::thread::ThreadId;
@@ -18,6 +18,7 @@ use mln_engine::storage::resource::Kind;
 use mln_engine::storage::resource_transform::FinishedCallback;
 use mln_engine::target::RendererFactory;
 use mln_engine::text::local_fonts::LocalGlyphs;
+use mln_style::collections::VecMap;
 use mln_style::error::Error;
 use mln_style::hash::HashMap;
 use mln_style::time::Instant;
@@ -498,7 +499,7 @@ pub(crate) struct RuntimeCore {
     ready: Arc<Mutex<ReadyDrivers>>,
     /// Declared before `context`, so the maps drop before the file sources they
     /// use.
-    pub(crate) maps: BTreeMap<MapId, MapEntry>,
+    pub(crate) maps: VecMap<MapId, MapEntry>,
     pub(crate) event_handler: Option<EventHandler>,
     /// Passive engine context owning the registry, worker pool, glyph cache,
     /// font face engine, file sources, cache database, and resource hooks.
@@ -528,7 +529,7 @@ impl RuntimeCore {
         RuntimeCore {
             drivers: HashMap::default(),
             ready: Arc::default(),
-            maps: BTreeMap::new(),
+            maps: VecMap::new(),
             event_handler: None,
             context,
             queue,

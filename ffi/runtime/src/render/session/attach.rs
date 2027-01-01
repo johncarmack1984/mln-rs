@@ -1,9 +1,9 @@
-use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use mln_engine::camera::LogicalExtent;
 use mln_engine::target::RingState;
+use mln_style::collections::VecMap;
 use mln_style::error::Error;
 use parking_lot::Mutex;
 
@@ -61,7 +61,7 @@ pub(crate) fn attach(
             attach: None,
             detach_waiters: Vec::new(),
             release_waiters: Vec::new(),
-            pending: BTreeMap::new(),
+            pending: VecMap::new(),
             next_work: 0,
             map: Some(Arc::clone(map.shared())),
             init: Some(Box::new(Init {

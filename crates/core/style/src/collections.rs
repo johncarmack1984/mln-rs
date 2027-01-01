@@ -111,6 +111,11 @@ impl<K, V> VecMap<K, V> {
         self.values.iter_mut()
     }
 
+    #[must_use]
+    pub fn into_values(self) -> std::vec::IntoIter<V> {
+        self.values.into_iter()
+    }
+
     /// Transforms every key in place with an order-preserving function `f`.
     pub fn map_keys_monotonic(&mut self, mut f: impl FnMut(&mut K))
     where

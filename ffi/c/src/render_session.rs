@@ -2,7 +2,6 @@
 //! demands and results, and the work it runs on its driver.
 
 use core::ffi::c_char;
-use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
@@ -13,6 +12,7 @@ use ::mln_runtime::{
     AttachOptions, ClipDepthRange, DemandMode, DemandOrigin, Driver, DriverWork, FrameDemand, FrameDisposition,
     FrameResult, FrameTransform, Map, RenderSessionState, RenderTarget, ServiceOutcome,
 };
+use mln_style::collections::VecMap;
 use mln_style::error::ErrorKind;
 use mln_style::hash::HashMap;
 use parking_lot::Mutex;
@@ -680,12 +680,12 @@ struct Driving {
 /// The thread that services each caller-driven attachment, from its first
 /// service until its driver work finishes, which outlasts a release of the
 /// map handle.
-static SERVICING: Mutex<BTreeMap<u64, ThreadId>> = Mutex::new(BTreeMap::new());
+static SERVICING: Mutex<VecMap<u64, ThreadId>> = Mutex::new(VecMap::new());
 
 /// Caller-driven attachments whose teardown is still being serviced after
 /// `mln_map_release()`, `mln_handle_dispose()`, or an abandon followed by
 /// reattaching a replacement target.
-static RETIRING_MAPS: Mutex<BTreeMap<mln_map, Vec<u64>>> = Mutex::new(BTreeMap::new());
+static RETIRING_MAPS: Mutex<VecMap<mln_map, Vec<u64>>> = Mutex::new(VecMap::new());
 
 pub(crate) fn mark_retiring(map: mln_map, attachment_id: u64) {
     let mut retiring = RETIRING_MAPS.lock();
@@ -740,7 +740,7 @@ fn service_retiring_on_this_thread(map: mln_map, skip: Option<u64>) {
 
 /// Fails unless `attachment_id`'s driver work is this thread's, or no thread's
 /// yet.
-fn check_servicing_thread(servicing: &BTreeMap<u64, ThreadId>, attachment_id: u64) -> Result<(), Error> {
+fn check_servicing_thread(servicing: &VecMap<u64, ThreadId>, attachment_id: u64) -> Result<(), Error> {
     match servicing.get(&attachment_id) {
         Some(thread) if *thread != std::thread::current().id() => {
             Err(Error::wrong_thread("render driver work belongs to the thread that first serviced it"))

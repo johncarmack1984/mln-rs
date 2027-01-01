@@ -29,7 +29,6 @@
 // The core runs on a thread of its own, except in the browser, where the
 // host's pump runs its queue (`OnlineFileSource::local`).
 
-use std::collections::VecDeque;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 #[cfg(test)]
@@ -132,7 +131,7 @@ fn start_key(priority: Priority, order: &RequestOrder) -> (bool, u32) {
 /// started to wait.
 #[derive(Default)]
 struct PendingRequests {
-    requests: VecDeque<PendingRequest>,
+    requests: Vec<PendingRequest>,
 }
 
 struct PendingRequest {
@@ -161,7 +160,7 @@ impl PendingRequests {
     }
 
     fn insert(&mut self, id: u64, resource: &Resource) {
-        self.requests.push_back(PendingRequest { id, priority: resource.priority, order: resource.order.clone() });
+        self.requests.push(PendingRequest { id, priority: resource.priority, order: resource.order.clone() });
     }
 
     /// Removes the request to start next: the one with the lowest
@@ -172,7 +171,7 @@ impl PendingRequests {
         // `min_by_key` returns the first of equal elements.
         let (index, _) =
             self.requests.iter().enumerate().min_by_key(|(_, request)| start_key(request.priority, &request.order))?;
-        self.requests.remove(index).map(|request| request.id)
+        Some(self.requests.remove(index).id)
     }
 
     fn contains(&self, id: u64) -> bool {

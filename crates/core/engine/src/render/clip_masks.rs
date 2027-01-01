@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-
 use glam::{Mat4, Vec3};
 use mln_gfx::gpu::{
     BindGroupEntry, BindingsDesc, BindingsId, BufferSlice, BufferUsage, CompileJob, DepthState, Draw, DynamicState,
@@ -13,6 +11,7 @@ use mln_gfx::shaders::layer_ubo::ProjectionUBO;
 use mln_gfx::stencil_mode::Test;
 use mln_gfx::types::StencilOpType;
 use mln_gfx::{AttributeDataType, ColorMode, CullFaceMode, DepthMode, DrawModeType, StencilMode};
+use mln_style::collections::VecMap;
 use mln_style::constants::EXTENT;
 use mln_style::subdivision_granularity::SubdivisionGranularitySetting;
 
@@ -130,10 +129,10 @@ pub(crate) struct ClipMasks {
     shader: Option<ShaderKey>,
     shader_id: Option<ShaderId>,
     /// The meshes of the masks.
-    meshes: BTreeMap<MeshKey, Mesh>,
+    meshes: VecMap<MeshKey, Mesh>,
     /// Each tile's slot of `projections` and the keys of its meshes: on the
     /// globe with a border and then without, elsewhere the square twice.
-    masks: BTreeMap<UnwrappedTileID, (usize, [MeshKey; 2])>,
+    masks: VecMap<UnwrappedTileID, (usize, [MeshKey; 2])>,
     /// The masks' projections, packed in tile order as a storage buffer.
     projections: Option<Buffer>,
     /// The bytes currently uploaded to `projections`.

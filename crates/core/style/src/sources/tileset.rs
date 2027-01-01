@@ -2,10 +2,10 @@
 //! style lists, that the TileJSON at the source's URL gives, or both, the
 //! style's members winning. One generic type registers as all three.
 
-use std::collections::BTreeMap;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
+use crate::collections::VecMap;
 use crate::constants;
 use crate::conversion::tileset::{convert_tileset, optional_member};
 use crate::conversion::{Convertible, Error};
@@ -66,7 +66,7 @@ pub enum PromoteId {
     Property(String),
     /// The property of each source layer's features, by source layer. The
     /// features of a source layer it doesn't name keep their ids.
-    ByLayer(BTreeMap<String, String>),
+    ByLayer(VecMap<String, String>),
 }
 
 impl PromoteId {
@@ -85,7 +85,7 @@ impl PromoteId {
         if !value.is_object() {
             return value.to_string().map(PromoteId::Property);
         }
-        let mut properties = BTreeMap::new();
+        let mut properties = VecMap::new();
         let mut valid = true;
         value.each_member(|layer, property| {
             match property.to_string() {
