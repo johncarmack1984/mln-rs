@@ -56,8 +56,8 @@ impl StyleMember for ClipLayersMember {
     }
 
     fn parse(&self, json: &str, _cx: &mut ExprCompileCx<'_>) -> Result<Box<dyn Any + Send + Sync>> {
-        let value: serde_json::Value =
-            serde_json::from_str(json).map_err(|err| Error::invalid_argument(format!("invalid JSON: {err}")))?;
+        let value =
+            mln_wire::json::parse_str(json).map_err(|err| Error::invalid_argument(format!("invalid JSON: {err}")))?;
         let Some(items) = value.as_array() else {
             return Err(Error::invalid_argument(format!(
                 "'{CLIP_LAYERS_MEMBER}' must be a non-empty array of layer IDs"
@@ -96,8 +96,8 @@ impl StyleMember for ClipModeMember {
     }
 
     fn parse(&self, json: &str, _cx: &mut ExprCompileCx<'_>) -> Result<Box<dyn Any + Send + Sync>> {
-        let value: serde_json::Value =
-            serde_json::from_str(json).map_err(|err| Error::invalid_argument(format!("invalid JSON: {err}")))?;
+        let value =
+            mln_wire::json::parse_str(json).map_err(|err| Error::invalid_argument(format!("invalid JSON: {err}")))?;
         let mode = match value.as_str() {
             Some("exclude") => ClipMode::Exclude,
             Some("include") => ClipMode::Include,

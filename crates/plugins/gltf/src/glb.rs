@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use glam::{Mat3, Mat4, Quat, Vec2, Vec3};
 use mln_plugin::{Error, Result};
-use serde_json::Value;
+use mln_wire::json::{Object, Value};
 
 use crate::wire::{
     ALPHA_MODE_BLEND, ALPHA_MODE_MASK, ALPHA_MODE_OPAQUE, DecodedPrimitive, ModelVertex, NO_IMAGE, NO_MATERIAL_NAME,
@@ -120,7 +120,7 @@ pub(crate) fn parse_glb(bytes: &[u8]) -> Result<DecodedModel<'_>> {
     let json_bytes = json_chunk.ok_or_else(|| Error::invalid_argument("GLB missing JSON chunk"))?;
     let json_text = std::str::from_utf8(json_bytes)
         .map_err(|e| Error::invalid_argument(format!("invalid glTF JSON chunk: {e}")))?;
-    let doc: Value = serde_json::from_str(json_text)
+    let doc = mln_wire::json::parse_str(json_text)
         .map_err(|e| Error::invalid_argument(format!("invalid glTF JSON chunk: {e}")))?;
     let root = doc.as_object().ok_or_else(|| Error::invalid_argument("glTF JSON root must be an object"))?;
 
@@ -136,7 +136,7 @@ pub(crate) fn parse_glb(bytes: &[u8]) -> Result<DecodedModel<'_>> {
     ctx.bake()
 }
 
-fn validate_asset_and_extensions(root: &serde_json::Map<String, Value>) -> Result<()> {
+fn validate_asset_and_extensions(root: &Object) -> Result<()> {
     let asset = root
         .get("asset")
         .and_then(Value::as_object)
@@ -261,7 +261,7 @@ struct Accessor {
     sparse: Option<SparseAccessor>,
 }
 
-fn parse_buffer_views(root: &serde_json::Map<String, Value>, bin: Option<&[u8]>) -> Result<Vec<BufferView>> {
+fn parse_buffer_views(root: &Object, bin: Option<&[u8]>) -> Result<Vec<BufferView>> {
     let buffers = root.get("buffers").and_then(Value::as_array);
     let bin_len = bin.map_or(0, <[u8]>::len);
 
@@ -322,7 +322,7 @@ fn parse_buffer_views(root: &serde_json::Map<String, Value>, bin: Option<&[u8]>)
     Ok(out)
 }
 
-fn parse_accessors(root: &serde_json::Map<String, Value>) -> Result<Vec<Accessor>> {
+fn parse_accessors(root: &Object) -> Result<Vec<Accessor>> {
     let Some(acc_val) = root.get("accessors") else {
         return Ok(Vec::new());
     };
@@ -391,7 +391,7 @@ fn parse_accessors(root: &serde_json::Map<String, Value>) -> Result<Vec<Accessor
 }
 
 struct GltfDoc<'a, 'b> {
-    root: &'b serde_json::Map<String, Value>,
+    root: &'b Object,
     bin: &'a [u8],
     buffer_views: Vec<BufferView>,
     accessors: Vec<Accessor>,
@@ -540,12 +540,7 @@ impl<'a> GltfDoc<'a, '_> {
         Ok(())
     }
 
-    fn bake_primitive(
-        &self,
-        prim: &serde_json::Map<String, Value>,
-        world: Mat4,
-        state: &mut BakeState<'a>,
-    ) -> Result<()> {
+    fn bake_primitive(&self, prim: &Object, world: Mat4, state: &mut BakeState<'a>) -> Result<()> {
         // A primitive that yields nothing still costs reaching it, once for
         // each node that names its mesh, and reading its accessors if it is
         // of triangles: it counts toward the cap as one that draws does.
@@ -1262,7 +1257,7 @@ fn normal_matrix_from_mat4(world: Mat4, det: f32) -> Mat3 {
     if det < 0.0 { -cof } else { cof }
 }
 
-fn parse_node_transform(node: &serde_json::Map<String, Value>) -> Result<Mat4> {
+fn parse_node_transform(node: &Object) -> Result<Mat4> {
     if let Some(mat_val) = node.get("matrix") {
         let cols = read_f32_array::<16>(mat_val, "node.matrix")?;
         return Ok(Mat4::from_cols_array(&cols));
@@ -1359,12 +1354,12 @@ fn value_to_usize(val: &Value, label: &str) -> Result<usize> {
     usize::try_from(n).map_err(|_| Error::invalid_argument(format!("glTF {label} overflows usize")))
 }
 
-fn read_usize(obj: &serde_json::Map<String, Value>, key: &str) -> Result<usize> {
+fn read_usize(obj: &Object, key: &str) -> Result<usize> {
     let val = obj.get(key).ok_or_else(|| Error::invalid_argument(format!("glTF object missing '{key}'")))?;
     value_to_usize(val, key)
 }
 
-fn read_optional_usize(obj: &serde_json::Map<String, Value>, key: &str) -> Result<Option<usize>> {
+fn read_optional_usize(obj: &Object, key: &str) -> Result<Option<usize>> {
     match obj.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(val) => value_to_usize(val, key).map(Some),
@@ -1391,7 +1386,7 @@ fn read_f32_array<const N: usize>(val: &Value, label: &str) -> Result<[f32; N]> 
 /// Builds a minimal valid GLB v2 payload from a JSON object and BIN bytes.
 #[cfg(test)]
 pub(crate) fn pack_glb(json: &Value, bin: &[u8]) -> Vec<u8> {
-    let mut json_bytes = serde_json::to_vec(json).expect("serialize glTF JSON");
+    let mut json_bytes = mln_wire::json::to_string(json).into_bytes();
     while !json_bytes.len().is_multiple_of(4) {
         json_bytes.push(b' ');
     }
@@ -1419,7 +1414,7 @@ pub(crate) fn pack_glb(json: &Value, bin: &[u8]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use approx::assert_abs_diff_eq;
-    use serde_json::json;
+    use mln_wire::json;
 
     use super::*;
 
@@ -1449,7 +1444,7 @@ mod tests {
         let mut node = json!({ "mesh": 0 });
         if let Some(obj) = node_transform.as_object() {
             for (k, v) in obj {
-                node[k] = v.clone();
+                node[k.as_str()] = v.clone();
             }
         }
 
@@ -1479,7 +1474,7 @@ mod tests {
         }
         if let Some(obj) = extra_root.as_object() {
             for (k, v) in obj {
-                root[k] = v.clone();
+                root[k.as_str()] = v.clone();
             }
         }
         pack_glb(&root, &bin)

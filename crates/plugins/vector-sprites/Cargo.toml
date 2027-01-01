@@ -17,9 +17,8 @@ name = "mln_vector_sprites"
 [dependencies]
 data-url.workspace = true
 mln_plugin.workspace = true
+mln_wire.workspace = true
 resvg.workspace = true
-serde.workspace = true
-serde_json.workspace = true
 
 [dev-dependencies]
 render_test.workspace = true

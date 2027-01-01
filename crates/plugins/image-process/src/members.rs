@@ -4,7 +4,7 @@ use std::any::Any;
 use std::sync::Arc;
 
 use mln_plugin::{Color, CompiledExpr, Error, ExprCompileCx, MemberPlace, Result, StyleMember, Vec2};
-use serde_json::Value;
+use mln_wire::json::{Object, Value};
 
 /// An image-process layer's `org.maplibre.mlnrs.plugin:source-target` member name.
 pub(crate) const SOURCE_MEMBER: &str = "org.maplibre.mlnrs.plugin:source-target";
@@ -162,7 +162,7 @@ impl StyleMember for OperationsMember {
 }
 
 fn parse_json(json: &str) -> Result<Value> {
-    serde_json::from_str(json).map_err(|err| Error::invalid_argument(format!("invalid JSON: {err}")))
+    mln_wire::json::parse_str(json).map_err(|err| Error::invalid_argument(format!("invalid JSON: {err}")))
 }
 
 fn name(value: &Value) -> Result<Arc<str>> {
@@ -170,9 +170,9 @@ fn name(value: &Value) -> Result<Arc<str>> {
 }
 
 /// Fails on a member of the object `object` that isn't among `members`.
-fn only(object: &serde_json::Map<String, Value>, members: &[&str]) -> Result<()> {
+fn only(object: &Object, members: &[&str]) -> Result<()> {
     for key in object.keys() {
-        if !members.contains(&key.as_str()) {
+        if !members.contains(&key) {
             return Err(Error::invalid_argument(format!("no member \"{key}\"")));
         }
     }
@@ -194,15 +194,11 @@ fn parse_operations(value: &Value, cx: &mut ExprCompileCx<'_>) -> Result<Operati
 }
 
 fn compile_f32_value(value: &Value, field: &str, cx: &mut ExprCompileCx<'_>) -> Result<CompiledExpr<f32>> {
-    let json = serde_json::to_string(value).map_err(|err| Error::invalid_argument(format!("{field}: {err}")))?;
+    let json = mln_wire::json::to_string(value);
     cx.compile_f32(&json).map_err(|err| Error::invalid_argument(format!("{field}: {}", err.message)))
 }
 
-fn compile_f32_param(
-    object: &serde_json::Map<String, Value>,
-    field: &str,
-    cx: &mut ExprCompileCx<'_>,
-) -> Result<Option<CompiledExpr<f32>>> {
+fn compile_f32_param(object: &Object, field: &str, cx: &mut ExprCompileCx<'_>) -> Result<Option<CompiledExpr<f32>>> {
     let Some(member) = object.get(field) else {
         return Ok(None);
     };
@@ -213,12 +209,12 @@ fn compile_f32_param(
 }
 
 fn compile_color_value(value: &Value, field: &str, cx: &mut ExprCompileCx<'_>) -> Result<CompiledExpr<Color>> {
-    let json = serde_json::to_string(value).map_err(|err| Error::invalid_argument(format!("{field}: {err}")))?;
+    let json = mln_wire::json::to_string(value);
     cx.compile_color(&json).map_err(|err| Error::invalid_argument(format!("{field}: {}", err.message)))
 }
 
 fn compile_color_param(
-    object: &serde_json::Map<String, Value>,
+    object: &Object,
     field: &str,
     cx: &mut ExprCompileCx<'_>,
 ) -> Result<Option<CompiledExpr<Color>>> {
@@ -231,22 +227,18 @@ fn compile_color_param(
     compile_color_value(member, field, cx).map(Some)
 }
 
-fn compile_vec2_param(
-    object: &serde_json::Map<String, Value>,
-    field: &str,
-    cx: &mut ExprCompileCx<'_>,
-) -> Result<Option<CompiledExpr<Vec2>>> {
+fn compile_vec2_param(object: &Object, field: &str, cx: &mut ExprCompileCx<'_>) -> Result<Option<CompiledExpr<Vec2>>> {
     let Some(member) = object.get(field) else {
         return Ok(None);
     };
     if member.is_null() {
         return Ok(None);
     }
-    let json = serde_json::to_string(member).map_err(|err| Error::invalid_argument(format!("{field}: {err}")))?;
+    let json = mln_wire::json::to_string(member);
     cx.compile_vec2(&json).map(Some).map_err(|err| Error::invalid_argument(format!("{field}: {}", err.message)))
 }
 
-fn parse_kernel(object: &serde_json::Map<String, Value>) -> Result<Vec<f32>> {
+fn parse_kernel(object: &Object) -> Result<Vec<f32>> {
     let raw = object.get("kernel").ok_or_else(|| Error::invalid_argument("expected a kernel"))?;
     let weights = array(raw, "weights", |item| {
         let Some(number) = item.as_f64() else {
@@ -268,7 +260,7 @@ fn parse_kernel(object: &serde_json::Map<String, Value>) -> Result<Vec<f32>> {
     Ok(weights)
 }
 
-fn parse_ramp_stops(object: &serde_json::Map<String, Value>, cx: &mut ExprCompileCx<'_>) -> Result<Vec<RampStop>> {
+fn parse_ramp_stops(object: &Object, cx: &mut ExprCompileCx<'_>) -> Result<Vec<RampStop>> {
     let raw = object.get("stops").ok_or_else(|| Error::invalid_argument("expected stops"))?;
     let stops = array(raw, "stops", |stop| {
         let Some(pair) = stop.as_array() else {
@@ -291,7 +283,7 @@ fn parse_ramp_stops(object: &serde_json::Map<String, Value>, cx: &mut ExprCompil
     Ok(stops)
 }
 
-fn parse_gradient(object: &serde_json::Map<String, Value>, cx: &mut ExprCompileCx<'_>) -> Result<GradientKind> {
+fn parse_gradient(object: &Object, cx: &mut ExprCompileCx<'_>) -> Result<GradientKind> {
     let kind = match object.get("kind") {
         None | Some(Value::Null) => "linear",
         Some(Value::String(s)) => s.as_str(),
@@ -317,7 +309,7 @@ fn parse_gradient(object: &serde_json::Map<String, Value>, cx: &mut ExprCompileC
     }
 }
 
-fn parse_noise_anchor(object: &serde_json::Map<String, Value>) -> Result<NoiseAnchor> {
+fn parse_noise_anchor(object: &Object) -> Result<NoiseAnchor> {
     let kind = match object.get("anchor") {
         None | Some(Value::Null) => "adaptive",
         Some(Value::String(s)) => s.as_str(),

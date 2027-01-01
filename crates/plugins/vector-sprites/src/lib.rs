@@ -2,8 +2,8 @@
 
 use data_url::DataUrl;
 use mln_plugin::{Error, PreparedSprite, Result, SpritePlugin, SpriteRequest, StyleImageInfo};
+use mln_wire::json::Value;
 use resvg::{tiny_skia, usvg};
-use serde::Deserialize;
 
 pub struct Svg;
 
@@ -11,10 +11,25 @@ pub fn register(registrar: &mut impl mln_plugin::PluginRegistrar) -> Result<()> 
     registrar.add_sprite_plugin(Svg)
 }
 
-#[derive(Deserialize)]
 struct Options {
     inline: Option<String>,
     size: Option<f32>,
+}
+
+impl Options {
+    fn parse(json: &str) -> Result<Self> {
+        let value = mln_wire::json::parse_str(json).map_err(invalid)?;
+        let obj = value.as_object().ok_or_else(|| invalid("expected JSON object"))?;
+        let inline = match obj.get("inline") {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(v.as_str().ok_or_else(|| invalid("expected string for inline"))?.to_owned()),
+        };
+        let size = match obj.get("size") {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(v.as_f64().ok_or_else(|| invalid("expected number for size"))? as f32),
+        };
+        Ok(Self { inline, size })
+    }
 }
 
 fn invalid(error: impl std::fmt::Display) -> Error {
@@ -27,7 +42,7 @@ impl SpritePlugin for Svg {
     }
 
     fn prepare(&self, request: SpriteRequest<'_>) -> Result<PreparedSprite> {
-        let Options { inline, size } = serde_json::from_str(request.options).map_err(invalid)?;
+        let Options { inline, size } = Options::parse(request.options)?;
         let source = match (inline.as_deref(), request.data) {
             (Some(xml), None) => xml.as_bytes(),
             (None, Some(bytes)) => bytes,

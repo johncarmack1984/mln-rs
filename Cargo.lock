@@ -2645,7 +2645,7 @@ dependencies = [
  "mln-rs-plugin",
  "mln-rs-render-test",
  "mln-rs-style",
- "serde_json",
+ "mln-rs-wire",
 ]
 
 [[package]]
@@ -2915,7 +2915,7 @@ dependencies = [
  "mln-rs-projections",
  "mln-rs-render-test",
  "mln-rs-style",
- "serde_json",
+ "mln-rs-wire",
 ]
 
 [[package]]
@@ -2936,8 +2936,8 @@ dependencies = [
  "mln-rs-plugin",
  "mln-rs-render-test",
  "mln-rs-style",
+ "mln-rs-wire",
  "parking_lot",
- "serde_json",
  "tracing",
  "tracing-subscriber",
 ]
@@ -3244,9 +3244,8 @@ dependencies = [
  "data-url",
  "mln-rs-plugin",
  "mln-rs-render-test",
+ "mln-rs-wire",
  "resvg",
- "serde",
- "serde_json",
 ]
 
 [[package]]

@@ -18,7 +18,7 @@ name = "mln_clip"
 [dependencies]
 i_overlay.workspace = true
 mln_plugin.workspace = true
-serde_json.workspace = true
+mln_wire.workspace = true
 
 [dev-dependencies]
 mln_builtins = { workspace = true, default-features = true }
