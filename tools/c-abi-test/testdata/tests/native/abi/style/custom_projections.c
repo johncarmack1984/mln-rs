@@ -76,11 +76,40 @@ static void release_state(void* user_data) {
 }
 
 typedef struct projection_register_args {
-  const char* desc_json;
+  mln_buffer_view desc;
   mln_plugin_invoke_fn invoke;
   projection_state* state;
   mln_user_data_release release;
 } projection_register_args;
+
+static mln_buffer_view encode_planar_projection_desc(
+  uint8_t* storage, size_t cap, const char* name, double extent_at_zoom0,
+  bool has_valid_bounds
+) {
+  mln_plugin_wire_writer w = mln_plugin_wire_writer_init(storage, cap);
+  mln_plugin_wire_write_str(&w, name);
+  // tile_matrix_set: origin (-90, 90), extent_at_zoom0
+  mln_plugin_wire_write_f64(&w, -90.0);
+  mln_plugin_wire_write_f64(&w, 90.0);
+  mln_plugin_wire_write_f64(&w, extent_at_zoom0);
+  // valid_bounds: Option<WireCrsBounds>
+  mln_plugin_wire_write_bool(&w, has_valid_bounds);
+  if (has_valid_bounds) {
+    mln_plugin_wire_write_f64(&w, -90.0);
+    mln_plugin_wire_write_f64(&w, -90.0);
+    mln_plugin_wire_write_f64(&w, 90.0);
+    mln_plugin_wire_write_f64(&w, 90.0);
+  }
+  // latitude_range: [-90, 90]
+  mln_plugin_wire_write_f64(&w, -90.0);
+  mln_plugin_wire_write_f64(&w, 90.0);
+  // meters_per_unit, wraps, distance_metric = Planar (tag 1)
+  mln_plugin_wire_write_f64(&w, 0.5);
+  mln_plugin_wire_write_bool(&w, false);
+  mln_plugin_wire_write_u8(&w, 1);
+  TEST_ASSERT_FALSE(w.overflow);
+  return mln_plugin_wire_view(&w);
+}
 
 static mln_status register_projection_entry(
   const mln_plugin_host* host, void* user_data, mln_buffer_view config,
@@ -96,8 +125,7 @@ static mln_status register_projection_entry(
     .release_user_data = args->release,
   };
   return host->call(
-    host->context, MLN_PLUGIN_HOST_OP_REGISTER_PROJECTION, 0,
-    mln_buffer_view_from_cstr(args->desc_json),
+    host->context, MLN_PLUGIN_HOST_OP_REGISTER_PROJECTION, 0, args->desc,
     (mln_buffer_view){
       .data = (const char*)&callbacks,
       .size = sizeof(callbacks),
@@ -107,12 +135,15 @@ static mln_status register_projection_entry(
 }
 
 static mln_status load_planar_projection(
-  mln_registry_builder builder, const char* desc_json,
-  mln_plugin_invoke_fn invoke, projection_state* state,
+  mln_registry_builder builder, const char* name, double extent_at_zoom0,
+  bool has_valid_bounds, mln_plugin_invoke_fn invoke, projection_state* state,
   mln_user_data_release release, mln_diagnostic* out_diagnostic
 ) {
+  uint8_t desc_buf[256];
   projection_register_args args = {
-    .desc_json = desc_json,
+    .desc = encode_planar_projection_desc(
+      desc_buf, sizeof(desc_buf), name, extent_at_zoom0, has_valid_bounds
+    ),
     .invoke = invoke,
     .state = state,
     .release = release,
@@ -134,21 +165,10 @@ static void a_registered_projection_converts_and_releases_user_data(void) {
   mln_registry registry = MLN_HANDLE_NULL;
   MLN_TEST_OK(mln_registry_builder_create(true, &builder, NULL));
 
-  static const char desc_json[] =
-    "{"
-    "\"name\":\"test:planar-half-m\","
-    "\"tile_matrix_set\":{\"origin\":{\"x\":-90.0,\"y\":90.0},"
-    "\"extent_at_zoom0\":180.0},"
-    "\"valid_bounds\":{\"min\":{\"x\":-90.0,\"y\":-90.0},"
-    "\"max\":{\"x\":90.0,\"y\":90.0}},"
-    "\"latitude_range\":[-90.0,90.0],"
-    "\"meters_per_unit\":0.5,"
-    "\"distance_metric\":\"planar\""
-    "}";
   MLN_TEST_OK_MESSAGE(
     load_planar_projection(
-      builder, desc_json, planar_projection_invoke, &state, release_state,
-      MLN_TEST_DIAGNOSTIC
+      builder, "test:planar-half-m", 180.0, true, planar_projection_invoke,
+      &state, release_state, MLN_TEST_DIAGNOSTIC
     ),
     mln_test_last_error()
   );
@@ -253,79 +273,46 @@ static void a_rejected_projection_registration_keeps_user_data(void) {
   MLN_TEST_OK(mln_registry_builder_create(false, &builder, NULL));
 
   // Bare reserved names are rejected without releasing user_data.
-  static const char reserved_json[] =
-    "{"
-    "\"name\":\"identity\","
-    "\"tile_matrix_set\":{\"origin\":{\"x\":-90.0,\"y\":90.0},"
-    "\"extent_at_zoom0\":180.0},"
-    "\"latitude_range\":[-90.0,90.0],"
-    "\"meters_per_unit\":0.5,"
-    "\"distance_metric\":\"planar\""
-    "}";
   TEST_ASSERT_EQUAL_INT(
     MLN_STATUS_INVALID_ARGUMENT,
     load_planar_projection(
-      builder, reserved_json, planar_projection_invoke, &state, release_state,
-      NULL
+      builder, "identity", 180.0, false, planar_projection_invoke, &state,
+      release_state, NULL
     )
   );
 
   // Missing invoke callback is rejected.
-  static const char missing_invoke_json[] =
-    "{"
-    "\"name\":\"test:missing-invoke\","
-    "\"tile_matrix_set\":{\"origin\":{\"x\":-90.0,\"y\":90.0},"
-    "\"extent_at_zoom0\":180.0},"
-    "\"latitude_range\":[-90.0,90.0],"
-    "\"meters_per_unit\":0.5,"
-    "\"distance_metric\":\"planar\""
-    "}";
   TEST_ASSERT_EQUAL_INT(
     MLN_STATUS_INVALID_ARGUMENT,
     load_planar_projection(
-      builder, missing_invoke_json, NULL, &state, release_state, NULL
+      builder, "test:missing-invoke", 180.0, false, NULL, &state, release_state,
+      NULL
     )
   );
 
   // Non-positive extent is rejected.
-  static const char bad_extent_json[] =
-    "{"
-    "\"name\":\"test:bad-extent\","
-    "\"tile_matrix_set\":{\"origin\":{\"x\":-90.0,\"y\":90.0},"
-    "\"extent_at_zoom0\":0.0},"
-    "\"latitude_range\":[-90.0,90.0],"
-    "\"meters_per_unit\":0.5,"
-    "\"distance_metric\":\"planar\""
-    "}";
   TEST_ASSERT_EQUAL_INT(
     MLN_STATUS_INVALID_ARGUMENT,
     load_planar_projection(
-      builder, bad_extent_json, planar_projection_invoke, &state, release_state,
-      NULL
+      builder, "test:bad-extent", 0.0, false, planar_projection_invoke, &state,
+      release_state, NULL
     )
   );
   TEST_ASSERT_EQUAL_INT(0, atomic_load(&state.releases));
 
   // Duplicate namespaced registration returns ALREADY_EXISTS without releasing
   // the second descriptor's user_data.
-  static const char unique_json[] =
-    "{"
-    "\"name\":\"test:unique\","
-    "\"tile_matrix_set\":{\"origin\":{\"x\":-90.0,\"y\":90.0},"
-    "\"extent_at_zoom0\":180.0},"
-    "\"latitude_range\":[-90.0,90.0],"
-    "\"meters_per_unit\":0.5,"
-    "\"distance_metric\":\"planar\""
-    "}";
   MLN_TEST_OK(load_planar_projection(
-    builder, unique_json, planar_projection_invoke, &state, release_state, NULL
+    builder, "test:unique", 180.0, false, planar_projection_invoke, &state,
+    release_state, NULL
   ));
   projection_state dup_state = {0};
   TEST_ASSERT_EQUAL_INT(
-    MLN_STATUS_ALREADY_EXISTS, load_planar_projection(
-                                 builder, unique_json, planar_projection_invoke,
-                                 &dup_state, release_state, NULL
-                               )
+    MLN_STATUS_ALREADY_EXISTS,
+    load_planar_projection(
+      builder, "test:unique", 180.0, false, planar_projection_invoke,
+      &dup_state, release_state, NULL
+    )
   );
   TEST_ASSERT_EQUAL_INT(0, atomic_load(&dup_state.releases));
 
@@ -374,19 +361,9 @@ static void a_plugin_source_receives_projection_name_and_tile_bounds(void) {
   mln_registry registry = MLN_HANDLE_NULL;
   MLN_TEST_OK(mln_registry_builder_create(true, &builder, NULL));
 
-  static const char fetch_grid_json[] =
-    "{"
-    "\"name\":\"test:fetch-grid\","
-    "\"tile_matrix_set\":{\"origin\":{\"x\":-90.0,\"y\":90.0},"
-    "\"extent_at_zoom0\":180.0},"
-    "\"valid_bounds\":{\"min\":{\"x\":-90.0,\"y\":-90.0},"
-    "\"max\":{\"x\":90.0,\"y\":90.0}},"
-    "\"latitude_range\":[-90.0,90.0],"
-    "\"meters_per_unit\":0.5,"
-    "\"distance_metric\":\"planar\""
-    "}";
   MLN_TEST_OK(load_planar_projection(
-    builder, fetch_grid_json, planar_projection_invoke, NULL, NULL, NULL
+    builder, "test:fetch-grid", 180.0, true, planar_projection_invoke, NULL,
+    NULL, NULL
   ));
 
   fetch_capture capture = {0};

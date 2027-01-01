@@ -244,8 +244,25 @@ typedef struct recording_plugin_args {
   recording_host* host_b;
 } recording_plugin_args;
 
+static mln_buffer_view encode_frame_layer_desc(
+  uint8_t* storage, size_t cap, const char* name
+) {
+  mln_plugin_wire_writer w = mln_plugin_wire_writer_init(storage, cap);
+  mln_plugin_wire_write_str(&w, name);
+  mln_plugin_wire_write_u8(&w, 0);        // input = Frame
+  mln_plugin_wire_write_u8(&w, 0);        // tile_order = ById
+  mln_plugin_wire_write_u8(&w, 0);        // terrain_mode = Flat
+  mln_plugin_wire_write_bool(&w, false);  // is_volume
+  mln_plugin_wire_write_varint(&w, 0);    // properties = []
+  mln_plugin_wire_write_bool(&w, false);  // reports_content_elevation
+  mln_plugin_wire_write_bool(&w, false);  // reads_style_images
+  mln_plugin_wire_write_bool(&w, false);  // participates_in_placement
+  TEST_ASSERT_FALSE(w.overflow);
+  return mln_plugin_wire_view(&w);
+}
+
 static mln_status register_recording_layer(
-  const mln_plugin_host* host, const char* desc_json, recording_host* rec,
+  const mln_plugin_host* host, const char* name, recording_host* rec,
   mln_diagnostic* out_diagnostic
 ) {
   rec->api = *host;
@@ -256,9 +273,11 @@ static mln_status register_recording_layer(
     .user_data = rec,
     .release_user_data = NULL,
   };
+  uint8_t desc_buf[128];
+  const mln_buffer_view desc =
+    encode_frame_layer_desc(desc_buf, sizeof(desc_buf), name);
   return host->call(
-    host->context, MLN_PLUGIN_HOST_OP_REGISTER_LAYER, 0,
-    mln_buffer_view_from_cstr(desc_json),
+    host->context, MLN_PLUGIN_HOST_OP_REGISTER_LAYER, 0, desc,
     (mln_buffer_view){
       .data = (const char*)&callbacks,
       .size = sizeof(callbacks),
@@ -277,15 +296,13 @@ static mln_status recording_plugin_entry(
   recording_plugin_args* args = user_data;
   if (args->host_a != NULL) {
     const mln_status status = register_recording_layer(
-      host, "{\"name\":\"test.lend-a\",\"input\":\"frame\"}", args->host_a,
-      out_diagnostic
+      host, "test.lend-a", args->host_a, out_diagnostic
     );
     if (status != MLN_STATUS_OK) return status;
   }
   if (args->host_b != NULL) {
     const mln_status status = register_recording_layer(
-      host, "{\"name\":\"test.lend-b\",\"input\":\"frame\"}", args->host_b,
-      out_diagnostic
+      host, "test.lend-b", args->host_b, out_diagnostic
     );
     if (status != MLN_STATUS_OK) return status;
   }
@@ -433,12 +450,14 @@ static mln_status invalid_registration_entry(
   (void)config;
   atomic_int* releases = user_data;
 
+  uint8_t desc_buf[128];
+
   // Missing registration callbacks payload -> INVALID_ARGUMENT.
   TEST_ASSERT_EQUAL_INT(
     MLN_STATUS_INVALID_ARGUMENT,
     host->call(
       host->context, MLN_PLUGIN_HOST_OP_REGISTER_LAYER, 0,
-      MLN_BUFFER_LITERAL("{\"name\":\"test.bad-empty\",\"input\":\"frame\"}"),
+      encode_frame_layer_desc(desc_buf, sizeof(desc_buf), "test.bad-empty"),
       (mln_buffer_view){0}, NULL, out_diagnostic
     )
   );
@@ -455,7 +474,7 @@ static mln_status invalid_registration_entry(
     MLN_STATUS_INVALID_ARGUMENT,
     host->call(
       host->context, MLN_PLUGIN_HOST_OP_REGISTER_LAYER, 0,
-      MLN_BUFFER_LITERAL("{\"name\":\"test.bad-size\",\"input\":\"frame\"}"),
+      encode_frame_layer_desc(desc_buf, sizeof(desc_buf), "test.bad-size"),
       (mln_buffer_view){
         .data = (const char*)&callbacks,
         .size = sizeof(callbacks),
@@ -471,7 +490,7 @@ static mln_status invalid_registration_entry(
     MLN_STATUS_INVALID_ARGUMENT,
     host->call(
       host->context, MLN_PLUGIN_HOST_OP_REGISTER_LAYER, 0,
-      MLN_BUFFER_LITERAL("{\"name\":\"test.bad-invoke\",\"input\":\"frame\"}"),
+      encode_frame_layer_desc(desc_buf, sizeof(desc_buf), "test.bad-invoke"),
       (mln_buffer_view){
         .data = (const char*)&callbacks,
         .size = sizeof(callbacks),
@@ -480,13 +499,13 @@ static mln_status invalid_registration_entry(
     )
   );
 
-  // Invalid layer descriptor JSON -> INVALID_ARGUMENT.
+  // Invalid layer descriptor (empty name) -> INVALID_ARGUMENT.
   callbacks.invoke = on_recording_layer_invoke;
   TEST_ASSERT_EQUAL_INT(
     MLN_STATUS_INVALID_ARGUMENT,
     host->call(
       host->context, MLN_PLUGIN_HOST_OP_REGISTER_LAYER, 0,
-      MLN_BUFFER_LITERAL("{\"name\":\"\",\"input\":\"frame\"}"),
+      encode_frame_layer_desc(desc_buf, sizeof(desc_buf), ""),
       (mln_buffer_view){
         .data = (const char*)&callbacks,
         .size = sizeof(callbacks),

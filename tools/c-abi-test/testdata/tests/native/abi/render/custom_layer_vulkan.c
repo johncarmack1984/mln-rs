@@ -161,9 +161,22 @@ static mln_status clearing_plugin_entry(
     .user_data = clearing,
     .release_user_data = NULL,
   };
+  uint8_t desc_buf[128];
+  mln_plugin_wire_writer w =
+    mln_plugin_wire_writer_init(desc_buf, sizeof(desc_buf));
+  mln_plugin_wire_write_str(&w, "test.vulkan-clear");
+  mln_plugin_wire_write_u8(&w, 0);        // input = Frame
+  mln_plugin_wire_write_u8(&w, 0);        // tile_order = ById
+  mln_plugin_wire_write_u8(&w, 0);        // terrain_mode = Flat
+  mln_plugin_wire_write_bool(&w, false);  // is_volume
+  mln_plugin_wire_write_varint(&w, 0);    // properties = []
+  mln_plugin_wire_write_bool(&w, false);  // reports_content_elevation
+  mln_plugin_wire_write_bool(&w, false);  // reads_style_images
+  mln_plugin_wire_write_bool(&w, false);  // participates_in_placement
+  TEST_ASSERT_FALSE(w.overflow);
   return host->call(
     host->context, MLN_PLUGIN_HOST_OP_REGISTER_LAYER, 0,
-    MLN_BUFFER_LITERAL("{\"name\":\"test.vulkan-clear\",\"input\":\"frame\"}"),
+    mln_plugin_wire_view(&w),
     (mln_buffer_view){
       .data = (const char*)&callbacks,
       .size = sizeof(callbacks),

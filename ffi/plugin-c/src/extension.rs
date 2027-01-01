@@ -17,17 +17,16 @@ use mln_plugin::{
     FeatureType, PointI16, Result, StyleMember, StyleView, TileId, TransformAux, TransformFeatureInfo, TransformPlan,
     Vec2,
 };
-use mln_plugin_abi::json::{FeatureTransformDescJson, MemberDescJson};
 use mln_plugin_abi::pod::{self, FeatureTransformPlanReqPod, FeatureTransformRunReqPod, MemberParseReqPod};
 use mln_plugin_abi::wire::{
     CompiledExprKind, ExprCompileReq, MemberValueRef, NameReq, OptionalMemberValueReply, StyleViewLayerInfo,
     StyleViewLayerMemberReq, TransformBuilderReplaceGeometryReq, TransformCxInfoReply, TransformPlanAttachReq, U32Req,
-    WireEmptyAux, WireTransformAux, WireTransformFeatureInfo,
+    WireEmptyAux, WireFeatureTransformDesc, WireMemberDesc, WireTransformAux, WireTransformFeatureInfo,
 };
 use mln_plugin_abi::{GuestOp, HostOp};
 
 use crate::convert::{
-    abi_err, feature_id_from_wire, feature_type_from_wire, feature_type_to_wire, member_place_to_json,
+    abi_err, feature_id_from_wire, feature_type_from_wire, feature_type_to_wire, member_place_to_wire,
     tile_id_from_wire,
 };
 use crate::transport::{GuestRegistration, GuestReply, HostClient, next_guest_handle};
@@ -183,9 +182,9 @@ impl<M: StyleMember> GuestRegistration for MemberReg<M> {
 }
 
 pub(crate) fn register_member<M: StyleMember>(host: HostClient, member: M) -> Result<()> {
-    let desc = MemberDescJson { name: member.name().to_owned(), place: member_place_to_json(member.place()) };
-    let desc_json = mln_plugin_abi::encode_json(&desc);
-    host.register(HostOp::RegisterMember, &desc_json, Arc::new(MemberReg { member }))?;
+    let desc = WireMemberDesc { name: member.name().to_owned(), place: member_place_to_wire(member.place()) };
+    let desc_bytes = mln_plugin_abi::encode_wire(&desc).map_err(abi_err)?;
+    host.register(HostOp::RegisterMember, &desc_bytes, Arc::new(MemberReg { member }))?;
     Ok(())
 }
 
@@ -462,9 +461,9 @@ pub(crate) fn register_feature_transform<T: FeatureTransform>(host: HostClient, 
     if name.is_empty() {
         return Err(Error::invalid_argument("feature transform name must not be empty"));
     }
-    let desc = FeatureTransformDescJson { name: name.to_owned() };
-    let desc_json = mln_plugin_abi::encode_json(&desc);
-    host.register(HostOp::RegisterFeatureTransform, &desc_json, Arc::new(FeatureTransformReg { transform }))?;
+    let desc = WireFeatureTransformDesc { name: name.to_owned() };
+    let desc_bytes = mln_plugin_abi::encode_wire(&desc).map_err(abi_err)?;
+    host.register(HostOp::RegisterFeatureTransform, &desc_bytes, Arc::new(FeatureTransformReg { transform }))?;
     Ok(())
 }
 

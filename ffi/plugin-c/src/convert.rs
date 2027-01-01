@@ -16,11 +16,6 @@ use mln_plugin::{
     TextureRead, TextureWrap, TileId, TileMatrix, TileMatrixSet, TileOrder, TileTransform, Variants, Vec2, ViewInfo,
     VulkanContextDescriptor, VulkanEncoder, VulkanPass, WebGpuEncoder, WgslSource,
 };
-use mln_plugin_abi::json::{
-    CrsBoundsJson, CrsPointJson, DistanceMetricJson, ExprCapabilityJson, ExprParamsJson, ExprTypeJson, LayerDescJson,
-    LayerInputJson, MemberPlaceJson, ProjectionDescJson, PropertyDefaultJson, PropertyDescJson, PropertyScopeJson,
-    ResourceUseFlagJson, TerrainModeJson, TileMatrixSetJson, TileOrderJson,
-};
 use mln_plugin_abi::pod::{
     AlignmentPod, EvaluationResultPod, GpuEndPod, LendAtPod, LendEncoderPod, LendFramePod, LendParametersPod,
     LendPassPod, LendStagePod, OverlapModePod, PlacementParamsPod, ProjectionVariantPod, RenderBackendPod,
@@ -30,15 +25,18 @@ use mln_plugin_abi::raw;
 use mln_plugin_abi::wire::{
     WireAlignment, WireAttributeDesc, WireAttributeFormat, WireBlockDesc, WireBlockMember, WireBlockMemberType,
     WireBufferDesc, WireBufferKind, WireCollisionItem, WireCollisionShape, WireCollisionShapeKind, WireColor,
-    WireColorMode, WireComposite, WireCullFaceMode, WireCullFaceSide, WireCullFaceWinding, WireDepthMode, WireDrawMode,
-    WireDrawOptions, WireDrawRange, WireFeatureId, WireFeatureType, WireFrameInfo, WireGlslEsAttributePrecision,
+    WireColorMode, WireComposite, WireCrsBounds, WireCrsPoint, WireCullFaceMode, WireCullFaceSide, WireCullFaceWinding,
+    WireDepthMode, WireDistanceMetric, WireDrawMode, WireDrawOptions, WireDrawRange, WireExprCapability,
+    WireExprParams, WireExprType, WireFeatureId, WireFeatureType, WireFrameInfo, WireGlslEsAttributePrecision,
     WireGlslEsMemberPrecision, WireGlslEsSource, WireGlslPrecision, WireGroundFrame, WireHlslSource, WireImageAlpha,
-    WireLatLng, WireLayerBlend, WireLightAnchor, WireLightInfo, WireMapMode, WireMslSource, WirePlacementItemState,
-    WirePointI16, WireProgramDesc, WireProjectedPoint, WireProjectionMode, WireProjectionUbo, WireProjectionVariant,
-    WireSamplerState, WireScreenPoint, WireShaderStages, WireShadowFrame, WireShadowTileReceiver, WireSharedTargetInfo,
-    WireStyleImageInfo, WireTextureChannelType, WireTextureDesc, WireTextureFilter, WireTextureFormat, WireTextureRead,
-    WireTextureWrap, WireTileId, WireTileMatrix, WireTileTransform, WireVariants, WireVec2, WireViewInfo,
-    WireWgslSource,
+    WireLatLng, WireLayerBlend, WireLayerDesc, WireLayerInput, WireLightAnchor, WireLightInfo, WireMapMode,
+    WireMemberPlace, WireMslSource, WirePlacementItemState, WirePointI16, WireProgramDesc, WireProjectedPoint,
+    WireProjectionDesc, WireProjectionMode, WireProjectionUbo, WireProjectionVariant, WirePropertyDefault,
+    WirePropertyDesc, WirePropertyScope, WireResourceUseFlag, WireSamplerState, WireScreenPoint, WireShaderStages,
+    WireShadowFrame, WireShadowTileReceiver, WireSharedTargetInfo, WireStyleImageInfo, WireTerrainMode,
+    WireTextureChannelType, WireTextureDesc, WireTextureFilter, WireTextureFormat, WireTextureRead, WireTextureWrap,
+    WireTileId, WireTileMatrix, WireTileMatrixSet, WireTileOrder, WireTileTransform, WireVariants, WireVec2,
+    WireViewInfo, WireWgslSource,
 };
 
 // Status & Error conversions
@@ -795,81 +793,81 @@ pub(crate) fn lend_stage_from_pod(pod: &LendParametersPod) -> LendStage<'_> {
     }
 }
 
-// Cold-path JSON descriptor conversions
+// Registration descriptor wire conversions
 
 #[must_use]
-pub(crate) fn layer_desc_to_json(desc: &LayerDesc<'_>) -> LayerDescJson {
+pub(crate) fn layer_desc_to_wire(desc: &LayerDesc<'_>) -> WireLayerDesc {
     let input = match desc.input {
-        LayerInput::Frame => LayerInputJson::Frame,
-        LayerInput::ViewportTiles => LayerInputJson::ViewportTiles,
-        LayerInput::GeometryTiles => LayerInputJson::GeometryTiles,
-        LayerInput::GeometryData => LayerInputJson::GeometryData,
-        LayerInput::RasterTiles => LayerInputJson::RasterTiles,
-        LayerInput::RasterDemTiles => LayerInputJson::RasterDemTiles,
-        LayerInput::SourceTiles => LayerInputJson::SourceTiles,
+        LayerInput::Frame => WireLayerInput::Frame,
+        LayerInput::ViewportTiles => WireLayerInput::ViewportTiles,
+        LayerInput::GeometryTiles => WireLayerInput::GeometryTiles,
+        LayerInput::GeometryData => WireLayerInput::GeometryData,
+        LayerInput::RasterTiles => WireLayerInput::RasterTiles,
+        LayerInput::RasterDemTiles => WireLayerInput::RasterDemTiles,
+        LayerInput::SourceTiles => WireLayerInput::SourceTiles,
     };
     let tile_order = match desc.tile_order {
-        TileOrder::ById => TileOrderJson::ById,
-        TileOrder::ByY => TileOrderJson::ByY,
+        TileOrder::ById => WireTileOrder::ById,
+        TileOrder::ByY => WireTileOrder::ByY,
     };
     let terrain_mode = match desc.terrain_mode {
-        TerrainMode::Flat => TerrainModeJson::Flat,
-        TerrainMode::Stands => TerrainModeJson::Stands,
-        TerrainMode::StandsHidingBehindGround => TerrainModeJson::StandsHidingBehindGround,
-        TerrainMode::Drapes => TerrainModeJson::Drapes,
+        TerrainMode::Flat => WireTerrainMode::Flat,
+        TerrainMode::Stands => WireTerrainMode::Stands,
+        TerrainMode::StandsHidingBehindGround => WireTerrainMode::StandsHidingBehindGround,
+        TerrainMode::Drapes => WireTerrainMode::Drapes,
     };
-    LayerDescJson {
+    WireLayerDesc {
         name: desc.name.to_owned(),
         input,
         tile_order,
         terrain_mode,
         is_volume: desc.is_volume,
-        properties: desc.properties.iter().map(property_desc_to_json).collect(),
+        properties: desc.properties.iter().map(property_desc_to_wire).collect(),
         reports_content_elevation: desc.reports_content_elevation,
         reads_style_images: desc.reads_style_images,
         participates_in_placement: desc.participates_in_placement,
     }
 }
 
-fn property_default_to_json(default: PropertyDefault<'_>) -> PropertyDefaultJson {
+fn property_default_to_wire(default: PropertyDefault<'_>) -> WirePropertyDefault {
     match default {
-        PropertyDefault::Float(value) => PropertyDefaultJson::Float { value },
-        PropertyDefault::Bool(value) => PropertyDefaultJson::Bool { value },
+        PropertyDefault::Float(value) => WirePropertyDefault::Float { value },
+        PropertyDefault::Bool(value) => WirePropertyDefault::Bool { value },
         PropertyDefault::Color(c) => {
             if c.is_none() {
-                PropertyDefaultJson::Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0, none: true }
+                WirePropertyDefault::Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0, none: true }
             } else {
-                PropertyDefaultJson::Color { r: c.r, g: c.g, b: c.b, a: c.a, none: false }
+                WirePropertyDefault::Color { r: c.r, g: c.g, b: c.b, a: c.a, none: false }
             }
         }
-        PropertyDefault::Vec2(v) => PropertyDefaultJson::Vec2 { x: v.x, y: v.y },
-        PropertyDefault::LatLng(ll) => PropertyDefaultJson::LatLng { latitude: ll.latitude, longitude: ll.longitude },
-        PropertyDefault::RotationDegrees(value) => PropertyDefaultJson::RotationDegrees { value },
-        PropertyDefault::String(value) => PropertyDefaultJson::String { value: value.to_owned() },
+        PropertyDefault::Vec2(v) => WirePropertyDefault::Vec2 { x: v.x, y: v.y },
+        PropertyDefault::LatLng(ll) => WirePropertyDefault::LatLng { latitude: ll.latitude, longitude: ll.longitude },
+        PropertyDefault::RotationDegrees(value) => WirePropertyDefault::RotationDegrees { value },
+        PropertyDefault::String(value) => WirePropertyDefault::String { value: value.to_owned() },
         PropertyDefault::Enum { variants, default_index } => {
-            PropertyDefaultJson::Enum { variants: variants.iter().map(|s| (*s).to_owned()).collect(), default_index }
+            WirePropertyDefault::Enum { variants: variants.iter().map(|s| (*s).to_owned()).collect(), default_index }
         }
         PropertyDefault::Resource { default_url, usage, kind } => {
             let mut flags = Vec::new();
             if usage.contains(ResourceUse::DRAW) {
-                flags.push(ResourceUseFlagJson::Draw);
+                flags.push(WireResourceUseFlag::Draw);
             }
             if usage.contains(ResourceUse::LAYOUT) {
-                flags.push(ResourceUseFlagJson::Layout);
+                flags.push(WireResourceUseFlag::Layout);
             }
-            PropertyDefaultJson::Resource { default_url: default_url.to_owned(), usage: flags, kind }
+            WirePropertyDefault::Resource { default_url: default_url.to_owned(), usage: flags, kind }
         }
-        PropertyDefault::Map(inner) => PropertyDefaultJson::Map { value: Box::new(property_default_to_json(*inner)) },
+        PropertyDefault::Map(inner) => WirePropertyDefault::Map { value: Box::new(property_default_to_wire(*inner)) },
     }
 }
 
-fn property_desc_to_json(p: &PropertyDesc<'_>) -> PropertyDescJson {
+fn property_desc_to_wire(p: &PropertyDesc<'_>) -> WirePropertyDesc {
     let scope = match p.scope {
-        PropertyScope::Paint => PropertyScopeJson::Paint,
-        PropertyScope::Layout => PropertyScopeJson::Layout,
+        PropertyScope::Paint => WirePropertyScope::Paint,
+        PropertyScope::Layout => WirePropertyScope::Layout,
     };
-    let default = property_default_to_json(p.default);
-    PropertyDescJson {
+    let default = property_default_to_wire(p.default);
+    WirePropertyDesc {
         name: p.name.to_owned(),
         scope,
         data_driven: p.data_driven,
@@ -1035,15 +1033,15 @@ fn glsl_es_source_to_wire(g: GlslEsSource<'_>) -> WireGlslEsSource {
     }
 }
 
-pub(crate) fn expr_type_to_json(ty: &ExprType) -> mln_plugin::Result<ExprTypeJson> {
+pub(crate) fn expr_type_to_wire(ty: &ExprType) -> mln_plugin::Result<WireExprType> {
     match ty {
-        ExprType::Null => Ok(ExprTypeJson::Null),
-        ExprType::Boolean => Ok(ExprTypeJson::Boolean),
-        ExprType::Number => Ok(ExprTypeJson::Number),
-        ExprType::String => Ok(ExprTypeJson::String),
-        ExprType::Color => Ok(ExprTypeJson::Color),
-        ExprType::Object => Ok(ExprTypeJson::Object),
-        ExprType::Value => Ok(ExprTypeJson::Value),
+        ExprType::Null => Ok(WireExprType::Null),
+        ExprType::Boolean => Ok(WireExprType::Boolean),
+        ExprType::Number => Ok(WireExprType::Number),
+        ExprType::String => Ok(WireExprType::String),
+        ExprType::Color => Ok(WireExprType::Color),
+        ExprType::Object => Ok(WireExprType::Object),
+        ExprType::Value => Ok(WireExprType::Value),
         ExprType::Array { item, len } => {
             let len = match len {
                 None => None,
@@ -1057,51 +1055,51 @@ pub(crate) fn expr_type_to_json(ty: &ExprType) -> mln_plugin::Result<ExprTypeJso
                         .map_err(|_| Error::invalid_argument("array expression type length exceeds u32::MAX"))?,
                 ),
             };
-            Ok(ExprTypeJson::Array { item: Box::new(expr_type_to_json(item)?), len })
+            Ok(WireExprType::Array { item: Box::new(expr_type_to_wire(item)?), len })
         }
     }
 }
 
-pub(crate) fn expr_params_to_json(params: &ExprParams) -> mln_plugin::Result<ExprParamsJson> {
+pub(crate) fn expr_params_to_wire(params: &ExprParams) -> mln_plugin::Result<WireExprParams> {
     match params {
         ExprParams::Fixed(types) => {
             let mut out = Vec::with_capacity(types.len());
             for ty in types {
-                out.push(expr_type_to_json(ty)?);
+                out.push(expr_type_to_wire(ty)?);
             }
-            Ok(ExprParamsJson::Fixed(out))
+            Ok(WireExprParams::Fixed(out))
         }
-        ExprParams::Varargs(item) => Ok(ExprParamsJson::Varargs(expr_type_to_json(item)?)),
+        ExprParams::Varargs(item) => Ok(WireExprParams::Varargs(expr_type_to_wire(item)?)),
     }
 }
 
-pub(crate) fn expr_capabilities_to_json(caps: ExprCapabilities) -> Vec<ExprCapabilityJson> {
+pub(crate) fn expr_capabilities_to_wire(caps: ExprCapabilities) -> Vec<WireExprCapability> {
     let mut out = Vec::new();
     if caps.contains(ExprCapabilities::CAMERA) {
-        out.push(ExprCapabilityJson::Camera);
+        out.push(WireExprCapability::Camera);
     }
     if caps.contains(ExprCapabilities::HOST) {
-        out.push(ExprCapabilityJson::Host);
+        out.push(WireExprCapability::Host);
     }
     if caps.contains(ExprCapabilities::TILE) {
-        out.push(ExprCapabilityJson::Tile);
+        out.push(WireExprCapability::Tile);
     }
     if caps.contains(ExprCapabilities::FEATURE) {
-        out.push(ExprCapabilityJson::Feature);
+        out.push(WireExprCapability::Feature);
     }
     out
 }
 
 #[must_use]
-pub(crate) fn projection_desc_to_json(desc: &ProjectionDesc<'_>) -> ProjectionDescJson {
+pub(crate) fn projection_desc_to_wire(desc: &ProjectionDesc<'_>) -> WireProjectionDesc {
     let distance_metric = match desc.distance_metric {
-        DistanceMetric::Spherical { radius_m } => DistanceMetricJson::Spherical { radius_m },
-        DistanceMetric::Planar => DistanceMetricJson::Planar,
+        DistanceMetric::Spherical { radius_m } => WireDistanceMetric::Spherical { radius_m },
+        DistanceMetric::Planar => WireDistanceMetric::Planar,
     };
-    ProjectionDescJson {
+    WireProjectionDesc {
         name: desc.name.to_owned(),
-        tile_matrix_set: tile_matrix_set_to_json(desc.tile_matrix_set),
-        valid_bounds: Some(crs_bounds_to_json(desc.valid_bounds)),
+        tile_matrix_set: tile_matrix_set_to_wire(desc.tile_matrix_set),
+        valid_bounds: Some(crs_bounds_to_wire(desc.valid_bounds)),
         latitude_range: desc.latitude_range,
         meters_per_unit: desc.meters_per_unit,
         wraps: desc.wraps,
@@ -1109,22 +1107,22 @@ pub(crate) fn projection_desc_to_json(desc: &ProjectionDesc<'_>) -> ProjectionDe
     }
 }
 
-const fn crs_point_to_json(pt: CrsPoint) -> CrsPointJson {
-    CrsPointJson { x: pt.x, y: pt.y }
+const fn crs_point_to_wire(pt: CrsPoint) -> WireCrsPoint {
+    WireCrsPoint { x: pt.x, y: pt.y }
 }
 
-const fn crs_bounds_to_json(b: CrsBounds) -> CrsBoundsJson {
-    CrsBoundsJson { min: crs_point_to_json(b.min), max: crs_point_to_json(b.max) }
+const fn crs_bounds_to_wire(b: CrsBounds) -> WireCrsBounds {
+    WireCrsBounds { min: crs_point_to_wire(b.min), max: crs_point_to_wire(b.max) }
 }
 
-const fn tile_matrix_set_to_json(tms: TileMatrixSet) -> TileMatrixSetJson {
-    TileMatrixSetJson { origin: crs_point_to_json(tms.origin), extent_at_zoom0: tms.extent_at_zoom0 }
+const fn tile_matrix_set_to_wire(tms: TileMatrixSet) -> WireTileMatrixSet {
+    WireTileMatrixSet { origin: crs_point_to_wire(tms.origin), extent_at_zoom0: tms.extent_at_zoom0 }
 }
 
 #[must_use]
-pub(crate) const fn member_place_to_json(place: MemberPlace) -> MemberPlaceJson {
+pub(crate) const fn member_place_to_wire(place: MemberPlace) -> WireMemberPlace {
     match place {
-        MemberPlace::Root => MemberPlaceJson::Root,
-        MemberPlace::Layer => MemberPlaceJson::Layer,
+        MemberPlace::Root => WireMemberPlace::Root,
+        MemberPlace::Layer => WireMemberPlace::Layer,
     }
 }

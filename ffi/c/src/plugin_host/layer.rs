@@ -24,17 +24,16 @@ use mln_plugin::{
     PropertyDefault as SdkPropertyDefault, PropertyDesc as SdkPropertyDesc, PropertyScope as SdkPropertyScope,
     ResourceUse as SdkResourceUse, TerrainMode as SdkTerrainMode, TileOrder as SdkTileOrder, Vec2 as SdkVec2,
 };
-use mln_plugin_abi::json::{
-    LayerDescJson, LayerInputJson, PropertyDefaultJson, PropertyScopeJson, ResourceUseFlagJson, TerrainModeJson,
-    TileOrderJson,
-};
 use mln_plugin_abi::pod::{
     EvaluationResultPod, LayerBuildTileGeometryReqPod, LayerCreateInstanceReqPod, LayerCreateTileResourcesReqPod,
     LayerEvaluateReqPod, LayerHitFrameReqPod, LayerHitReqPod, LayerPrepareReqPod, LayerQueryRadiusReqPod,
     LayerUpdateReqPod, LendEncoderPod, LendFramePod, LendParametersPod, LendPassPod, LendStagePod, OverlapModePod,
 };
-use mln_plugin_abi::wire::{DecodeResourceReq, LayerHitReply};
-use mln_plugin_abi::{GuestOp, decode_json, decode_wire, encode_wire, pod};
+use mln_plugin_abi::wire::{
+    DecodeResourceReq, LayerHitReply, WireLayerDesc, WireLayerInput, WirePropertyDefault, WirePropertyScope,
+    WireResourceUseFlag, WireTerrainMode, WireTileOrder,
+};
+use mln_plugin_abi::{GuestOp, decode_wire, encode_wire, pod};
 use mln_style::error::{Error as StyleError, ErrorKind};
 use mln_style::feature::{FeatureState, GeometryRef, GeometryTileFeature};
 
@@ -670,67 +669,67 @@ mod native {
     }
 }
 
-fn scalar_default_from_json<'a>(
-    default: &'a PropertyDefaultJson,
+fn scalar_default_from_wire<'a>(
+    default: &'a WirePropertyDefault,
     variants: &'a [&'a str],
 ) -> Result<SdkPropertyDefault<'a>, Error> {
     match default {
-        PropertyDefaultJson::Float { value } => Ok(SdkPropertyDefault::Float(*value)),
-        PropertyDefaultJson::Bool { value } => Ok(SdkPropertyDefault::Bool(*value)),
-        PropertyDefaultJson::Color { r, g, b, a, none } => {
+        WirePropertyDefault::Float { value } => Ok(SdkPropertyDefault::Float(*value)),
+        WirePropertyDefault::Bool { value } => Ok(SdkPropertyDefault::Bool(*value)),
+        WirePropertyDefault::Color { r, g, b, a, none } => {
             Ok(SdkPropertyDefault::Color(if *none { SdkColor::NONE } else { SdkColor::rgba(*r, *g, *b, *a) }))
         }
-        PropertyDefaultJson::Vec2 { x, y } => Ok(SdkPropertyDefault::Vec2(SdkVec2::new(*x, *y))),
-        PropertyDefaultJson::LatLng { latitude, longitude } => {
+        WirePropertyDefault::Vec2 { x, y } => Ok(SdkPropertyDefault::Vec2(SdkVec2::new(*x, *y))),
+        WirePropertyDefault::LatLng { latitude, longitude } => {
             Ok(SdkPropertyDefault::LatLng(SdkLatLng::new(*latitude, *longitude)))
         }
-        PropertyDefaultJson::RotationDegrees { value } => Ok(SdkPropertyDefault::RotationDegrees(*value)),
-        PropertyDefaultJson::String { value } => Ok(SdkPropertyDefault::String(value)),
-        PropertyDefaultJson::Enum { default_index, .. } => {
+        WirePropertyDefault::RotationDegrees { value } => Ok(SdkPropertyDefault::RotationDegrees(*value)),
+        WirePropertyDefault::String { value } => Ok(SdkPropertyDefault::String(value)),
+        WirePropertyDefault::Enum { default_index, .. } => {
             Ok(SdkPropertyDefault::Enum { variants, default_index: *default_index })
         }
-        PropertyDefaultJson::Resource { default_url, usage: raw_usage, kind } => {
+        WirePropertyDefault::Resource { default_url, usage: raw_usage, kind } => {
             let mut usage = SdkResourceUse::NONE;
             for flag in raw_usage {
                 match flag {
-                    ResourceUseFlagJson::Draw => usage |= SdkResourceUse::DRAW,
-                    ResourceUseFlagJson::Layout => usage |= SdkResourceUse::LAYOUT,
+                    WireResourceUseFlag::Draw => usage |= SdkResourceUse::DRAW,
+                    WireResourceUseFlag::Layout => usage |= SdkResourceUse::LAYOUT,
                 }
             }
             Ok(SdkPropertyDefault::Resource { default_url, usage, kind: *kind })
         }
-        PropertyDefaultJson::Map { .. } => Err(Error::invalid_argument("nested map properties are not supported")),
+        WirePropertyDefault::Map { .. } => Err(Error::invalid_argument("nested map properties are not supported")),
     }
 }
 
-fn validate_layer_type(desc: &LayerDescJson) -> Result<ValidatedLayerDesc, Error> {
+fn validate_layer_type(desc: &WireLayerDesc) -> Result<ValidatedLayerDesc, Error> {
     let input = match desc.input {
-        LayerInputJson::Frame => SdkLayerInput::Frame,
-        LayerInputJson::ViewportTiles => SdkLayerInput::ViewportTiles,
-        LayerInputJson::GeometryTiles => SdkLayerInput::GeometryTiles,
-        LayerInputJson::GeometryData => SdkLayerInput::GeometryData,
-        LayerInputJson::RasterTiles => SdkLayerInput::RasterTiles,
-        LayerInputJson::RasterDemTiles => SdkLayerInput::RasterDemTiles,
-        LayerInputJson::SourceTiles => SdkLayerInput::SourceTiles,
+        WireLayerInput::Frame => SdkLayerInput::Frame,
+        WireLayerInput::ViewportTiles => SdkLayerInput::ViewportTiles,
+        WireLayerInput::GeometryTiles => SdkLayerInput::GeometryTiles,
+        WireLayerInput::GeometryData => SdkLayerInput::GeometryData,
+        WireLayerInput::RasterTiles => SdkLayerInput::RasterTiles,
+        WireLayerInput::RasterDemTiles => SdkLayerInput::RasterDemTiles,
+        WireLayerInput::SourceTiles => SdkLayerInput::SourceTiles,
     };
     let tile_order = match desc.tile_order {
-        TileOrderJson::ById => SdkTileOrder::ById,
-        TileOrderJson::ByY => SdkTileOrder::ByY,
+        WireTileOrder::ById => SdkTileOrder::ById,
+        WireTileOrder::ByY => SdkTileOrder::ByY,
     };
     let terrain_mode = match desc.terrain_mode {
-        TerrainModeJson::Flat => SdkTerrainMode::Flat,
-        TerrainModeJson::Stands => SdkTerrainMode::Stands,
-        TerrainModeJson::StandsHidingBehindGround => SdkTerrainMode::StandsHidingBehindGround,
-        TerrainModeJson::Drapes => SdkTerrainMode::Drapes,
+        WireTerrainMode::Flat => SdkTerrainMode::Flat,
+        WireTerrainMode::Stands => SdkTerrainMode::Stands,
+        WireTerrainMode::StandsHidingBehindGround => SdkTerrainMode::StandsHidingBehindGround,
+        WireTerrainMode::Drapes => SdkTerrainMode::Drapes,
     };
 
     let enum_variants: Vec<Vec<&str>> = desc
         .properties
         .iter()
         .map(|p| match &p.default {
-            PropertyDefaultJson::Enum { variants, .. } => variants.iter().map(String::as_str).collect(),
-            PropertyDefaultJson::Map { value } => match value.as_ref() {
-                PropertyDefaultJson::Enum { variants, .. } => variants.iter().map(String::as_str).collect(),
+            WirePropertyDefault::Enum { variants, .. } => variants.iter().map(String::as_str).collect(),
+            WirePropertyDefault::Map { value } => match value.as_ref() {
+                WirePropertyDefault::Enum { variants, .. } => variants.iter().map(String::as_str).collect(),
                 _ => Vec::new(),
             },
             _ => Vec::new(),
@@ -742,7 +741,7 @@ fn validate_layer_type(desc: &LayerDescJson) -> Result<ValidatedLayerDesc, Error
         .iter()
         .zip(&enum_variants)
         .map(|(p, variants)| match &p.default {
-            PropertyDefaultJson::Map { value } => scalar_default_from_json(value, variants).map(Some),
+            WirePropertyDefault::Map { value } => scalar_default_from_wire(value, variants).map(Some),
             _ => Ok(None),
         })
         .collect::<Result<Vec<_>, _>>()?;
@@ -754,12 +753,12 @@ fn validate_layer_type(desc: &LayerDescJson) -> Result<ValidatedLayerDesc, Error
         .zip(&map_inners)
         .map(|((p, variants), map_inner)| {
             let scope = match p.scope {
-                PropertyScopeJson::Paint => SdkPropertyScope::Paint,
-                PropertyScopeJson::Layout => SdkPropertyScope::Layout,
+                WirePropertyScope::Paint => SdkPropertyScope::Paint,
+                WirePropertyScope::Layout => SdkPropertyScope::Layout,
             };
             let default = match map_inner {
                 Some(inner) => SdkPropertyDefault::Map(inner),
-                None => scalar_default_from_json(&p.default, variants)?,
+                None => scalar_default_from_wire(&p.default, variants)?,
             };
             Ok(SdkPropertyDesc {
                 name: &p.name,
@@ -808,7 +807,7 @@ impl StagedLayer {
 }
 
 pub(crate) fn register_layer(owner: HandleOwner, req: &[u8], payload: &[u8]) -> Result<HostReply, Error> {
-    let desc: LayerDescJson = decode_json(req).map_err(abi_error)?;
+    let desc: WireLayerDesc = decode_wire(req).map_err(abi_error)?;
     let validated = validate_layer_type(&desc)?;
     let registration_id = next_handle();
     let target = parse_registration_target(owner, payload, registration_id, true)?;

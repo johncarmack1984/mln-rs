@@ -10,7 +10,6 @@
 #![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #![cfg_attr(not(test), warn(clippy::unreachable, clippy::print_stdout, clippy::print_stderr))]
 
-pub mod json;
 pub mod opcodes;
 pub mod pod;
 pub mod raw;
@@ -41,7 +40,6 @@ pub const WASM_BUFFER_ALIGN: usize = 8;
 pub enum AbiError {
     WireEncode(String),
     WireDecode(&'static str),
-    Json(String),
     InvalidPodLength { expected: usize, actual: usize },
     InvalidPayloadStride { stride: usize, actual: usize },
     InvalidValue(&'static str),
@@ -52,7 +50,6 @@ impl fmt::Display for AbiError {
         match self {
             Self::WireEncode(msg) => write!(f, "wire encode failed: {msg}"),
             Self::WireDecode(msg) => write!(f, "wire decode failed: {msg}"),
-            Self::Json(msg) => write!(f, "JSON codec failed: {msg}"),
             Self::InvalidPodLength { expected, actual } => {
                 write!(f, "invalid POD buffer length: expected at least {expected}, got {actual}")
             }
@@ -103,26 +100,14 @@ pub(crate) fn wire_error_str(err: mln_wire::Error) -> &'static str {
         "varint too long" => "varint too long",
         "length too large" => "length too large",
         "integer out of range" => "integer out of range",
+        "nesting depth exceeded" => "nesting depth exceeded",
         _ => "malformed wire payload",
     }
-}
-
-/// Encodes a cold-path JSON descriptor to UTF-8 bytes.
-#[must_use]
-pub fn encode_json<T: json::AbiJson>(value: &T) -> Vec<u8> {
-    mln_wire::json::to_string(&value.to_json_value()).into_bytes()
-}
-
-/// Decodes a cold-path JSON descriptor from UTF-8 bytes.
-pub fn decode_json<T: json::AbiJson>(bytes: &[u8]) -> Result<T, AbiError> {
-    let value = mln_wire::json::parse_bytes(bytes).map_err(|err| AbiError::Json(err.to_string()))?;
-    T::from_json_value(&value)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::json::*;
     use crate::pod::*;
     use crate::wire::*;
 
@@ -315,30 +300,40 @@ mod tests {
     }
 
     #[test]
-    fn minimal_handwritten_json_descriptors_deserialize_with_defaults() {
-        let layer: LayerDescJson = decode_json(br#"{"name":"test.lend-a","input":"frame"}"#).unwrap();
-        assert_eq!(layer.name, "test.lend-a");
-        assert_eq!(layer.input, LayerInputJson::Frame);
-        assert_eq!(layer.tile_order, TileOrderJson::ById);
-        assert_eq!(layer.terrain_mode, TerrainModeJson::Flat);
-        assert!(!layer.is_volume);
-        assert_eq!(layer.properties.len(), 0);
+    fn wire_registration_descriptors_round_trip_and_bound_recursion() {
+        let layer = WireLayerDesc { name: "test.lend-a".into(), input: WireLayerInput::Frame, ..Default::default() };
+        assert_eq!(decode_wire::<WireLayerDesc>(&encode_wire(&layer).unwrap()).unwrap(), layer);
 
-        let expr: ExprFunctionDescJson =
-            decode_json(br#"{"name":"acme:double","overloads":[{"params":{"fixed":["number"]},"result":"number"}]}"#)
-                .unwrap();
-        assert_eq!(expr.name, "acme:double");
-        assert_eq!(expr.overloads.len(), 1);
-        assert_eq!(expr.overloads[0].capabilities.len(), 0);
+        let expr = WireExprFunctionDesc {
+            name: "acme:double".into(),
+            overloads: vec![WireExprOverloadDesc {
+                params: WireExprParams::Fixed(vec![WireExprType::Number]),
+                result: WireExprType::Number,
+                capabilities: vec![],
+            }],
+        };
+        assert_eq!(decode_wire::<WireExprFunctionDesc>(&encode_wire(&expr).unwrap()).unwrap(), expr);
 
-        let proj: ProjectionDescJson = decode_json(
-            br#"{"name":"test:planar","tile_matrix_set":{"origin":{"x":-180.0,"y":90.0},"extent_at_zoom0":360.0},"latitude_range":[-90.0,90.0]}"#,
-        )
-        .unwrap();
-        assert_eq!(proj.meters_per_unit, 1.0);
-        assert!(!proj.wraps);
-        assert_eq!(proj.valid_bounds, None);
-        assert_eq!(proj.distance_metric, DistanceMetricJson::Spherical { radius_m: MEAN_EARTH_RADIUS_M });
+        let proj = WireProjectionDesc {
+            name: "test:planar".into(),
+            tile_matrix_set: WireTileMatrixSet { origin: WireCrsPoint { x: -180.0, y: 90.0 }, extent_at_zoom0: 360.0 },
+            valid_bounds: None,
+            latitude_range: [-90.0, 90.0],
+            meters_per_unit: 1.0,
+            wraps: false,
+            distance_metric: WireDistanceMetric::default(),
+        };
+        assert_eq!(decode_wire::<WireProjectionDesc>(&encode_wire(&proj).unwrap()).unwrap(), proj);
+
+        // Deeply nested recursive descriptors fail cleanly instead of overflowing the stack.
+        let mut deep_map = vec![9u8; MAX_DESCRIPTOR_DEPTH + 1];
+        deep_map.push(1);
+        deep_map.push(0);
+        assert_eq!(decode_wire::<WirePropertyDefault>(&deep_map), Err(AbiError::WireDecode("nesting depth exceeded")));
+
+        let mut deep_array = vec![7u8; MAX_DESCRIPTOR_DEPTH + 1];
+        deep_array.push(0);
+        assert_eq!(decode_wire::<WireExprType>(&deep_array), Err(AbiError::WireDecode("nesting depth exceeded")));
     }
 
     #[test]

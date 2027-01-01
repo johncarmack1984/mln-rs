@@ -770,14 +770,18 @@ unsafe extern "C" fn d3d12_pass_entry(
         user_data: boxed_host,
         release_user_data: Some(release_d3d12_plugin_host),
     };
-    let desc = br#"{"name":"test.d3d12-pass","input":"frame"}"#;
+    let desc = mln_plugin_abi::encode_wire(&mln_plugin_abi::wire::WireLayerDesc {
+        name: "test.d3d12-pass".to_owned(),
+        ..Default::default()
+    })
+    .expect("encode layer desc");
     // SAFETY: stack-local descriptor and callbacks struct for `HOST_OP_REGISTER_LAYER`.
     let status = unsafe {
         call(
             host_copy.context,
             HostOp::RegisterLayer as u32,
             0,
-            BufferView::from_slice(desc),
+            BufferView::from_slice(&desc),
             BufferView { data: (&raw const callbacks).cast(), size: size_of::<RegistrationCallbacks>() },
             core::ptr::null(),
             out_diagnostic.cast::<Diagnostic>(),

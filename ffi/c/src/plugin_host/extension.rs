@@ -9,15 +9,14 @@ use mln_engine::layer::{
 use mln_engine::plugin::host::{
     EngineCompiledExpr, compile_property_value, eval_property_value, from_feature_type, from_identifier,
 };
-use mln_plugin_abi::json::{FeatureTransformDescJson, MemberDescJson, MemberPlaceJson};
 use mln_plugin_abi::pod::{FeatureTransformPlanReqPod, FeatureTransformRunReqPod, MemberParseReqPod};
 use mln_plugin_abi::wire::{
     CompiledExprKind, CompiledExprValue, EvalCompiledExprReq, ExprCompileReq, MemberValueRef, NameReq,
     OptionalMemberValueReply, StyleViewLayerInfo, StyleViewLayerMemberReq, TransformBuilderReplaceGeometryReq,
-    TransformCxInfoReply, TransformPlanAttachReq, U32Req, WireEmptyAux, WireFeatureType, WireTransformAux,
-    WireTransformFeatureInfo, WireVec2,
+    TransformCxInfoReply, TransformPlanAttachReq, U32Req, WireEmptyAux, WireFeatureTransformDesc, WireFeatureType,
+    WireMemberDesc, WireMemberPlace, WireTransformAux, WireTransformFeatureInfo, WireVec2,
 };
-use mln_plugin_abi::{GuestOp, decode_json, decode_wire, pod};
+use mln_plugin_abi::{GuestOp, decode_wire, pod};
 use mln_style::Style;
 use mln_style::color::Color;
 use mln_style::conversion::{Convertible, Error as ConversionError, feature_value_to_string};
@@ -179,7 +178,7 @@ impl ErasedMember for PluginStyleMember {
 }
 
 pub(crate) fn register_member(owner: HandleOwner, req: &[u8], payload: &[u8]) -> Result<HostReply, Error> {
-    let desc: MemberDescJson = decode_json(req).map_err(abi_error)?;
+    let desc: WireMemberDesc = decode_wire(req).map_err(abi_error)?;
     if !is_extension_member(&desc.name) {
         return Err(Error::invalid_argument(format!(
             "extension member name '{}' must have the form `<namespace>:<name>`",
@@ -187,8 +186,8 @@ pub(crate) fn register_member(owner: HandleOwner, req: &[u8], payload: &[u8]) ->
         )));
     }
     let place = match desc.place {
-        MemberPlaceJson::Root => Place::Root,
-        MemberPlaceJson::Layer => Place::Layer,
+        WireMemberPlace::Root => Place::Root,
+        WireMemberPlace::Layer => Place::Layer,
     };
     let registration_id = next_handle();
     let target = parse_registration_target(owner, payload, registration_id, true)?;
@@ -327,7 +326,7 @@ impl FeatureTransformer for PluginFeatureTransform {
 }
 
 pub(crate) fn register_feature_transform(owner: HandleOwner, req: &[u8], payload: &[u8]) -> Result<HostReply, Error> {
-    let desc: FeatureTransformDescJson = decode_json(req).map_err(abi_error)?;
+    let desc: WireFeatureTransformDesc = decode_wire(req).map_err(abi_error)?;
     if desc.name.is_empty() {
         return Err(Error::invalid_argument("feature transform name must not be empty"));
     }

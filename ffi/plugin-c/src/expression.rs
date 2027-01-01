@@ -6,12 +6,14 @@ use std::sync::Arc;
 use mln_plugin::{
     CanonicalTileId, Error, ExprArg, ExprCamera, ExprEvalCx, ExprValue, ExpressionPlugin, LatLng, Result,
 };
-use mln_plugin_abi::json::{ExprFunctionDescJson, ExprOverloadDescJson};
-use mln_plugin_abi::wire::{ExprEvalReply, WireExprArgRef, WireExprValue, decode_expr_eval_req_borrowed};
+use mln_plugin_abi::wire::{
+    ExprEvalReply, WireExprArgRef, WireExprFunctionDesc, WireExprOverloadDesc, WireExprValue,
+    decode_expr_eval_req_borrowed,
+};
 use mln_plugin_abi::{GuestOp, HostOp};
 
 use crate::convert::{
-    abi_err, color_from_wire, color_to_wire, expr_capabilities_to_json, expr_params_to_json, expr_type_to_json,
+    abi_err, color_from_wire, color_to_wire, expr_capabilities_to_wire, expr_params_to_wire, expr_type_to_wire,
 };
 use crate::transport::{GuestRegistration, GuestReply, HostClient};
 
@@ -95,14 +97,14 @@ pub(crate) fn register_expression<P: ExpressionPlugin>(host: HostClient, plugin:
     let overloads_sdk = plugin.overloads();
     let mut overloads = Vec::with_capacity(overloads_sdk.len());
     for desc in &overloads_sdk {
-        overloads.push(ExprOverloadDescJson {
-            params: expr_params_to_json(&desc.params)?,
-            result: expr_type_to_json(&desc.result)?,
-            capabilities: expr_capabilities_to_json(desc.capabilities),
+        overloads.push(WireExprOverloadDesc {
+            params: expr_params_to_wire(&desc.params)?,
+            result: expr_type_to_wire(&desc.result)?,
+            capabilities: expr_capabilities_to_wire(desc.capabilities),
         });
     }
-    let desc = ExprFunctionDescJson { name: plugin.name().to_owned(), overloads };
-    let desc_json = mln_plugin_abi::encode_json(&desc);
-    host.register(HostOp::RegisterExpression, &desc_json, Arc::new(ExprReg { plugin }))?;
+    let desc = WireExprFunctionDesc { name: plugin.name().to_owned(), overloads };
+    let desc_bytes = mln_plugin_abi::encode_wire(&desc).map_err(abi_err)?;
+    host.register(HostOp::RegisterExpression, &desc_bytes, Arc::new(ExprReg { plugin }))?;
     Ok(())
 }

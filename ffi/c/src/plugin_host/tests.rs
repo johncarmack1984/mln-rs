@@ -4,11 +4,6 @@ use core::ffi::{c_char, c_void};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
-use mln_plugin_abi::json::{
-    CrsPointJson, DistanceMetricJson, ExprFunctionDescJson, ExprOverloadDescJson, ExprParamsJson, ExprTypeJson,
-    LayerDescJson, LayerInputJson, MemberDescJson, MemberPlaceJson, ProjectionDescJson, PropertyDefaultJson,
-    PropertyDescJson, PropertyScopeJson, TileMatrixSetJson,
-};
 use mln_plugin_abi::opcodes::{GuestOp, HostOp};
 use mln_plugin_abi::pod::{
     EvaluationResultPod, GpuEndPod, LayerCreateInstanceReqPod, LayerEvaluateReqPod, LayerHitFrameReqPod,
@@ -23,13 +18,19 @@ use mln_plugin_abi::wire::{
     BoolReply, CompiledExprKind, CompiledExprValue, CreateTargetReq, CreateVerticesReq, DrawsPushReq,
     EvalCompiledExprReq, EvaluatedPaintQuery, EvaluatedPaintReq, ExprCompileReq, ExprEvalReply, ExprEvalReq, HandleReq,
     MeshInfoReply, NameReq, OptionalMemberValueReply, PrepareCxInfoReply, PropertyValueReply, StringReply, U32Req,
-    WireAttributeDesc, WireAttributeFormat, WireColor, WireColorMode, WireCullFaceMode, WireCullFaceSide,
-    WireCullFaceWinding, WireDepthMode, WireDrawMode, WireDrawOptions, WireDrawRange, WireExprArg, WireExprValue,
-    WireGlslEsSource, WireHlslSource, WireMeshDesc, WireMslSource, WireProgramDesc, WireProjectionMode,
-    WireProjectionVariant, WireShaderStages, WireSharedTargetInfo, WireTextureChannelType, WireVariants,
-    WireVertexAttribute, WireVertexBinding, WireWgslSource,
+    WireAttributeDesc, WireAttributeFormat, WireColor, WireColorMode, WireCrsPoint, WireCullFaceMode, WireCullFaceSide,
+    WireCullFaceWinding, WireDepthMode, WireDistanceMetric, WireDrawMode, WireDrawOptions, WireDrawRange, WireExprArg,
+    WireExprCapability, WireExprFunctionDesc, WireExprOverloadDesc, WireExprParams, WireExprType, WireExprValue,
+    WireGlslEsSource, WireHlslSource, WireLayerDesc, WireLayerInput, WireMemberDesc, WireMemberPlace, WireMeshDesc,
+    WireMslSource, WireProgramDesc, WireProjectionDesc, WireProjectionMode, WireProjectionVariant, WirePropertyDefault,
+    WirePropertyDesc, WirePropertyScope, WireShaderStages, WireSharedTargetInfo, WireTextureChannelType,
+    WireTileMatrixSet, WireVariants, WireVertexAttribute, WireVertexBinding, WireWgslSource,
 };
-use mln_plugin_abi::{decode_wire, encode_json, encode_wire};
+use mln_plugin_abi::{decode_wire, encode_wire};
+
+fn encode_desc<T: mln_wire::Wire>(value: &T) -> Vec<u8> {
+    encode_wire(value).expect("encode descriptor")
+}
 use parking_lot::Mutex;
 
 use crate::diagnostic::tests::message as diagnostic_message;
@@ -417,15 +418,15 @@ unsafe extern "C" fn expr_plugin_entry(
     let raw_host = unsafe { &*host.cast::<PluginHost>() };
     let ctx = unsafe { &*user_data.cast::<ExprEntryCtx>() };
 
-    let desc = ExprFunctionDescJson {
+    let desc = WireExprFunctionDesc {
         name: "test.scale".into(),
-        overloads: vec![ExprOverloadDescJson {
-            params: ExprParamsJson::Fixed(vec![ExprTypeJson::Number]),
-            result: ExprTypeJson::Number,
+        overloads: vec![WireExprOverloadDesc {
+            params: WireExprParams::Fixed(vec![WireExprType::Number]),
+            result: WireExprType::Number,
             capabilities: Vec::new(),
         }],
     };
-    let desc_bytes = encode_json(&desc);
+    let desc_bytes = encode_desc(&desc);
 
     let state = Box::into_raw(Box::new(ExprPluginState {
         multiplier: AtomicU32::new(ctx.multiplier.load(Ordering::SeqCst)),
@@ -586,19 +587,19 @@ unsafe extern "C" fn projection_entry(
     // SAFETY: valid host and test context pointers.
     let raw_host = unsafe { &*host.cast::<PluginHost>() };
     let ctx = unsafe { &*user_data.cast::<ProjectionEntryCtx>() };
-    let desc = ProjectionDescJson {
+    let desc = WireProjectionDesc {
         name: "test:planar".into(),
-        tile_matrix_set: TileMatrixSetJson {
-            origin: CrsPointJson { x: -180_000.0, y: 180_000.0 },
+        tile_matrix_set: WireTileMatrixSet {
+            origin: WireCrsPoint { x: -180_000.0, y: 180_000.0 },
             extent_at_zoom0: 360_000.0,
         },
         valid_bounds: None,
         latitude_range: [-85.0, 85.0],
         meters_per_unit: 1.0,
         wraps: false,
-        distance_metric: DistanceMetricJson::Planar,
+        distance_metric: WireDistanceMetric::Planar,
     };
-    let desc_bytes = encode_json(&desc);
+    let desc_bytes = encode_desc(&desc);
     let state = Box::into_raw(Box::new(ProjectionState {
         forward_calls: Arc::clone(&ctx.forward_calls),
         inverse_calls: Arc::clone(&ctx.inverse_calls),
@@ -1133,7 +1134,7 @@ unsafe extern "C" fn frame_layer_entry(
     assert_ne!(program, 0);
 
     // 2. Register style extension member `test:weight`.
-    let member_desc = MemberDescJson { name: "test:weight".into(), place: MemberPlaceJson::Layer };
+    let member_desc = WireMemberDesc { name: "test:weight".into(), place: WireMemberPlace::Layer };
     let member_host = Box::into_raw(Box::new(raw_host));
     let member_cbs = RegistrationCallbacks {
         size: size_of::<RegistrationCallbacks>() as u32,
@@ -1146,25 +1147,25 @@ unsafe extern "C" fn frame_layer_entry(
         &raw_host,
         HostOp::RegisterMember,
         0,
-        &encode_json(&member_desc),
+        &encode_desc(&member_desc),
         register_callbacks_payload(&member_cbs),
     )
     .expect("register member");
 
     // 3. Register frame layer type `test.frame-quad` with a color paint property.
-    let layer_desc = LayerDescJson {
+    let layer_desc = WireLayerDesc {
         name: "test.frame-quad".into(),
-        input: LayerInputJson::Frame,
-        properties: vec![PropertyDescJson {
+        input: WireLayerInput::Frame,
+        properties: vec![WirePropertyDesc {
             name: "quad-color".into(),
-            scope: PropertyScopeJson::Paint,
+            scope: WirePropertyScope::Paint,
             data_driven: false,
             paint_lays_out: false,
             attribute_name: String::new(),
-            default: PropertyDefaultJson::Color { r: 0.0, g: 1.0, b: 0.0, a: 1.0, none: false },
+            default: WirePropertyDefault::Color { r: 0.0, g: 1.0, b: 0.0, a: 1.0, none: false },
             transitions: Some(false),
         }],
-        ..LayerDescJson::default()
+        ..WireLayerDesc::default()
     };
     let layer_state = Box::into_raw(Box::new(FrameLayerPlugin {
         host: raw_host,
@@ -1179,7 +1180,7 @@ unsafe extern "C" fn frame_layer_entry(
         user_data: layer_state.cast(),
         release_user_data: Some(release_frame_layer_plugin),
     };
-    host_call(&raw_host, HostOp::RegisterLayer, 0, &encode_json(&layer_desc), register_callbacks_payload(&layer_cbs))
+    host_call(&raw_host, HostOp::RegisterLayer, 0, &encode_desc(&layer_desc), register_callbacks_payload(&layer_cbs))
         .expect("register frame layer");
 
     // Duplicate layer registration must return ALREADY_EXISTS.
@@ -1191,7 +1192,7 @@ unsafe extern "C" fn frame_layer_entry(
         release_user_data: None,
     };
     let dup_err =
-        host_call(&raw_host, HostOp::RegisterLayer, 0, &encode_json(&layer_desc), register_callbacks_payload(&dup_cbs))
+        host_call(&raw_host, HostOp::RegisterLayer, 0, &encode_desc(&layer_desc), register_callbacks_payload(&dup_cbs))
             .expect_err("duplicate layer must fail");
     assert_eq!(dup_err.0, STATUS_ALREADY_EXISTS);
 
@@ -1370,7 +1371,7 @@ unsafe extern "C" fn lend_entry(
     let raw_host = unsafe { *host.cast::<PluginHost>() };
     let ctx = unsafe { &*user_data.cast::<LendEntryCtx>() };
     let desc =
-        LayerDescJson { name: "test.lend-after-gpu".into(), input: LayerInputJson::Frame, ..LayerDescJson::default() };
+        WireLayerDesc { name: "test.lend-after-gpu".into(), input: WireLayerInput::Frame, ..WireLayerDesc::default() };
     let state = Box::into_raw(Box::new(LendPluginState {
         host: raw_host,
         lend_calls: Arc::clone(&ctx.lend_calls),
@@ -1383,7 +1384,7 @@ unsafe extern "C" fn lend_entry(
         user_data: state.cast(),
         release_user_data: Some(release_lend_state),
     };
-    host_call(&raw_host, HostOp::RegisterLayer, 0, &encode_json(&desc), register_callbacks_payload(&cbs))
+    host_call(&raw_host, HostOp::RegisterLayer, 0, &encode_desc(&desc), register_callbacks_payload(&cbs))
         .expect("register lend layer");
     MLN_STATUS_OK
 }
@@ -1460,10 +1461,10 @@ unsafe extern "C" fn failing_instance_entry(
 ) -> mln_status {
     // SAFETY: valid host pointer.
     let raw_host = unsafe { &*host.cast::<PluginHost>() };
-    let desc = LayerDescJson {
+    let desc = WireLayerDesc {
         name: "test.failing-instance".into(),
-        input: LayerInputJson::Frame,
-        ..LayerDescJson::default()
+        input: WireLayerInput::Frame,
+        ..WireLayerDesc::default()
     };
     let cbs = RegistrationCallbacks {
         size: size_of::<RegistrationCallbacks>() as u32,
@@ -1472,7 +1473,7 @@ unsafe extern "C" fn failing_instance_entry(
         user_data: core::ptr::null_mut(),
         release_user_data: None,
     };
-    host_call(raw_host, HostOp::RegisterLayer, 0, &encode_json(&desc), register_callbacks_payload(&cbs))
+    host_call(raw_host, HostOp::RegisterLayer, 0, &encode_desc(&desc), register_callbacks_payload(&cbs))
         .expect("register failing-instance layer");
     MLN_STATUS_OK
 }
@@ -1583,46 +1584,46 @@ unsafe extern "C" fn rollback_entry(
         }
     };
 
-    let layer_desc = LayerDescJson {
+    let layer_desc = WireLayerDesc {
         name: "test.staged-rollback-layer".into(),
-        input: LayerInputJson::Frame,
-        ..LayerDescJson::default()
+        input: WireLayerInput::Frame,
+        ..WireLayerDesc::default()
     };
     let cbs = make_cbs();
-    host_call(raw_host, HostOp::RegisterLayer, 0, &encode_json(&layer_desc), register_callbacks_payload(&cbs))
+    host_call(raw_host, HostOp::RegisterLayer, 0, &encode_desc(&layer_desc), register_callbacks_payload(&cbs))
         .expect("stage layer");
 
-    let expr_desc = ExprFunctionDescJson {
+    let expr_desc = WireExprFunctionDesc {
         name: "test.staged-rollback-fn".into(),
-        overloads: vec![ExprOverloadDescJson {
-            result: ExprTypeJson::Number,
-            params: ExprParamsJson::Fixed(vec![]),
+        overloads: vec![WireExprOverloadDesc {
+            result: WireExprType::Number,
+            params: WireExprParams::Fixed(vec![]),
             capabilities: vec![],
         }],
     };
     let cbs = make_cbs();
-    host_call(raw_host, HostOp::RegisterExpression, 0, &encode_json(&expr_desc), register_callbacks_payload(&cbs))
+    host_call(raw_host, HostOp::RegisterExpression, 0, &encode_desc(&expr_desc), register_callbacks_payload(&cbs))
         .expect("stage expression");
 
-    let proj_desc = ProjectionDescJson {
+    let proj_desc = WireProjectionDesc {
         name: "test:staged-rollback-crs".into(),
-        tile_matrix_set: TileMatrixSetJson { origin: CrsPointJson { x: -180.0, y: 90.0 }, extent_at_zoom0: 360.0 },
+        tile_matrix_set: WireTileMatrixSet { origin: WireCrsPoint { x: -180.0, y: 90.0 }, extent_at_zoom0: 360.0 },
         valid_bounds: None,
         latitude_range: [-90.0, 90.0],
         meters_per_unit: 1.0,
         wraps: false,
-        distance_metric: DistanceMetricJson::Planar,
+        distance_metric: WireDistanceMetric::Planar,
     };
     let cbs = make_cbs();
-    host_call(raw_host, HostOp::RegisterProjection, 0, &encode_json(&proj_desc), register_callbacks_payload(&cbs))
+    host_call(raw_host, HostOp::RegisterProjection, 0, &encode_desc(&proj_desc), register_callbacks_payload(&cbs))
         .expect("stage projection");
     let cbs = make_cbs();
     host_call(raw_host, HostOp::RegisterSprite, 0, b"test-sprite", register_callbacks_payload(&cbs))
         .expect("stage sprite");
 
-    let member_desc = MemberDescJson { name: "test:staged-rollback-member".into(), place: MemberPlaceJson::Root };
+    let member_desc = WireMemberDesc { name: "test:staged-rollback-member".into(), place: WireMemberPlace::Root };
     let cbs = make_cbs();
-    host_call(raw_host, HostOp::RegisterMember, 0, &encode_json(&member_desc), register_callbacks_payload(&cbs))
+    host_call(raw_host, HostOp::RegisterMember, 0, &encode_desc(&member_desc), register_callbacks_payload(&cbs))
         .expect("stage member");
 
     if ctx.fail_after_registering {
@@ -1691,20 +1692,20 @@ unsafe extern "C" fn layout_transitions_entry(
         release_user_data: None,
     };
     for (name, transitions) in [("test.unset", None), ("test.false", Some(false)), ("test.true", Some(true))] {
-        let desc = LayerDescJson {
+        let desc = WireLayerDesc {
             name: name.into(),
-            properties: vec![PropertyDescJson {
+            properties: vec![WirePropertyDesc {
                 name: "size".into(),
-                scope: PropertyScopeJson::Layout,
+                scope: WirePropertyScope::Layout,
                 data_driven: false,
                 paint_lays_out: false,
                 attribute_name: String::new(),
-                default: PropertyDefaultJson::Float { value: 1.0 },
+                default: WirePropertyDefault::Float { value: 1.0 },
                 transitions,
             }],
-            ..LayerDescJson::default()
+            ..WireLayerDesc::default()
         };
-        let req = encode_json(&desc);
+        let req = encode_desc(&desc);
         let result = host_call(raw_host, HostOp::RegisterLayer, 0, &req, register_callbacks_payload(&cbs));
         results.push(result.map(|_| ()));
     }
@@ -1748,15 +1749,15 @@ unsafe extern "C" fn failing_writer_entry(
     let ctx = unsafe { &*user_data.cast::<FailingWriterCtx>() };
     let call_fn = raw_host.call.expect("host.call");
 
-    let expr_desc = ExprFunctionDescJson {
+    let expr_desc = WireExprFunctionDesc {
         name: "test.failing-writer-fn".into(),
-        overloads: vec![ExprOverloadDescJson {
-            result: ExprTypeJson::Number,
-            params: ExprParamsJson::Fixed(vec![]),
+        overloads: vec![WireExprOverloadDesc {
+            result: WireExprType::Number,
+            params: WireExprParams::Fixed(vec![]),
             capabilities: vec![],
         }],
     };
-    let desc_bytes = encode_json(&expr_desc);
+    let desc_bytes = encode_desc(&expr_desc);
 
     // 1. Registration with a failing ReplyWriter must fail without adopting user_data or staging.
     let failed_box = Box::into_raw(Box::new(Arc::clone(&ctx.failed_release_calls)));
@@ -1926,10 +1927,10 @@ unsafe extern "C" fn cross_thread_after_gpu_entry(
     // SAFETY: valid host and entry context.
     let raw_host = unsafe { *host.cast::<PluginHost>() };
     let ctx = unsafe { &*user_data.cast::<CrossThreadEntryCtx>() };
-    let desc = LayerDescJson {
+    let desc = WireLayerDesc {
         name: "test.cross-thread-after-gpu".into(),
-        input: LayerInputJson::Frame,
-        ..LayerDescJson::default()
+        input: WireLayerInput::Frame,
+        ..WireLayerDesc::default()
     };
     let state = Box::into_raw(Box::new(CrossThreadAfterGpuState {
         host: raw_host,
@@ -1944,7 +1945,7 @@ unsafe extern "C" fn cross_thread_after_gpu_entry(
         user_data: state.cast(),
         release_user_data: Some(release_cross_thread_state),
     };
-    host_call(&raw_host, HostOp::RegisterLayer, 0, &encode_json(&desc), register_callbacks_payload(&cbs))
+    host_call(&raw_host, HostOp::RegisterLayer, 0, &encode_desc(&desc), register_callbacks_payload(&cbs))
         .expect("register cross-thread after_gpu layer");
     MLN_STATUS_OK
 }
@@ -2216,12 +2217,12 @@ unsafe extern "C" fn reentrant_drop_entry(
     let ctx = unsafe { &*user_data.cast::<ReentrantDropCtx>() };
     *ctx.saved_host.lock() = Some(SendHost(raw_host));
 
-    let expr_desc = ExprFunctionDescJson {
+    let expr_desc = WireExprFunctionDesc {
         name: "test.reentrant-drop".into(),
-        overloads: vec![ExprOverloadDescJson {
-            result: ExprTypeJson::Number,
-            params: ExprParamsJson::Fixed(vec![]),
-            capabilities: vec![mln_plugin_abi::json::ExprCapabilityJson::Host],
+        overloads: vec![WireExprOverloadDesc {
+            result: WireExprType::Number,
+            params: WireExprParams::Fixed(vec![]),
+            capabilities: vec![WireExprCapability::Host],
         }],
     };
     let expr_state = Box::into_raw(Box::new(ReentrantDropState { host: raw_host, dropped: Arc::clone(&ctx.dropped) }));
@@ -2236,12 +2237,12 @@ unsafe extern "C" fn reentrant_drop_entry(
         &raw_host,
         HostOp::RegisterExpression,
         0,
-        &encode_json(&expr_desc),
+        &encode_desc(&expr_desc),
         register_callbacks_payload(&expr_cbs),
     )
     .expect("register reentrant-drop expr");
 
-    let member_desc = MemberDescJson { place: MemberPlaceJson::Root, name: "test:reentrant-drop-member".into() };
+    let member_desc = WireMemberDesc { place: WireMemberPlace::Root, name: "test:reentrant-drop-member".into() };
     let member_state =
         Box::into_raw(Box::new(ReentrantMemberState { host: raw_host, compiled: Arc::clone(&ctx.compiled) }));
     let member_cbs = RegistrationCallbacks {
@@ -2255,7 +2256,7 @@ unsafe extern "C" fn reentrant_drop_entry(
         &raw_host,
         HostOp::RegisterMember,
         0,
-        &encode_json(&member_desc),
+        &encode_desc(&member_desc),
         register_callbacks_payload(&member_cbs),
     )
     .expect("register reentrant-drop member");
@@ -2521,7 +2522,7 @@ unsafe extern "C" fn zoom32_layer_entry(
     let raw_host = unsafe { *host.cast::<PluginHost>() };
     let checked = unsafe { &*user_data.cast::<Arc<AtomicBool>>() };
     let desc =
-        LayerDescJson { name: "test.zoom32-host".into(), input: LayerInputJson::Frame, ..LayerDescJson::default() };
+        WireLayerDesc { name: "test.zoom32-host".into(), input: WireLayerInput::Frame, ..WireLayerDesc::default() };
     let state = Box::into_raw(Box::new(Zoom32HostState { host: raw_host, checked: Arc::clone(checked) }));
     let cbs = RegistrationCallbacks {
         size: size_of::<RegistrationCallbacks>() as u32,
@@ -2530,7 +2531,7 @@ unsafe extern "C" fn zoom32_layer_entry(
         user_data: state.cast(),
         release_user_data: Some(release_zoom32_state),
     };
-    host_call(&raw_host, HostOp::RegisterLayer, 0, &encode_json(&desc), register_callbacks_payload(&cbs))
+    host_call(&raw_host, HostOp::RegisterLayer, 0, &encode_desc(&desc), register_callbacks_payload(&cbs))
         .expect("register zoom32 layer");
     MLN_STATUS_OK
 }

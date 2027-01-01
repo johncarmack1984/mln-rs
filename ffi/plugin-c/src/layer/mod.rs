@@ -23,7 +23,7 @@ use mln_plugin_abi::wire::{DecodeResourceReq, LayerHitReply};
 use mln_plugin_abi::{GuestOp, HostOp};
 
 use crate::convert::{
-    abi_err, evaluation_to_pod, layer_desc_to_json, lend_at_from_pod, lend_frame_from_pod, lend_stage_from_pod,
+    abi_err, evaluation_to_pod, layer_desc_to_wire, lend_at_from_pod, lend_frame_from_pod, lend_stage_from_pod,
     projection_variant_from_pod,
 };
 use crate::layer::context::{
@@ -300,7 +300,7 @@ impl<P: LayerPlugin> GuestRegistration for LayerReg<P> {
 pub(crate) fn register_layer<P: LayerPlugin>(host: HostClient, mut plugin: P) -> Result<()> {
     let host_backend = AbiHost { host };
     plugin.init(&Host::from_backend(&host_backend))?;
-    let desc_json = mln_plugin_abi::encode_json(&layer_desc_to_json(&plugin.desc()));
-    host.register(HostOp::RegisterLayer, &desc_json, Arc::new(LayerReg::new(plugin)))?;
+    let desc_bytes = mln_plugin_abi::encode_wire(&layer_desc_to_wire(&plugin.desc())).map_err(abi_err)?;
+    host.register(HostOp::RegisterLayer, &desc_bytes, Arc::new(LayerReg::new(plugin)))?;
     Ok(())
 }

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use mln_plugin::{CrsPoint, Error, LatLng, ProjectionPlugin, Result};
 use mln_plugin_abi::{AbiError, GuestOp, HostOp};
 
-use crate::convert::{abi_err, projection_desc_to_json};
+use crate::convert::{abi_err, projection_desc_to_wire};
 use crate::transport::{GuestRegistration, GuestReply, HostClient, ScratchBuf};
 
 const MAX_RETAINED_POINTS: usize = 4096;
@@ -122,8 +122,8 @@ impl<P: ProjectionPlugin> GuestRegistration for ProjReg<P> {
 }
 
 pub(crate) fn register_projection<P: ProjectionPlugin>(host: HostClient, plugin: P) -> Result<()> {
-    let desc = projection_desc_to_json(&plugin.desc());
-    let desc_json = mln_plugin_abi::encode_json(&desc);
-    host.register(HostOp::RegisterProjection, &desc_json, Arc::new(ProjReg { plugin }))?;
+    let desc = projection_desc_to_wire(&plugin.desc());
+    let desc_bytes = mln_plugin_abi::encode_wire(&desc).map_err(abi_err)?;
+    host.register(HostOp::RegisterProjection, &desc_bytes, Arc::new(ProjReg { plugin }))?;
     Ok(())
 }

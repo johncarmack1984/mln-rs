@@ -4,8 +4,8 @@
 
 use std::sync::Arc;
 
-use mln_plugin_abi::json::{DistanceMetricJson, ProjectionDescJson};
-use mln_plugin_abi::{GuestOp, decode_json, pod};
+use mln_plugin_abi::wire::{WireDistanceMetric, WireProjectionDesc};
+use mln_plugin_abi::{GuestOp, decode_wire, pod};
 use mln_style::crs::{Crs, CrsBounds, CrsConverter, CrsLatLng, CrsPoint, DistanceMetric, TileMatrixSet};
 use mln_style::error::ErrorKind;
 use mln_style::expression::functions::RegisterError;
@@ -98,7 +98,7 @@ fn map_register_error(err: RegisterError) -> Error {
 }
 
 pub(crate) fn register_projection(owner: HandleOwner, req: &[u8], payload: &[u8]) -> Result<HostReply, Error> {
-    let desc: ProjectionDescJson = decode_json(req).map_err(abi_error)?;
+    let desc: WireProjectionDesc = decode_wire(req).map_err(abi_error)?;
     let registration_id = next_handle();
     let target = parse_registration_target(owner, payload, registration_id, true)?;
 
@@ -111,8 +111,8 @@ pub(crate) fn register_projection(owner: HandleOwner, req: &[u8], payload: &[u8]
         None => tile_matrix_set.full_bounds(),
     };
     let distance_metric = match desc.distance_metric {
-        DistanceMetricJson::Spherical { radius_m } => DistanceMetric::Spherical { radius_m },
-        DistanceMetricJson::Planar => DistanceMetric::Planar,
+        WireDistanceMetric::Spherical { radius_m } => DistanceMetric::Spherical { radius_m },
+        WireDistanceMetric::Planar => DistanceMetric::Planar,
     };
 
     let crs = Crs {
