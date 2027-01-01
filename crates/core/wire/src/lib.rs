@@ -40,6 +40,7 @@ extern crate self as mln_wire;
 pub mod host_bitmap;
 #[cfg(all(target_family = "wasm", feature = "js"))]
 pub mod host_bytes;
+pub mod json;
 pub mod payload;
 pub mod shared;
 pub mod sorted;
@@ -735,9 +736,9 @@ mod hash {
     /// foldhash's hasher, with a fixed seed in the benchmarks' builds, as
     /// `mln_style::hash`'s.
     #[cfg(not(mln_bench_fixed_hash))]
-    type Hasher = foldhash::fast::RandomState;
+    pub(crate) type Hasher = foldhash::fast::RandomState;
     #[cfg(mln_bench_fixed_hash)]
-    type Hasher = foldhash::fast::FixedState;
+    pub(crate) type Hasher = foldhash::fast::FixedState;
 
     /// std's map, with foldhash's hasher for this crate's own tables.
     #[expect(clippy::disallowed_types, reason = "impls for every hasher, mln_style's among them")]

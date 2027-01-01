@@ -3482,6 +3482,7 @@ dependencies = [
  "js-sys",
  "mln-rs-wire-derive",
  "parking_lot",
+ "wasm-bindgen",
  "web-sys",
 ]
 

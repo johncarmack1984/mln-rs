@@ -16,10 +16,11 @@ name = "mln_wire"
 [features]
 default = ["js"]
 # Keeps large wasm payloads in JS `Uint8Array`s and `ImageBitmap`s
-# (`host_bytes`, `host_bitmap`, `Payload::Host`, `Payload::Bitmap`).
+# (`host_bytes`, `host_bitmap`, `Payload::Host`, `Payload::Bitmap`), and
+# delegates JSON text parsing on wasm32 to the browser's `JSON.parse`.
 # Standalone wasm plugin modules disable this feature so they don't pull
 # `wasm-bindgen` / `js-sys` / `web-sys` imports into their `.wasm`.
-js = ["dep:js-sys", "dep:web-sys"]
+js = ["dep:js-sys", "dep:wasm-bindgen", "dep:web-sys"]
 
 [dependencies]
 bytemuck = { workspace = true, features = ["extern_crate_alloc"] }
@@ -31,8 +32,10 @@ parking_lot = { workspace = true, optional = true }
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 # host_bytes: tile workers' vertex and index arrays, kept in JS until upload;
-# host_bitmap: raster tiles' decoded images, likewise.
+# host_bitmap: raster tiles' decoded images, likewise;
+# json::web: browser `TextDecoder` + `JSON.parse` -> wire encoding.
 js-sys = { workspace = true, optional = true }
+wasm-bindgen = { workspace = true, optional = true }
 web-sys = { workspace = true, features = ["ImageBitmap"], optional = true }
 
 [lints]
