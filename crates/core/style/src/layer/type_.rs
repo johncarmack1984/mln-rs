@@ -578,9 +578,6 @@ pub trait ErasedLayerStyle: Any + Send + Sync {
     /// "paint" and "layout". A key already there stays.
     fn serialize_properties(&self, out: &mut ValueObject);
 
-    /// A copy named `id`, without the paint properties.
-    fn copy_without_paint(&self, id: &str) -> Arc<dyn ErasedLayerStyle>;
-
     /// Writes the value for its type's [`ErasedStyleLayerType::read_style`].
     fn write(&self, w: &mut Writer<'_>);
 }
@@ -670,13 +667,6 @@ impl<T: StyleLayerType> ErasedLayerStyle for LayerStyle<T> {
 
     fn serialize_properties(&self, out: &mut ValueObject) {
         table::serialize_properties(self, out);
-    }
-
-    fn copy_without_paint(&self, id: &str) -> Arc<dyn ErasedLayerStyle> {
-        let mut copy = self.clone();
-        copy.base.id = id.to_owned();
-        copy.paint = T::PaintProperties::default();
-        Arc::new(copy)
     }
 
     fn write(&self, w: &mut Writer<'_>) {

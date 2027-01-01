@@ -526,6 +526,48 @@ fn invalid_properties_are_skipped() {
             "value must be a number",
             "value must be a valid color",
             "value must be a valid enumeration value",
+            "value must be a valid enumeration value",
+        ],
+    );
+}
+
+#[test]
+fn ref_layers_deref_in_json_and_warn_on_cycles_or_missing_targets() {
+    let mut parser = Parser::new(&StyleRegistry::with_builtins());
+    parser
+        .parse(
+            r#"{
+        "version": 8,
+        "sources": {"s": {"type": "geojson", "data": {"type": "FeatureCollection", "features": []}}},
+        "layers": [
+            {"id": "forward", "ref": "base", "paint": {"circle-radius": 9}},
+            {"id": "base", "type": "circle", "source": "s",
+             "layout": {"circle-sort-key": 2},
+             "paint": {"circle-radius": 3}},
+            {"id": "chained", "ref": "forward", "paint": {"circle-radius": 11}},
+            {"id": "cycle_a", "ref": "cycle_b"},
+            {"id": "cycle_b", "ref": "cycle_a"},
+            {"id": "missing", "ref": "nope"}
+        ]
+    }"#,
+        )
+        .unwrap();
+
+    let ids: Vec<_> = parser.layers.iter().map(Layer::id).collect();
+    assert_eq!(ids, ["forward", "base", "chained"]);
+    assert_eq!(parser.layers[0].property("circle-radius").value(), &Value::Double(9.0));
+    assert_eq!(parser.layers[0].property("circle-sort-key").value(), &Value::Double(2.0));
+    assert_eq!(parser.layers[2].property("circle-radius").value(), &Value::Double(11.0));
+    assert_eq!(parser.layers[2].property("circle-sort-key").value(), &Value::Double(2.0));
+
+    let mut warnings = parser.warnings;
+    warnings.sort();
+    assert_eq!(
+        warnings,
+        [
+            "layer 'cycle_a': layer reference is circular",
+            "layer 'cycle_b': layer reference is circular",
+            "layer 'missing': layer references an unknown layer 'nope'",
         ],
     );
 }

@@ -13,7 +13,7 @@ use crate::expression::GlobalStateMap;
 use crate::font_face::{FontFace, FontFaceRange, FontFaces, FontVariation};
 use crate::geo::LatLng;
 use crate::hash::{HashMap, HashSet};
-use crate::layer::{FontStack, InvalidProperty, Layer, convert_layer_with, set_paint_properties};
+use crate::layer::{FontStack, InvalidProperty, Layer, convert_layer_with};
 use crate::light::{Light, convert_light_with};
 use crate::member::{Members, Place, is_extension_member};
 use crate::projection::{Projection, convert_projection};
@@ -414,8 +414,7 @@ impl Parser {
             return;
         }
 
-        let mut ids: Vec<String> = Vec::new();
-        let mut layers_map: HashMap<String, LayerEntry> = HashMap::default();
+        let mut layer_ids: HashSet<String> = HashSet::default();
 
         for index in 0..value.array_length() {
             let layer_value = value.array_member(index);
@@ -434,32 +433,29 @@ impl Parser {
                 continue;
             };
 
-            let layer_id = id.to_owned();
-            if layers_map.contains_key(&layer_id) {
-                self.warn(format!("duplicate layer id '{layer_id}'"));
+            if !layer_ids.insert(id.to_owned()) {
+                self.warn(format!("duplicate layer id '{id}'"));
                 continue;
             }
 
-            layers_map.insert(layer_id.clone(), LayerEntry { index, layer: None });
-            ids.push(layer_id);
-        }
+            let resolved;
+            let source = if layer_value.object_member("ref").is_some() {
+                let Some(merged) = deref_layer(value, id, index, &mut self.warnings) else {
+                    continue;
+                };
+                resolved = merged;
+                Convertible::from(&resolved)
+            } else {
+                layer_value
+            };
 
-        // Store a stack of layer IDs we're parsing right now. This is to
-        // prevent reference cycles.
-        let mut stack: Vec<String> = Vec::new();
-
-        for id in &ids {
-            if layers_map.contains_key(id) {
-                parse_layer(&self.registry, value, id, &mut layers_map, &mut stack, &mut self.warnings);
-            }
-        }
-
-        for id in &ids {
-            if let Some(entry) = layers_map.get_mut(id)
-                && let Some(layer) = entry.layer.take()
-            {
-                self.layers.push(layer);
-            }
+            let mut error = Error::default();
+            let mut invalid = InvalidProperty::Skip(&mut self.warnings);
+            let Some(layer) = convert_layer_with(&self.registry, &source, &mut error, &mut invalid) else {
+                self.warn(error.message);
+                continue;
+            };
+            self.layers.push(layer);
         }
     }
 
@@ -584,72 +580,45 @@ fn parse_plugin_sprite_asset(item: &Convertible<'_>, defaults: &JsonObject) -> O
     Some(crate::sprite::SpriteAsset { url, options })
 }
 
-struct LayerEntry {
-    index: usize,
-    layer: Option<Layer>,
-}
-
-fn parse_layer(
-    registry: &StyleRegistry,
-    layers_array: &Convertible<'_>,
-    id: &str,
-    layers_map: &mut HashMap<String, LayerEntry>,
-    stack: &mut Vec<String>,
-    warnings: &mut Vec<String>,
-) {
-    let Some(entry) = layers_map.get(id) else {
-        return;
-    };
-    if entry.layer.is_some() {
-        return;
-    }
-    let value = layers_array.array_member(entry.index);
-
-    // Make sure we have not previously attempted to parse this layer.
-    if stack.iter().any(|s| s == id) {
-        warnings.push(format!("layer '{id}': layer reference is circular"));
-        return;
-    }
-
-    if let Some(ref_val) = value.object_member("ref") {
-        let Some(ref_) = ref_val.as_str() else {
+/// Resolves a legacy `"ref"` layer at the JSON level by copying the target
+/// layer's non-paint fields and overlaying this layer's `"id"` and `"paint"`,
+/// avoiding a per-layer-type `copy_without_paint` vtable method.
+fn deref_layer(layers: &Convertible<'_>, id: &str, index: usize, warnings: &mut Vec<String>) -> Option<Json> {
+    let len = layers.array_length();
+    let mut visited = vec![index];
+    let mut current = index;
+    let target_index = loop {
+        let layer = layers.array_member(current);
+        let Some(ref_val) = layer.object_member("ref") else {
+            break current;
+        };
+        let Some(ref_id) = ref_val.as_str() else {
             warnings.push(format!("layer '{id}': layer ref must be a string"));
-            return;
+            return None;
         };
-
-        if !layers_map.contains_key(ref_) {
-            warnings.push(format!("layer '{id}': layer references an unknown layer '{ref_}'"));
-            return;
-        }
-
-        // Recursively parse the referenced layer.
-        stack.insert(0, id.to_owned());
-        parse_layer(registry, layers_array, ref_, layers_map, stack, warnings);
-        stack.remove(0);
-
-        let Some(reference) = layers_map.get(ref_).and_then(|e| e.layer.as_ref()) else {
-            return;
+        let Some(next) = (0..len).find(|&i| {
+            let candidate = layers.array_member(i);
+            candidate.is_object() && candidate.object_member("id").is_some_and(|v| v.as_str() == Some(ref_id))
+        }) else {
+            warnings.push(format!("layer '{id}': layer references an unknown layer '{ref_id}'"));
+            return None;
         };
-
-        let mut layer = reference.clone_ref(id);
-        let mut invalid = InvalidProperty::Skip(warnings);
-        if let Some(error) = set_paint_properties(&mut layer, &value, &mut invalid) {
-            warnings.push(error.message);
+        if visited.contains(&next) {
+            warnings.push(format!("layer '{id}': layer reference is circular"));
+            return None;
         }
-        if let Some(entry) = layers_map.get_mut(id) {
-            entry.layer = Some(layer);
-        }
-    } else {
-        let mut error = Error::default();
-        let mut invalid = InvalidProperty::Skip(warnings);
-        let Some(converted) = convert_layer_with(registry, &value, &mut error, &mut invalid) else {
-            warnings.push(error.message);
-            return;
-        };
-        if let Some(entry) = layers_map.get_mut(id) {
-            entry.layer = Some(converted);
-        }
+        visited.push(next);
+        current = next;
+    };
+    let Json::Object(mut merged) = layers.array_member(target_index).to_json_value() else {
+        return None;
+    };
+    merged.remove("paint");
+    merged.insert("id".to_owned(), Json::String(id.to_owned()));
+    if let Some(paint) = layers.array_member(index).object_member("paint") {
+        merged.insert("paint".to_owned(), paint.to_json_value());
     }
+    Some(Json::Object(merged))
 }
 
 fn as_u64(value: &Convertible<'_>) -> Option<u64> {

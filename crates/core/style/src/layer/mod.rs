@@ -31,7 +31,7 @@ mod tests;
 mod type_;
 
 pub use convert::convert_layer;
-pub(crate) use convert::{InvalidProperty, convert_layer_with, set_paint_properties};
+pub(crate) use convert::{InvalidProperty, convert_layer_with};
 pub use list::LayerList;
 pub use type_::{
     ErasedLayerStyle, ErasedStyleLayerType, LayerBase, LayerStyle, LayerTypeEntry, LayerTypeInfo, LayoutSet,
@@ -193,17 +193,6 @@ impl Layer {
         }
         let mut value = value;
         self.mutate_base(&mut |base| base.members.set(name, value.take()));
-    }
-
-    /// A layer named `id` with this layer's members and properties but its
-    /// paint properties.
-    #[must_use]
-    pub fn clone_ref(&self, id: &str) -> Layer {
-        Layer {
-            style: self.style.copy_without_paint(id),
-            layer_type: Arc::clone(&self.layer_type),
-            parser: Arc::clone(&self.parser),
-        }
     }
 
     /// Sets the property `name` of the layer's type, or its

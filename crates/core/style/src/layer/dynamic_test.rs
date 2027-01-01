@@ -338,13 +338,6 @@ fn style_json_parsing_serialization_wire_and_layout_diff_work_for_dynamic_layers
     };
     assert!(layout_obj.contains_key("l-size"));
 
-    // copy_without_paint resets paint while preserving layout.
-    let no_paint = dyn_style.copy_without_paint("dyn-copy");
-    let no_paint_dyn = DynamicLayerStyle::recover(&no_paint).unwrap();
-    assert_eq!(no_paint_dyn.base.id, "dyn-copy");
-    assert_eq!(no_paint_dyn.property("p-float").kind(), Kind::Undefined);
-    assert_ne!(no_paint_dyn.property("l-size").kind(), Kind::Undefined);
-
     // Wire roundtrip.
     let mut w = Writer::new();
     dyn_style.write(&mut w);

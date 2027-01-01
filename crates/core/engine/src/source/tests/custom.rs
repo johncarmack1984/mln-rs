@@ -212,7 +212,7 @@ fn a_failed_refresh_keeps_geometry_available_for_a_new_filter(#[case] filter_dur
     };
     assert!(draws_circle(&scene));
     let mut layer = Layer::new(crate::tests::registry().style(), "circle", "id", "source").unwrap();
-    layer.set_filter(&Filter::new(Some(Arc::new(Expr::literal(Value::Bool(false)))), None));
+    layer.set_filter(&Filter::new(Some(Arc::new(Expr::literal(Value::Bool(false))))));
     let filtered = EvaluatedLayer::<Circle>::registered(LayerStyle::recover(layer.style()).unwrap());
     scene.render.update(
         &mut scene.store,

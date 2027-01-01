@@ -185,13 +185,16 @@ fn invalid_filters_fail_with_a_message() {
     }
 }
 
-/// A legacy filter serializes as written; an expression serializes as
-/// parsed, so a constant one folds.
+/// Filters serialize as their parsed expression, so a legacy filter
+/// normalizes to its expression form and a constant expression folds.
 #[test]
-fn serializes_a_legacy_filter_as_written_and_an_expression_as_parsed() {
+fn serializes_filters_as_their_parsed_expression() {
     for (json, serialized) in [
-        (r#"["any",["==","foo",0],["==","foo",1]]"#, r#"["any",["==","foo",0],["==","foo",1]]"#),
-        (r#"["<=","two",2]"#, r#"["<=","two",2]"#),
+        (r#"["any",["==","foo",0],["==","foo",1]]"#, r#"["any",["==",["get","foo"],0],["==",["get","foo"],1]]"#),
+        (
+            r#"["<=","two",2]"#,
+            r#"["case",["==",["typeof",["get","two"]],"number"],["<=",["number",["get","two"]],2],false]"#,
+        ),
         (r#"["==",["+",1,1],2]"#, "true"),
         (
             r#"["all",["==",["get","foo"],0],["==",["get","foo"],1]]"#,

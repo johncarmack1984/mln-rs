@@ -52,7 +52,7 @@ fn set_properties(
     })
 }
 
-pub(crate) fn set_paint_properties(
+fn set_paint_properties(
     layer: &mut Layer,
     value: &Convertible<'_>,
     invalid: &mut InvalidProperty<'_>,

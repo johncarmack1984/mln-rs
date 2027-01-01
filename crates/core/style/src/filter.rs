@@ -14,7 +14,6 @@ use crate::wire::optional_expression;
 pub struct Filter {
     #[wire(with = "optional_expression")]
     pub expression: Option<Arc<Expr>>,
-    legacy_filter: Option<Value>,
     /// [`Filter::property_keys`], found on first use.
     #[wire(skip)]
     property_keys: OnceLock<Option<Box<[String]>>>,
@@ -48,10 +47,9 @@ pub struct Equality<'a> {
 
 impl Filter {
     #[must_use]
-    pub fn new(expression: Option<Arc<Expr>>, legacy_filter: Option<Value>) -> Self {
+    pub fn new(expression: Option<Arc<Expr>>) -> Self {
         Filter {
             expression,
-            legacy_filter,
             property_keys: OnceLock::new(),
             expression_hash: OnceLock::new(),
             operand_hash: OnceLock::new(),
@@ -60,7 +58,7 @@ impl Filter {
     }
 
     pub(crate) fn is_set(&self) -> bool {
-        self.expression.is_some() || self.legacy_filter.is_some()
+        self.expression.is_some()
     }
 
     pub fn evaluate(&self, context: &EvaluationContext<'_>) -> bool {
@@ -114,7 +112,7 @@ impl Filter {
             };
             let tile = if tile.is_empty() { None } else { conjunction(tile).map(Arc::new) };
             let camera = conjunction(camera).map_or_else(|| Arc::clone(expression), Arc::new);
-            Some(Box::new(CameraSplit { tile: Filter::new(tile, None), camera }))
+            Some(Box::new(CameraSplit { tile: Filter::new(tile), camera }))
         });
         split.as_deref()
     }
@@ -160,13 +158,7 @@ impl Filter {
     }
 
     pub(crate) fn serialize(&self) -> Value {
-        if let Some(legacy_filter) = &self.legacy_filter {
-            legacy_filter.clone()
-        } else if let Some(expression) = &self.expression {
-            Expr::serialize(expression)
-        } else {
-            Value::Null
-        }
+        self.expression.as_ref().map_or(Value::Null, |expression| Expr::serialize(expression))
     }
 }
 
@@ -213,8 +205,7 @@ pub fn convert_filter_reading_camera(
         error.message = "camera expressions are only supported in symbol layer filters".to_owned();
         return None;
     }
-    let legacy_filter = legacy.is_some().then(|| value.to_owned_value()).filter(|_| !value.is_undefined());
-    Some(Filter::new(Some(Arc::new(parsed)), legacy_filter))
+    Some(Filter::new(Some(Arc::new(parsed))))
 }
 
 /// Which of the two filter syntaxes a filter belongs to, as the style

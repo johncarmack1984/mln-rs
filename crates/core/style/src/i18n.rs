@@ -29,73 +29,129 @@ fn in_packed_ranges(table: &[u32], chr: char) -> bool {
         .is_ok()
 }
 
-/// Whether `codepoint` is in `first..=last`.
-#[inline]
-fn is_in_range(chr: char, first: u32, last: u32) -> bool {
-    (first..=last).contains(&u32::from(chr))
-}
-
-// The following table comes from <http://www.unicode.org/Public/12.0.0/ucd/Blocks.txt>.
-// Keep it synchronized with <http://www.unicode.org/Public/UCD/latest/ucd/Blocks.txt>.
-macro_rules! define_is_in_unicode_block {
-    ($($name:ident, $first:expr, $last:expr;)*) => {
-        $(
-            #[inline]
-            fn $name(chr: char) -> bool {
-                ($first..=$last).contains(&u32::from(chr))
+/// Whether `chr` falls within a sorted table of packed `(lo << 16) | hi`
+/// inclusive BMP ranges.
+fn in_bmp_ranges(table: &[u32], chr: char) -> bool {
+    let cp = u32::from(chr);
+    if cp > 0xFFFF {
+        return false;
+    }
+    table
+        .binary_search_by(|&entry| {
+            let lo = entry >> 16;
+            let hi = entry & 0xFFFF;
+            if cp < lo {
+                std::cmp::Ordering::Greater
+            } else if cp > hi {
+                std::cmp::Ordering::Less
+            } else {
+                std::cmp::Ordering::Equal
             }
-        )*
-    };
+        })
+        .is_ok()
 }
 
-define_is_in_unicode_block! {
-    is_in_latin1_supplement, 0x0080, 0x00FF;
-    is_in_arabic, 0x0600, 0x06FF;
-    is_in_arabic_supplement, 0x0750, 0x077F;
-    is_in_arabic_extended_a, 0x08A0, 0x08FF;
-    is_in_hangul_jamo, 0x1100, 0x11FF;
-    is_in_unified_canadian_aboriginal_syllabics, 0x1400, 0x167F;
-    is_in_unified_canadian_aboriginal_syllabics_extended, 0x18B0, 0x18FF;
-    is_in_general_punctuation, 0x2000, 0x206F;
-    is_in_letterlike_symbols, 0x2100, 0x214F;
-    is_in_number_forms, 0x2150, 0x218F;
-    is_in_miscellaneous_technical, 0x2300, 0x23FF;
-    is_in_control_pictures, 0x2400, 0x243F;
-    is_in_optical_character_recognition, 0x2440, 0x245F;
-    is_in_enclosed_alphanumerics, 0x2460, 0x24FF;
-    is_in_geometric_shapes, 0x25A0, 0x25FF;
-    is_in_miscellaneous_symbols_and_arrows, 0x2B00, 0x2BFF;
-    is_in_cjk_radicals_supplement, 0x2E80, 0x2EFF;
-    is_in_kangxi_radicals, 0x2F00, 0x2FDF;
-    is_in_ideographic_description_characters, 0x2FF0, 0x2FFF;
-    is_in_cjk_symbols_and_punctuation, 0x3000, 0x303F;
-    is_in_hiragana, 0x3040, 0x309F;
-    is_in_katakana, 0x30A0, 0x30FF;
-    is_in_bopomofo, 0x3100, 0x312F;
-    is_in_hangul_compatibility_jamo, 0x3130, 0x318F;
-    is_in_kanbun, 0x3190, 0x319F;
-    is_in_bopomofo_extended, 0x31A0, 0x31BF;
-    is_in_cjk_strokes, 0x31C0, 0x31EF;
-    is_in_katakana_phonetic_extensions, 0x31F0, 0x31FF;
-    is_in_enclosed_cjk_letters_and_months, 0x3200, 0x32FF;
-    is_in_cjk_compatibility, 0x3300, 0x33FF;
-    is_in_cjk_unified_ideographs_extension_a, 0x3400, 0x4DBF;
-    is_in_yijing_hexagram_symbols, 0x4DC0, 0x4DFF;
-    is_in_cjk_unified_ideographs, 0x4E00, 0x9FFF;
-    is_in_yi_syllables, 0xA000, 0xA48F;
-    is_in_yi_radicals, 0xA490, 0xA4CF;
-    is_in_hangul_jamo_extended_a, 0xA960, 0xA97F;
-    is_in_hangul_syllables, 0xAC00, 0xD7AF;
-    is_in_hangul_jamo_extended_b, 0xD7B0, 0xD7FF;
-    is_in_private_use_area, 0xE000, 0xF8FF;
-    is_in_cjk_compatibility_ideographs, 0xF900, 0xFAFF;
-    is_in_arabic_presentation_forms_a, 0xFB50, 0xFDFF;
-    is_in_vertical_forms, 0xFE10, 0xFE1F;
-    is_in_cjk_compatibility_forms, 0xFE30, 0xFE4F;
-    is_in_small_form_variants, 0xFE50, 0xFE6F;
-    is_in_arabic_presentation_forms_b, 0xFE70, 0xFEFF;
-    is_in_halfwidth_and_fullwidth_forms, 0xFF00, 0xFFEF;
-}
+/// Conservative BMP ranges expected to have fixed sizes and advances for local
+/// ideograph glyph generation (`(lo << 16) | hi`).
+static FIXED_WIDTH_GLYPHS: [u32; 17] = [
+    0x02EA_02EB,
+    0x1100_11FF,
+    0x2E80_2FDF,
+    0x3000_30FF,
+    0x3105_312F,
+    0x3131_318E,
+    0x31A0_4DBF,
+    0x4E00_A48C,
+    0xA490_A4C6,
+    0xA960_A97C,
+    0xAC00_D7C6,
+    0xD7CB_D7FB,
+    0xF900_FA6D,
+    0xFA70_FAD9,
+    0xFE10_FE1F,
+    0xFE30_FE4F,
+    0xFF00_FFEF,
+];
+
+/// BMP characters with upright vertical orientation (`(lo << 16) | hi`).
+static UPRIGHT_VERTICAL_ORIENTATION: [u32; 27] = [
+    0x02EA_02EB,
+    0x1100_11FF,
+    0x1400_167F,
+    0x18B0_18FF,
+    0x2E80_2FDF,
+    0x2FF0_3007,
+    0x3012_3013,
+    0x3020_302F,
+    0x3031_30FB,
+    0x30FD_A4CF,
+    0xA960_A97F,
+    0xAC00_D7FF,
+    0xF900_FAFF,
+    0xFE10_FE1F,
+    0xFE30_FE48,
+    0xFE50_FE57,
+    0xFE5F_FE62,
+    0xFE67_FE6F,
+    0xFF00_FF07,
+    0xFF0A_FF0C,
+    0xFF0E_FF19,
+    0xFF1F_FF3A,
+    0xFF3C_FF3C,
+    0xFF3E_FF3E,
+    0xFF40_FF5A,
+    0xFFE0_FFE2,
+    0xFFE4_FFE7,
+];
+
+/// BMP characters with upright or neutral vertical orientation (`(lo << 16) | hi`).
+static NON_ROTATED_VERTICAL_ORIENTATION: [u32; 45] = [
+    0x00A7_00A7,
+    0x00A9_00A9,
+    0x00AE_00AE,
+    0x00B1_00B1,
+    0x00BC_00BE,
+    0x00D7_00D7,
+    0x00F7_00F7,
+    0x02EA_02EB,
+    0x1100_11FF,
+    0x1400_167F,
+    0x18B0_18FF,
+    0x2016_2016,
+    0x2020_2021,
+    0x2030_2031,
+    0x203B_203C,
+    0x2042_2042,
+    0x2047_2049,
+    0x2051_2051,
+    0x2100_218F,
+    0x221E_221E,
+    0x2234_2235,
+    0x2300_2307,
+    0x230C_231F,
+    0x2324_2328,
+    0x232B_232B,
+    0x237D_239A,
+    0x23BE_23CD,
+    0x23CF_23CF,
+    0x23D1_23DB,
+    0x23E2_24FF,
+    0x25A0_25FF,
+    0x2700_2767,
+    0x2776_2793,
+    0x2B12_2B2F,
+    0x2B50_2B59,
+    0x2BB8_2BEB,
+    0x2E80_2FDF,
+    0x2FF0_A4CF,
+    0xA960_A97F,
+    0xAC00_D7FF,
+    0xE000_FAFF,
+    0xFE10_FE1F,
+    0xFE30_FE6F,
+    0xFF00_FFEF,
+    0xFFFC_FFFD,
+];
 
 /// The vertical form of each punctuation character, sorted by key.
 static VERTICAL_PUNCTUATION: [(char, char); 83] = [
@@ -192,21 +248,11 @@ fn vertical_punctuation_contains(chr: char) -> bool {
     vertical_punctuation_get(chr).is_some()
 }
 
-/// Whether letter spacing applies to `chr` (it doesn't to Arabic).
-#[must_use]
-pub(crate) fn char_allows_letter_spacing(chr: char) -> bool {
-    !(is_in_arabic(chr)
-        || is_in_arabic_supplement(chr)
-        || is_in_arabic_extended_a(chr)
-        || is_in_arabic_presentation_forms_a(chr)
-        || is_in_arabic_presentation_forms_b(chr))
-}
-
 /// Returns whether the given string can be displayed with letter-spacing.
 /// False for Arabic scripts, where letter-spacing will break ligatures.
 #[must_use]
 pub fn allows_letter_spacing(string: &[char]) -> bool {
-    string.iter().all(|&c| char_allows_letter_spacing(c))
+    string.iter().all(|&c| !is_char_in_complex_shaping_script(c))
 }
 
 /// Conservative set of characters expected to have relatively fixed sizes
@@ -215,50 +261,7 @@ pub fn allows_letter_spacing(string: &[char]) -> bool {
 pub fn allows_fixed_width_glyph_generation(chr: char) -> bool {
     // Ranges in the BMP alone: glyph PBFs, and so the glyphs generated in
     // their place, cover only the BMP.
-    // Bopomofo tone marks.
-    is_in_range(chr, 0x02EA, 0x02EB)
-        // Hangul Jamo.
-        || is_in_hangul_jamo(chr)
-        // CJK Radicals Supplement, Kangxi Radicals.
-        || is_in_cjk_radicals_supplement(chr)
-        || is_in_kangxi_radicals(chr)
-        // CJK Symbols and Punctuation, Hiragana, Katakana.
-        || is_in_cjk_symbols_and_punctuation(chr)
-        || is_in_hiragana(chr)
-        || is_in_katakana(chr)
-        // Bopomofo.
-        || is_in_range(chr, 0x3105, 0x312F)
-        // Hangul Compatibility Jamo.
-        || is_in_range(chr, 0x3131, 0x318E)
-        // Bopomofo Extended through CJK Unified Ideographs Extension A.
-        || is_in_bopomofo_extended(chr)
-        || is_in_cjk_strokes(chr)
-        || is_in_katakana_phonetic_extensions(chr)
-        || is_in_enclosed_cjk_letters_and_months(chr)
-        || is_in_cjk_compatibility(chr)
-        || is_in_cjk_unified_ideographs_extension_a(chr)
-        // CJK Unified Ideographs and Yi Syllables.
-        || is_in_cjk_unified_ideographs(chr)
-        || is_in_range(chr, 0xA000, 0xA48C)
-        // Yi Radicals.
-        || is_in_range(chr, 0xA490, 0xA4C6)
-        // Hangul Jamo Extended-A.
-        || is_in_range(chr, 0xA960, 0xA97C)
-        // Hangul Syllables and Hangul Jamo Extended-B.
-        || is_in_hangul_syllables(chr)
-        || is_in_range(chr, 0xD7B0, 0xD7C6)
-        // Hangul Jamo Extended-B.
-        || is_in_range(chr, 0xD7CB, 0xD7FB)
-        // CJK Compatibility Ideographs.
-        || is_in_range(chr, 0xF900, 0xFA6D)
-        // CJK Compatibility Ideographs.
-        || is_in_range(chr, 0xFA70, 0xFAD9)
-        // Vertical Forms.
-        || is_in_vertical_forms(chr)
-        // CJK Compatibility Forms.
-        || is_in_cjk_compatibility_forms(chr)
-        // Halfwidth and Fullwidth Forms.
-        || is_in_halfwidth_and_fullwidth_forms(chr)
+    in_bmp_ranges(&FIXED_WIDTH_GLYPHS, chr)
 }
 
 /// Returns whether the whole 256-codepoint glyph range that starts at
@@ -277,14 +280,6 @@ pub fn glyph_range_is_entirely_locally_generated(range_start: u16) -> bool {
     })
 }
 
-// The following logic comes from
-// <http://www.unicode.org/Public/12.0.0/ucd/VerticalOrientation.txt>.
-// Keep it synchronized with
-// <http://www.unicode.org/Public/UCD/latest/ucd/VerticalOrientation.txt>.
-// The data file denotes with “U” or “Tu” any codepoint that may be drawn
-// upright in vertical text but does not distinguish between upright and
-// “neutral” characters.
-
 /// Returns true if the given Unicode codepoint identifies a character with
 /// upright orientation.
 ///
@@ -295,200 +290,14 @@ pub fn glyph_range_is_entirely_locally_generated(range_start: u16) -> bool {
 /// “neutral” character to be drawn upright as well.
 #[must_use]
 pub fn has_upright_vertical_orientation(chr: char) -> bool {
-    if chr == '\u{02EA}' /* ˪ */ || chr == '\u{02EB}'
-    /* ˫ */
-    {
-        return true;
-    }
-
-    // Return early for characters outside all ranges whose characters remain
-    // upright in vertical writing mode.
-    if chr < '\u{1100}' {
-        return false;
-    }
-
-    if is_in_bopomofo(chr) || is_in_bopomofo_extended(chr) {
-        return true;
-    }
-    if is_in_cjk_compatibility_forms(chr) && !('\u{FE49}'..='\u{FE4F}').contains(&chr) {
-        return true;
-    }
-    if is_in_cjk_compatibility(chr)
-        || is_in_cjk_compatibility_ideographs(chr)
-        || is_in_cjk_radicals_supplement(chr)
-        || is_in_cjk_strokes(chr)
-    {
-        return true;
-    }
-    if is_in_cjk_symbols_and_punctuation(chr)
-        && !('\u{3008}'..='\u{3011}').contains(&chr)
-        && !('\u{3014}'..='\u{301F}').contains(&chr)
-        && chr != '\u{3030}'
-    /* 〰 */
-    {
-        return true;
-    }
-    if is_in_cjk_unified_ideographs(chr)
-        || is_in_cjk_unified_ideographs_extension_a(chr)
-        || is_in_enclosed_cjk_letters_and_months(chr)
-        || is_in_hangul_compatibility_jamo(chr)
-        || is_in_hangul_jamo(chr)
-        || is_in_hangul_jamo_extended_a(chr)
-        || is_in_hangul_jamo_extended_b(chr)
-        || is_in_hangul_syllables(chr)
-        || is_in_hiragana(chr)
-        || is_in_ideographic_description_characters(chr)
-        || is_in_kanbun(chr)
-        || is_in_kangxi_radicals(chr)
-    {
-        return true;
-    }
-    if is_in_katakana(chr) && chr != '\u{30FC}'
-    /* ー */
-    {
-        return true;
-    }
-    if is_in_katakana_phonetic_extensions(chr) {
-        return true;
-    }
-    if is_in_halfwidth_and_fullwidth_forms(chr)
-        && chr != '\u{FF08}' /* （ */
-        && chr != '\u{FF09}' /* ） */
-        && chr != '\u{FF0D}' /* － */
-        && !('\u{FF1A}'..='\u{FF1E}').contains(&chr)
-        && chr != '\u{FF3B}' /* ［ */
-        && chr != '\u{FF3D}' /* ］ */
-        && chr != '\u{FF3F}' /* ＿ */
-        && !('\u{FF5B}'..='\u{FFDF}').contains(&chr)
-        && chr != '\u{FFE3}' /* ￣ */
-        && !('\u{FFE8}'..='\u{FFEF}').contains(&chr)
-    {
-        return true;
-    }
-    if is_in_small_form_variants(chr)
-        && !('\u{FE58}'..='\u{FE5E}').contains(&chr)
-        && !('\u{FE63}'..='\u{FE66}').contains(&chr)
-    {
-        return true;
-    }
-    if is_in_unified_canadian_aboriginal_syllabics(chr)
-        || is_in_unified_canadian_aboriginal_syllabics_extended(chr)
-        || is_in_vertical_forms(chr)
-        || is_in_yijing_hexagram_symbols(chr)
-        || is_in_yi_syllables(chr)
-        || is_in_yi_radicals(chr)
-    {
-        return true;
-    }
-
-    false
-}
-
-/// Returns true if the given Unicode codepoint identifies a character with
-/// neutral orientation.
-///
-/// A character has neutral orientation if it may be drawn rotated or
-/// unrotated when the line is oriented vertically, depending on the
-/// orientation of the adjacent characters. For example, along a verticlly
-/// oriented line, the vulgar fraction ½ is drawn upright among Chinese
-/// characters but rotated among Latin letters. A neutrally oriented character
-/// does not influence whether an adjacent character is drawn upright or
-/// rotated.
-#[must_use]
-pub(crate) fn has_neutral_vertical_orientation(chr: char) -> bool {
-    if is_in_latin1_supplement(chr)
-        && (chr == '\u{00A7}' /* § */
-            || chr == '\u{00A9}' /* © */
-            || chr == '\u{00AE}' /* ® */
-            || chr == '\u{00B1}' /* ± */
-            || chr == '\u{00BC}' /* ¼ */
-            || chr == '\u{00BD}' /* ½ */
-            || chr == '\u{00BE}' /* ¾ */
-            || chr == '\u{00D7}' /* × */
-            || chr == '\u{00F7}'/* ÷ */)
-    {
-        return true;
-    }
-    if is_in_general_punctuation(chr)
-        && (chr == '\u{2016}' /* ‖ */
-            || chr == '\u{2020}' /* † */
-            || chr == '\u{2021}' /* ‡ */
-            || chr == '\u{2030}' /* ‰ */
-            || chr == '\u{2031}' /* ‱ */
-            || chr == '\u{203B}' /* ※ */
-            || chr == '\u{203C}' /* ‼ */
-            || chr == '\u{2042}' /* ⁂ */
-            || chr == '\u{2047}' /* ⁇ */
-            || chr == '\u{2048}' /* ⁈ */
-            || chr == '\u{2049}' /* ⁉ */
-            || chr == '\u{2051}'/* ⁑ */)
-    {
-        return true;
-    }
-    if is_in_letterlike_symbols(chr) || is_in_number_forms(chr) {
-        return true;
-    }
-    if is_in_miscellaneous_technical(chr)
-        && (('\u{2300}'..='\u{2307}').contains(&chr)
-            || ('\u{230C}'..='\u{231F}').contains(&chr)
-            || ('\u{2324}'..='\u{2328}').contains(&chr)
-            || chr == '\u{232B}' /* ⌫ */
-            || ('\u{237D}'..='\u{239A}').contains(&chr)
-            || ('\u{23BE}'..='\u{23CD}').contains(&chr)
-            || chr == '\u{23CF}' /* ⏏ */
-            || ('\u{23D1}'..='\u{23DB}').contains(&chr)
-            || ('\u{23E2}'..='\u{23FF}').contains(&chr))
-    {
-        return true;
-    }
-    if is_in_control_pictures(chr)
-        || is_in_optical_character_recognition(chr)
-        || is_in_enclosed_alphanumerics(chr)
-        || is_in_geometric_shapes(chr)
-    {
-        return true;
-    }
-    if is_in_miscellaneous_symbols_and_arrows(chr)
-        && (('\u{2B12}'..='\u{2B2F}').contains(&chr)
-            || ('\u{2B50}'..='\u{2B59}').contains(&chr)
-            || ('\u{2BB8}'..='\u{2BEB}').contains(&chr))
-    {
-        return true;
-    }
-    if is_in_cjk_symbols_and_punctuation(chr)
-        || is_in_katakana(chr)
-        || is_in_private_use_area(chr)
-        || is_in_cjk_compatibility_forms(chr)
-        || is_in_small_form_variants(chr)
-        || is_in_halfwidth_and_fullwidth_forms(chr)
-    {
-        return true;
-    }
-    if chr == '\u{221E}' /* ∞ */
-        || chr == '\u{2234}' /* ∴ */
-        || chr == '\u{2235}' /* ∵ */
-        || ('\u{2700}'..='\u{2767}').contains(&chr)
-        || ('\u{2776}'..='\u{2793}').contains(&chr)
-        || chr == '\u{FFFC}' /* object replacement character */
-        || chr == '\u{FFFD}'
-    /* replacement character */
-    {
-        return true;
-    }
-    false
+    in_bmp_ranges(&UPRIGHT_VERTICAL_ORIENTATION, chr)
 }
 
 /// Returns true if the given Unicode codepoint identifies a character with
 /// rotated orientation.
-///
-/// A character has rotated orientation if it is drawn rotated when the line
-/// is oriented vertically, even if both adjacent characters are upright. For
-/// example, a Latin letter is drawn rotated along a vertical line. A rotated
-/// character causes an adjacent “neutral” character to be drawn rotated as
-/// well.
 #[must_use]
-pub(crate) fn has_rotated_vertical_orientation(chr: char) -> bool {
-    !(has_upright_vertical_orientation(chr) || has_neutral_vertical_orientation(chr))
+fn has_rotated_vertical_orientation(chr: char) -> bool {
+    !in_bmp_ranges(&NON_ROTATED_VERTICAL_ORIENTATION, chr)
 }
 
 /// Returns a copy of the given string with punctuation characters replaced
@@ -572,11 +381,14 @@ pub fn is_string_in_supported_script(input: &str) -> bool {
 
 #[must_use]
 pub fn is_char_in_complex_shaping_script(chr: char) -> bool {
-    is_in_arabic(chr)
-        || is_in_arabic_supplement(chr)
-        || is_in_arabic_extended_a(chr)
-        || is_in_arabic_presentation_forms_a(chr)
-        || is_in_arabic_presentation_forms_b(chr)
+    matches!(
+        chr,
+        '\u{0600}'..='\u{06FF}'
+            | '\u{0750}'..='\u{077F}'
+            | '\u{08A0}'..='\u{08FF}'
+            | '\u{FB50}'..='\u{FDFF}'
+            | '\u{FE70}'..='\u{FEFF}'
+    )
 }
 
 #[must_use]
@@ -760,6 +572,17 @@ mod tests {
                 let prev_hi = (w[0] >> 8) + (w[0] & 0xFF);
                 let next_lo = w[1] >> 8;
                 assert!(prev_hi < next_lo, "unsorted or overlapping entry: {:#010x} before {:#010x}", w[0], w[1]);
+            }
+        }
+        for table in [
+            FIXED_WIDTH_GLYPHS.as_slice(),
+            UPRIGHT_VERTICAL_ORIENTATION.as_slice(),
+            NON_ROTATED_VERTICAL_ORIENTATION.as_slice(),
+        ] {
+            for w in table.windows(2) {
+                let prev_hi = w[0] & 0xFFFF;
+                let next_lo = w[1] >> 16;
+                assert!(prev_hi < next_lo, "unsorted or overlapping BMP entry: {:#010x} before {:#010x}", w[0], w[1]);
             }
         }
         // ASCII fast paths agree with the tables for every ASCII byte.

@@ -1937,13 +1937,6 @@ impl ErasedLayerStyle for DynamicLayerStyle {
         table::insert_properties(defined, out);
     }
 
-    fn copy_without_paint(&self, id: &str) -> Arc<dyn ErasedLayerStyle> {
-        let mut copy = self.clone();
-        copy.base.id = id.to_owned();
-        copy.paint = self.layer_type.default_paint();
-        Arc::new(copy)
-    }
-
     fn write(&self, w: &mut Writer<'_>) {
         self.base.write(w);
         self.layout.write(w);
