@@ -169,14 +169,14 @@ static void a_plugin_source_runs_its_fetches_and_cancels_then_its_release(
 
   MLN_TEST_AWAIT_OK(mln_map_add_style_source_json(
     map, MLN_BUFFER_LITERAL("queued"),
-    MLN_BUFFER_LITERAL("{\"type\":\"test.queued-source\"}"),
+    MLN_TEST_JSON_VALUE(MLN_BUFFER_LITERAL("{\"type\":\"test.queued-source\"}")),
     &completion.descriptor, NULL
   ));
   MLN_TEST_AWAIT_OK(mln_map_add_style_layer_json(
     map,
-    MLN_BUFFER_LITERAL(
+    MLN_TEST_JSON_VALUE(MLN_BUFFER_LITERAL(
       "{\"id\":\"queued-dots\",\"type\":\"circle\",\"source\":\"queued\"}"
-    ),
+    )),
     MLN_BUFFER_LITERAL(""), &completion.descriptor, NULL
   ));
   mln_test_render_fixture fixture = {0};

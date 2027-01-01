@@ -41,7 +41,7 @@ static void set_icon_image(mln_map map, const char* layer, const char* id) {
   (void)snprintf(value, sizeof(value), "\"%s\"", id);
   MLN_TEST_AWAIT_OK(mln_map_set_style_layer_property(
     map, mln_buffer_view_from_cstr(layer), MLN_BUFFER_LITERAL("icon-image"),
-    mln_buffer_view_from_cstr(value), &completion.descriptor, NULL
+    MLN_TEST_JSON_VALUE(mln_buffer_view_from_cstr(value)), &completion.descriptor, NULL
   ));
 }
 

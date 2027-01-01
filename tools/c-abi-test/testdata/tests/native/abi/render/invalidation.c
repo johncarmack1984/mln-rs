@@ -39,7 +39,7 @@ static void expect_center_pixel(
 static void set_property(mln_map map, const char* property, const char* value) {
   MLN_TEST_AWAIT_OK(mln_map_set_style_layer_property(
     map, MLN_BUFFER_LITERAL("background"), mln_buffer_view_from_cstr(property),
-    mln_buffer_view_from_cstr(value), &completion.descriptor, NULL
+    MLN_TEST_JSON_VALUE(mln_buffer_view_from_cstr(value)), &completion.descriptor, NULL
   ));
 }
 
@@ -52,7 +52,7 @@ static const mln_feature_state_selector point_one = {
 
 static void set_selected(mln_map map, const char* state) {
   MLN_TEST_AWAIT_OK(mln_map_set_feature_state(
-    map, &point_one, mln_buffer_view_from_cstr(state), &completion.descriptor,
+    map, &point_one, MLN_TEST_JSON_VALUE(mln_buffer_view_from_cstr(state)), &completion.descriptor,
     NULL
   ));
 }
@@ -121,7 +121,7 @@ static void add_the_late_source(
   (void)fixture;
   MLN_TEST_AWAIT_OK(mln_map_add_style_source_json(
     map, MLN_BUFFER_LITERAL("late"),
-    MLN_BUFFER_LITERAL(MLN_TEST_EMPTY_GEOJSON_SOURCE), &completion.descriptor,
+    MLN_TEST_JSON_VALUE(MLN_BUFFER_LITERAL(MLN_TEST_EMPTY_GEOJSON_SOURCE)), &completion.descriptor,
     NULL
   ));
   MLN_TEST_AWAIT_OK(mln_map_set_geo_json_source_data(
@@ -150,7 +150,7 @@ static void set_the_global_color(
   (void)runtime;
   (void)fixture;
   MLN_TEST_AWAIT_OK(mln_map_set_global_state_property(
-    map, MLN_BUFFER_LITERAL("color"), MLN_BUFFER_LITERAL("\"#0000ff\""),
+    map, MLN_BUFFER_LITERAL("color"), MLN_TEST_JSON_VALUE(MLN_BUFFER_LITERAL("\"#0000ff\"")),
     &completion.descriptor, NULL
   ));
 }
@@ -325,7 +325,7 @@ static void add_empty_geojson(mln_map map, update_state* state) {
   (void)state;
   MLN_TEST_AWAIT_OK(mln_map_add_style_source_json(
     map, MLN_BUFFER_LITERAL("geo"),
-    MLN_BUFFER_LITERAL(MLN_TEST_EMPTY_GEOJSON_SOURCE), &completion.descriptor,
+    MLN_TEST_JSON_VALUE(MLN_BUFFER_LITERAL(MLN_TEST_EMPTY_GEOJSON_SOURCE)), &completion.descriptor,
     NULL
   ));
 }
@@ -351,9 +351,9 @@ static void add_image_source(mln_map map, update_state* state) {
   (void)state;
   MLN_TEST_AWAIT_OK(mln_map_add_style_source_json(
     map, MLN_BUFFER_LITERAL("image"),
-    MLN_BUFFER_LITERAL(
+    MLN_TEST_JSON_VALUE(MLN_BUFFER_LITERAL(
       "{\"type\":\"image\",\"coordinates\":[[-1,1],[1,1],[1,-1],[-1,-1]]}"
-    ),
+    )),
     &completion.descriptor, NULL
   ));
 }
@@ -407,7 +407,7 @@ static void set_style_transition(mln_map map, update_state* state) {
   (void)state;
   MLN_TEST_AWAIT_OK(mln_map_set_style_root_property(
     map, MLN_BUFFER_LITERAL("transition"),
-    MLN_BUFFER_LITERAL("{\"duration\":123}"), &completion.descriptor, NULL
+    MLN_TEST_JSON_VALUE(MLN_BUFFER_LITERAL("{\"duration\":123}")), &completion.descriptor, NULL
   ));
 }
 static void select_point(mln_map map, update_state* state) {
@@ -576,11 +576,11 @@ static void frame_results_report_whether_the_map_needs_another_frame(void) {
   MLN_TEST_AWAIT_OK(mln_map_set_style_layer_property(
     map, MLN_BUFFER_LITERAL("bg"),
     MLN_BUFFER_LITERAL("background-color-transition"),
-    MLN_BUFFER_LITERAL("{\"duration\":60000}"), &completion.descriptor, NULL
+    MLN_TEST_JSON_VALUE(MLN_BUFFER_LITERAL("{\"duration\":60000}")), &completion.descriptor, NULL
   ));
   MLN_TEST_AWAIT_OK(mln_map_set_style_layer_property(
     map, MLN_BUFFER_LITERAL("bg"), MLN_BUFFER_LITERAL("background-color"),
-    MLN_BUFFER_LITERAL("\"#0000ff\""), &completion.descriptor, NULL
+    MLN_TEST_JSON_VALUE(MLN_BUFFER_LITERAL("\"#0000ff\"")), &completion.descriptor, NULL
   ));
   demand_until(
     (frame_seek){
@@ -704,7 +704,7 @@ static void a_frame_shows_feature_state_moved_between_features(void) {
     mln_map_remove_feature_state(map, &point_one, &completion.descriptor, NULL)
   );
   MLN_TEST_AWAIT_OK(mln_map_set_feature_state(
-    map, &point_two, MLN_BUFFER_LITERAL("{\"selected\":true}"),
+    map, &point_two, MLN_TEST_JSON_VALUE(MLN_BUFFER_LITERAL("{\"selected\":true}")),
     &completion.descriptor, NULL
   ));
   render_forced(&fixture, 1);

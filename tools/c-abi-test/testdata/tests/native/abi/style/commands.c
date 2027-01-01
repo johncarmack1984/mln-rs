@@ -31,7 +31,7 @@ static void style_commands_copy_inputs_and_fail_on_duplicate_or_missing_ids(
   memcpy(json, MLN_TEST_EMPTY_GEOJSON_SOURCE, sizeof(json));
   mln_test_completion add = mln_test_completion_default(0);
   MLN_TEST_OK(mln_map_add_style_source_json(
-    map, mln_buffer_view_from_cstr(id), mln_buffer_view_from_cstr(json),
+    map, mln_buffer_view_from_cstr(id), MLN_TEST_JSON_VALUE(mln_buffer_view_from_cstr(json)),
     &add.descriptor, NULL
   ));
   // The command copied both inputs before it returned.
@@ -46,7 +46,7 @@ static void style_commands_copy_inputs_and_fail_on_duplicate_or_missing_ids(
   MLN_TEST_EXPECT_COMMAND_FAILED(
     MLN_STATUS_ALREADY_EXISTS, "source \"owned-source\" already exists",
     mln_map_add_style_source_json(
-      map, source, empty_source, &completion.descriptor, NULL
+      map, source, MLN_TEST_JSON_VALUE(empty_source), &completion.descriptor, NULL
     )
   );
   MLN_TEST_AWAIT_OK(
@@ -100,7 +100,7 @@ static void missing_style_ids_report_not_found(void) {
   MLN_TEST_EXPECT_COMMAND_FAILED(
     MLN_STATUS_NOT_FOUND, missing_layer,
     mln_map_set_style_layer_property(
-      map, layer, MLN_BUFFER_LITERAL("circle-radius"), MLN_BUFFER_LITERAL("4"),
+      map, layer, MLN_BUFFER_LITERAL("circle-radius"), MLN_TEST_JSON_VALUE(MLN_BUFFER_LITERAL("4")),
       &completion.descriptor, NULL
     )
   );
@@ -108,9 +108,9 @@ static void missing_style_ids_report_not_found(void) {
     MLN_STATUS_NOT_FOUND, "before_layer_id \"absent-layer\" does not exist",
     mln_map_add_style_layer_json(
       map,
-      MLN_BUFFER_LITERAL(
+      MLN_TEST_JSON_VALUE(MLN_BUFFER_LITERAL(
         "{\"id\":\"backdrop\",\"type\":\"background\"}"
-      ),
+      )),
       layer, &completion.descriptor, NULL
     )
   );
@@ -119,10 +119,10 @@ static void missing_style_ids_report_not_found(void) {
     "layer \"hillshade\" uses source \"absent-source\", which does not exist",
     mln_map_add_style_layer_json(
       map,
-      MLN_BUFFER_LITERAL(
+      MLN_TEST_JSON_VALUE(MLN_BUFFER_LITERAL(
         "{\"id\":\"hillshade\",\"type\":\"hillshade\",\"source\":\"absent-"
         "source\"}"
-      ),
+      )),
       none, &completion.descriptor, NULL
     )
   );
@@ -223,7 +223,7 @@ static void read_global_state(mln_map map, char* out, size_t capacity) {
 
 static void set_global_state(mln_map map, const char* value) {
   MLN_TEST_AWAIT_OK(mln_map_set_global_state_property(
-    map, MLN_BUFFER_LITERAL("theme"), mln_buffer_view_from_cstr(value),
+    map, MLN_BUFFER_LITERAL("theme"), MLN_TEST_JSON_VALUE(mln_buffer_view_from_cstr(value)),
     &completion.descriptor, NULL
   ));
 }
@@ -241,13 +241,13 @@ static void global_state_reads_back_defaults_and_set_properties(void) {
   mln_completion discard = mln_test_discard_completion();
   MLN_TEST_INVALID(mln_map_get_global_state(map, NULL, NULL));
   MLN_TEST_INVALID(mln_map_set_global_state_property(
-    map, (mln_buffer_view){.data = NULL, .size = 1}, MLN_BUFFER_LITERAL("true"),
+    map, (mln_buffer_view){.data = NULL, .size = 1}, MLN_TEST_JSON_VALUE(MLN_BUFFER_LITERAL("true")),
     &discard, NULL
   ));
   MLN_TEST_EXPECT_COMMAND_FAILED(
     MLN_STATUS_INVALID_STATE, "style is not loaded",
     mln_map_set_global_state_property(
-      map, MLN_BUFFER_LITERAL("theme"), MLN_BUFFER_LITERAL("true"),
+      map, MLN_BUFFER_LITERAL("theme"), MLN_TEST_JSON_VALUE(MLN_BUFFER_LITERAL("true")),
       &completion.descriptor, NULL
     )
   );
@@ -262,7 +262,7 @@ static void global_state_reads_back_defaults_and_set_properties(void) {
   MLN_TEST_EXPECT_COMMAND_FAILED(
     MLN_STATUS_INVALID_ARGUMENT, "",
     mln_map_set_global_state_property(
-      map, MLN_BUFFER_LITERAL("theme"), MLN_BUFFER_LITERAL("{not json"),
+      map, MLN_BUFFER_LITERAL("theme"), MLN_TEST_JSON_VALUE(MLN_BUFFER_LITERAL("{not json")),
       &completion.descriptor, NULL
     )
   );
@@ -293,7 +293,7 @@ static void the_loaded_style_document_reads_back_as_loaded(void) {
   mln_test_load_style_and_wait(map, MLN_BUFFER_LITERAL(named_style));
   MLN_TEST_AWAIT_OK(mln_map_add_style_source_json(
     map, MLN_BUFFER_LITERAL("added-later"),
-    MLN_BUFFER_LITERAL(MLN_TEST_EMPTY_GEOJSON_SOURCE), &completion.descriptor,
+    MLN_TEST_JSON_VALUE(MLN_BUFFER_LITERAL(MLN_TEST_EMPTY_GEOJSON_SOURCE)), &completion.descriptor,
     NULL
   ));
   read_loaded_style_json(map, document, sizeof(document));
@@ -324,7 +324,7 @@ static void root_properties_change_the_light_and_the_transition(void) {
 
   MLN_TEST_AWAIT_OK(mln_map_set_style_root_property(
     map, MLN_BUFFER_LITERAL("light"),
-    MLN_BUFFER_LITERAL("{\"intensity\":0.5,\"anchor\":\"viewport\"}"),
+    MLN_TEST_JSON_VALUE(MLN_BUFFER_LITERAL("{\"intensity\":0.5,\"anchor\":\"viewport\"}")),
     &completion.descriptor, NULL
   ));
   EXPECT_ROOT_PROPERTY(
@@ -333,7 +333,7 @@ static void root_properties_change_the_light_and_the_transition(void) {
 
   MLN_TEST_AWAIT_OK(mln_map_set_style_root_property(
     map, MLN_BUFFER_LITERAL("transition"),
-    MLN_BUFFER_LITERAL("{\"delay\":50,\"duration\":300}"),
+    MLN_TEST_JSON_VALUE(MLN_BUFFER_LITERAL("{\"delay\":50,\"duration\":300}")),
     &completion.descriptor, NULL
   ));
   EXPECT_ROOT_PROPERTY("{\"duration\":300,\"delay\":50}", map, "transition");
@@ -341,14 +341,14 @@ static void root_properties_change_the_light_and_the_transition(void) {
   MLN_TEST_EXPECT_COMMAND_FAILED(
     MLN_STATUS_INVALID_ARGUMENT, "style root property \"light\"",
     mln_map_set_style_root_property(
-      map, MLN_BUFFER_LITERAL("light"), MLN_BUFFER_LITERAL("{\"anchor\":7}"),
+      map, MLN_BUFFER_LITERAL("light"), MLN_TEST_JSON_VALUE(MLN_BUFFER_LITERAL("{\"anchor\":7}")),
       &completion.descriptor, NULL
     )
   );
   MLN_TEST_EXPECT_COMMAND_FAILED(
     MLN_STATUS_INVALID_ARGUMENT, "not valid JSON",
     mln_map_set_style_root_property(
-      map, MLN_BUFFER_LITERAL("transition"), MLN_BUFFER_LITERAL("{"),
+      map, MLN_BUFFER_LITERAL("transition"), MLN_TEST_JSON_VALUE(MLN_BUFFER_LITERAL("{")),
       &completion.descriptor, NULL
     )
   );
@@ -357,11 +357,11 @@ static void root_properties_change_the_light_and_the_transition(void) {
   );
 
   MLN_TEST_AWAIT_OK(mln_map_set_style_root_property(
-    map, MLN_BUFFER_LITERAL("light"), MLN_BUFFER_LITERAL("null"),
+    map, MLN_BUFFER_LITERAL("light"), MLN_TEST_JSON_VALUE(MLN_BUFFER_LITERAL("null")),
     &completion.descriptor, NULL
   ));
   MLN_TEST_AWAIT_OK(mln_map_set_style_root_property(
-    map, MLN_BUFFER_LITERAL("transition"), MLN_BUFFER_LITERAL("null"),
+    map, MLN_BUFFER_LITERAL("transition"), MLN_TEST_JSON_VALUE(MLN_BUFFER_LITERAL("null")),
     &completion.descriptor, NULL
   ));
   EXPECT_ROOT_PROPERTY("", map, "light");
@@ -407,7 +407,7 @@ static void other_root_properties_read_back_as_loaded_and_reject_changes(void) {
     MLN_TEST_EXPECT_COMMAND_FAILED(
       MLN_STATUS_UNSUPPORTED, unsupported[index].name,
       mln_map_set_style_root_property(
-        map, name, value, &completion.descriptor, NULL
+        map, name, MLN_TEST_JSON_VALUE(value), &completion.descriptor, NULL
       )
     );
   }
@@ -423,7 +423,7 @@ static void other_root_properties_read_back_as_loaded_and_reject_changes(void) {
     MLN_TEST_EXPECT_COMMAND_FAILED(
       MLN_STATUS_INVALID_ARGUMENT, "not a style root property",
       mln_map_set_style_root_property(
-        map, name, MLN_BUFFER_LITERAL("{}"), &completion.descriptor, NULL
+        map, name, MLN_TEST_JSON_VALUE(MLN_BUFFER_LITERAL("{}")), &completion.descriptor, NULL
       )
     );
     mln_test_completion root = mln_test_completion_buffer_view();
@@ -448,7 +448,7 @@ static mln_status set_root_property(
 ) {
   mln_test_completion set = mln_test_completion_default(0);
   MLN_TEST_OK(mln_map_set_style_root_property(
-    map, mln_buffer_view_from_cstr(name), mln_buffer_view_from_cstr(value),
+    map, mln_buffer_view_from_cstr(name), MLN_TEST_JSON_VALUE(mln_buffer_view_from_cstr(value)),
     &set.descriptor, NULL
   ));
   const mln_status status = mln_test_completion_finish(&set);
@@ -474,13 +474,13 @@ static void the_terrain_changes_and_reads_back(void) {
   mln_test_load_style_and_wait(map, mln_test_empty_style_json);
   MLN_TEST_AWAIT_OK(mln_map_add_style_source_json(
     map, MLN_BUFFER_LITERAL("dem"),
-    MLN_BUFFER_LITERAL("{\"type\":\"raster-dem\",\"tiles\":[\"fixture://"
-                       "dem/{z}/{x}/{y}.png\"]}"),
+    MLN_TEST_JSON_VALUE(MLN_BUFFER_LITERAL("{\"type\":\"raster-dem\",\"tiles\":[\"fixture://"
+                       "dem/{z}/{x}/{y}.png\"]}")),
     &completion.descriptor, NULL
   ));
   MLN_TEST_AWAIT_OK(mln_map_add_style_source_json(
     map, MLN_BUFFER_LITERAL("points"),
-    MLN_BUFFER_LITERAL(MLN_TEST_EMPTY_GEOJSON_SOURCE), &completion.descriptor,
+    MLN_TEST_JSON_VALUE(MLN_BUFFER_LITERAL(MLN_TEST_EMPTY_GEOJSON_SOURCE)), &completion.descriptor,
     NULL
   ));
   EXPECT_ROOT_PROPERTY("", map, "terrain");
@@ -499,7 +499,7 @@ static void the_terrain_changes_and_reads_back(void) {
     MLN_STATUS_INVALID_ARGUMENT, "not a raster-dem source",
     mln_map_set_style_root_property(
       map, MLN_BUFFER_LITERAL("terrain"),
-      MLN_BUFFER_LITERAL("{\"source\":\"points\"}"), &completion.descriptor,
+      MLN_TEST_JSON_VALUE(MLN_BUFFER_LITERAL("{\"source\":\"points\"}")), &completion.descriptor,
       NULL
     )
   );
@@ -507,7 +507,7 @@ static void the_terrain_changes_and_reads_back(void) {
     MLN_STATUS_INVALID_ARGUMENT, "style root property \"terrain\"",
     mln_map_set_style_root_property(
       map, MLN_BUFFER_LITERAL("terrain"),
-      MLN_BUFFER_LITERAL("{\"source\":\"dem\",\"exaggeration\":-1}"),
+      MLN_TEST_JSON_VALUE(MLN_BUFFER_LITERAL("{\"source\":\"dem\",\"exaggeration\":-1}")),
       &completion.descriptor, NULL
     )
   );

@@ -269,7 +269,7 @@ static void dynamic_image_source_and_gpu_texture_publish(void) {
     "{\"type\":\"image\",\"coordinates\":[[-180,85],[180,85],[180,-85],[-180,-85]]}"
   );
   MLN_TEST_AWAIT_OK(mln_map_add_style_source_json(
-    map, src_id, src_json, &completion.descriptor, NULL
+    map, src_id, MLN_TEST_JSON_VALUE(src_json), &completion.descriptor, NULL
   ));
 
   const mln_buffer_view img_id = MLN_BUFFER_LITERAL("badge");

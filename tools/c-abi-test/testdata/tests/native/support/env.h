@@ -72,6 +72,26 @@ static inline bool mln_test_all_zero(const void* bytes, size_t size) {
     .kind = MLN_JSON_DOCUMENT_KIND_URL, \
     .data = {.url = (__VA_ARGS__)},     \
   })
+#define MLN_TEST_JSON_WIRE(...)          \
+  (&(const mln_json_document){           \
+    .size = sizeof(mln_json_document),   \
+    .kind = MLN_JSON_DOCUMENT_KIND_WIRE, \
+    .data = {.wire = (__VA_ARGS__)},     \
+  })
+#define MLN_TEST_JSON_VALUE(...)      \
+  (&(const mln_json_value){           \
+    .size = sizeof(mln_json_value),   \
+    .kind = MLN_JSON_VALUE_KIND_TEXT, \
+    .data = {.text = (__VA_ARGS__)},  \
+  })
+#define MLN_TEST_JSON_VALUE_LITERAL(literal) \
+  MLN_TEST_JSON_VALUE(MLN_BUFFER_LITERAL(literal))
+#define MLN_TEST_JSON_VALUE_WIRE(...) \
+  (&(const mln_json_value){           \
+    .size = sizeof(mln_json_value),   \
+    .kind = MLN_JSON_VALUE_KIND_WIRE, \
+    .data = {.wire = (__VA_ARGS__)},  \
+  })
 
 // Source options for mln_map_set_style_source_options() that set only
 // synchronous tiling, to `enabled`.

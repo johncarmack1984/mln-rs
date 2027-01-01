@@ -20,4 +20,4 @@ web_build . "$target" "$profile" "c-shaper-$backend"
 rm -rf "$pkg"
 web_bind "$target" "$profile" maplibre_native_c "$pkg" --strip-debug
 web_bind "$target" "$profile" mln_web_shaper "$pkg" --strip-debug
-cp ffi/c/web-package/index.js ffi/c/web-package/plugin_bridge.js ffi/c/web-package/tile_worker.js "$pkg/"
+cp ffi/c/web-package/index.js crates/core/wire/src/json/json_wire.js ffi/c/web-package/plugin_bridge.js ffi/c/web-package/tile_worker.js "$pkg/"

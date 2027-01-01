@@ -106,11 +106,11 @@ static mln_status deliver_geojson_point(mln_tile_request request) {
     .size = sizeof(mln_plugin_tile_response),
     .kind = MLN_PLUGIN_TILE_RESPONSE_GEOJSON,
     .data.geojson =
-      {.json = MLN_BUFFER_LITERAL(
+      {.json = mln_json_value_from_text(MLN_BUFFER_LITERAL(
          "{\"type\":\"FeatureCollection\",\"features\":[{\"type\":\"Feature\","
          "\"geometry\":{\"type\":\"Point\",\"coordinates\":[0,0]},"
          "\"properties\":{\"kind\":\"delivered\"}}]}"
-       )},
+       ))},
   };
   return mln_tile_request_deliver(request, &response, NULL);
 }
@@ -225,13 +225,13 @@ static void add_source(
   snprintf(json, sizeof(json), "{\"type\":\"%s\"}", kind->type_name);
   MLN_TEST_AWAIT_OK(mln_map_add_style_source_json(
     map, mln_buffer_view_from_cstr(kind->source_id),
-    mln_buffer_view_from_cstr(json), &completion.descriptor, NULL
+    MLN_TEST_JSON_VALUE(mln_buffer_view_from_cstr(json)), &completion.descriptor, NULL
   ));
 }
 
 static void draw_source(const delivery_kind* kind, mln_map map) {
   MLN_TEST_AWAIT_OK(mln_map_add_style_layer_json(
-    map, mln_buffer_view_from_cstr(kind->layer_json), MLN_BUFFER_LITERAL(""),
+    map, MLN_TEST_JSON_VALUE(mln_buffer_view_from_cstr(kind->layer_json)), MLN_BUFFER_LITERAL(""),
     &completion.descriptor, NULL
   ));
 }
@@ -303,7 +303,7 @@ static void source_type_registration_releases_user_data_once(void) {
   mln_test_load_style_and_wait(map, mln_test_background_style_json);
   MLN_TEST_AWAIT_OK(mln_map_add_style_source_json(
     map, MLN_BUFFER_LITERAL("src"),
-    MLN_BUFFER_LITERAL("{\"type\":\"test.lifecycle\"}"),
+    MLN_TEST_JSON_VALUE(MLN_BUFFER_LITERAL("{\"type\":\"test.lifecycle\"}")),
     &completion.descriptor, NULL
   ));
   TEST_ASSERT_EQUAL_size_t(0, atomic_load(&probe.release_count));
@@ -578,7 +578,7 @@ static void answer_with_source_id(
   const mln_plugin_tile_response response = {
     .size = sizeof(mln_plugin_tile_response),
     .kind = MLN_PLUGIN_TILE_RESPONSE_GEOJSON,
-    .data.geojson = {.json = mln_buffer_view_from_cstr(data)},
+    .data.geojson = {.json = mln_json_value_from_cstr(data)},
   };
   (void)mln_tile_request_deliver(request, &response, NULL);
 }
@@ -637,7 +637,7 @@ static void sources_that_share_a_callback_answer_their_own_tiles(void) {
   for (size_t index = 0; index < 2; index += 1) {
     MLN_TEST_AWAIT_OK(mln_map_add_style_source_json(
       map, mln_buffer_view_from_cstr(target.source_ids[index]),
-      MLN_BUFFER_LITERAL("{\"type\":\"test.shared-source\"}"),
+      MLN_TEST_JSON_VALUE(MLN_BUFFER_LITERAL("{\"type\":\"test.shared-source\"}")),
       &completion.descriptor, NULL
     ));
     char layer[96];
@@ -647,7 +647,7 @@ static void sources_that_share_a_callback_answer_their_own_tiles(void) {
       target.source_ids[index], target.source_ids[index]
     );
     MLN_TEST_AWAIT_OK(mln_map_add_style_layer_json(
-      map, mln_buffer_view_from_cstr(layer), MLN_BUFFER_LITERAL(""),
+      map, MLN_TEST_JSON_VALUE(mln_buffer_view_from_cstr(layer)), MLN_BUFFER_LITERAL(""),
       &completion.descriptor, NULL
     ));
   }
@@ -781,12 +781,12 @@ static void invalidation_checks_source_tile_and_bounds(void) {
   mln_test_load_style_and_wait(map, mln_test_background_style_json);
   MLN_TEST_AWAIT_OK(mln_map_add_style_source_json(
     map, MLN_BUFFER_LITERAL("plugin"),
-    MLN_BUFFER_LITERAL("{\"type\":\"test.plugin-src\"}"),
+    MLN_TEST_JSON_VALUE(MLN_BUFFER_LITERAL("{\"type\":\"test.plugin-src\"}")),
     &completion.descriptor, NULL
   ));
   MLN_TEST_AWAIT_OK(mln_map_add_style_source_json(
     map, MLN_BUFFER_LITERAL("builtin-geo"),
-    MLN_BUFFER_LITERAL(MLN_TEST_EMPTY_GEOJSON_SOURCE), &completion.descriptor,
+    MLN_TEST_JSON_VALUE(MLN_BUFFER_LITERAL(MLN_TEST_EMPTY_GEOJSON_SOURCE)), &completion.descriptor,
     NULL
   ));
   // A plugin source reports the JSON it was added with.
@@ -1062,10 +1062,10 @@ static mln_status deliver_geometry_feature(mln_tile_request request) {
     .size = sizeof(mln_plugin_tile_response),
     .kind = MLN_PLUGIN_TILE_RESPONSE_GEOJSON,
     .data.geojson =
-      {.json = MLN_BUFFER_LITERAL(
+      {.json = mln_json_value_from_text(MLN_BUFFER_LITERAL(
          "{\"type\":\"Feature\",\"geometry\":{\"type\":\"Point\","
          "\"coordinates\":[0,0]},\"properties\":{}}"
-       )},
+       ))},
   };
   return mln_tile_request_deliver(request, &response, NULL);
 }
@@ -1075,7 +1075,9 @@ static mln_status deliver_bare_geometry(mln_tile_request request) {
     .size = sizeof(mln_plugin_tile_response),
     .kind = MLN_PLUGIN_TILE_RESPONSE_GEOJSON,
     .data.geojson =
-      {.json = MLN_BUFFER_LITERAL("{\"type\":\"Point\",\"coordinates\":[0,0]}")},
+      {.json = mln_json_value_from_text(
+         MLN_BUFFER_LITERAL("{\"type\":\"Point\",\"coordinates\":[0,0]}")
+       )},
   };
   return mln_tile_request_deliver(request, &response, NULL);
 }
@@ -1123,11 +1125,11 @@ static void answer_with_a_box(
     .size = sizeof(mln_plugin_tile_response),
     .kind = MLN_PLUGIN_TILE_RESPONSE_GEOJSON,
     .data.geojson =
-      {.json = MLN_BUFFER_LITERAL(
+      {.json = mln_json_value_from_text(MLN_BUFFER_LITERAL(
          "{\"type\":\"FeatureCollection\",\"features\":[{\"type\":\"Feature\","
          "\"geometry\":{\"type\":\"Polygon\",\"coordinates\":[[[0,20],[20,20],"
          "[20,40],[0,40],[0,20]]]},\"properties\":{}}]}"
-       )},
+       ))},
   };
   (void)mln_tile_request_deliver(request, &response, NULL);
 }
@@ -1189,15 +1191,15 @@ static void a_geometry_tile_is_cut_in_the_maps_registered_projection(void) {
   );
   MLN_TEST_AWAIT_OK(mln_map_add_style_source_json(
     map, MLN_BUFFER_LITERAL("plugin"),
-    MLN_BUFFER_LITERAL("{\"type\":\"test.clipped-box\"}"),
+    MLN_TEST_JSON_VALUE(MLN_BUFFER_LITERAL("{\"type\":\"test.clipped-box\"}")),
     &completion.descriptor, NULL
   ));
   MLN_TEST_AWAIT_OK(mln_map_add_style_layer_json(
     map,
-    MLN_BUFFER_LITERAL(
+    MLN_TEST_JSON_VALUE(MLN_BUFFER_LITERAL(
       "{\"id\":\"box\",\"type\":\"fill\",\"source\":\"plugin\","
       "\"paint\":{\"fill-color\":\"red\"}}"
-    ),
+    )),
     MLN_BUFFER_LITERAL(""), &completion.descriptor, NULL
   ));
   mln_test_render_fixture fixture = {0};

@@ -17,13 +17,13 @@ use crate::error::Error;
 use crate::events::offline_status;
 use crate::generated::abi::KNOWN_OFFLINE_REGION_UPDATE_FIELDS;
 use crate::generated::types::{
-    MLN_OFFLINE_REGION_DEFINITION_GEOMETRY, MLN_OFFLINE_REGION_DEFINITION_TILE_PYRAMID,
+    MLN_JSON_VALUE_KIND_TEXT, MLN_OFFLINE_REGION_DEFINITION_GEOMETRY, MLN_OFFLINE_REGION_DEFINITION_TILE_PYRAMID,
     MLN_OFFLINE_REGION_DOWNLOAD_ACTIVE, MLN_OFFLINE_REGION_DOWNLOAD_INACTIVE, MLN_OFFLINE_REGION_EXPIRY_STALE_AFTER,
     MLN_OFFLINE_REGION_EXPIRY_USABLE_OFFLINE_UNTIL, MLN_OFFLINE_REGION_UPDATE_DOWNLOAD_STATE,
     MLN_OFFLINE_REGION_UPDATE_METADATA, MLN_OFFLINE_REGION_UPDATE_OBSERVED_EVENTS, mln_buffer_view, mln_completion,
-    mln_diagnostic, mln_lat_lng_bounds, mln_offline_region_definition, mln_offline_region_expiry,
-    mln_offline_region_id, mln_offline_region_info, mln_offline_region_shape, mln_offline_region_status,
-    mln_offline_region_update, mln_runtime, mln_status,
+    mln_diagnostic, mln_json_value, mln_json_value_data, mln_lat_lng_bounds, mln_offline_region_definition,
+    mln_offline_region_expiry, mln_offline_region_id, mln_offline_region_info, mln_offline_region_shape,
+    mln_offline_region_status, mln_offline_region_update, mln_runtime, mln_status,
 };
 use crate::{abi, buffer, geo, runtime};
 
@@ -80,9 +80,16 @@ impl LentRegion {
             Shape::TilePyramid(bounds) => {
                 (MLN_OFFLINE_REGION_DEFINITION_TILE_PYRAMID, mln_offline_region_shape { bounds: *bounds })
             }
-            Shape::Geometry(geometry) => {
-                (MLN_OFFLINE_REGION_DEFINITION_GEOMETRY, mln_offline_region_shape { geometry: geometry.view() })
-            }
+            Shape::Geometry(geometry) => (
+                MLN_OFFLINE_REGION_DEFINITION_GEOMETRY,
+                mln_offline_region_shape {
+                    geometry: mln_json_value {
+                        size: size_of::<mln_json_value>() as u32,
+                        kind: MLN_JSON_VALUE_KIND_TEXT,
+                        data: mln_json_value_data { text: geometry.view() },
+                    },
+                },
+            ),
         };
         mln_offline_region_info {
             id: self.id,
@@ -221,11 +228,8 @@ fn bounds(bounds: mln_lat_lng_bounds) -> Result<LatLngBounds, Error> {
 
 /// The GeoJSON geometry of a geometry region, parsed on the parse thread. It
 /// must have at least one coordinate.
-fn geometry(json: &str) -> Result<Geometry<f64>, Error> {
-    if json.is_empty() {
-        return Err(Error::invalid_argument("geometry must not be empty"));
-    }
-    let geometry = geo::geometry(json, "geometry")?;
+fn geometry(input: mln_wire::json::JsonInput) -> Result<Geometry<f64>, Error> {
+    let geometry = geo::geometry(input, "geometry")?;
     let mut points = 0usize;
     for_each_point(&geometry, &mut |_| points += 1);
     if points == 0 {
@@ -265,7 +269,7 @@ unsafe fn definition(definition: *const mln_offline_region_definition) -> Result
         MLN_OFFLINE_REGION_DEFINITION_GEOMETRY => {
             // SAFETY: as above, and the caller's contract makes the view
             // valid.
-            let geometry = geometry(unsafe { buffer::text(definition.shape.geometry, "geometry") }?)?;
+            let geometry = geometry(unsafe { buffer::json_value_embedded(definition.shape.geometry, "geometry") }?)?;
             Ok(OfflineGeometryRegionDefinition::new(
                 style_url,
                 geometry,
@@ -558,7 +562,7 @@ mod tests {
             pixel_ratio: 1.0,
             include_ideographs: false,
             type_: MLN_OFFLINE_REGION_DEFINITION_GEOMETRY,
-            shape: mln_offline_region_shape { geometry: view(geometry) },
+            shape: mln_offline_region_shape { geometry: buffer::json_text(geometry) },
             ..pyramid()
         }
     }
@@ -618,7 +622,8 @@ mod tests {
                     assert_eq!(lent.southwest.longitude, given.southwest.longitude);
                     assert_eq!(lent.northeast.latitude, given.northeast.latitude);
                 } else {
-                    assert!(buffer::text(lent.shape.geometry, "geometry").unwrap().contains("LineString"));
+                    assert_eq!(lent.shape.geometry.kind, MLN_JSON_VALUE_KIND_TEXT);
+                    assert!(buffer::text(lent.shape.geometry.data.text, "geometry").unwrap().contains("LineString"));
                 }
             }
         }

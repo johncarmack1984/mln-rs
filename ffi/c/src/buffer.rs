@@ -4,8 +4,9 @@
 
 use core::ffi::{c_char, c_void};
 
+use crate::abi;
 use crate::error::Error;
-use crate::generated::types::mln_buffer_view;
+use crate::generated::types::{MLN_JSON_VALUE_KIND_TEXT, MLN_JSON_VALUE_KIND_WIRE, mln_buffer_view, mln_json_value};
 
 /// The bytes that a caller's view names.
 ///
@@ -38,6 +39,90 @@ pub(crate) unsafe fn text<'a>(view: mln_buffer_view, name: &str) -> Result<&'a s
         return Err(Error::invalid_argument(format!("{name} must not contain embedded NUL")));
     }
     core::str::from_utf8(bytes).map_err(|error| Error::invalid_argument(format!("{name} is not valid UTF-8: {error}")))
+}
+
+/// Parses a [`mln_wire::json::JsonInput`] into a [`mln_wire::json::Value`],
+/// naming `name` in diagnostics.
+pub(crate) fn parse_json(input: mln_wire::json::JsonInput, name: &str) -> Result<mln_wire::json::Value, Error> {
+    let what = match &input {
+        mln_wire::json::JsonInput::Wire(_) => "is not valid wire JSON",
+        _ => "is not valid JSON",
+    };
+    input.parse().map_err(|error| Error::invalid_argument(format!("{name} {what}: {error}")))
+}
+
+/// Reads a JSON value passed by pointer (`const mln_json_value*`) without
+/// decoding wire bytes on the caller's stack.
+///
+/// # Safety
+///
+/// `ptr` is null or points to a readable `mln_json_value` of the size it
+/// declares, whose active buffer view is valid for reading.
+pub(crate) unsafe fn json_value(ptr: *const mln_json_value, name: &str) -> Result<mln_wire::json::JsonInput, Error> {
+    if ptr.is_null() {
+        return Err(Error::invalid_argument(format!("{name} must not be null")));
+    }
+    // SAFETY: non-null, and the caller's contract.
+    let value = unsafe { abi::read_sized(ptr) }?;
+    // SAFETY: the caller's contract.
+    unsafe { json_value_embedded(value, name) }
+}
+
+/// Reads an embedded `mln_json_value`, ignoring its `size` field per the C API
+/// versioning rule for embedded structs, without decoding wire bytes on the
+/// caller's stack.
+///
+/// # Safety
+///
+/// The active buffer view of `value` is valid for reading.
+pub(crate) unsafe fn json_value_embedded(
+    value: mln_json_value,
+    name: &str,
+) -> Result<mln_wire::json::JsonInput, Error> {
+    match value.kind {
+        MLN_JSON_VALUE_KIND_TEXT => {
+            // SAFETY: `kind` selects `text`.
+            let view = unsafe { value.data.text };
+            if view.size == 0 {
+                return Err(Error::invalid_argument(format!("{name} must not be empty")));
+            }
+            // SAFETY: the caller's contract.
+            Ok(mln_wire::json::JsonInput::Text(unsafe { text(view, name) }?.to_owned()))
+        }
+        MLN_JSON_VALUE_KIND_WIRE => {
+            // SAFETY: `kind` selects `wire`.
+            let view = unsafe { value.data.wire };
+            if view.size == 0 {
+                return Err(Error::invalid_argument(format!("{name} must not be empty")));
+            }
+            // SAFETY: the caller's contract.
+            let raw = unsafe { bytes(view, name) }?;
+            Ok(mln_wire::json::JsonInput::Wire(raw.to_vec()))
+        }
+        other => Err(Error::invalid_argument(format!("{name} kind {other} is invalid"))),
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn json_text(s: &str) -> mln_json_value {
+    mln_json_value {
+        size: size_of::<mln_json_value>() as u32,
+        kind: MLN_JSON_VALUE_KIND_TEXT,
+        data: crate::generated::types::mln_json_value_data {
+            text: mln_buffer_view { data: s.as_ptr().cast(), size: s.len() },
+        },
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn json_wire(bytes: &[u8]) -> mln_json_value {
+    mln_json_value {
+        size: size_of::<mln_json_value>() as u32,
+        kind: MLN_JSON_VALUE_KIND_WIRE,
+        data: crate::generated::types::mln_json_value_data {
+            wire: mln_buffer_view { data: bytes.as_ptr().cast(), size: bytes.len() },
+        },
+    }
 }
 
 /// Text that the library lends to a callback: its view ends before a NUL

@@ -8,8 +8,9 @@ static mln_style_expression create_typed(
   const char* json, const mln_style_expression_options* options
 ) {
   mln_style_expression expression = MLN_HANDLE_NULL;
+  const mln_json_value value = mln_json_value_from_cstr(json);
   MLN_TEST_OK(mln_style_expression_create(
-    mln_buffer_view_from_cstr(json), options, &expression, MLN_TEST_DIAGNOSTIC
+    &value, options, &expression, MLN_TEST_DIAGNOSTIC
   ));
   return expression;
 }
@@ -22,8 +23,9 @@ static mln_status create_status(
   const char* json, const mln_style_expression_options* options
 ) {
   mln_style_expression expression = MLN_HANDLE_NULL;
+  const mln_json_value value = mln_json_value_from_cstr(json);
   const mln_status status = mln_style_expression_create(
-    mln_buffer_view_from_cstr(json), options, &expression, MLN_TEST_DIAGNOSTIC
+    &value, options, &expression, MLN_TEST_DIAGNOSTIC
   );
   TEST_ASSERT_EQUAL_UINT64(MLN_HANDLE_NULL, expression);
   return status;
@@ -63,9 +65,10 @@ static mln_status evaluate_status(
 
 static mln_style_expression_inputs feature_inputs(const char* feature) {
   mln_style_expression_inputs inputs = {
-    .size = sizeof(mln_style_expression_inputs)
+    .size = sizeof(mln_style_expression_inputs),
+    .fields = MLN_STYLE_EXPRESSION_INPUT_FEATURE,
+    .feature = mln_json_value_from_cstr(feature),
   };
-  inputs.feature = mln_buffer_view_from_cstr(feature);
   return inputs;
 }
 
@@ -119,13 +122,15 @@ static void each_input_reaches_the_expression_that_reads_it(void) {
   static const char state[] = "{\"hover\":true}";
   inputs =
     (mln_style_expression_inputs){.size = sizeof(mln_style_expression_inputs)};
-  inputs.feature_state = MLN_BUFFER_LITERAL(state);
+  inputs.fields = MLN_STYLE_EXPRESSION_INPUT_FEATURE_STATE;
+  inputs.feature_state = mln_json_value_from_text(MLN_BUFFER_LITERAL(state));
   expect_evaluates("[\"feature-state\", \"hover\"]", &inputs, "true");
 
   static const char global[] = "{\"theme\":\"dark\"}";
   inputs =
     (mln_style_expression_inputs){.size = sizeof(mln_style_expression_inputs)};
-  inputs.global_state = MLN_BUFFER_LITERAL(global);
+  inputs.fields = MLN_STYLE_EXPRESSION_INPUT_GLOBAL_STATE;
+  inputs.global_state = mln_json_value_from_text(MLN_BUFFER_LITERAL(global));
   expect_evaluates("[\"global-state\", \"theme\"]", &inputs, "\"dark\"");
 
   const mln_buffer_view images[] = {MLN_BUFFER_LITERAL("monument-15")};
@@ -179,6 +184,18 @@ static void values_serialize_as_style_json(void) {
   );
   expect_evaluates("\"text\"", NULL, "\"text\"");
   expect_evaluates("[\"-\", [\"ln\", 0]]", NULL, "null");
+
+  // Wire-encoded ["+", 2, 3]: Array(3) [String("+"), Uint(2), Uint(3)].
+  static const uint8_t wire_add[] = {6, 3, 5, 1, '+', 2, 2, 2, 3};
+  mln_style_expression wire_expr = MLN_HANDLE_NULL;
+  MLN_TEST_OK(mln_style_expression_create(
+    MLN_TEST_JSON_VALUE_WIRE(
+      mln_test_buffer_view(wire_add, sizeof(wire_add))
+    ),
+    NULL, &wire_expr, MLN_TEST_DIAGNOSTIC
+  ));
+  expect_result(wire_expr, NULL, "5.0");
+  mln_handle_dispose(wire_expr, NULL);
 }
 
 static void an_expected_type_coerces_strings_and_asserts_the_rest(void) {
@@ -245,17 +262,27 @@ static void parse_errors_name_their_location(void) {
 static void creation_rejects_invalid_arguments(void) {
   mln_style_expression expression = MLN_HANDLE_NULL;
   MLN_TEST_INVALID(mln_style_expression_create(
-    MLN_BUFFER_LITERAL("1"), NULL, NULL, MLN_TEST_DIAGNOSTIC
+    MLN_TEST_JSON_VALUE_LITERAL("1"), NULL, NULL, MLN_TEST_DIAGNOSTIC
   ));
   MLN_TEST_INVALID(mln_style_expression_create(
-    (mln_buffer_view){.data = NULL, .size = 0}, NULL, &expression,
-    MLN_TEST_DIAGNOSTIC
+    NULL, NULL, &expression, MLN_TEST_DIAGNOSTIC
+  ));
+  MLN_TEST_INVALID(mln_style_expression_create(
+    MLN_TEST_JSON_VALUE((mln_buffer_view){.data = NULL, .size = 0}), NULL,
+    &expression, MLN_TEST_DIAGNOSTIC
+  ));
+  static const uint8_t bad_wire[] = {0xff};
+  MLN_TEST_INVALID(mln_style_expression_create(
+    MLN_TEST_JSON_VALUE_WIRE(
+      mln_test_buffer_view(bad_wire, sizeof(bad_wire))
+    ),
+    NULL, &expression, MLN_TEST_DIAGNOSTIC
   ));
   TEST_ASSERT_EQUAL_UINT64(MLN_HANDLE_NULL, expression);
   expression = create("1");
   mln_style_expression occupied = expression;
   MLN_TEST_INVALID(mln_style_expression_create(
-    MLN_BUFFER_LITERAL("1"), NULL, &occupied, MLN_TEST_DIAGNOSTIC
+    MLN_TEST_JSON_VALUE_LITERAL("1"), NULL, &occupied, MLN_TEST_DIAGNOSTIC
   ));
   TEST_ASSERT_EQUAL_UINT64(expression, occupied);
   mln_handle_dispose(expression, NULL);
@@ -357,9 +384,6 @@ static void absent_inputs_fail_the_expressions_that_need_them(void) {
   mln_style_expression_inputs empty = {
     .size = sizeof(mln_style_expression_inputs)
   };
-  empty.feature = (mln_buffer_view){.data = "{}", .size = 0};
-  empty.feature_state = (mln_buffer_view){.data = "{}", .size = 0};
-  empty.global_state = (mln_buffer_view){.data = NULL, .size = 0};
   const mln_style_expression_inputs* const absent[] = {NULL, &empty};
   const char* readers[] = {
     "[\"step\", [\"zoom\"], 0, 1, 1]",
@@ -420,18 +444,22 @@ static void evaluation_rejects_invalid_inputs(void) {
   static const char array[] = "[1]";
   inputs =
     (mln_style_expression_inputs){.size = sizeof(mln_style_expression_inputs)};
-  inputs.feature_state = MLN_BUFFER_LITERAL(array);
+  inputs.fields = MLN_STYLE_EXPRESSION_INPUT_FEATURE_STATE;
+  inputs.feature_state = mln_json_value_from_text(MLN_BUFFER_LITERAL(array));
   MLN_TEST_INVALID(evaluate_status(expression, &inputs));
   TEST_ASSERT_NOT_NULL(
     strstr(mln_test_last_error(), "feature_state must contain a JSON object")
   );
   inputs =
     (mln_style_expression_inputs){.size = sizeof(mln_style_expression_inputs)};
-  inputs.global_state = MLN_BUFFER_LITERAL(array);
+  inputs.fields = MLN_STYLE_EXPRESSION_INPUT_GLOBAL_STATE;
+  inputs.global_state = mln_json_value_from_text(MLN_BUFFER_LITERAL(array));
   MLN_TEST_INVALID(evaluate_status(expression, &inputs));
   inputs =
     (mln_style_expression_inputs){.size = sizeof(mln_style_expression_inputs)};
-  inputs.global_state = (mln_buffer_view){.data = NULL, .size = 2};
+  inputs.fields = MLN_STYLE_EXPRESSION_INPUT_GLOBAL_STATE;
+  inputs.global_state =
+    mln_json_value_from_text((mln_buffer_view){.data = NULL, .size = 2});
   MLN_TEST_INVALID(evaluate_status(expression, &inputs));
 
   inputs =

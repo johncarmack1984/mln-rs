@@ -132,15 +132,6 @@ static void rendered_queries_select_by_geometry_layer_and_filter(void) {
      1,
      WEST,
      CIRCLES},
-    {"an empty filter is no filter",
-     {.size = sizeof(mln_rendered_query_geometry),
-      .type = MLN_RENDERED_QUERY_GEOMETRY_TYPE_BOX,
-      .data = {.box = {.min = {.x = 0, .y = 0}, .max = {.x = 64, .y = 64}}}},
-     "circles",
-     "",
-     2,
-     WEST | EAST,
-     CIRCLES},
     {"a box past every edge is clipped to the viewport",
      {.size = sizeof(mln_rendered_query_geometry),
       .type = MLN_RENDERED_QUERY_GEOMETRY_TYPE_BOX,
@@ -194,7 +185,8 @@ static void rendered_queries_select_by_geometry_layer_and_filter(void) {
       options.layer_id_count = 1;
     }
     if (row->filter != NULL) {
-      options.filter = mln_buffer_view_from_cstr(row->filter);
+      options.fields |= MLN_RENDERED_FEATURE_QUERY_OPTION_FILTER;
+      options.filter = mln_json_value_from_cstr(row->filter);
     }
     const mln_test_feature_list list =
       mln_test_style_query_rendered_with(&fixture, &row->geometry, &options);
@@ -283,7 +275,8 @@ static void layer_id_without_bytes(void* call) {
 }
 static void unparsable_rendered_filter(void* call) {
   query_call* query = call;
-  query->rendered.filter = unparsable_filter;
+  query->rendered.fields |= MLN_RENDERED_FEATURE_QUERY_OPTION_FILTER;
+  query->rendered.filter = mln_json_value_from_text(unparsable_filter);
 }
 static void source_query(void* call) {
   ((query_call*)call)->source_query = true;
@@ -431,15 +424,15 @@ static void source_queries_read_the_named_source_layers(void) {
   mln_test_load_style_and_wait(map, mln_test_background_style_json);
   MLN_TEST_AWAIT_OK(mln_map_add_style_source_json(
     map, MLN_BUFFER_LITERAL("tiles"),
-    MLN_BUFFER_LITERAL("{\"type\":\"test.query-vector\"}"),
+    MLN_TEST_JSON_VALUE(MLN_BUFFER_LITERAL("{\"type\":\"test.query-vector\"}")),
     &completion.descriptor, NULL
   ));
   MLN_TEST_AWAIT_OK(mln_map_add_style_layer_json(
     map,
-    MLN_BUFFER_LITERAL(
+    MLN_TEST_JSON_VALUE(MLN_BUFFER_LITERAL(
       "{\"id\":\"dots\",\"type\":\"circle\",\"source\":\"tiles\","
       "\"source-layer\":\"points\"}"
-    ),
+    )),
     (mln_buffer_view){0}, &completion.descriptor, NULL
   ));
   mln_test_render_fixture fixture = {0};
@@ -473,7 +466,6 @@ static void source_queries_read_the_named_source_layers(void) {
      "[\"==\",[\"id\"],1]",
      1,
      "\"id\":1"},
-    {"an empty filter is no filter", {"points", "labels"}, 2, "", 2, NULL},
   };
   for (size_t index = 0; index < sizeof(rows) / sizeof(rows[0]); index += 1) {
     const source_row* row = &rows[index];
@@ -490,7 +482,8 @@ static void source_queries_read_the_named_source_layers(void) {
       query.source_layer_id_count = row->layer_count;
     }
     if (row->filter != NULL) {
-      query.filter = mln_buffer_view_from_cstr(row->filter);
+      query.fields |= MLN_SOURCE_FEATURE_QUERY_OPTION_FILTER;
+      query.filter = mln_json_value_from_cstr(row->filter);
     }
     const mln_test_feature_list list =
       mln_test_style_query_source_with(&fixture, "tiles", &query);
@@ -860,26 +853,26 @@ static void cluster_queries_read_the_most_recent_render_attempt(void) {
   ));
   MLN_TEST_AWAIT_OK(mln_map_add_style_source_json(
     map, MLN_BUFFER_LITERAL("clustered"),
-    MLN_BUFFER_LITERAL(two_point_source_json), &completion.descriptor, NULL
+    MLN_TEST_JSON_VALUE(MLN_BUFFER_LITERAL(two_point_source_json)), &completion.descriptor, NULL
   ));
   MLN_TEST_AWAIT_OK(mln_map_add_style_layer_json(
-    map, MLN_BUFFER_LITERAL(CLUSTER_LAYER_JSON), (mln_buffer_view){0},
+    map, MLN_TEST_JSON_VALUE(MLN_BUFFER_LITERAL(CLUSTER_LAYER_JSON)), (mln_buffer_view){0},
     &completion.descriptor, NULL
   ));
   MLN_TEST_AWAIT_OK(mln_map_add_style_source_json(
     map, MLN_BUFFER_LITERAL("held"),
-    MLN_BUFFER_LITERAL(
+    MLN_TEST_JSON_VALUE(MLN_BUFFER_LITERAL(
       "{\"type\":\"vector\",\"tiles\":[\"custom://held/{z}/{x}/{y}.pbf\"],"
       "\"minzoom\":0,\"maxzoom\":0}"
-    ),
+    )),
     &completion.descriptor, NULL
   ));
   MLN_TEST_AWAIT_OK(mln_map_add_style_layer_json(
     map,
-    MLN_BUFFER_LITERAL(
+    MLN_TEST_JSON_VALUE(MLN_BUFFER_LITERAL(
       "{\"id\":\"fill\",\"type\":\"fill\",\"source\":\"held\","
       "\"source-layer\":\"any\"}"
-    ),
+    )),
     (mln_buffer_view){0}, &completion.descriptor, NULL
   ));
   mln_test_completion still = mln_test_completion_default(0);

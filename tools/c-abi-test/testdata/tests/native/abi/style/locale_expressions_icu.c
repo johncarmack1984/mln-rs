@@ -50,9 +50,10 @@ static void tear_down_map(locale_map* map) {
 // filter fails.
 static bool selects(const locale_map* map, const char* filter) {
   mln_source_feature_query_options query = {
-    .size = sizeof(mln_source_feature_query_options)
+    .size = sizeof(mln_source_feature_query_options),
+    .fields = MLN_SOURCE_FEATURE_QUERY_OPTION_FILTER,
+    .filter = mln_json_value_from_cstr(filter),
   };
-  query.filter = mln_buffer_view_from_cstr(filter);
   const mln_test_feature_list list =
     mln_test_style_query_source_with(&map->fixture, "point", &query);
   MLN_TEST_OK(list.status);

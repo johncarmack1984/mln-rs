@@ -28,8 +28,8 @@ use crate::generated::types::{
     MLN_STYLE_IMAGE_TEXT_FIT_PROPORTIONAL, MLN_STYLE_IMAGE_TEXT_FIT_STRETCH_ONLY,
     MLN_STYLE_IMAGE_TEXT_FIT_STRETCH_OR_SHRINK, MLN_STYLE_LAYER_VISIBILITY_NONE, MLN_STYLE_LAYER_VISIBILITY_VISIBLE,
     MLN_STYLE_SOURCE_OPTION_SYNCHRONOUS_TILING, MLN_STYLE_SOURCE_OPTION_VOLATILE, mln_buffer_view, mln_completion,
-    mln_diagnostic, mln_image_content, mln_image_source_options, mln_image_stretch, mln_json_document, mln_lat_lng,
-    mln_lat_lng_bounds, mln_map, mln_premultiplied_rgba8_image, mln_status, mln_style_image_info,
+    mln_diagnostic, mln_image_content, mln_image_source_options, mln_image_stretch, mln_json_document, mln_json_value,
+    mln_lat_lng, mln_lat_lng_bounds, mln_map, mln_premultiplied_rgba8_image, mln_status, mln_style_image_info,
     mln_style_image_options, mln_style_image_text_fit, mln_style_layer_info, mln_style_source_options,
     mln_video_source_options,
 };
@@ -563,14 +563,14 @@ fn optional_text_value(text: Option<&str>) -> OptionalText {
 pub(crate) unsafe extern "C" fn mln_map_set_global_state_property(
     map: mln_map,
     property_name: mln_buffer_view,
-    value: mln_buffer_view,
+    value: *const mln_json_value,
     completion: *const mln_completion,
     out_diagnostic: *mut mln_diagnostic,
 ) -> mln_status {
     export!(out_diagnostic, {
         // SAFETY: the caller's contract, for each view.
         let (name, value) =
-            unsafe { (buffer::text(property_name, "property_name")?.to_owned(), required_text(value, "value")?) };
+            unsafe { (buffer::text(property_name, "property_name")?.to_owned(), buffer::json_value(value, "value")?) };
         // SAFETY: the caller's contract.
         unsafe { command(map, completion, |map, reply| map.set_global_state_property(name, value, reply)) }
     })
@@ -604,16 +604,16 @@ pub(crate) unsafe extern "C" fn mln_map_get_global_state(
 pub(crate) unsafe extern "C" fn mln_map_add_style_source_json(
     map: mln_map,
     source_id: mln_buffer_view,
-    source_json: mln_buffer_view,
+    source_json: *const mln_json_value,
     completion: *const mln_completion,
     out_diagnostic: *mut mln_diagnostic,
 ) -> mln_status {
     export!(out_diagnostic, {
         // SAFETY: the caller's contract, for each view.
-        let (id, json) =
-            unsafe { (required_text(source_id, "source_id")?, required_text(source_json, "source_json")?) };
+        let (id, source) =
+            unsafe { (required_text(source_id, "source_id")?, buffer::json_value(source_json, "source_json")?) };
         // SAFETY: the caller's contract.
-        unsafe { command(map, completion, |map, reply| map.add_style_source_json(id, json, reply)) }
+        unsafe { command(map, completion, |map, reply| map.add_style_source_json(id, source, reply)) }
     })
 }
 
@@ -736,6 +736,16 @@ pub(crate) unsafe extern "C" fn mln_map_set_geo_json_source_data(
                 unsafe {
                     command_with(map, completion, checked, |map, json, reply| {
                         map.set_geojson_source_data(id, json, reply)
+                    })
+                }
+            }
+            JsonDocument::Wire(wire) => {
+                // SAFETY: the caller's contract.
+                let bytes = unsafe { buffer::bytes(wire, "data") }?.to_vec();
+                // SAFETY: the caller's contract.
+                unsafe {
+                    command(map, completion, |map, reply| {
+                        map.set_geojson_source_data(id, mln_wire::json::JsonInput::Wire(bytes), reply)
                     })
                 }
             }
@@ -922,17 +932,18 @@ pub(crate) unsafe extern "C" fn mln_map_update_video_source(
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn mln_map_add_style_layer_json(
     map: mln_map,
-    layer_json: mln_buffer_view,
+    layer_json: *const mln_json_value,
     before_layer_id: mln_buffer_view,
     completion: *const mln_completion,
     out_diagnostic: *mut mln_diagnostic,
 ) -> mln_status {
     export!(out_diagnostic, {
         // SAFETY: the caller's contract, for each view.
-        let (json, before) =
-            unsafe { (required_text(layer_json, "layer_json")?, optional_text(before_layer_id, "before_layer_id")?) };
+        let (layer, before) = unsafe {
+            (buffer::json_value(layer_json, "layer_json")?, optional_text(before_layer_id, "before_layer_id")?)
+        };
         // SAFETY: the caller's contract.
-        unsafe { command(map, completion, |map, reply| map.add_style_layer_json(json, before, reply)) }
+        unsafe { command(map, completion, |map, reply| map.add_style_layer_json(layer, before, reply)) }
     })
 }
 
@@ -1036,7 +1047,7 @@ pub(crate) unsafe extern "C" fn mln_map_set_style_layer_property(
     map: mln_map,
     layer_id: mln_buffer_view,
     property_name: mln_buffer_view,
-    value: mln_buffer_view,
+    value: *const mln_json_value,
     completion: *const mln_completion,
     out_diagnostic: *mut mln_diagnostic,
 ) -> mln_status {
@@ -1046,7 +1057,7 @@ pub(crate) unsafe extern "C" fn mln_map_set_style_layer_property(
             (
                 required_text(layer_id, "layer_id")?,
                 required_text(property_name, "property_name")?,
-                required_text(value, "value")?,
+                buffer::json_value(value, "value")?,
             )
         };
         // SAFETY: the caller's contract.
@@ -1094,13 +1105,14 @@ pub(crate) unsafe extern "C" fn mln_map_get_style_layer_property(
 pub(crate) unsafe extern "C" fn mln_map_set_style_root_property(
     map: mln_map,
     property_name: mln_buffer_view,
-    value: mln_buffer_view,
+    value: *const mln_json_value,
     completion: *const mln_completion,
     out_diagnostic: *mut mln_diagnostic,
 ) -> mln_status {
     export!(out_diagnostic, {
         // SAFETY: the caller's contract, for each view.
-        let (name, value) = unsafe { (required_text(property_name, "property_name")?, required_text(value, "value")?) };
+        let (name, value) =
+            unsafe { (required_text(property_name, "property_name")?, buffer::json_value(value, "value")?) };
         // SAFETY: the caller's contract.
         unsafe { command(map, completion, |map, reply| map.set_style_root_property(name, value, reply)) }
     })

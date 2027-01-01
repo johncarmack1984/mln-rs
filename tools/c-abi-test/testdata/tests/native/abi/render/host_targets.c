@@ -97,11 +97,11 @@ static void paint_background_blue(mln_runtime runtime, mln_map map) {
   MLN_TEST_AWAIT_OK(mln_map_set_style_layer_property(
     map, MLN_BUFFER_LITERAL("bg"),
     MLN_BUFFER_LITERAL("background-color-transition"),
-    MLN_BUFFER_LITERAL("{\"duration\":0}"), &completion.descriptor, NULL
+    MLN_TEST_JSON_VALUE(MLN_BUFFER_LITERAL("{\"duration\":0}")), &completion.descriptor, NULL
   ));
   MLN_TEST_AWAIT_OK(mln_map_set_style_layer_property(
     map, MLN_BUFFER_LITERAL("bg"), MLN_BUFFER_LITERAL("background-color"),
-    MLN_BUFFER_LITERAL("\"#0000ff\""), &completion.descriptor, NULL
+    MLN_TEST_JSON_VALUE(MLN_BUFFER_LITERAL("\"#0000ff\"")), &completion.descriptor, NULL
   ));
   MLN_TEST_OK(mln_test_map_fence(map));
 }

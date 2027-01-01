@@ -7,6 +7,7 @@ use mln_engine::geo::{EdgeInsets, Focus, ScreenCoordinate};
 use mln_style::feature::geojson::GeoJson;
 use mln_style::geo::{LatLng, LatLngBounds};
 use mln_style::tile_id::CanonicalTileID;
+use mln_wire::json::JsonInput;
 
 use crate::error::Error;
 use crate::generated::types::{
@@ -62,19 +63,18 @@ pub(crate) fn from_lat_lng_bounds(bounds: LatLngBounds) -> mln_lat_lng_bounds {
     mln_lat_lng_bounds { southwest: from_lat_lng(bounds.southwest()), northeast: from_lat_lng(bounds.northeast()) }
 }
 
-/// The GeoJSON geometry object that `json` holds, parsed on the parse
+/// The GeoJSON geometry object that `input` holds, parsed on the parse
 /// thread. `name` names it in diagnostics.
-pub(crate) fn geometry(json: &str, name: &'static str) -> Result<Geometry<f64>, Error> {
-    if json.is_empty() {
-        return Err(Error::invalid_argument(format!("{name} must not be empty")));
-    }
-    let json = json.to_owned();
+pub(crate) fn geometry(input: JsonInput, name: &'static str) -> Result<Geometry<f64>, Error> {
     parse_thread::run(move || {
-        let geojson = mln_style::feature::geojson::parse_str(&json).map_err(|error| {
+        if input.is_empty() {
+            return Err(Error::invalid_argument(format!("{name} must not be empty")));
+        }
+        let parsed = mln_style::feature::geojson::parse(&input).map_err(|error| {
             let what = if error.is_data() { "is invalid" } else { "is not valid JSON" };
             Error::invalid_argument(format!("{name} {what}: {error}"))
         })?;
-        let GeoJson::Geometry { geometry, .. } = geojson else {
+        let GeoJson::Geometry { geometry, .. } = parsed else {
             return Err(Error::invalid_argument(format!("{name} must contain one GeoJSON Geometry")));
         };
         Ok(geometry)
@@ -174,14 +174,16 @@ mod tests {
 
     #[test]
     fn a_geometry_is_one_geojson_geometry() {
-        let line = geometry(r#"{"type":"LineString","coordinates":[[1,2],[3,4]]}"#, "geometry").unwrap();
+        let line =
+            geometry(JsonInput::Text(r#"{"type":"LineString","coordinates":[[1,2],[3,4]]}"#.to_owned()), "geometry")
+                .unwrap();
         assert!(matches!(line, Geometry::LineString(points) if points.0.len() == 2));
         for (json, expected) in [
             ("", "geometry must not be empty"),
             (r#"{"type":"Point""#, "geometry is not valid JSON"),
             (r#"{"type":"Feature","geometry":null,"properties":{}}"#, "geometry must contain one GeoJSON Geometry"),
         ] {
-            let message = geometry(json, "geometry").unwrap_err().message().to_owned();
+            let message = geometry(JsonInput::Text(json.to_owned()), "geometry").unwrap_err().message().to_owned();
             assert!(message.starts_with(expected), "{message}");
         }
     }

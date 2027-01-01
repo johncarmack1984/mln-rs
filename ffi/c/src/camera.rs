@@ -1068,8 +1068,8 @@ unsafe fn fit_area(area: *const mln_camera_fit_area) -> Result<CameraFitArea, Er
         }
         MLN_CAMERA_FIT_AREA_KIND_GEOMETRY_JSON => {
             // SAFETY: as above, and the caller's contract makes the view valid.
-            let json = unsafe { buffer::text(area.data.geometry_json, "geometry") }?;
-            let geometry = geo::geometry(json, "geometry")?;
+            let input = unsafe { buffer::json_value_embedded(area.data.geometry_json, "geometry") }?;
+            let geometry = geo::geometry(input, "geometry")?;
             let mut empty = true;
             for_each_point(&geometry, &mut |_| empty = false);
             if empty {
@@ -1194,7 +1194,7 @@ mod tests {
     use mln_style::geo::LatLng;
 
     use super::*;
-    use crate::generated::types::{mln_buffer_view, mln_focus, mln_screen_point};
+    use crate::generated::types::{mln_focus, mln_screen_point};
 
     fn options(fields: u32) -> mln_camera_options {
         mln_camera_options {
@@ -1317,10 +1317,9 @@ mod tests {
             kind,
             ..unsafe { core::mem::zeroed() }
         };
-        let empty_geometry = br#"{"type":"MultiPoint","coordinates":[]}"#;
+        let empty_geometry = r#"{"type":"MultiPoint","coordinates":[]}"#;
         let mut geometry = area(MLN_CAMERA_FIT_AREA_KIND_GEOMETRY_JSON);
-        geometry.data.geometry_json =
-            mln_buffer_view { data: empty_geometry.as_ptr().cast(), size: empty_geometry.len() };
+        geometry.data.geometry_json = buffer::json_text(empty_geometry);
         for (area, expected) in [
             (area(0), "kind 0 is invalid"),
             (area(MLN_CAMERA_FIT_AREA_KIND_COORDINATES), "coordinate_count must be greater than 0"),

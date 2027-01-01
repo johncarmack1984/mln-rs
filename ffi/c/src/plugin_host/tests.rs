@@ -477,19 +477,14 @@ fn expression_plugin_evaluates_errors_invalidates_and_releases() {
 
     // Evaluate `["test.scale", 7]` -> 21.0.
     let opts = mln_style_expression_options { fields: MLN_STYLE_EXPRESSION_OPTION_REGISTRY, registry, ..sized() };
-    let expr_json = r#"["test.scale", 7]"#;
+    let expr_json = crate::buffer::json_text(r#"["test.scale", 7]"#);
     let mut expr = 0;
     let mut out_buf = [0 as c_char; 64];
     let mut out_len = 0usize;
     // SAFETY: local options, buffers, and handles.
     unsafe {
         assert_eq!(
-            mln_style_expression_create(
-                mln_buffer_view { data: expr_json.as_ptr().cast(), size: expr_json.len() },
-                &raw const opts,
-                &raw mut expr,
-                NO_DIAGNOSTIC,
-            ),
+            mln_style_expression_create(&raw const expr_json, &raw const opts, &raw mut expr, NO_DIAGNOSTIC),
             MLN_STATUS_OK
         );
         assert_eq!(

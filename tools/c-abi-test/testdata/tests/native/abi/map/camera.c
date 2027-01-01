@@ -785,9 +785,9 @@ static void camera_fits_round_trip_through_the_visible_bounds(void) {
     &(mln_camera_fit_area){
       .size = sizeof(mln_camera_fit_area),
       .kind = MLN_CAMERA_FIT_AREA_KIND_GEOMETRY_JSON,
-      .data.geometry_json = MLN_BUFFER_LITERAL(
+      .data.geometry_json = mln_json_value_from_text(MLN_BUFFER_LITERAL(
         "{\"type\":\"LineString\",\"coordinates\":[[-125,35],[-120,39]]}"
-      )
+      ))
     },
     NULL, &from_geometry.descriptor, NULL
   ));
@@ -868,9 +868,9 @@ static mln_status submit_fit_query(
         &(mln_camera_fit_area){
           .size = sizeof(mln_camera_fit_area),
           .kind = MLN_CAMERA_FIT_AREA_KIND_GEOMETRY_JSON,
-          .data.geometry_json = MLN_BUFFER_LITERAL(
+          .data.geometry_json = mln_json_value_from_text(MLN_BUFFER_LITERAL(
             "{\"type\":\"LineString\",\"coordinates\":[[-125,35],[-115,39]]}"
-          )
+          ))
         },
         fit, completion, NULL
       );
@@ -910,9 +910,9 @@ static mln_status submit_fit_command(
         &(mln_camera_fit_area){
           .size = sizeof(mln_camera_fit_area),
           .kind = MLN_CAMERA_FIT_AREA_KIND_GEOMETRY_JSON,
-          .data.geometry_json = MLN_BUFFER_LITERAL(
+          .data.geometry_json = mln_json_value_from_text(MLN_BUFFER_LITERAL(
             "{\"type\":\"LineString\",\"coordinates\":[[-125,35],[-115,39]]}"
-          )
+          ))
         },
         update, completion, NULL
       );
@@ -1431,7 +1431,7 @@ static void camera_calls_reject_what_they_cannot_express(void) {
       &(mln_camera_fit_area){
         .size = sizeof(mln_camera_fit_area),
         .kind = MLN_CAMERA_FIT_AREA_KIND_GEOMETRY_JSON,
-        .data.geometry_json = (mln_buffer_view){0}
+        .data.geometry_json = (mln_json_value){0}
       },
       NULL, &operation, NULL
     ));
@@ -1509,7 +1509,8 @@ static void camera_calls_reject_what_they_cannot_express(void) {
       &(mln_camera_fit_area){
         .size = sizeof(mln_camera_fit_area),
         .kind = MLN_CAMERA_FIT_AREA_KIND_GEOMETRY_JSON,
-        .data.geometry_json = MLN_BUFFER_LITERAL("{\"type\":\"Point\"")
+        .data.geometry_json =
+          mln_json_value_from_text(MLN_BUFFER_LITERAL("{\"type\":\"Point\""))
       },
       &defaults, &command, NULL
     ));
@@ -1518,8 +1519,9 @@ static void camera_calls_reject_what_they_cannot_express(void) {
       &(mln_camera_fit_area){
         .size = sizeof(mln_camera_fit_area),
         .kind = MLN_CAMERA_FIT_AREA_KIND_GEOMETRY_JSON,
-        .data.geometry_json =
+        .data.geometry_json = mln_json_value_from_text(
           MLN_BUFFER_LITERAL("{\"type\":\"MultiPoint\",\"coordinates\":[]}")
+        )
       },
       &defaults, &command, MLN_TEST_DIAGNOSTIC
     ));
@@ -1529,8 +1531,9 @@ static void camera_calls_reject_what_they_cannot_express(void) {
       &(mln_camera_fit_area){
         .size = sizeof(mln_camera_fit_area),
         .kind = MLN_CAMERA_FIT_AREA_KIND_GEOMETRY_JSON,
-        .data.geometry_json =
+        .data.geometry_json = mln_json_value_from_text(
           MLN_BUFFER_LITERAL("{\"type\":\"Point\",\"coordinates\":[0,0]}")
+        )
       },
       NULL, &command, NULL
     ));

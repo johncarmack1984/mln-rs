@@ -5,6 +5,7 @@
 // (plugin_bridge.js), and the font-face shaper module (mln_web_shaper.js).
 // Load the package through this file, not the bindings.
 
+import { encodeJsonWire } from "./json_wire.js";
 import initBindings, {
   initSync as initBindingsSync,
   mlnWebConfigureTileWorkers,
@@ -15,7 +16,7 @@ import * as bindings from "./maplibre_native_c.js";
 import { createPluginBridge, loadWebPlugin } from "./plugin_bridge.js";
 
 export * from "./maplibre_native_c.js";
-export { createPluginBridge, loadWebPlugin };
+export { createPluginBridge, encodeJsonWire, loadWebPlugin };
 
 // Whether `configure` has run: a later `init` returns the same instance and
 // leaves whatever the host has configured since.

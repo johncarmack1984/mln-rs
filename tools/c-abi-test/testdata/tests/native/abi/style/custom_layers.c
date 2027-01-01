@@ -329,7 +329,7 @@ static void add_background(mln_map map, const char* id, const char* paint) {
     id, paint
   );
   MLN_TEST_AWAIT_OK(mln_map_add_style_layer_json(
-    map, mln_buffer_view_from_cstr(json), (mln_buffer_view){0},
+    map, MLN_TEST_JSON_VALUE(mln_buffer_view_from_cstr(json)), (mln_buffer_view){0},
     &completion.descriptor, NULL
   ));
 }
@@ -342,7 +342,7 @@ static void add_plugin_layer(
     json, sizeof(json), "{\"id\":\"%s\",\"type\":\"%s\"}", id, type_name
   );
   MLN_TEST_AWAIT_OK(mln_map_add_style_layer_json(
-    map, mln_buffer_view_from_cstr(json),
+    map, MLN_TEST_JSON_VALUE(mln_buffer_view_from_cstr(json)),
     before == NULL ? (mln_buffer_view){0} : mln_buffer_view_from_cstr(before),
     &completion.descriptor, NULL
   ));
@@ -410,14 +410,14 @@ static void a_failed_add_reports_duplicate_and_missing_before(void) {
   MLN_TEST_EXPECT_COMMAND_FAILED(
     MLN_STATUS_ALREADY_EXISTS, "plugin",
     mln_map_add_style_layer_json(
-      map, MLN_BUFFER_LITERAL("{\"id\":\"plugin\",\"type\":\"test.lend-a\"}"),
+      map, MLN_TEST_JSON_VALUE(MLN_BUFFER_LITERAL("{\"id\":\"plugin\",\"type\":\"test.lend-a\"}")),
       (mln_buffer_view){0}, &completion.descriptor, NULL
     )
   );
   MLN_TEST_EXPECT_COMMAND_FAILED(
     MLN_STATUS_NOT_FOUND, "missing",
     mln_map_add_style_layer_json(
-      map, MLN_BUFFER_LITERAL("{\"id\":\"other\",\"type\":\"test.lend-a\"}"),
+      map, MLN_TEST_JSON_VALUE(MLN_BUFFER_LITERAL("{\"id\":\"other\",\"type\":\"test.lend-a\"}")),
       MLN_BUFFER_LITERAL("missing"), &completion.descriptor, NULL
     )
   );

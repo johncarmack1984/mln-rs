@@ -45,7 +45,8 @@ static mln_offline_region_definition geometry_definition(void) {
     .pixel_ratio = 1.0F,
     .include_ideographs = false,
     .type = MLN_OFFLINE_REGION_DEFINITION_GEOMETRY,
-    .shape.geometry = MLN_BUFFER_LITERAL(line_geometry),
+    .shape.geometry =
+      mln_json_value_from_text(MLN_BUFFER_LITERAL(line_geometry)),
   };
 }
 
@@ -100,7 +101,8 @@ static void as_geometry_without_style(void* descriptor) {
 static void as_geometry_that_is_not_json(void* descriptor) {
   mln_offline_region_definition* definition = descriptor;
   *definition = geometry_definition();
-  definition->shape.geometry = MLN_BUFFER_LITERAL("not json");
+  definition->shape.geometry =
+    mln_json_value_from_text(MLN_BUFFER_LITERAL("not json"));
 }
 
 static const mln_test_validation_case definition_cases[] = {
@@ -183,10 +185,13 @@ static void copy_regions(void* user_data, const mln_completion_result* result) {
     copy->include_ideographs = definition->include_ideographs;
     if (definition->type == MLN_OFFLINE_REGION_DEFINITION_TILE_PYRAMID) {
       copy->bounds = definition->shape.bounds;
-    } else if (definition->shape.geometry.size < sizeof(copy->geometry)) {
+    } else if (
+      definition->shape.geometry.kind == MLN_JSON_VALUE_KIND_TEXT &&
+      definition->shape.geometry.data.text.size < sizeof(copy->geometry)
+    ) {
       memcpy(
-        copy->geometry, definition->shape.geometry.data,
-        definition->shape.geometry.size
+        copy->geometry, definition->shape.geometry.data.text.data,
+        definition->shape.geometry.data.text.size
       );
     } else {
       probe->overflowed = true;

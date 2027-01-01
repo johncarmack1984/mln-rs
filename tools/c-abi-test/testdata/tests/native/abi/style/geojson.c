@@ -20,7 +20,7 @@ static void add_source(mln_map map, const char* id, const char* options) {
     EMPTY_COLLECTION, options == NULL ? "" : ",", options == NULL ? "" : options
   );
   MLN_TEST_AWAIT_OK(mln_map_add_style_source_json(
-    map, mln_buffer_view_from_cstr(id), mln_buffer_view_from_cstr(json),
+    map, mln_buffer_view_from_cstr(id), MLN_TEST_JSON_VALUE(mln_buffer_view_from_cstr(json)),
     &completion.descriptor, NULL
   ));
 }
@@ -41,7 +41,7 @@ static void draw_source(mln_map map, const char* source) {
     "{\"id\":\"%s-dots\",\"type\":\"circle\",\"source\":\"%s\"}", source, source
   );
   MLN_TEST_AWAIT_OK(mln_map_add_style_layer_json(
-    map, mln_buffer_view_from_cstr(layer), MLN_BUFFER_LITERAL(""),
+    map, MLN_TEST_JSON_VALUE(mln_buffer_view_from_cstr(layer)), MLN_BUFFER_LITERAL(""),
     &completion.descriptor, NULL
   ));
 }
@@ -180,6 +180,19 @@ static void a_source_validates_data_with_its_options(void) {
 
   // A document without text or a URL, or of a kind the library doesn't know,
   // is refused before it reaches the source.
+  static const uint8_t empty_collection_wire[] = {
+    7,   2,   4,   't', 'y', 'p', 'e', 5,   17,  'F', 'e', 'a', 't',
+    'u', 'r', 'e', 'C', 'o', 'l', 'l', 'e', 'c', 't', 'i', 'o', 'n',
+    8,   'f', 'e', 'a', 't', 'u', 'r', 'e', 's', 6,   0,
+  };
+  MLN_TEST_AWAIT_OK(mln_map_set_geo_json_source_data(
+    map, MLN_BUFFER_LITERAL("plain"),
+    MLN_TEST_JSON_WIRE(
+      mln_test_buffer_view(empty_collection_wire, sizeof(empty_collection_wire))
+    ),
+    &completion.descriptor, NULL
+  ));
+
   const mln_json_document unknown_kind = {
     .size = sizeof(mln_json_document),
     .kind = 0,
@@ -190,6 +203,8 @@ static void a_source_validates_data_with_its_options(void) {
   } refused_documents[] = {
     {MLN_TEST_JSON_TEXT(MLN_BUFFER_LITERAL("")), "data text must not be empty"},
     {MLN_TEST_JSON_URL(MLN_BUFFER_LITERAL("")), "data URL must not be empty"},
+    {MLN_TEST_JSON_WIRE(MLN_BUFFER_LITERAL("")),
+     "data wire bytes must not be empty"},
     {&unknown_kind, "data kind is invalid"},
   };
   for (size_t index = 0;
@@ -213,9 +228,9 @@ static void a_source_validates_data_with_its_options(void) {
   );
   MLN_TEST_AWAIT_OK(mln_map_add_style_source_json(
     map, MLN_BUFFER_LITERAL("raster"),
-    MLN_BUFFER_LITERAL(
+    MLN_TEST_JSON_VALUE(MLN_BUFFER_LITERAL(
       "{\"type\":\"raster\",\"tiles\":[\"fixture://{z}/{x}/{y}.png\"]}"
-    ),
+    )),
     &completion.descriptor, NULL
   ));
   MLN_TEST_EXPECT_COMMAND_FAILED(
@@ -374,9 +389,9 @@ static void a_url_source_loads_through_the_resource_provider(void) {
   mln_test_load_style_and_wait(map, mln_test_empty_style_json);
   MLN_TEST_AWAIT_OK(mln_map_add_style_source_json(
     map, MLN_BUFFER_LITERAL("points"),
-    MLN_BUFFER_LITERAL(
+    MLN_TEST_JSON_VALUE(MLN_BUFFER_LITERAL(
       "{\"type\":\"geojson\",\"data\":\"fixture://first.geojson\"}"
-    ),
+    )),
     &completion.descriptor, NULL
   ));
   draw_source(map, "points");

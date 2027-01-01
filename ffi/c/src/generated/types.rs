@@ -169,6 +169,36 @@ pub struct mln_buffer_view {
     pub data: *const ::core::ffi::c_void,
     pub size: usize,
 }
+/// UTF-8 JSON text.
+pub const MLN_JSON_VALUE_KIND_TEXT: mln_json_value_kind = 1;
+/** Binary-encoded JSON value in `mln_wire` format (tags 0..7: null, bool,
+ unsigned varint, zigzag signed varint, little-endian IEEE 754 f64, UTF-8
+ string, array, object).*/
+pub const MLN_JSON_VALUE_KIND_WIRE: mln_json_value_kind = 2;
+/// How an mln_json_value encodes its JSON value.
+pub type mln_json_value_kind = u32;
+/// The bytes of an mln_json_value, tagged by `kind`.
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub union mln_json_value_data {
+    pub text: mln_buffer_view,
+    pub wire: mln_buffer_view,
+}
+/** A JSON value encoded either as UTF-8 JSON text or as `mln_wire`-encoded
+ binary JSON.
+
+ Lifetimes:
+ On input, the library borrows the bytes in `data` for the duration of the
+ call. On output (such as an offline region definition reported to a
+ completion callback), the library sets `kind` to `MLN_JSON_VALUE_KIND_TEXT`
+ and lends `data.text` for the duration of the callback.*/
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct mln_json_value {
+    pub size: u32,
+    pub kind: mln_json_value_kind,
+    pub data: mln_json_value_data,
+}
 /** Frees the `user_data` of a callback registration.
 
  Lifetimes:
@@ -1116,13 +1146,14 @@ pub const MLN_MAP_CREATE_OPTION_LOCAL_IDEOGRAPHS_ENABLED: mln_map_create_option_
 pub const MLN_MAP_CREATE_OPTION_TERRAIN_SKIRT_LENGTH: mln_map_create_option_field = 16;
 pub const MLN_MAP_CREATE_OPTION_TERRAIN_DRAPE_MEMORY_LIMIT: mln_map_create_option_field = 32;
 pub const MLN_MAP_CREATE_OPTION_ANTIALIASING_SAMPLE_COUNT: mln_map_create_option_field = 64;
+pub const MLN_MAP_CREATE_OPTION_FALLBACK_FONT_FACES: mln_map_create_option_field = 128;
 /// The fields that mln_map_create_options sets.
 pub type mln_map_create_option_field = u32;
 /// A set of mln_map_create_option_field bits.
 pub type mln_map_create_option_fields = u32;
 /// Options for mln_runtime_create_map().
 #[repr(C)]
-#[derive(Debug, Copy, Clone)]
+#[derive(Copy, Clone)]
 pub struct mln_map_create_options {
     pub size: u32,
     pub fields: mln_map_create_option_fields,
@@ -1141,8 +1172,10 @@ pub struct mln_map_create_options {
  text that glyph PBFs can't shape, such as Myanmar or Devanagari, or all
  the text of a style without glyph PBFs, and draw the glyphs that come
  from local fonts: those a style's PBFs lack, and CJK with
- `local_ideographs_enabled`. Empty for the system's fonts alone.*/
-    pub fallback_font_faces: mln_buffer_view,
+ `local_ideographs_enabled`. Omit
+ `MLN_MAP_CREATE_OPTION_FALLBACK_FONT_FACES` from `fields` for the system's
+ fonts alone.*/
+    pub fallback_font_faces: mln_json_value,
     /** Whether the map draws from the system's fonts what the style's fonts and
  `fallback_font_faces` don't: fonts that the platform's font matcher picks
  for the font stack's names, or for the character and the user's preferred
@@ -1601,7 +1634,7 @@ pub union mln_camera_fit_area_data {
     pub bounds: mln_lat_lng_bounds,
     pub coordinates: mln_camera_fit_coordinates,
     /// A GeoJSON geometry object with at least one coordinate, not a feature.
-    pub geometry_json: mln_buffer_view,
+    pub geometry_json: mln_json_value,
 }
 /** An area for a camera to fit, for mln_map_camera_for_area() and
  mln_map_fit_camera().*/
@@ -1909,7 +1942,7 @@ pub struct mln_camera_settings {
 pub union mln_offline_region_shape {
     pub bounds: mln_lat_lng_bounds,
     /// A GeoJSON geometry object with at least one coordinate.
-    pub geometry: mln_buffer_view,
+    pub geometry: mln_json_value,
 }
 /// The area, zoom range, and style that an offline region covers.
 #[repr(C)]
@@ -2416,19 +2449,22 @@ pub struct mln_camera_query_result {
 }
 /// A URL that the library loads the document from.
 pub const MLN_JSON_DOCUMENT_KIND_URL: mln_json_document_kind = 1;
-/// The document's JSON text itself.
+/// The document's UTF-8 JSON text itself.
 pub const MLN_JSON_DOCUMENT_KIND_TEXT: mln_json_document_kind = 2;
+/// The document encoded in `mln_wire` binary JSON format.
+pub const MLN_JSON_DOCUMENT_KIND_WIRE: mln_json_document_kind = 3;
 /// Where an mln_json_document comes from.
 pub type mln_json_document_kind = u32;
-/// The location or text of each kind of JSON document.
+/// The location, text, or binary JSON of each kind of JSON document.
 #[repr(C)]
 #[derive(Copy, Clone)]
 pub union mln_json_document_data {
     pub url: mln_buffer_view,
     pub text: mln_buffer_view,
+    pub wire: mln_buffer_view,
 }
-/** A JSON document, such as a style or GeoJSON data: a URL to load it from, or
- its text.*/
+/** A JSON document, such as a style or GeoJSON data: a URL to load it from,
+ UTF-8 JSON text, or `mln_wire`-encoded binary JSON.*/
 #[repr(C)]
 #[derive(Copy, Clone)]
 pub struct mln_json_document {
@@ -3798,13 +3834,14 @@ pub struct mln_rendered_query_geometry {
     pub data: mln_rendered_query_geometry_data,
 }
 pub const MLN_RENDERED_FEATURE_QUERY_OPTION_LAYER_IDS: mln_rendered_feature_query_option_field = 1;
+pub const MLN_RENDERED_FEATURE_QUERY_OPTION_FILTER: mln_rendered_feature_query_option_field = 2;
 /// The fields that mln_rendered_feature_query_options sets.
 pub type mln_rendered_feature_query_option_field = u32;
 /// A set of mln_rendered_feature_query_option_field bits.
 pub type mln_rendered_feature_query_option_fields = u32;
 /// Options for a rendered feature query.
 #[repr(C)]
-#[derive(Debug, Copy, Clone)]
+#[derive(Copy, Clone)]
 pub struct mln_rendered_feature_query_options {
     pub size: u32,
     pub fields: mln_rendered_feature_query_option_fields,
@@ -3812,17 +3849,18 @@ pub struct mln_rendered_feature_query_options {
     pub layer_ids: *const mln_buffer_view,
     pub layer_id_count: usize,
     /** A [filter](https://maplibre.org/maplibre-style-spec/expressions/) that
- each feature must match. Empty matches every feature.*/
-    pub filter: mln_buffer_view,
+ each feature must match. Without it, every feature matches.*/
+    pub filter: mln_json_value,
 }
 pub const MLN_SOURCE_FEATURE_QUERY_OPTION_SOURCE_LAYER_IDS: mln_source_feature_query_option_field = 1;
+pub const MLN_SOURCE_FEATURE_QUERY_OPTION_FILTER: mln_source_feature_query_option_field = 2;
 /// The fields that mln_source_feature_query_options sets.
 pub type mln_source_feature_query_option_field = u32;
 /// A set of mln_source_feature_query_option_field bits.
 pub type mln_source_feature_query_option_fields = u32;
 /// Options for a source feature query.
 #[repr(C)]
-#[derive(Debug, Copy, Clone)]
+#[derive(Copy, Clone)]
 pub struct mln_source_feature_query_options {
     pub size: u32,
     pub fields: mln_source_feature_query_option_fields,
@@ -3831,8 +3869,8 @@ pub struct mln_source_feature_query_options {
     pub source_layer_ids: *const mln_buffer_view,
     pub source_layer_id_count: usize,
     /** A [filter](https://maplibre.org/maplibre-style-spec/expressions/) that
- each feature must match. Empty matches every feature.*/
-    pub filter: mln_buffer_view,
+ each feature must match. Without it, every feature matches.*/
+    pub filter: mln_json_value,
 }
 /// A feature that a rendered feature query found.
 #[repr(C)]
@@ -5207,11 +5245,11 @@ pub const MLN_PLUGIN_TILE_RESPONSE_MISSING: mln_plugin_tile_response_kind = 6;
 pub const MLN_PLUGIN_TILE_RESPONSE_ERROR: mln_plugin_tile_response_kind = 7;
 /// Kind of answer passed to mln_tile_request_deliver().
 pub type mln_plugin_tile_response_kind = u32;
-/// UTF-8 GeoJSON payload with optional cache timestamps.
+/// GeoJSON payload with optional cache timestamps.
 #[repr(C)]
-#[derive(Debug, Copy, Clone)]
+#[derive(Copy, Clone)]
 pub struct mln_plugin_tile_json {
-    pub json: mln_buffer_view,
+    pub json: mln_json_value,
     pub times: mln_plugin_tile_times,
 }
 /// Binary tile payload with optional cache timestamps.
@@ -5354,27 +5392,30 @@ pub struct mln_style_expression_camera {
 }
 pub const MLN_STYLE_EXPRESSION_INPUT_ZOOM: mln_style_expression_input_field = 1;
 pub const MLN_STYLE_EXPRESSION_INPUT_COLOR_RAMP_PARAMETER: mln_style_expression_input_field = 2;
+pub const MLN_STYLE_EXPRESSION_INPUT_FEATURE: mln_style_expression_input_field = 4;
 pub const MLN_STYLE_EXPRESSION_INPUT_CANONICAL_TILE_ID: mln_style_expression_input_field = 8;
 pub const MLN_STYLE_EXPRESSION_INPUT_CAMERA: mln_style_expression_input_field = 16;
+pub const MLN_STYLE_EXPRESSION_INPUT_FEATURE_STATE: mln_style_expression_input_field = 32;
+pub const MLN_STYLE_EXPRESSION_INPUT_GLOBAL_STATE: mln_style_expression_input_field = 64;
 /// The fields that mln_style_expression_inputs sets.
 pub type mln_style_expression_input_field = u32;
 /// A set of mln_style_expression_input_field bits.
 pub type mln_style_expression_input_fields = u32;
 /// The inputs that a style expression reads while it evaluates.
 #[repr(C)]
-#[derive(Debug, Copy, Clone)]
+#[derive(Copy, Clone)]
 pub struct mln_style_expression_inputs {
     pub size: u32,
     pub fields: mln_style_expression_input_fields,
     pub zoom: f64,
     /// The value of `heatmap-density`, `line-progress`, and `elevation`.
     pub color_ramp_parameter: f64,
-    /// The feature to evaluate against, as a GeoJSON feature, or empty for none.
-    pub feature: mln_buffer_view,
-    /// The feature's state, as a JSON object, or empty for none.
-    pub feature_state: mln_buffer_view,
-    /// The values that `global-state` reads, as a JSON object, or empty for none.
-    pub global_state: mln_buffer_view,
+    /// The feature to evaluate against, as a GeoJSON feature.
+    pub feature: mln_json_value,
+    /// The feature's state, as a JSON object.
+    pub feature_state: mln_json_value,
+    /// The values that `global-state` reads, as a JSON object.
+    pub global_state: mln_json_value,
     /** The tile that holds the feature. `within` and `distance` need it to read
  the feature's geometry.*/
     pub canonical_tile_id: mln_canonical_tile_id,

@@ -149,9 +149,10 @@ function text(string) {
   return pointer;
 }
 // wasm32 layout of mln_json_document (align 4): size @ 0, kind @ 4, then the
-// text's mln_buffer_view, data @ 8 and size @ 12.
+// mln_buffer_view, data @ 8 and size @ 12.
 const MLN_JSON_DOCUMENT_SIZE = 16;
 const MLN_JSON_DOCUMENT_KIND_TEXT = 2;
+const MLN_JSON_DOCUMENT_KIND_WIRE = 3;
 /** A mln_json_document of the JSON text `string`, by address. */
 function jsonText(string) {
   const bytes = new TextEncoder().encode(string);
@@ -160,6 +161,46 @@ function jsonText(string) {
   const pointer = alloc(MLN_JSON_DOCUMENT_SIZE, 4);
   view().setUint32(pointer, MLN_JSON_DOCUMENT_SIZE, true);
   view().setUint32(pointer + 4, MLN_JSON_DOCUMENT_KIND_TEXT, true);
+  view().setUint32(pointer + 8, data, true);
+  view().setUint32(pointer + 12, bytes.length, true);
+  return pointer;
+}
+/** A mln_json_document of `value` encoded as `mln_wire` JSON, by address. */
+function jsonWireDoc(value) {
+  const bytes = glue.encodeJsonWire(value);
+  const data = alloc(bytes.length, 1);
+  new Uint8Array(wasm.memory.buffer, data, bytes.length).set(bytes);
+  const pointer = alloc(MLN_JSON_DOCUMENT_SIZE, 4);
+  view().setUint32(pointer, MLN_JSON_DOCUMENT_SIZE, true);
+  view().setUint32(pointer + 4, MLN_JSON_DOCUMENT_KIND_WIRE, true);
+  view().setUint32(pointer + 8, data, true);
+  view().setUint32(pointer + 12, bytes.length, true);
+  return pointer;
+}
+// wasm32 layout of mln_json_value (align 4): size @ 0, kind @ 4, data @ 8, size @ 12.
+const MLN_JSON_VALUE_SIZE = 16;
+const MLN_JSON_VALUE_KIND_TEXT = 1;
+const MLN_JSON_VALUE_KIND_WIRE = 2;
+/** A mln_json_value of UTF-8 JSON text `string`, by address. */
+function jsonValueText(string) {
+  const bytes = new TextEncoder().encode(string);
+  const data = alloc(bytes.length, 1);
+  new Uint8Array(wasm.memory.buffer, data, bytes.length).set(bytes);
+  const pointer = alloc(MLN_JSON_VALUE_SIZE, 4);
+  view().setUint32(pointer, MLN_JSON_VALUE_SIZE, true);
+  view().setUint32(pointer + 4, MLN_JSON_VALUE_KIND_TEXT, true);
+  view().setUint32(pointer + 8, data, true);
+  view().setUint32(pointer + 12, bytes.length, true);
+  return pointer;
+}
+/** A mln_json_value of `value` encoded as `mln_wire` JSON, by address. */
+function jsonValueWire(value) {
+  const bytes = glue.encodeJsonWire(value);
+  const data = alloc(bytes.length, 1);
+  new Uint8Array(wasm.memory.buffer, data, bytes.length).set(bytes);
+  const pointer = alloc(MLN_JSON_VALUE_SIZE, 4);
+  view().setUint32(pointer, MLN_JSON_VALUE_SIZE, true);
+  view().setUint32(pointer + 4, MLN_JSON_VALUE_KIND_WIRE, true);
   view().setUint32(pointer + 8, data, true);
   view().setUint32(pointer + 12, bytes.length, true);
   return pointer;
@@ -231,8 +272,8 @@ check(wasm.mln_runtime_create(0, out, prepare()), "mln_runtime_create");
 const runtime = view().getBigUint64(out, true);
 log("runtime", runtime);
 
-const options = alloc(88);
-view().setUint32(options, 88, true);
+const options = alloc(96);
+view().setUint32(options, 96, true);
 view().setUint32(options + 8, SIZE, true);
 view().setUint32(options + 12, SIZE, true);
 view().setFloat64(options + 16, 1, true);
@@ -316,12 +357,7 @@ function showsLabel() {
 }
 const styled = completion();
 check(
-  wasm.mln_map_set_style(
-    map,
-    jsonText(JSON.stringify(style)),
-    styled.pointer,
-    prepare(),
-  ),
+  wasm.mln_map_set_style(map, jsonWireDoc(style), styled.pointer, prepare()),
   "mln_map_set_style",
 );
 
@@ -1206,24 +1242,33 @@ async function showPluginSourceAndLayer() {
     }
   }
 
-  // Plugin source: asynchronously delivers a GeoJSON feature for every requested tile.
-  const tileGeoJson = strView(
-    JSON.stringify({
-      type: "FeatureCollection",
-      features: [
-        {
-          type: "Feature",
-          properties: {},
-          geometry: { type: "Point", coordinates: [0, 0] },
-        },
-      ],
-    }),
-  );
-  const tileResponse = alloc(40, 8);
-  view().setUint32(tileResponse + 0, 40, true);
+  // Plugin source: asynchronously delivers a GeoJSON feature for every requested tile
+  // encoded directly from a JS object via `encodeJsonWire` (no `JSON.stringify`).
+  const tileGeoJsonBytes = glue.encodeJsonWire({
+    type: "FeatureCollection",
+    features: [
+      {
+        type: "Feature",
+        properties: {},
+        geometry: { type: "Point", coordinates: [0, 0] },
+      },
+    ],
+  });
+  const tileGeoJsonPtr = alloc(tileGeoJsonBytes.length, 1);
+  new Uint8Array(
+    wasm.memory.buffer,
+    tileGeoJsonPtr,
+    tileGeoJsonBytes.length,
+  ).set(tileGeoJsonBytes);
+  // wasm32 layout of mln_plugin_tile_response (size 48, align 8):
+  // size @ 0, kind @ 4, data.geojson.json (mln_json_value) @ 8..24, times @ 24..48.
+  const tileResponse = alloc(48, 8);
+  view().setUint32(tileResponse + 0, 48, true);
   view().setUint32(tileResponse + 4, 1, true); // MLN_PLUGIN_TILE_RESPONSE_GEOJSON
-  view().setUint32(tileResponse + 8, tileGeoJson.data, true);
-  view().setUint32(tileResponse + 12, tileGeoJson.size, true);
+  view().setUint32(tileResponse + 8, MLN_JSON_VALUE_SIZE, true);
+  view().setUint32(tileResponse + 12, MLN_JSON_VALUE_KIND_WIRE, true);
+  view().setUint32(tileResponse + 16, tileGeoJsonPtr, true);
+  view().setUint32(tileResponse + 20, tileGeoJsonBytes.length, true);
 
   let fetchCount = 0;
   let seenProjection = "";
@@ -1316,8 +1361,9 @@ async function showPluginSourceAndLayer() {
   const registry = view().getBigUint64(outHandle, true);
   wasm.mln_handle_dispose(builder, 0);
 
-  // Verify expression plugins and config propagation via standalone expression evaluation.
-  const evalExpr = (exprJson) => {
+  // Verify expression plugins and config propagation via standalone expression evaluation
+  // (exercising both JSON text and `mln_wire` binary JSON inputs).
+  const evalExpr = (exprJson, useWire = false) => {
     // wasm32 layout of mln_style_expression_options (size 32, align 8):
     // size @ 0, fields @ 4, expected_type @ 8, registry @ 24.
     const exprOpts = alloc(32, 8);
@@ -1325,9 +1371,12 @@ async function showPluginSourceAndLayer() {
     view().setUint32(exprOpts + 4, 1 << 1, true); // MLN_STYLE_EXPRESSION_OPTION_REGISTRY
     view().setBigUint64(exprOpts + 24, registry, true);
     view().setBigUint64(outHandle, 0n, true);
+    const exprInput = useWire
+      ? jsonValueWire(JSON.parse(exprJson))
+      : jsonValueText(exprJson);
     check(
       wasm.mln_style_expression_create(
-        text(exprJson),
+        exprInput,
         exprOpts,
         outHandle,
         prepare(),
@@ -1360,12 +1409,13 @@ async function showPluginSourceAndLayer() {
     }
   };
 
-  const doubled = evalExpr('["test.double", 21]');
-  if (doubled !== 42)
+  const doubled = evalExpr('["test.double", 21]', false);
+  const doubledWire = evalExpr('["test.double", 21]', true);
+  if (doubled !== 42 || doubledWire !== 42)
     throw new Error(
-      `plugin expr test.double(21) returned ${JSON.stringify(doubled)}, expected 42`,
+      `plugin expr test.double(21) returned text=${JSON.stringify(doubled)} wire=${JSON.stringify(doubledWire)}, expected 42`,
     );
-  const configTag = evalExpr('["test.config-tag"]');
+  const configTag = evalExpr('["test.config-tag"]', true);
   if (configTag !== "wasm-ok")
     throw new Error(
       `plugin expr test.config-tag() returned ${JSON.stringify(configTag)}, expected "wasm-ok"`,

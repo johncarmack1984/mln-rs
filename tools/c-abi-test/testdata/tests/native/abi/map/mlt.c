@@ -97,10 +97,10 @@ static void add_plugin_source(mlt_map* map) {
   mln_test_load_style_and_wait(map->map, mln_test_empty_style_json);
   MLN_TEST_AWAIT_OK(mln_map_add_style_source_json(
     map->map, MLN_BUFFER_LITERAL("mlt-source"),
-    MLN_BUFFER_LITERAL(plugin_source_json), &completion.descriptor, NULL
+    MLN_TEST_JSON_VALUE(MLN_BUFFER_LITERAL(plugin_source_json)), &completion.descriptor, NULL
   ));
   MLN_TEST_AWAIT_OK(mln_map_add_style_layer_json(
-    map->map, MLN_BUFFER_LITERAL(plugin_source_layer_json),
+    map->map, MLN_TEST_JSON_VALUE(MLN_BUFFER_LITERAL(plugin_source_layer_json)),
     MLN_BUFFER_LITERAL(""), &completion.descriptor, NULL
   ));
 }

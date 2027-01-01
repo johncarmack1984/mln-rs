@@ -63,7 +63,7 @@ static void set_state(
   mln_map map, mln_feature_state_selector selector, const char* state
 ) {
   MLN_TEST_AWAIT_OK(mln_map_set_feature_state(
-    map, &selector, mln_buffer_view_from_cstr(state), &completion.descriptor,
+    map, &selector, MLN_TEST_JSON_VALUE(mln_buffer_view_from_cstr(state)), &completion.descriptor,
     MLN_TEST_DIAGNOSTIC
   ));
 }
@@ -234,7 +234,7 @@ static mln_status submit_feature_state_call(
   switch (call->kind) {
     case FEATURE_STATE_SET:
       return mln_map_set_feature_state(
-        map, selector, call->state, &completion, diagnostic
+        map, selector, MLN_TEST_JSON_VALUE(call->state), &completion, diagnostic
       );
     case FEATURE_STATE_GET:
       return mln_map_get_feature_state(map, selector, &completion, diagnostic);
@@ -497,11 +497,11 @@ static void a_removed_source_takes_its_state_with_it(void) {
   // No frame renders between the removal and the new source, so the renderer
   // keeps the source it drew under this ID.
   MLN_TEST_AWAIT_OK(mln_map_add_style_source_json(
-    map, MLN_BUFFER_LITERAL("points"), MLN_BUFFER_LITERAL(POINT_SOURCE_JSON),
+    map, MLN_BUFFER_LITERAL("points"), MLN_TEST_JSON_VALUE(MLN_BUFFER_LITERAL(POINT_SOURCE_JSON)),
     &completion.descriptor, NULL
   ));
   MLN_TEST_AWAIT_OK(mln_map_add_style_layer_json(
-    map, MLN_BUFFER_LITERAL(CIRCLE_LAYER_JSON), MLN_BUFFER_LITERAL(""),
+    map, MLN_TEST_JSON_VALUE(MLN_BUFFER_LITERAL(CIRCLE_LAYER_JSON)), MLN_BUFFER_LITERAL(""),
     &completion.descriptor, NULL
   ));
   EXPECT_STATE("{}", map, feature);

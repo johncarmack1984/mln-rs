@@ -15,17 +15,17 @@ static void empty_views_are_rejected_at_submission(void) {
   mln_map map = mln_test_create_map(runtime);
   const mln_buffer_view empty = MLN_BUFFER_LITERAL("");
   const mln_buffer_view id = MLN_BUFFER_LITERAL("id");
-  const mln_buffer_view json = MLN_BUFFER_LITERAL("{}");
+  const mln_json_value json = mln_json_value_from_text(MLN_BUFFER_LITERAL("{}"));
 
   EXPECT_EMPTY_REJECTED(
     "source_id", mln_map_add_style_source_json(
-                   map, empty, json, &completion.descriptor, MLN_TEST_DIAGNOSTIC
+                   map, empty, &json, &completion.descriptor, MLN_TEST_DIAGNOSTIC
                  )
   );
   EXPECT_EMPTY_REJECTED(
     "property_name",
     mln_map_set_style_layer_property(
-      map, id, empty, json, &completion.descriptor, MLN_TEST_DIAGNOSTIC
+      map, id, empty, &json, &completion.descriptor, MLN_TEST_DIAGNOSTIC
     )
   );
   mln_test_destroy_map(map);
@@ -99,7 +99,7 @@ static void source_commands_fail_on_the_wrong_source_type(void) {
   const mln_buffer_view geojson_url =
     MLN_BUFFER_LITERAL("fixture://taken.geojson");
   MLN_TEST_AWAIT_OK(mln_map_add_style_source_json(
-    map, taken, MLN_BUFFER_LITERAL(MLN_TEST_EMPTY_GEOJSON_SOURCE),
+    map, taken, MLN_TEST_JSON_VALUE_LITERAL(MLN_TEST_EMPTY_GEOJSON_SOURCE),
     &completion.descriptor, NULL
   ));
 
@@ -107,7 +107,7 @@ static void source_commands_fail_on_the_wrong_source_type(void) {
     MLN_STATUS_INVALID_ARGUMENT, "style source",
     mln_map_add_style_source_json(
       map, MLN_BUFFER_LITERAL("unknown-type"),
-      MLN_BUFFER_LITERAL("{\"type\":\"no-such-source-type\"}"),
+      MLN_TEST_JSON_VALUE_LITERAL("{\"type\":\"no-such-source-type\"}"),
       &completion.descriptor, NULL
     )
   );
@@ -128,7 +128,7 @@ static void source_commands_fail_on_the_wrong_source_type(void) {
   const mln_buffer_view image = MLN_BUFFER_LITERAL("image");
   MLN_TEST_AWAIT_OK(mln_map_add_style_source_json(
     map, image,
-    MLN_BUFFER_LITERAL(
+    MLN_TEST_JSON_VALUE_LITERAL(
       "{\"type\":\"image\",\"url\":\"fixture://image.png\","
       "\"coordinates\":[[2,1],[3,1],[3,0],[2,0]]}"
     ),
@@ -143,7 +143,7 @@ static void source_commands_fail_on_the_wrong_source_type(void) {
   const mln_buffer_view vector = MLN_BUFFER_LITERAL("vector");
   MLN_TEST_AWAIT_OK(mln_map_add_style_source_json(
     map, vector,
-    MLN_BUFFER_LITERAL(
+    MLN_TEST_JSON_VALUE_LITERAL(
       "{\"type\":\"vector\",\"tiles\":[\"fixture://tiles/{z}/{x}/{y}.mvt\"]}"
     ),
     &completion.descriptor, NULL

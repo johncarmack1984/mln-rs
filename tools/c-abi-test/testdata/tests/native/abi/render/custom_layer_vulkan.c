@@ -174,7 +174,7 @@ static mln_status clearing_plugin_entry(
 
 static void add_layer_json(mln_map map, const char* json, const char* before) {
   MLN_TEST_AWAIT_OK(mln_map_add_style_layer_json(
-    map, mln_buffer_view_from_cstr(json),
+    map, MLN_TEST_JSON_VALUE(mln_buffer_view_from_cstr(json)),
     before == NULL ? (mln_buffer_view){0} : mln_buffer_view_from_cstr(before),
     &completion.descriptor, NULL
   ));

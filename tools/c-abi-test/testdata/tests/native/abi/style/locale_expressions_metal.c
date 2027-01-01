@@ -32,7 +32,7 @@ static void expect_formatted(const char* options, const char* formatted) {
   MLN_TEST_AWAIT_OK(mln_map_set_style_layer_property(
     map, MLN_BUFFER_LITERAL("background"),
     MLN_BUFFER_LITERAL("background-opacity"),
-    mln_test_buffer_view(expression, (size_t)size), &completion.descriptor, NULL
+    MLN_TEST_JSON_VALUE(mln_test_buffer_view(expression, (size_t)size)), &completion.descriptor, NULL
   ));
 
   mln_test_completion read = mln_test_completion_buffer_view();
@@ -105,9 +105,10 @@ static uint32_t selected_names(
   MLN_TEST_OK(mln_test_render_still_image(&fixture, map));
 
   mln_source_feature_query_options query = {
-    .size = sizeof(mln_source_feature_query_options)
+    .size = sizeof(mln_source_feature_query_options),
+    .fields = MLN_SOURCE_FEATURE_QUERY_OPTION_FILTER,
+    .filter = mln_json_value_from_cstr(filter),
   };
-  query.filter = mln_buffer_view_from_cstr(filter);
   const mln_test_feature_list list =
     mln_test_style_query_source_with(&fixture, "point", &query);
   MLN_TEST_OK(list.status);

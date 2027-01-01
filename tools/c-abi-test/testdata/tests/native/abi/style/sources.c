@@ -11,7 +11,7 @@
 
 static void add_source_json(mln_map map, const char* id, const char* json) {
   MLN_TEST_AWAIT_OK(mln_map_add_style_source_json(
-    map, mln_buffer_view_from_cstr(id), mln_buffer_view_from_cstr(json),
+    map, mln_buffer_view_from_cstr(id), MLN_TEST_JSON_VALUE(mln_buffer_view_from_cstr(json)),
     &completion.descriptor, NULL
   ));
 }
@@ -271,9 +271,9 @@ static void an_in_use_source_removal_fails_and_leaves_the_source(void) {
   add_source_json(map, "in-use", MLN_TEST_EMPTY_GEOJSON_SOURCE);
   MLN_TEST_AWAIT_OK(mln_map_add_style_layer_json(
     map,
-    MLN_BUFFER_LITERAL(
+    MLN_TEST_JSON_VALUE(MLN_BUFFER_LITERAL(
       "{\"id\":\"user\",\"type\":\"circle\",\"source\":\"in-use\"}"
-    ),
+    )),
     MLN_BUFFER_LITERAL(""), &completion.descriptor, NULL
   ));
 

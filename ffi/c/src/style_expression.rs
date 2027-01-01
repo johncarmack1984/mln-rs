@@ -19,14 +19,16 @@ use crate::error::Error;
 use crate::generated::abi::{KNOWN_STYLE_EXPRESSION_INPUT_FIELDS, KNOWN_STYLE_EXPRESSION_OPTION_FIELDS};
 use crate::generated::types::{
     MLN_STYLE_EXPRESSION_INPUT_CAMERA, MLN_STYLE_EXPRESSION_INPUT_CANONICAL_TILE_ID,
-    MLN_STYLE_EXPRESSION_INPUT_COLOR_RAMP_PARAMETER, MLN_STYLE_EXPRESSION_INPUT_ZOOM,
+    MLN_STYLE_EXPRESSION_INPUT_COLOR_RAMP_PARAMETER, MLN_STYLE_EXPRESSION_INPUT_FEATURE,
+    MLN_STYLE_EXPRESSION_INPUT_FEATURE_STATE, MLN_STYLE_EXPRESSION_INPUT_GLOBAL_STATE, MLN_STYLE_EXPRESSION_INPUT_ZOOM,
     MLN_STYLE_EXPRESSION_OPTION_EXPECTED_TYPE, MLN_STYLE_EXPRESSION_OPTION_REGISTRY, MLN_STYLE_EXPRESSION_TYPE_ARRAY,
     MLN_STYLE_EXPRESSION_TYPE_BOOLEAN, MLN_STYLE_EXPRESSION_TYPE_COLOR, MLN_STYLE_EXPRESSION_TYPE_FORMATTED,
     MLN_STYLE_EXPRESSION_TYPE_IMAGE, MLN_STYLE_EXPRESSION_TYPE_NUMBER, MLN_STYLE_EXPRESSION_TYPE_OBJECT,
     MLN_STYLE_EXPRESSION_TYPE_PADDING, MLN_STYLE_EXPRESSION_TYPE_STRING, MLN_STYLE_EXPRESSION_TYPE_VALUE,
-    MLN_STYLE_EXPRESSION_TYPE_VARIABLE_ANCHOR_OFFSET_COLLECTION, mln_buffer_view, mln_diagnostic, mln_status,
-    mln_style_expression, mln_style_expression_camera, mln_style_expression_info, mln_style_expression_inputs,
-    mln_style_expression_options, mln_style_expression_type, mln_style_expression_type_kind,
+    MLN_STYLE_EXPRESSION_TYPE_VARIABLE_ANCHOR_OFFSET_COLLECTION, mln_buffer_view, mln_diagnostic, mln_json_value,
+    mln_status, mln_style_expression, mln_style_expression_camera, mln_style_expression_info,
+    mln_style_expression_inputs, mln_style_expression_options, mln_style_expression_type,
+    mln_style_expression_type_kind,
 };
 use crate::handles::{self, HandleKind, HandleTable};
 use crate::{buffer, geo, parse_thread, registry};
@@ -47,24 +49,6 @@ unsafe fn owned_text(view: mln_buffer_view, name: &str) -> Result<String, Error>
     }
     // SAFETY: the caller's contract.
     Ok(unsafe { buffer::text(view, name) }?.to_owned())
-}
-
-/// [`owned_text`] for an optional input, which an empty view leaves out.
-///
-/// # Safety
-///
-/// As for [`buffer::text`].
-unsafe fn optional_text(view: mln_buffer_view, name: &str) -> Result<Option<String>, Error> {
-    if view.size == 0 {
-        return Ok(None);
-    }
-    // SAFETY: the caller's contract.
-    unsafe { owned_text(view, name) }.map(Some)
-}
-
-fn parse_json(text: &str, name: &str) -> Result<mln_wire::json::Value, Error> {
-    mln_wire::json::parse_str(text)
-        .map_err(|error| Error::invalid_argument(format!("{name} is not valid JSON: {error}")))
 }
 
 fn type_kind(kind: mln_style_expression_type_kind) -> Option<Type> {
@@ -129,8 +113,8 @@ unsafe fn read_options(options: *const mln_style_expression_options) -> Result<(
     Ok((expected, functions))
 }
 
-fn parse(json: &str, expected: Option<Type>, functions: &Arc<Functions>) -> Result<Expr, Error> {
-    let document = parse_json(json, "expression")?;
+fn parse(input: mln_wire::json::JsonInput, expected: Option<Type>, functions: &Arc<Functions>) -> Result<Expr, Error> {
+    let document = buffer::parse_json(input, "expression")?;
     // A result that must be a string is coerced rather than asserted, as a
     // string layer property's is.
     let annotation = (expected == Some(Type::String)).then_some(TypeAnnotationOption::Coerce);
@@ -156,7 +140,7 @@ fn parse(json: &str, expected: Option<Type>, functions: &Arc<Functions>) -> Resu
 /// Each pointer is null or valid for the header's use of it.
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn mln_style_expression_create(
-    expression: mln_buffer_view,
+    expression: *const mln_json_value,
     options: *const mln_style_expression_options,
     out_expression: *mut mln_style_expression,
     out_diagnostic: *mut mln_diagnostic,
@@ -167,8 +151,8 @@ pub(crate) unsafe extern "C" fn mln_style_expression_create(
         // SAFETY: the caller's contract.
         let (expected, functions) = unsafe { read_options(options) }?;
         // SAFETY: the caller's contract.
-        let json = unsafe { owned_text(expression, "expression") }?;
-        let parsed = parse_thread::run(move || parse(&json, expected, &functions))??;
+        let input = unsafe { buffer::json_value(expression, "expression") }?;
+        let parsed = parse_thread::run(move || parse(input, expected, &functions))??;
         *out_expression = EXPRESSIONS.insert(Arc::new(parsed))?;
         Ok(())
     })
@@ -204,14 +188,14 @@ pub(crate) unsafe extern "C" fn mln_style_expression_get_info(
 }
 
 /// The inputs of one evaluation, copied from the caller's for the parse
-/// thread. The JSON ones are still text.
+/// thread.
 #[derive(Default)]
 struct Inputs {
     zoom: Option<f64>,
     color_ramp_parameter: Option<f64>,
-    feature: Option<String>,
-    feature_state: Option<String>,
-    global_state: Option<String>,
+    feature: Option<mln_wire::json::JsonInput>,
+    feature_state: Option<mln_wire::json::JsonInput>,
+    global_state: Option<mln_wire::json::JsonInput>,
     canonical_tile_id: Option<CanonicalTileID>,
     available_images: VecSet<String>,
     camera: Option<CameraContext>,
@@ -276,14 +260,23 @@ unsafe fn read_inputs(inputs: *const mln_style_expression_inputs) -> Result<Inpu
             .then(|| unsafe { core::ptr::addr_of!((*ptr).color_ramp_parameter).read() }),
         "color_ramp_parameter",
     )?;
-    // SAFETY: the caller's contract, for each view.
-    let (feature, feature_state, global_state) = unsafe {
-        (
-            optional_text(core::ptr::addr_of!((*ptr).feature).read(), "feature")?,
-            optional_text(core::ptr::addr_of!((*ptr).feature_state).read(), "feature_state")?,
-            optional_text(core::ptr::addr_of!((*ptr).global_state).read(), "global_state")?,
-        )
-    };
+    // SAFETY: the caller's contract, for each masked field.
+    let feature = fields
+        .has(MLN_STYLE_EXPRESSION_INPUT_FEATURE)
+        .then(|| unsafe { buffer::json_value_embedded(core::ptr::addr_of!((*ptr).feature).read(), "feature") })
+        .transpose()?;
+    let feature_state = fields
+        .has(MLN_STYLE_EXPRESSION_INPUT_FEATURE_STATE)
+        .then(|| unsafe {
+            buffer::json_value_embedded(core::ptr::addr_of!((*ptr).feature_state).read(), "feature_state")
+        })
+        .transpose()?;
+    let global_state = fields
+        .has(MLN_STYLE_EXPRESSION_INPUT_GLOBAL_STATE)
+        .then(|| unsafe {
+            buffer::json_value_embedded(core::ptr::addr_of!((*ptr).global_state).read(), "global_state")
+        })
+        .transpose()?;
     let canonical_tile_id = fields
         .has(MLN_STYLE_EXPRESSION_INPUT_CANONICAL_TILE_ID)
         .then(|| unsafe { core::ptr::addr_of!((*ptr).canonical_tile_id).read() })
@@ -319,8 +312,8 @@ unsafe fn read_inputs(inputs: *const mln_style_expression_inputs) -> Result<Inpu
     })
 }
 
-fn parse_feature(text: &str) -> Result<Feature<f64>, Error> {
-    let document = parse_json(text, "feature")?;
+fn parse_feature(input: mln_wire::json::JsonInput) -> Result<Feature<f64>, Error> {
+    let document = buffer::parse_json(input, "feature")?;
     let parsed = mln_style::feature::geojson::from_convertible(&Convertible::from(&document))
         .map_err(|error| Error::invalid_argument(format!("feature is invalid: {error}")))?;
     match parsed {
@@ -329,9 +322,9 @@ fn parse_feature(text: &str) -> Result<Feature<f64>, Error> {
     }
 }
 
-fn parse_object(text: Option<&str>, name: &str) -> Result<Option<ValueObject>, Error> {
-    let Some(text) = text else { return Ok(None) };
-    let document = parse_json(text, name)?;
+fn parse_object(input: Option<mln_wire::json::JsonInput>, name: &str) -> Result<Option<ValueObject>, Error> {
+    let Some(input) = input else { return Ok(None) };
+    let document = buffer::parse_json(input, name)?;
     if !document.is_object() {
         return Err(Error::invalid_argument(format!("{name} must contain a JSON object")));
     }
@@ -342,10 +335,10 @@ fn parse_object(text: Option<&str>, name: &str) -> Result<Option<ValueObject>, E
 }
 
 /// Evaluates `expression` and writes its result as JSON.
-fn evaluate(expression: &Expr, inputs: &Inputs) -> Result<String, Error> {
-    let feature = inputs.feature.as_deref().map(parse_feature).transpose()?;
-    let feature_state = parse_object(inputs.feature_state.as_deref(), "feature_state")?;
-    let global_state = parse_object(inputs.global_state.as_deref(), "global_state")?;
+fn evaluate(expression: &Expr, inputs: Inputs) -> Result<String, Error> {
+    let feature = inputs.feature.map(parse_feature).transpose()?;
+    let feature_state = parse_object(inputs.feature_state, "feature_state")?;
+    let global_state = parse_object(inputs.global_state, "global_state")?;
     let context = EvaluationContext {
         zoom: inputs.zoom,
         color_ramp_parameter: inputs.color_ramp_parameter,
@@ -386,7 +379,7 @@ pub(crate) unsafe extern "C" fn mln_style_expression_evaluate(
         let expression = EXPRESSIONS.get(expression)?;
         // SAFETY: the caller's contract.
         let inputs = unsafe { read_inputs(inputs) }?;
-        let json = parse_thread::run(move || evaluate(&expression, &inputs))??;
+        let json = parse_thread::run(move || evaluate(&expression, inputs))??;
         // SAFETY: the caller's contract.
         unsafe { buffer::write_text(&json, out_json, json_capacity, out_json_length, ("out_json", "out_json_length")) }
     })
@@ -399,15 +392,19 @@ mod tests {
 
     /// What `json` evaluates to without inputs, as JSON.
     fn evaluate(json: &str) -> String {
-        let text = mln_buffer_view { data: json.as_ptr().cast(), size: json.len() };
+        let text = buffer::json_text(json);
         let mut expression = handles::NULL;
         let mut result = [0 as c_char; 64];
         let mut length = 0;
         // SAFETY: locals that outlive the calls, the capacity of `result`,
         // and null diagnostics.
         unsafe {
-            let status =
-                mln_style_expression_create(text, core::ptr::null(), &raw mut expression, core::ptr::null_mut());
+            let status = mln_style_expression_create(
+                &raw const text,
+                core::ptr::null(),
+                &raw mut expression,
+                core::ptr::null_mut(),
+            );
             assert_eq!(status, MLN_STATUS_OK);
             let status = mln_style_expression_evaluate(
                 expression,
@@ -425,7 +422,7 @@ mod tests {
 
     #[test]
     fn the_deepest_expression_parses_and_evaluates_on_a_small_stack() {
-        // serde_json's recursion limit, as nested sums, from a thread with
+        // mln_wire::json's recursion limit, as nested sums, from a thread with
         // musl's default stack.
         let depth = 126;
         let json = format!("{}1{}", r#"["+", 1, "#.repeat(depth), "]".repeat(depth));
@@ -467,11 +464,17 @@ mod tests {
 
     #[test]
     fn builtin_pitch_and_bearing_read_camera_inputs() {
-        let json = r#"["+", ["pitch"], ["bearing"]]"#;
-        let text = mln_buffer_view { data: json.as_ptr().cast(), size: json.len() };
+        let expr_val = buffer::json_text(r#"["+", ["pitch"], ["bearing"]]"#);
         let mut expression = handles::NULL;
         assert_eq!(
-            unsafe { mln_style_expression_create(text, core::ptr::null(), &raw mut expression, core::ptr::null_mut()) },
+            unsafe {
+                mln_style_expression_create(
+                    &raw const expr_val,
+                    core::ptr::null(),
+                    &raw mut expression,
+                    core::ptr::null_mut(),
+                )
+            },
             MLN_STATUS_OK
         );
 
@@ -480,9 +483,10 @@ mod tests {
             fields: MLN_STYLE_EXPRESSION_INPUT_CAMERA,
             zoom: 0.0,
             color_ramp_parameter: 0.0,
-            feature: mln_buffer_view { data: core::ptr::null(), size: 0 },
-            feature_state: mln_buffer_view { data: core::ptr::null(), size: 0 },
-            global_state: mln_buffer_view { data: core::ptr::null(), size: 0 },
+            // SAFETY: zeroed embedded values are unread when their mask bits are unset.
+            feature: unsafe { core::mem::zeroed() },
+            feature_state: unsafe { core::mem::zeroed() },
+            global_state: unsafe { core::mem::zeroed() },
             canonical_tile_id: crate::generated::types::mln_canonical_tile_id { z: 0, x: 0, y: 0 },
             available_images: core::ptr::null(),
             available_image_count: 0,

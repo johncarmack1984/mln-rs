@@ -239,19 +239,19 @@ static const char reload_base_style[] =
 static void add_composed_circle(mln_map map) {
   MLN_TEST_AWAIT_OK(mln_map_add_style_source_json(
     map, MLN_BUFFER_LITERAL("composed-point"),
-    MLN_BUFFER_LITERAL(
+    MLN_TEST_JSON_VALUE(MLN_BUFFER_LITERAL(
       "{\"type\":\"geojson\",\"data\":{\"type\":\"Point\","
       "\"coordinates\":[0,0]}}"
-    ),
+    )),
     &completion.descriptor, NULL
   ));
   MLN_TEST_AWAIT_OK(mln_map_add_style_layer_json(
     map,
-    MLN_BUFFER_LITERAL(
+    MLN_TEST_JSON_VALUE(MLN_BUFFER_LITERAL(
       "{\"id\":\"composed-circle\",\"type\":\"circle\","
       "\"source\":\"composed-point\",\"paint\":{\"circle-color\":"
       "\"#00ff00\",\"circle-radius\":20}}"
-    ),
+    )),
     (mln_buffer_view){0}, &completion.descriptor, NULL
   ));
 }

@@ -144,7 +144,7 @@ const _: unsafe extern "C" fn(
 ) -> mln_status = crate::acquired_frame::mln_map_acquire_frame;
 const _: unsafe extern "C" fn(
     mln_map,
-    mln_buffer_view,
+    *const mln_json_value,
     mln_buffer_view,
     *const mln_completion,
     *mut mln_diagnostic,
@@ -152,7 +152,7 @@ const _: unsafe extern "C" fn(
 const _: unsafe extern "C" fn(
     mln_map,
     mln_buffer_view,
-    mln_buffer_view,
+    *const mln_json_value,
     *const mln_completion,
     *mut mln_diagnostic,
 ) -> mln_status = crate::style::mln_map_add_style_source_json;
@@ -486,7 +486,7 @@ const _: unsafe extern "C" fn(
 const _: unsafe extern "C" fn(
     mln_map,
     *const mln_feature_state_selector,
-    mln_buffer_view,
+    *const mln_json_value,
     *const mln_completion,
     *mut mln_diagnostic,
 ) -> mln_status = crate::map::mln_map_set_feature_state;
@@ -511,7 +511,7 @@ const _: unsafe extern "C" fn(
 const _: unsafe extern "C" fn(
     mln_map,
     mln_buffer_view,
-    mln_buffer_view,
+    *const mln_json_value,
     *const mln_completion,
     *mut mln_diagnostic,
 ) -> mln_status = crate::style::mln_map_set_global_state_property;
@@ -539,14 +539,14 @@ const _: unsafe extern "C" fn(
     mln_map,
     mln_buffer_view,
     mln_buffer_view,
-    mln_buffer_view,
+    *const mln_json_value,
     *const mln_completion,
     *mut mln_diagnostic,
 ) -> mln_status = crate::style::mln_map_set_style_layer_property;
 const _: unsafe extern "C" fn(
     mln_map,
     mln_buffer_view,
-    mln_buffer_view,
+    *const mln_json_value,
     *const mln_completion,
     *mut mln_diagnostic,
 ) -> mln_status = crate::style::mln_map_set_style_root_property;
@@ -757,7 +757,7 @@ const _: unsafe extern "C" fn(
     *mut mln_diagnostic,
 ) -> mln_status = crate::offline::mln_runtime_update_offline_region;
 const _: unsafe extern "C" fn(
-    mln_buffer_view,
+    *const mln_json_value,
     *const mln_style_expression_options,
     *mut mln_style_expression,
     *mut mln_diagnostic,

@@ -819,15 +819,10 @@ fn a_plugin_layer_gets_the_d3d12_pass() {
     }
     let map = red_map(runtime);
     let added = Waiter::new();
+    let layer_json = crate::buffer::json_text(r#"{"id":"quad","type":"test.d3d12-pass"}"#);
     // SAFETY: local arguments.
     let status = unsafe {
-        mln_map_add_style_layer_json(
-            map,
-            view(r#"{"id":"quad","type":"test.d3d12-pass"}"#),
-            view(""),
-            &raw const added.descriptor,
-            NO_DIAGNOSTIC,
-        )
+        mln_map_add_style_layer_json(map, &raw const layer_json, view(""), &raw const added.descriptor, NO_DIAGNOSTIC)
     };
     assert_eq!((status, added.status()), (MLN_STATUS_OK, MLN_STATUS_OK));
     let status = attach(map, &offscreen_target(WIDTH, HEIGHT), device, 0);

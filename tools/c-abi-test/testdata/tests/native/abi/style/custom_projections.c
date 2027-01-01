@@ -424,14 +424,14 @@ static void a_plugin_source_receives_projection_name_and_tile_bounds(void) {
   );
   MLN_TEST_AWAIT_OK(mln_map_add_style_source_json(
     map, MLN_BUFFER_LITERAL("meta"),
-    MLN_BUFFER_LITERAL("{\"type\":\"test.fetch-meta\"}"),
+    MLN_TEST_JSON_VALUE(MLN_BUFFER_LITERAL("{\"type\":\"test.fetch-meta\"}")),
     &completion.descriptor, NULL
   ));
   MLN_TEST_AWAIT_OK(mln_map_add_style_layer_json(
     map,
-    MLN_BUFFER_LITERAL(
+    MLN_TEST_JSON_VALUE(MLN_BUFFER_LITERAL(
       "{\"id\":\"meta-fill\",\"type\":\"fill\",\"source\":\"meta\"}"
-    ),
+    )),
     MLN_BUFFER_LITERAL(""), &completion.descriptor, NULL
   ));
 

@@ -24,7 +24,7 @@ static mln_status set_style_url(
 static void add_source(mln_map map, const char* id) {
   MLN_TEST_AWAIT_OK(mln_map_add_style_source_json(
     map, mln_buffer_view_from_cstr(id),
-    MLN_BUFFER_LITERAL(MLN_TEST_EMPTY_GEOJSON_SOURCE), &completion.descriptor,
+    MLN_TEST_JSON_VALUE(MLN_BUFFER_LITERAL(MLN_TEST_EMPTY_GEOJSON_SOURCE)), &completion.descriptor,
     NULL
   ));
 }
@@ -44,14 +44,14 @@ static void expect_style_edits_rejected(mln_map map) {
     MLN_STATUS_INVALID_STATE, not_loaded,
     mln_map_add_style_source_json(
       map, MLN_BUFFER_LITERAL("rejected"),
-      MLN_BUFFER_LITERAL(MLN_TEST_EMPTY_GEOJSON_SOURCE), &completion.descriptor,
+      MLN_TEST_JSON_VALUE(MLN_BUFFER_LITERAL(MLN_TEST_EMPTY_GEOJSON_SOURCE)), &completion.descriptor,
       NULL
     )
   );
   MLN_TEST_EXPECT_COMMAND_FAILED(
     MLN_STATUS_INVALID_STATE, not_loaded,
     mln_map_add_style_layer_json(
-      map, MLN_BUFFER_LITERAL("{\"id\":\"paper\",\"type\":\"background\"}"),
+      map, MLN_TEST_JSON_VALUE(MLN_BUFFER_LITERAL("{\"id\":\"paper\",\"type\":\"background\"}")),
       MLN_BUFFER_LITERAL(""), &completion.descriptor, NULL
     )
   );
@@ -74,14 +74,14 @@ static void expect_style_edits_rejected(mln_map map) {
   MLN_TEST_EXPECT_COMMAND_FAILED(
     MLN_STATUS_INVALID_STATE, not_loaded,
     mln_map_set_style_root_property(
-      map, MLN_BUFFER_LITERAL("light"), MLN_BUFFER_LITERAL("{}"),
+      map, MLN_BUFFER_LITERAL("light"), MLN_TEST_JSON_VALUE(MLN_BUFFER_LITERAL("{}")),
       &completion.descriptor, NULL
     )
   );
   MLN_TEST_EXPECT_COMMAND_FAILED(
     MLN_STATUS_INVALID_STATE, not_loaded,
     mln_map_set_global_state_property(
-      map, MLN_BUFFER_LITERAL("theme"), MLN_BUFFER_LITERAL("true"),
+      map, MLN_BUFFER_LITERAL("theme"), MLN_TEST_JSON_VALUE(MLN_BUFFER_LITERAL("true")),
       &completion.descriptor, NULL
     )
   );

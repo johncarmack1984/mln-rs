@@ -147,13 +147,12 @@ pub(crate) mod tests {
 
     #[test]
     fn a_disposed_handle_can_be_disposed_again() {
-        let json = "1";
-        let text = crate::generated::types::mln_buffer_view { data: json.as_ptr().cast(), size: json.len() };
+        let text = crate::buffer::json_text("1");
         let mut expression = handles::NULL;
         // SAFETY: locals that outlive the call, and a null diagnostic.
         let status = unsafe {
             style_expression::mln_style_expression_create(
-                text,
+                &raw const text,
                 core::ptr::null(),
                 &raw mut expression,
                 core::ptr::null_mut(),

@@ -8,14 +8,14 @@
 static void add_source(mln_map map, const char* id) {
   MLN_TEST_AWAIT_OK(mln_map_add_style_source_json(
     map, mln_buffer_view_from_cstr(id),
-    MLN_BUFFER_LITERAL(MLN_TEST_EMPTY_GEOJSON_SOURCE), &completion.descriptor,
+    MLN_TEST_JSON_VALUE(MLN_BUFFER_LITERAL(MLN_TEST_EMPTY_GEOJSON_SOURCE)), &completion.descriptor,
     NULL
   ));
 }
 
 static void add_layer(mln_map map, const char* json, const char* before) {
   MLN_TEST_AWAIT_OK(mln_map_add_style_layer_json(
-    map, mln_buffer_view_from_cstr(json), mln_buffer_view_from_cstr(before),
+    map, MLN_TEST_JSON_VALUE(mln_buffer_view_from_cstr(json)), mln_buffer_view_from_cstr(before),
     &completion.descriptor, NULL
   ));
 }
@@ -23,9 +23,9 @@ static void add_layer(mln_map map, const char* json, const char* before) {
 static void add_dem_source(mln_map map, const char* id) {
   MLN_TEST_AWAIT_OK(mln_map_add_style_source_json(
     map, mln_buffer_view_from_cstr(id),
-    MLN_BUFFER_LITERAL(
+    MLN_TEST_JSON_VALUE(MLN_BUFFER_LITERAL(
       "{\"type\":\"raster-dem\",\"tiles\":[\"fixture://dem/{z}/{x}/{y}.png\"]}"
-    ),
+    )),
     &completion.descriptor, NULL
   ));
 }
@@ -73,19 +73,19 @@ static void a_listed_layer_reports_scalars_and_carries_the_source_ids(void) {
 
   MLN_TEST_AWAIT_OK(mln_map_set_style_layer_property(
     map, MLN_BUFFER_LITERAL("info-layer"), MLN_BUFFER_LITERAL("minzoom"),
-    MLN_BUFFER_LITERAL("3.0"), &completion.descriptor, NULL
+    MLN_TEST_JSON_VALUE(MLN_BUFFER_LITERAL("3.0")), &completion.descriptor, NULL
   ));
   MLN_TEST_AWAIT_OK(mln_map_set_style_layer_property(
     map, MLN_BUFFER_LITERAL("info-layer"), MLN_BUFFER_LITERAL("maxzoom"),
-    MLN_BUFFER_LITERAL("12.0"), &completion.descriptor, NULL
+    MLN_TEST_JSON_VALUE(MLN_BUFFER_LITERAL("12.0")), &completion.descriptor, NULL
   ));
   MLN_TEST_AWAIT_OK(mln_map_set_style_layer_property(
     map, MLN_BUFFER_LITERAL("info-layer"), MLN_BUFFER_LITERAL("visibility"),
-    MLN_BUFFER_LITERAL("\"none\""), &completion.descriptor, NULL
+    MLN_TEST_JSON_VALUE(MLN_BUFFER_LITERAL("\"none\"")), &completion.descriptor, NULL
   ));
   MLN_TEST_AWAIT_OK(mln_map_set_style_layer_property(
     map, MLN_BUFFER_LITERAL("info-layer"), MLN_BUFFER_LITERAL("source-layer"),
-    MLN_BUFFER_LITERAL("\"roads\""), &completion.descriptor, NULL
+    MLN_TEST_JSON_VALUE(MLN_BUFFER_LITERAL("\"roads\"")), &completion.descriptor, NULL
   ));
   probe = find_layer(map, "info-layer");
   TEST_ASSERT_TRUE(probe.found);
@@ -145,7 +145,7 @@ static void collision_groups_require_an_experimental_registry(void) {
     mln_map_set_style_layer_property(
       map, MLN_BUFFER_LITERAL("labels"),
       MLN_BUFFER_LITERAL("org.maplibre.mlnrs:symbol-collision-groups"),
-      MLN_BUFFER_LITERAL("[\"pins\"]"), &completion.descriptor, NULL
+      MLN_TEST_JSON_VALUE(MLN_BUFFER_LITERAL("[\"pins\"]")), &completion.descriptor, NULL
     )
   );
   mln_test_destroy_map(map);
@@ -168,7 +168,7 @@ static void collision_groups_require_an_experimental_registry(void) {
   MLN_TEST_AWAIT_OK(mln_map_set_style_layer_property(
     map, MLN_BUFFER_LITERAL("labels"),
     MLN_BUFFER_LITERAL("org.maplibre.mlnrs:symbol-collision-groups"),
-    MLN_BUFFER_LITERAL("[\"pins\"]"), &completion.descriptor, NULL
+    MLN_TEST_JSON_VALUE(MLN_BUFFER_LITERAL("[\"pins\"]")), &completion.descriptor, NULL
   ));
   EXPECT_LAYER_PROPERTY(
     "[\"pins\"]", map, "labels", "org.maplibre.mlnrs:symbol-collision-groups"
@@ -188,12 +188,12 @@ static void layer_properties_and_filters_round_trip_through_json(void) {
   EXPECT_LAYER_PROPERTY("", map, "dots", "circle-radius");
   MLN_TEST_AWAIT_OK(mln_map_set_style_layer_property(
     map, MLN_BUFFER_LITERAL("dots"), MLN_BUFFER_LITERAL("circle-radius"),
-    MLN_BUFFER_LITERAL("4"), &completion.descriptor, NULL
+    MLN_TEST_JSON_VALUE(MLN_BUFFER_LITERAL("4")), &completion.descriptor, NULL
   ));
   EXPECT_LAYER_PROPERTY("4.0", map, "dots", "circle-radius");
   MLN_TEST_AWAIT_OK(mln_map_set_style_layer_property(
     map, MLN_BUFFER_LITERAL("dots"), MLN_BUFFER_LITERAL("circle-color"),
-    MLN_BUFFER_LITERAL("\"#ff0000\""), &completion.descriptor, NULL
+    MLN_TEST_JSON_VALUE(MLN_BUFFER_LITERAL("\"#ff0000\"")), &completion.descriptor, NULL
   ));
   EXPECT_LAYER_PROPERTY(
     "\"rgba(255,0,0,1)\"", map, "dots", "circle-color"
@@ -203,7 +203,7 @@ static void layer_properties_and_filters_round_trip_through_json(void) {
     MLN_STATUS_INVALID_ARGUMENT, "property \"fill-color\" of layer \"dots\"",
     mln_map_set_style_layer_property(
       map, MLN_BUFFER_LITERAL("dots"), MLN_BUFFER_LITERAL("fill-color"),
-      MLN_BUFFER_LITERAL("\"#00ff00\""), &completion.descriptor, NULL
+      MLN_TEST_JSON_VALUE(MLN_BUFFER_LITERAL("\"#00ff00\"")), &completion.descriptor, NULL
     )
   );
   MLN_TEST_EXPECT_COMMAND_FAILED(
@@ -211,7 +211,7 @@ static void layer_properties_and_filters_round_trip_through_json(void) {
     "property \"circle-radius\" of layer \"dots\" is not valid JSON",
     mln_map_set_style_layer_property(
       map, MLN_BUFFER_LITERAL("dots"), MLN_BUFFER_LITERAL("circle-radius"),
-      MLN_BUFFER_LITERAL("{\"radius\":"), &completion.descriptor, NULL
+      MLN_TEST_JSON_VALUE(MLN_BUFFER_LITERAL("{\"radius\":")), &completion.descriptor, NULL
     )
   );
   EXPECT_LAYER_PROPERTY("4.0", map, "dots", "circle-radius");
@@ -223,14 +223,14 @@ static void layer_properties_and_filters_round_trip_through_json(void) {
   const mln_buffer_view kind_filter =
     MLN_BUFFER_LITERAL("[\"==\",[\"get\",\"kind\"],\"park\"]");
   MLN_TEST_AWAIT_OK(mln_map_set_style_layer_property(
-    map, MLN_BUFFER_LITERAL("dots"), MLN_BUFFER_LITERAL("filter"), kind_filter,
+    map, MLN_BUFFER_LITERAL("dots"), MLN_BUFFER_LITERAL("filter"), MLN_TEST_JSON_VALUE(kind_filter),
     &completion.descriptor, NULL
   ));
   MLN_TEST_OK(read_layer_filter(map, "dots", filter, sizeof(filter)));
   TEST_ASSERT_EQUAL_STRING("[\"==\",[\"get\",\"kind\"],\"park\"]", filter);
   MLN_TEST_AWAIT_OK(mln_map_set_style_layer_property(
     map, MLN_BUFFER_LITERAL("dots"), MLN_BUFFER_LITERAL("filter"),
-    MLN_BUFFER_LITERAL("null"), &completion.descriptor, NULL
+    MLN_TEST_JSON_VALUE(MLN_BUFFER_LITERAL("null")), &completion.descriptor, NULL
   ));
   MLN_TEST_OK(read_layer_filter(map, "dots", filter, sizeof(filter)));
   TEST_ASSERT_EQUAL_STRING("", filter);
@@ -265,13 +265,13 @@ static void root_properties_match_serialization_and_null_resets_zoom(void) {
   for (size_t index = 0; index < 2; index += 1) {
     MLN_TEST_AWAIT_OK(mln_map_set_style_layer_property(
       map, MLN_BUFFER_LITERAL("dots"),
-      mln_buffer_view_from_cstr(zoom_names[index]), MLN_BUFFER_LITERAL("4.5"),
+      mln_buffer_view_from_cstr(zoom_names[index]), MLN_TEST_JSON_VALUE(MLN_BUFFER_LITERAL("4.5")),
       &completion.descriptor, NULL
     ));
     EXPECT_LAYER_PROPERTY("4.5", map, "dots", zoom_names[index]);
     MLN_TEST_AWAIT_OK(mln_map_set_style_layer_property(
       map, MLN_BUFFER_LITERAL("dots"),
-      mln_buffer_view_from_cstr(zoom_names[index]), MLN_BUFFER_LITERAL("null"),
+      mln_buffer_view_from_cstr(zoom_names[index]), MLN_TEST_JSON_VALUE(MLN_BUFFER_LITERAL("null")),
       &completion.descriptor, NULL
     ));
     EXPECT_LAYER_PROPERTY("", map, "dots", zoom_names[index]);
@@ -301,7 +301,7 @@ static void layer_json_serializes_the_current_layer(void) {
   );
   MLN_TEST_AWAIT_OK(mln_map_set_style_layer_property(
     map, MLN_BUFFER_LITERAL("paper"), MLN_BUFFER_LITERAL("minzoom"),
-    MLN_BUFFER_LITERAL("2.0"), &completion.descriptor, NULL
+    MLN_TEST_JSON_VALUE(MLN_BUFFER_LITERAL("2.0")), &completion.descriptor, NULL
   ));
 
   char json[512];
@@ -343,9 +343,9 @@ static void layers_list_in_style_order_after_moves(void) {
   add_source(map, "points");
   MLN_TEST_AWAIT_OK(mln_map_add_style_source_json(
     map, MLN_BUFFER_LITERAL("tiles"),
-    MLN_BUFFER_LITERAL(
+    MLN_TEST_JSON_VALUE(MLN_BUFFER_LITERAL(
       "{\"type\":\"vector\",\"tiles\":[\"fixture://dem/{z}/{x}/{y}.png\"]}"
-    ),
+    )),
     &completion.descriptor, NULL
   ));
   add_layer(map, "{\"id\":\"paper\",\"type\":\"background\"}", "");
@@ -396,7 +396,7 @@ static void source_bindings_change_only_on_layers_that_take_a_source(void) {
 
   MLN_TEST_AWAIT_OK(mln_map_set_style_layer_property(
     map, MLN_BUFFER_LITERAL("dots"), MLN_BUFFER_LITERAL("source"),
-    MLN_BUFFER_LITERAL("\"not-yet-added\""), &completion.descriptor, NULL
+    MLN_TEST_JSON_VALUE(MLN_BUFFER_LITERAL("\"not-yet-added\"")), &completion.descriptor, NULL
   ));
   layer_probe probe = find_layer(map, "dots");
   TEST_ASSERT_EQUAL_STRING("not-yet-added", probe.info.source_id);
@@ -404,14 +404,14 @@ static void source_bindings_change_only_on_layers_that_take_a_source(void) {
   TEST_ASSERT_EQUAL_STRING("", probe.info.source_layer);
   MLN_TEST_AWAIT_OK(mln_map_set_style_layer_property(
     map, MLN_BUFFER_LITERAL("dots"), MLN_BUFFER_LITERAL("source-layer"),
-    MLN_BUFFER_LITERAL("\"pois\""), &completion.descriptor, NULL
+    MLN_TEST_JSON_VALUE(MLN_BUFFER_LITERAL("\"pois\"")), &completion.descriptor, NULL
   ));
   probe = find_layer(map, "dots");
   TEST_ASSERT_EQUAL_STRING("pois", probe.info.source_layer);
   EXPECT_LAYER_PROPERTY("\"pois\"", map, "dots", "source-layer");
   MLN_TEST_AWAIT_OK(mln_map_set_style_layer_property(
     map, MLN_BUFFER_LITERAL("dots"), MLN_BUFFER_LITERAL("source-layer"),
-    MLN_BUFFER_LITERAL("\"\""), &completion.descriptor, NULL
+    MLN_TEST_JSON_VALUE(MLN_BUFFER_LITERAL("\"\"")), &completion.descriptor, NULL
   ));
   probe = find_layer(map, "dots");
   TEST_ASSERT_EQUAL_STRING("", probe.info.source_layer);
@@ -422,7 +422,7 @@ static void source_bindings_change_only_on_layers_that_take_a_source(void) {
     "background layer \"paper\" does not take a source",
     mln_map_set_style_layer_property(
       map, MLN_BUFFER_LITERAL("paper"), MLN_BUFFER_LITERAL("source"),
-      MLN_BUFFER_LITERAL("\"points\""), &completion.descriptor, NULL
+      MLN_TEST_JSON_VALUE(MLN_BUFFER_LITERAL("\"points\"")), &completion.descriptor, NULL
     )
   );
   MLN_TEST_EXPECT_COMMAND_FAILED(
@@ -430,7 +430,7 @@ static void source_bindings_change_only_on_layers_that_take_a_source(void) {
     "background layer \"paper\" does not take a source-layer",
     mln_map_set_style_layer_property(
       map, MLN_BUFFER_LITERAL("paper"), MLN_BUFFER_LITERAL("source-layer"),
-      MLN_BUFFER_LITERAL("\"pois\""), &completion.descriptor, NULL
+      MLN_TEST_JSON_VALUE(MLN_BUFFER_LITERAL("\"pois\"")), &completion.descriptor, NULL
     )
   );
   probe = find_layer(map, "paper");
@@ -454,7 +454,7 @@ static void a_layer_requires_a_source_that_supports_its_type(void) {
     "{\"id\":\"hillshade\",\"type\":\"hillshade\",\"source\":\"dem\"}"
   );
   MLN_TEST_AWAIT_OK(mln_map_add_style_layer_json(
-    map, hillshade, MLN_BUFFER_LITERAL(""), &completion.descriptor, NULL
+    map, MLN_TEST_JSON_VALUE(hillshade), MLN_BUFFER_LITERAL(""), &completion.descriptor, NULL
   ));
   const layer_probe probe = find_layer(map, "hillshade");
   TEST_ASSERT_EQUAL_STRING("hillshade", probe.info.type);
@@ -462,7 +462,7 @@ static void a_layer_requires_a_source_that_supports_its_type(void) {
   MLN_TEST_EXPECT_COMMAND_FAILED(
     MLN_STATUS_ALREADY_EXISTS, "layer \"hillshade\" already exists",
     mln_map_add_style_layer_json(
-      map, hillshade, MLN_BUFFER_LITERAL(""), &completion.descriptor, NULL
+      map, MLN_TEST_JSON_VALUE(hillshade), MLN_BUFFER_LITERAL(""), &completion.descriptor, NULL
     )
   );
 
@@ -471,10 +471,10 @@ static void a_layer_requires_a_source_that_supports_its_type(void) {
     "source \"points\" does not support hillshade layer \"on-points\"",
     mln_map_add_style_layer_json(
       map,
-      MLN_BUFFER_LITERAL(
+      MLN_TEST_JSON_VALUE(MLN_BUFFER_LITERAL(
         "{\"id\":\"on-points\",\"type\":\"hillshade\",\"source\":"
         "\"points\"}"
-      ),
+      )),
       MLN_BUFFER_LITERAL(""), &completion.descriptor, NULL
     )
   );
@@ -483,9 +483,9 @@ static void a_layer_requires_a_source_that_supports_its_type(void) {
     "source \"dem\" does not support circle layer \"dots\"",
     mln_map_add_style_layer_json(
       map,
-      MLN_BUFFER_LITERAL(
+      MLN_TEST_JSON_VALUE(MLN_BUFFER_LITERAL(
         "{\"id\":\"dots\",\"type\":\"circle\",\"source\":\"dem\"}"
-      ),
+      )),
       MLN_BUFFER_LITERAL(""), &completion.descriptor, NULL
     )
   );

@@ -339,7 +339,7 @@ mod c_abi {
     #[repr(C)]
     #[derive(Clone, Copy)]
     pub struct mln_plugin_tile_json {
-        pub json: BufferView,
+        pub json: mln_json_value,
         pub times: mln_plugin_tile_times,
     }
 
@@ -405,6 +405,14 @@ mod c_abi {
 
     #[repr(C)]
     #[derive(Clone, Copy)]
+    pub struct mln_json_value {
+        pub size: u32,
+        pub kind: u32,
+        pub data: BufferView,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
     pub struct mln_map_create_options {
         pub size: u32,
         pub fields: u32,
@@ -412,7 +420,7 @@ mod c_abi {
         pub map_mode: mln_map_mode,
         pub event_mask: u64,
         pub tile_cache_enabled: bool,
-        pub fallback_font_faces: BufferView,
+        pub fallback_font_faces: mln_json_value,
         pub system_fonts_enabled: bool,
         pub local_ideographs_enabled: bool,
         pub terrain_skirt_length: u32,
@@ -475,7 +483,7 @@ mod c_abi {
         pub fields: u32,
         pub layer_ids: *const BufferView,
         pub layer_id_count: usize,
-        pub filter: BufferView,
+        pub filter: mln_json_value,
     }
 
     #[repr(C)]
@@ -1073,7 +1081,11 @@ impl TileRequestBackend for CTileRequestBackend {
                 c_abi::MLN_PLUGIN_TILE_RESPONSE_GEOJSON,
                 c_abi::mln_plugin_tile_response_data {
                     geojson: c_abi::mln_plugin_tile_json {
-                        json: view_from_str(json),
+                        json: c_abi::mln_json_value {
+                            size: size_of::<c_abi::mln_json_value>() as u32,
+                            kind: 1,
+                            data: view_from_str(json),
+                        },
                         times: Self::to_raw_times(times),
                     },
                 },
@@ -1389,7 +1401,7 @@ impl CMapHost {
             map_mode: c_abi::MLN_MAP_MODE_STATIC,
             event_mask: 0,
             tile_cache_enabled: true,
-            fallback_font_faces: view_empty(),
+            fallback_font_faces: c_abi::mln_json_value { size: 0, kind: 0, data: view_empty() },
             system_fonts_enabled: true,
             local_ideographs_enabled: true,
             terrain_skirt_length: 0,
@@ -1664,10 +1676,16 @@ impl CMapHost {
         };
         let opts = c_abi::mln_rendered_feature_query_options {
             size: size_of::<c_abi::mln_rendered_feature_query_options>() as u32,
-            fields: 0,
+            fields: if filter_json.is_some() { 1 << 1 } else { 0 },
             layer_ids: core::ptr::null(),
             layer_id_count: 0,
-            filter: filter_json.map_or_else(view_empty, view_from_str),
+            filter: filter_json.map_or(c_abi::mln_json_value { size: 0, kind: 0, data: view_empty() }, |json| {
+                c_abi::mln_json_value {
+                    size: size_of::<c_abi::mln_json_value>() as u32,
+                    kind: 1,
+                    data: view_from_str(json),
+                }
+            }),
         };
         let (comp, rx) = completion_channel::<(RawStatus, Vec<QueriedFeature>)>(on_query_done);
         let st = unsafe {

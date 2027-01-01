@@ -21,7 +21,7 @@ static mln_map create_loaded_map(mln_runtime runtime) {
 
 static void add_background_layer(mln_map map, const char* layer_json) {
   MLN_TEST_AWAIT_OK(mln_map_add_style_layer_json(
-    map, mln_buffer_view_from_cstr(layer_json), (mln_buffer_view){0},
+    map, MLN_TEST_JSON_VALUE(mln_buffer_view_from_cstr(layer_json)), (mln_buffer_view){0},
     &completion.descriptor, NULL
   ));
 }
@@ -92,7 +92,7 @@ static void a_group_publishes_one_render_update_at_its_end(void) {
   add_background_layer(map, "{\"id\":\"b\",\"type\":\"background\"}");
   MLN_TEST_AWAIT_OK(mln_map_set_style_layer_property(
     map, MLN_BUFFER_LITERAL("a"), MLN_BUFFER_LITERAL("background-color"),
-    MLN_BUFFER_LITERAL("\"#ff0000\""), &completion.descriptor, NULL
+    MLN_TEST_JSON_VALUE(MLN_BUFFER_LITERAL("\"#ff0000\"")), &completion.descriptor, NULL
   ));
   MLN_TEST_AWAIT_OK(mln_map_move_style_layer(
     map, MLN_BUFFER_LITERAL("a"), (mln_buffer_view){0}, &completion.descriptor,

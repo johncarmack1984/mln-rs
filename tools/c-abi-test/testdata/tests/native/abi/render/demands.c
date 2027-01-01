@@ -558,7 +558,7 @@ static void a_burst_of_held_commands_renders_in_one_frame(void) {
     commands[index] = mln_test_completion_default(0);
     MLN_TEST_OK(mln_map_set_style_layer_property(
       map, mln_test_buffer_view(&layer_ids[index], 1),
-      MLN_BUFFER_LITERAL("background-color"), MLN_BUFFER_LITERAL("\"#336699\""),
+      MLN_BUFFER_LITERAL("background-color"), MLN_TEST_JSON_VALUE(MLN_BUFFER_LITERAL("\"#336699\"")),
       &commands[index].descriptor, NULL
     ));
   }

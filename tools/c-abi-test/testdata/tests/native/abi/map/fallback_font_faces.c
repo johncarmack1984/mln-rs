@@ -31,7 +31,9 @@ static void a_map_loads_a_fallback_font_for_text_its_style_fonts_lack(void) {
   options.initial_extent =
     (mln_logical_extent){.width = 64, .height = 64, .scale_factor = 1.0};
   options.map_mode = MLN_MAP_MODE_STATIC;
-  options.fallback_font_faces = MLN_BUFFER_LITERAL(fallback_font_faces);
+  options.fields |= MLN_MAP_CREATE_OPTION_FALLBACK_FONT_FACES;
+  options.fallback_font_faces =
+    mln_json_value_from_text(MLN_BUFFER_LITERAL(fallback_font_faces));
   mln_map map = mln_test_create_map_with_options(runtime, &options);
   mln_test_load_style_and_wait(map, MLN_BUFFER_LITERAL(myanmar_style_json));
 
@@ -60,8 +62,8 @@ static void a_map_rejects_fallback_font_faces_that_are_not_font_files(void) {
   for (size_t index = 0; index < sizeof(invalid) / sizeof(invalid[0]);
        index += 1) {
     mln_map_create_options options = mln_test_map_options();
-    options.fallback_font_faces =
-      (mln_buffer_view){.data = invalid[index], .size = strlen(invalid[index])};
+    options.fields |= MLN_MAP_CREATE_OPTION_FALLBACK_FONT_FACES;
+    options.fallback_font_faces = mln_json_value_from_cstr(invalid[index]);
     mln_map map = MLN_HANDLE_NULL;
     TEST_ASSERT_EQUAL_INT_MESSAGE(
       MLN_STATUS_INVALID_ARGUMENT,

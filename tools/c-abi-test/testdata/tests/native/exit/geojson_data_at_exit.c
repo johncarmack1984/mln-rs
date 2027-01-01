@@ -17,15 +17,14 @@ int main(void) {
                          &completion, NULL
                        )
   );
+  const mln_json_value source_json = mln_json_value_from_cstr(
+    "{\"type\":\"geojson\",\"data\":{\"type\":\"FeatureCollection\","
+    "\"features\":[]}}"
+  );
   PROBE_AWAIT(
     "adding a GeoJSON source",
     mln_map_add_style_source_json(
-      map, mln_buffer_view_from_cstr("points"),
-      mln_buffer_view_from_cstr(
-        "{\"type\":\"geojson\",\"data\":{\"type\":\"FeatureCollection\","
-        "\"features\":[]}}"
-      ),
-      &completion, NULL
+      map, mln_buffer_view_from_cstr("points"), &source_json, &completion, NULL
     )
   );
   for (int index = 0; index < 10; index += 1) {
