@@ -81,6 +81,7 @@ pub enum LayerCompositeBlendMode {
     Saturation = 14,
 }
 
+#[cfg(not(target_family = "wasm"))]
 uniform_block! {
     /// The video frame shader's uniform block: the rows of the matrix that
     /// turns a YUV sample `(y, u, v, 1)` into straight RGB, and the size in

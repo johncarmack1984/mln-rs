@@ -120,6 +120,7 @@ pub static PROGRAMS: &[&Program] = &[
     &programs::SKY,
     &programs::ATMOSPHERE,
     &programs::LAYER_COMPOSITE,
+    #[cfg(not(target_family = "wasm"))]
     &programs::VIDEO_FRAME,
     &crate::render::terrain::programs::TERRAIN,
     &crate::render::terrain::programs::TERRAIN_DEPTH,

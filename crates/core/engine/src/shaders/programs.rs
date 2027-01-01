@@ -1,9 +1,13 @@
 //! The engine's programs.
 
-use mln_gfx::shaders::program::{Program, ProgramBuffer, ProgramTexture, Projection, Stages, Variants};
+#[cfg(not(target_family = "wasm"))]
+use mln_gfx::shaders::program::Variants;
+use mln_gfx::shaders::program::{Program, ProgramBuffer, ProgramTexture, Projection, Stages};
 use mln_gfx::shaders::source::Sources;
 
-use super::ubo::{AtmospherePropsUBO, LayerCompositeUBO, SkyPropsUBO, VideoFramePropsUBO};
+#[cfg(not(target_family = "wasm"))]
+use super::ubo::VideoFramePropsUBO;
+use super::ubo::{AtmospherePropsUBO, LayerCompositeUBO, SkyPropsUBO};
 use super::{glsl, hlsl, msl, wgsl};
 use crate::draw::POS;
 
@@ -114,6 +118,7 @@ pub static LAYER_COMPOSITE: Program = Program {
 /// A video frame's planes, in memory or imported from the GPU, drawn into
 /// an RGBA texture of the frame's size. NV12 stores Cb and Cr together
 /// in the second plane. I420 stores Cr in a separate third plane.
+#[cfg(not(target_family = "wasm"))]
 pub static VIDEO_FRAME: Program = Program {
     name: "VideoFrameShader",
     buffers: &[ProgramBuffer::uniform::<VideoFramePropsUBO>("props", 0, Stages::Fragment)],

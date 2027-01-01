@@ -437,6 +437,7 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
 /// A video frame's planes, drawn into a texture of the frame's size: each
 /// fragment samples the planes where its texel is, and turns a YUV sample
 /// into RGB.
+#[cfg(not(target_family = "wasm"))]
 pub(crate) const VIDEO_FRAME: WgslSource = WgslSource {
     vertex: &[mln_gfx::minify_wgsl!(
         r"

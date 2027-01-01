@@ -380,6 +380,7 @@ float4 main(Varyings input) : SV_Target {
     )],
 };
 
+#[cfg(not(target_family = "wasm"))]
 pub(crate) const VIDEO_FRAME: HlslSource = HlslSource {
     shared: CLIPPING_MASK.shared,
     vertex: &[mln_gfx::minify_hlsl!(

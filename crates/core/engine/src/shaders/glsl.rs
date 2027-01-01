@@ -386,6 +386,7 @@ pub(crate) const ATMOSPHERE_ES: GlslEsSource = ATMOSPHERE.es(&GlslEsDeclarations
 /// A video frame's planes, drawn into a texture of the frame's size: each
 /// fragment samples the planes where its texel is, and turns a YUV sample
 /// into RGB.
+#[cfg(not(target_family = "wasm"))]
 pub(crate) const VIDEO_FRAME: GlslSource = GlslSource {
     vertex: &[mln_gfx::glsl_section!(
         r"
@@ -422,4 +423,5 @@ void main() {
     )],
 };
 
+#[cfg(not(target_family = "wasm"))]
 pub(crate) const VIDEO_FRAME_ES: GlslEsSource = VIDEO_FRAME.es(&GlslEsDeclarations::DEFAULT);

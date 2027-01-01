@@ -3,12 +3,17 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Weak};
+#[cfg(not(target_family = "wasm"))]
 use std::time::Duration;
 
 use mln_style::collections::VecMap;
+#[cfg(not(target_family = "wasm"))]
 use mln_style::time::Instant;
-use parking_lot::{Condvar, Mutex, MutexGuard};
+use parking_lot::Mutex;
+#[cfg(not(target_family = "wasm"))]
+use parking_lot::{Condvar, MutexGuard};
 
+#[cfg(not(target_family = "wasm"))]
 use crate::exec::{panic, thread};
 use crate::storage::network_monitor::{self, MonitorCallback, PlatformMonitor};
 
@@ -139,12 +144,9 @@ type StartMonitorFn = Box<dyn Fn(MonitorCallback) -> Option<Box<dyn PlatformMoni
 /// operating system register a new one.
 #[cfg(not(target_family = "wasm"))]
 const IDLE_TIMEOUT: Duration = Duration::from_secs(5);
-/// The browser's monitor is two event listeners, and its one thread can't wait
-/// out a timeout, so it stops as soon as its last consumer lets go.
-#[cfg(target_family = "wasm")]
-const IDLE_TIMEOUT: Duration = Duration::ZERO;
 
 /// Where a [`NetworkController`] reads the time for its idle timeout.
+#[cfg(not(target_family = "wasm"))]
 enum Clock {
     System,
     /// A test's clock, which moves only when the test advances it.
@@ -152,6 +154,7 @@ enum Clock {
     Held(Arc<tests::HeldClock>),
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl Clock {
     fn now(&self) -> Instant {
         match self {
@@ -181,8 +184,10 @@ struct MonitorState {
     monitor: Option<Box<dyn PlatformMonitor>>,
     observed: Option<Status>,
     /// When a monitor without consumers stops; `None` keeps it running.
+    #[cfg(not(target_family = "wasm"))]
     idle_until: Option<Instant>,
     /// Whether a thread waits for `idle_until` to stop the monitor.
+    #[cfg(not(target_family = "wasm"))]
     reaping: bool,
 }
 
@@ -206,8 +211,11 @@ pub struct NetworkController {
     /// status. Never held while starting or dropping a [`PlatformMonitor`].
     state: Mutex<MonitorState>,
     /// Wakes the thread waiting to stop an idle monitor when `state` changes.
+    #[cfg(not(target_family = "wasm"))]
     idle: Condvar,
+    #[cfg(not(target_family = "wasm"))]
     idle_timeout: Duration,
+    #[cfg(not(target_family = "wasm"))]
     clock: Clock,
     start_monitor: StartMonitorFn,
 }
@@ -239,9 +247,28 @@ impl NetworkController {
     /// the current platform's OS network monitor.
     #[must_use]
     pub fn new() -> Arc<Self> {
-        Self::with_starter(Box::new(network_monitor::start), IDLE_TIMEOUT, Clock::System)
+        #[cfg(not(target_family = "wasm"))]
+        {
+            Self::with_starter(Box::new(network_monitor::start), IDLE_TIMEOUT, Clock::System)
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            Arc::new(Self {
+                status: Arc::new(NetworkStatus::new()),
+                lifecycle: Mutex::new(()),
+                state: Mutex::new(MonitorState {
+                    mode: NetworkMode::Automatic,
+                    users: 0,
+                    generation: 0,
+                    monitor: None,
+                    observed: None,
+                }),
+                start_monitor: Box::new(network_monitor::start),
+            })
+        }
     }
 
+    #[cfg(not(target_family = "wasm"))]
     fn with_starter(start_monitor: StartMonitorFn, idle_timeout: Duration, clock: Clock) -> Arc<Self> {
         Arc::new(Self {
             status: Arc::new(NetworkStatus::new()),
@@ -333,6 +360,7 @@ impl NetworkController {
         };
 
         // A thread waiting to stop an idle monitor has nothing left to stop.
+        #[cfg(not(target_family = "wasm"))]
         self.idle.notify_all();
         // Stop any previous monitor outside `state` so its callbacks can exit.
         drop(old_monitor);
@@ -351,6 +379,7 @@ impl NetworkController {
             let mut state = self.state.lock();
             let dead = self.retire_if_dead(&mut state);
             state.users += 1;
+            #[cfg(not(target_family = "wasm"))]
             if state.users == 1 && state.reaping {
                 // The idle monitor serves this consumer; its reaper can go.
                 self.idle.notify_all();
@@ -401,28 +430,39 @@ impl NetworkController {
 
     fn release_guard(self: &Arc<Self>) {
         let _lifecycle = self.lifecycle.lock();
+        #[cfg(not(target_family = "wasm"))]
         let mut reap = false;
         let old_monitor = {
             let mut state = self.state.lock();
             state.users = state.users.saturating_sub(1);
             if state.users > 0 || state.monitor.is_none() {
                 None
-            } else if self.idle_timeout.is_zero() || state.monitor.as_ref().is_some_and(|monitor| !monitor.is_alive()) {
-                self.retire(&mut state)
             } else {
-                // Keep the monitor for a consumer that comes back soon.
-                state.idle_until = self.clock.now().checked_add(self.idle_timeout);
-                if state.reaping {
-                    self.idle.notify_all();
-                } else if state.idle_until.is_some() {
-                    state.reaping = true;
-                    reap = true;
+                #[cfg(target_family = "wasm")]
+                {
+                    // The browser's monitor is two event listeners, and its one
+                    // thread can't wait out a timeout, so it stops immediately.
+                    self.retire(&mut state)
                 }
-                None
+                #[cfg(not(target_family = "wasm"))]
+                if self.idle_timeout.is_zero() || state.monitor.as_ref().is_some_and(|monitor| !monitor.is_alive()) {
+                    self.retire(&mut state)
+                } else {
+                    // Keep the monitor for a consumer that comes back soon.
+                    state.idle_until = self.clock.now().checked_add(self.idle_timeout);
+                    if state.reaping {
+                        self.idle.notify_all();
+                    } else if state.idle_until.is_some() {
+                        state.reaping = true;
+                        reap = true;
+                    }
+                    None
+                }
             }
         };
         drop(old_monitor);
 
+        #[cfg(not(target_family = "wasm"))]
         if reap {
             let controller = Arc::clone(self);
             if let Err(_error) = thread::spawn("NetworkMonitorIdle", move || controller.reap_when_idle()) {
@@ -455,6 +495,7 @@ impl NetworkController {
 
     /// Waits until the idle monitor's time is up, then stops it, unless a
     /// consumer came back, automatic mode ended, or the monitor stopped.
+    #[cfg(not(target_family = "wasm"))]
     fn reap_when_idle(&self) {
         let result = panic::catch(|| {
             let old_monitor = {
