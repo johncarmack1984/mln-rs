@@ -1503,3 +1503,188 @@ pub fn decode_draws_push_borrowed<'p, R>(
         Ok(f(target_handle, mesh_handle, tile, options, &slices))
     }
 }
+
+// Shader program creation (`HOST_OP_PROGRAM_CREATE`)
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Wire)]
+pub enum WireShaderStages {
+    Vertex,
+    Fragment,
+    Both,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Wire)]
+pub enum WireProjectionMode {
+    #[default]
+    None,
+    PerDraw,
+    Own,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Wire)]
+pub enum WireVariants {
+    #[default]
+    All,
+    Standing,
+    PerVertex,
+    Defined(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Wire)]
+pub enum WireBlockMemberType {
+    Float,
+    Int,
+    Uint,
+    Vec2,
+    Vec3,
+    Vec4,
+    Mat4,
+    Vec4Array(u32),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Wire)]
+pub struct WireBlockMember {
+    pub name: String,
+    pub ty: WireBlockMemberType,
+    pub offset: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Wire)]
+pub struct WireBlockDesc {
+    pub name: String,
+    pub byte_size: u32,
+    pub members: Vec<WireBlockMember>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Wire)]
+pub enum WireBufferKind {
+    Uniform,
+    DrawUniform,
+    Storage,
+    VerticesUint,
+    VerticesFloat,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Wire)]
+pub struct WireBufferDesc {
+    pub name: String,
+    pub kind: WireBufferKind,
+    pub slot: u32,
+    pub stages: WireShaderStages,
+    pub variants: WireVariants,
+    pub block: Option<WireBlockDesc>,
+    pub storage_stride: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Wire)]
+pub struct WireAttributeDesc {
+    pub name: String,
+    pub format: WireAttributeFormat,
+    pub variants: WireVariants,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Wire)]
+pub enum WireTextureRead {
+    #[default]
+    Filtered,
+    Unfiltered,
+    Texels,
+    DepthCompare,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Wire)]
+pub struct WireTextureDesc {
+    pub name: String,
+    pub read: WireTextureRead,
+    pub stages: WireShaderStages,
+    pub variants: WireVariants,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Wire)]
+pub enum WireGlslPrecision {
+    Low,
+    Medium,
+    High,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Wire)]
+pub struct WireWgslSource {
+    pub vertex: String,
+    pub fragment: String,
+    pub prelude: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Wire)]
+pub struct WireMslSource {
+    pub vertex_main_function: String,
+    pub fragment_main_function: String,
+    pub source: String,
+    pub fast_math: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Wire)]
+pub struct WireHlslSource {
+    pub shared: String,
+    pub vertex: String,
+    pub fragment: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Wire)]
+pub struct WireGlslEsMemberPrecision {
+    pub block_name: String,
+    pub precision: WireGlslPrecision,
+    pub member_names: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Wire)]
+pub struct WireGlslEsAttributePrecision {
+    pub precision: WireGlslPrecision,
+    pub attribute_names: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Wire)]
+pub struct WireGlslEsSource {
+    pub vertex: String,
+    pub fragment: String,
+    pub member_precisions: Vec<WireGlslEsMemberPrecision>,
+    pub attribute_precisions: Vec<WireGlslEsAttributePrecision>,
+    pub highp_samplers: Vec<String>,
+}
+
+/// Complete multi-backend shader program descriptor for `HOST_OP_PROGRAM_CREATE`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Wire)]
+pub struct WireProgramDesc {
+    pub name: String,
+    pub buffers: Vec<WireBufferDesc>,
+    pub paint_params: Option<WireShaderStages>,
+    pub projection: WireProjectionMode,
+    pub clip_layer_depth: bool,
+    pub attributes: Vec<WireAttributeDesc>,
+    pub instance_attributes: Vec<WireAttributeDesc>,
+    pub textures: Vec<WireTextureDesc>,
+    pub properties: Vec<String>,
+    pub wgsl: Option<WireWgslSource>,
+    pub msl: Option<WireMslSource>,
+    pub hlsl: Option<WireHlslSource>,
+    pub spirv: Option<Vec<u8>>,
+    pub glsl_es: Option<WireGlslEsSource>,
+}
+
+// Standalone sprites (`GUEST_OP_SPRITE_PREPARE`, `GUEST_OP_SPRITE_CREATE_INSTANCE`)
+
+#[derive(Clone, Debug, PartialEq, Wire)]
+pub struct WireSpriteRequest {
+    pub name: String,
+    pub options: String,
+    pub density: f32,
+    pub file: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Wire)]
+pub struct WireSpriteInfo {
+    pub width: u32,
+    pub height: u32,
+    pub pixel_ratio: f32,
+    pub sdf: bool,
+    pub render: bool,
+}

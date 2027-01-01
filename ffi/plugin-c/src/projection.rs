@@ -123,7 +123,7 @@ impl<P: ProjectionPlugin> GuestRegistration for ProjReg<P> {
 
 pub(crate) fn register_projection<P: ProjectionPlugin>(host: HostClient, plugin: P) -> Result<()> {
     let desc = projection_desc_to_json(&plugin.desc());
-    let desc_json = mln_plugin_abi::encode_json(&desc).map_err(abi_err)?;
+    let desc_json = mln_plugin_abi::encode_json(&desc);
     host.register(HostOp::RegisterProjection, &desc_json, Arc::new(ProjReg { plugin }))?;
     Ok(())
 }

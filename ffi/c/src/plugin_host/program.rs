@@ -8,12 +8,11 @@ use mln_plugin::{
     GlslEsAttributePrecision, GlslEsMemberPrecision, GlslEsSource, GlslPrecision, HlslSource, MslSource, ProgramDesc,
     ProjectionUniforms, ShaderStages, TextureDesc, TextureRead, Variants, WgslSource,
 };
-use mln_plugin_abi::json::{
-    AttributeFormatJson, BlockMemberTypeJson, BufferKindJson, GlslPrecisionJson, ProgramDescJson, ProjectionModeJson,
-    ShaderStagesJson, TextureReadJson, VariantsJson,
+use mln_plugin_abi::wire::{
+    NameReq, U32Reply, WireAttributeFormat, WireBlockMemberType, WireBufferKind, WireGlslPrecision, WireProgramDesc,
+    WireProjectionMode, WireShaderStages, WireTextureRead, WireVariants,
 };
-use mln_plugin_abi::wire::{NameReq, U32Reply, WireAttributeFormat};
-use mln_plugin_abi::{decode_json, decode_wire, pod};
+use mln_plugin_abi::{decode_wire, pod};
 use mln_style::error::ErrorKind;
 
 use crate::error::Error;
@@ -44,7 +43,11 @@ pub(crate) fn resolve_uniform_block(program: &'static Program, buffer_name: &str
 }
 
 pub(crate) fn wire_to_attribute_format(format: WireAttributeFormat) -> AttributeDataType {
-    let sdk = match format {
+    mln_engine::plugin::to_attribute_format(wire_to_sdk_attribute_format(format))
+}
+
+const fn wire_to_sdk_attribute_format(format: WireAttributeFormat) -> AttributeFormat {
+    match format {
         WireAttributeFormat::Byte => AttributeFormat::Byte,
         WireAttributeFormat::Byte2 => AttributeFormat::Byte2,
         WireAttributeFormat::Byte3 => AttributeFormat::Byte3,
@@ -74,110 +77,75 @@ pub(crate) fn wire_to_attribute_format(format: WireAttributeFormat) -> Attribute
         WireAttributeFormat::Float3 => AttributeFormat::Float3,
         WireAttributeFormat::Float4 => AttributeFormat::Float4,
         WireAttributeFormat::UByte4Normalized => AttributeFormat::UByte4Normalized,
-    };
-    mln_engine::plugin::to_attribute_format(sdk)
-}
-
-fn json_to_attribute_format(format: AttributeFormatJson) -> AttributeFormat {
-    match format {
-        AttributeFormatJson::Byte => AttributeFormat::Byte,
-        AttributeFormatJson::Byte2 => AttributeFormat::Byte2,
-        AttributeFormatJson::Byte3 => AttributeFormat::Byte3,
-        AttributeFormatJson::Byte4 => AttributeFormat::Byte4,
-        AttributeFormatJson::UByte => AttributeFormat::UByte,
-        AttributeFormatJson::UByte2 => AttributeFormat::UByte2,
-        AttributeFormatJson::UByte3 => AttributeFormat::UByte3,
-        AttributeFormatJson::UByte4 => AttributeFormat::UByte4,
-        AttributeFormatJson::Short => AttributeFormat::Short,
-        AttributeFormatJson::Short2 => AttributeFormat::Short2,
-        AttributeFormatJson::Short3 => AttributeFormat::Short3,
-        AttributeFormatJson::Short4 => AttributeFormat::Short4,
-        AttributeFormatJson::UShort => AttributeFormat::UShort,
-        AttributeFormatJson::UShort2 => AttributeFormat::UShort2,
-        AttributeFormatJson::UShort3 => AttributeFormat::UShort3,
-        AttributeFormatJson::UShort4 => AttributeFormat::UShort4,
-        AttributeFormatJson::Int => AttributeFormat::Int,
-        AttributeFormatJson::Int2 => AttributeFormat::Int2,
-        AttributeFormatJson::Int3 => AttributeFormat::Int3,
-        AttributeFormatJson::Int4 => AttributeFormat::Int4,
-        AttributeFormatJson::UInt => AttributeFormat::UInt,
-        AttributeFormatJson::UInt2 => AttributeFormat::UInt2,
-        AttributeFormatJson::UInt3 => AttributeFormat::UInt3,
-        AttributeFormatJson::UInt4 => AttributeFormat::UInt4,
-        AttributeFormatJson::Float => AttributeFormat::Float,
-        AttributeFormatJson::Float2 => AttributeFormat::Float2,
-        AttributeFormatJson::Float3 => AttributeFormat::Float3,
-        AttributeFormatJson::Float4 => AttributeFormat::Float4,
-        AttributeFormatJson::UByte4Normalized => AttributeFormat::UByte4Normalized,
     }
 }
 
-fn to_stages(stages: ShaderStagesJson) -> ShaderStages {
+fn to_stages(stages: WireShaderStages) -> ShaderStages {
     match stages {
-        ShaderStagesJson::Vertex => ShaderStages::Vertex,
-        ShaderStagesJson::Fragment => ShaderStages::Fragment,
-        ShaderStagesJson::Both => ShaderStages::Both,
+        WireShaderStages::Vertex => ShaderStages::Vertex,
+        WireShaderStages::Fragment => ShaderStages::Fragment,
+        WireShaderStages::Both => ShaderStages::Both,
     }
 }
 
-fn to_projection(mode: ProjectionModeJson) -> ProjectionUniforms {
+fn to_projection(mode: WireProjectionMode) -> ProjectionUniforms {
     match mode {
-        ProjectionModeJson::None => ProjectionUniforms::None,
-        ProjectionModeJson::PerDraw => ProjectionUniforms::PerDraw,
-        ProjectionModeJson::Own => ProjectionUniforms::Own,
+        WireProjectionMode::None => ProjectionUniforms::None,
+        WireProjectionMode::PerDraw => ProjectionUniforms::PerDraw,
+        WireProjectionMode::Own => ProjectionUniforms::Own,
     }
 }
 
-fn to_variants(variants: &VariantsJson) -> Variants<'_> {
+fn to_variants(variants: &WireVariants) -> Variants<'_> {
     match variants {
-        VariantsJson::All => Variants::All,
-        VariantsJson::Standing => Variants::Standing,
-        VariantsJson::PerVertex => Variants::PerVertex,
-        VariantsJson::Defined(name) => Variants::Defined(name),
+        WireVariants::All => Variants::All,
+        WireVariants::Standing => Variants::Standing,
+        WireVariants::PerVertex => Variants::PerVertex,
+        WireVariants::Defined(name) => Variants::Defined(name),
     }
 }
 
-fn to_member_type(ty: BlockMemberTypeJson) -> BlockMemberType {
+fn to_member_type(ty: WireBlockMemberType) -> BlockMemberType {
     match ty {
-        BlockMemberTypeJson::Float => BlockMemberType::Float,
-        BlockMemberTypeJson::Int => BlockMemberType::Int,
-        BlockMemberTypeJson::Uint => BlockMemberType::Uint,
-        BlockMemberTypeJson::Vec2 => BlockMemberType::Vec2,
-        BlockMemberTypeJson::Vec3 => BlockMemberType::Vec3,
-        BlockMemberTypeJson::Vec4 => BlockMemberType::Vec4,
-        BlockMemberTypeJson::Mat4 => BlockMemberType::Mat4,
-        BlockMemberTypeJson::Vec4Array(n) => BlockMemberType::Vec4Array(n),
+        WireBlockMemberType::Float => BlockMemberType::Float,
+        WireBlockMemberType::Int => BlockMemberType::Int,
+        WireBlockMemberType::Uint => BlockMemberType::Uint,
+        WireBlockMemberType::Vec2 => BlockMemberType::Vec2,
+        WireBlockMemberType::Vec3 => BlockMemberType::Vec3,
+        WireBlockMemberType::Vec4 => BlockMemberType::Vec4,
+        WireBlockMemberType::Mat4 => BlockMemberType::Mat4,
+        WireBlockMemberType::Vec4Array(n) => BlockMemberType::Vec4Array(n),
     }
 }
 
-fn to_buffer_kind(kind: BufferKindJson) -> BufferKind {
+fn to_buffer_kind(kind: WireBufferKind) -> BufferKind {
     match kind {
-        BufferKindJson::Uniform => BufferKind::Uniform,
-        BufferKindJson::DrawUniform => BufferKind::DrawUniform,
-        BufferKindJson::Storage => BufferKind::Storage,
-        BufferKindJson::VerticesUint => BufferKind::VerticesUint,
-        BufferKindJson::VerticesFloat => BufferKind::VerticesFloat,
+        WireBufferKind::Uniform => BufferKind::Uniform,
+        WireBufferKind::DrawUniform => BufferKind::DrawUniform,
+        WireBufferKind::Storage => BufferKind::Storage,
+        WireBufferKind::VerticesUint => BufferKind::VerticesUint,
+        WireBufferKind::VerticesFloat => BufferKind::VerticesFloat,
     }
 }
 
-fn to_texture_read(read: TextureReadJson) -> TextureRead {
+fn to_texture_read(read: WireTextureRead) -> TextureRead {
     match read {
-        TextureReadJson::Filtered => TextureRead::Filtered,
-        TextureReadJson::Unfiltered => TextureRead::Unfiltered,
-        TextureReadJson::Texels => TextureRead::Texels,
-        TextureReadJson::DepthCompare => TextureRead::DepthCompare,
+        WireTextureRead::Filtered => TextureRead::Filtered,
+        WireTextureRead::Unfiltered => TextureRead::Unfiltered,
+        WireTextureRead::Texels => TextureRead::Texels,
+        WireTextureRead::DepthCompare => TextureRead::DepthCompare,
     }
 }
 
-fn to_precision(precision: GlslPrecisionJson) -> GlslPrecision {
+fn to_precision(precision: WireGlslPrecision) -> GlslPrecision {
     match precision {
-        GlslPrecisionJson::Low => GlslPrecision::Low,
-        GlslPrecisionJson::Medium => GlslPrecision::Medium,
-        GlslPrecisionJson::High => GlslPrecision::High,
+        WireGlslPrecision::Low => GlslPrecision::Low,
+        WireGlslPrecision::Medium => GlslPrecision::Medium,
+        WireGlslPrecision::High => GlslPrecision::High,
     }
 }
 
-fn create_program_from_json(desc: &ProgramDescJson) -> Result<&'static Program, Error> {
+fn create_program_from_wire(desc: &WireProgramDesc) -> Result<&'static Program, Error> {
     let block_members: Vec<Option<Vec<BlockMember<'_>>>> = desc
         .buffers
         .iter()
@@ -215,7 +183,7 @@ fn create_program_from_json(desc: &ProgramDescJson) -> Result<&'static Program, 
         .iter()
         .map(|a| AttributeDesc {
             name: &a.name,
-            format: json_to_attribute_format(a.format),
+            format: wire_to_sdk_attribute_format(a.format),
             variants: to_variants(&a.variants),
         })
         .collect();
@@ -225,7 +193,7 @@ fn create_program_from_json(desc: &ProgramDescJson) -> Result<&'static Program, 
         .iter()
         .map(|a| AttributeDesc {
             name: &a.name,
-            format: json_to_attribute_format(a.format),
+            format: wire_to_sdk_attribute_format(a.format),
             variants: to_variants(&a.variants),
         })
         .collect();
@@ -308,8 +276,8 @@ fn create_program_from_json(desc: &ProgramDescJson) -> Result<&'static Program, 
 }
 
 pub(crate) fn create_program(owner: HandleOwner, req: &[u8]) -> Result<HostReply, Error> {
-    let desc: ProgramDescJson = decode_json(req).map_err(abi_error)?;
-    let program = create_program_from_json(&desc)?;
+    let desc: WireProgramDesc = decode_wire(req).map_err(abi_error)?;
+    let program = create_program_from_wire(&desc)?;
     let handle = next_handle();
     GLOBAL_HANDLES.lock().programs.insert(owner, handle, program);
     Ok(HostReply::reply(pod::encode_u64(handle).to_vec()))

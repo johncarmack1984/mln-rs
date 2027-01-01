@@ -3161,8 +3161,6 @@ name = "mln-rs-plugin-abi"
 version = "0.0.28"
 dependencies = [
  "mln-rs-wire",
- "serde",
- "serde_json",
 ]
 
 [[package]]

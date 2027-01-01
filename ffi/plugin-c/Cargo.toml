@@ -38,7 +38,6 @@ crate-type = ["cdylib"]
 mln_plugin.workspace = true
 mln_plugin_abi.workspace = true
 mln_wire.workspace = true
-serde_json.workspace = true
 
 [dev-dependencies]
 mln_vector_sprites.workspace = true
@@ -59,6 +58,7 @@ mln_space = { workspace = true, default-features = true }
 mln_style.workspace = true
 parking_lot.workspace = true
 render_test.workspace = true
+serde_json.workspace = true
 tempfile.workspace = true
 
 [lints]

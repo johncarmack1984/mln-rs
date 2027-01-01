@@ -2,8 +2,8 @@
 //! and plugins (`ffi/plugin-c`), on both native targets and
 //! `wasm32-unknown-unknown`.
 //!
-//! This crate intentionally depends only on `mln_wire`, `serde`, and
-//! `serde_json` — never on `mln_engine`, `mln_style`, `mln_gfx`, `mln_c`, or
+//! This crate intentionally depends only on `mln_wire` — never on `serde`,
+//! `serde_json`, `mln_engine`, `mln_style`, `mln_gfx`, `mln_c`, or
 //! `mln_plugin`.
 
 #![forbid(unsafe_code)]
@@ -22,8 +22,6 @@ use core::fmt;
 use mln_wire::Wire;
 pub use opcodes::{GuestOp, HostOp};
 pub use scratch::{ReplyBytes, ScratchBuf};
-use serde::Serialize;
-use serde::de::DeserializeOwned;
 
 /// Plugin ABI epoch (`MLN_PLUGIN_ABI_VERSION` in `maplibre_plugin_abi.h`).
 /// It stays at zero until we guarantee ABI compatibility across releases.
@@ -110,18 +108,15 @@ pub(crate) fn wire_error_str(err: mln_wire::Error) -> &'static str {
 }
 
 /// Encodes a cold-path JSON descriptor to UTF-8 bytes.
-pub fn encode_json<T: Serialize>(value: &T) -> Result<Vec<u8>, AbiError> {
-    serde_json::to_vec(value).map_err(|err| AbiError::Json(err.to_string()))
+#[must_use]
+pub fn encode_json<T: json::AbiJson>(value: &T) -> Vec<u8> {
+    mln_wire::json::to_string(&value.to_json_value()).into_bytes()
 }
 
 /// Decodes a cold-path JSON descriptor from UTF-8 bytes.
-pub fn decode_json<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, AbiError> {
-    serde_json::from_slice(bytes).map_err(|err| AbiError::Json(err.to_string()))
-}
-
-/// Decodes an optional JSON descriptor, returning `T::default()` for empty input.
-pub fn decode_json_or_default<T: DeserializeOwned + Default>(bytes: &[u8]) -> Result<T, AbiError> {
-    if bytes.is_empty() { Ok(T::default()) } else { decode_json(bytes) }
+pub fn decode_json<T: json::AbiJson>(bytes: &[u8]) -> Result<T, AbiError> {
+    let value = mln_wire::json::parse_bytes(bytes).map_err(|err| AbiError::Json(err.to_string()))?;
+    T::from_json_value(&value)
 }
 
 #[cfg(test)]

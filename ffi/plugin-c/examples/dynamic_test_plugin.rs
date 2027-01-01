@@ -354,7 +354,7 @@ fn parse_config(registrar: &PluginRegistrar<'_>) -> Result<(Color, String)> {
     let mut color = Color::rgba(0.0, 1.0, 0.0, 1.0);
     let mut tag = "default".to_owned();
     if let Some(value) = registrar.config_json()? {
-        if let Some(arr) = value.get("color").and_then(serde_json::Value::as_array) {
+        if let Some(arr) = value.get("color").and_then(mln_wire::json::Value::as_array) {
             if arr.len() != 4 {
                 return Err(Error::invalid_argument("config.color must be an array of 4 numbers"));
             }
@@ -364,7 +364,7 @@ fn parse_config(registrar: &PluginRegistrar<'_>) -> Result<(Color, String)> {
             let a = arr[3].as_f64().ok_or_else(|| Error::invalid_argument("config.color[3] must be a number"))? as f32;
             color = Color::rgba(r, g, b, a);
         }
-        if let Some(t) = value.get("tag").and_then(serde_json::Value::as_str) {
+        if let Some(t) = value.get("tag").and_then(mln_wire::json::Value::as_str) {
             tag = t.to_owned();
         }
     }

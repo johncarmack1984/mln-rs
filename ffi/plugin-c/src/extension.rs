@@ -184,7 +184,7 @@ impl<M: StyleMember> GuestRegistration for MemberReg<M> {
 
 pub(crate) fn register_member<M: StyleMember>(host: HostClient, member: M) -> Result<()> {
     let desc = MemberDescJson { name: member.name().to_owned(), place: member_place_to_json(member.place()) };
-    let desc_json = mln_plugin_abi::encode_json(&desc).map_err(abi_err)?;
+    let desc_json = mln_plugin_abi::encode_json(&desc);
     host.register(HostOp::RegisterMember, &desc_json, Arc::new(MemberReg { member }))?;
     Ok(())
 }
@@ -463,7 +463,7 @@ pub(crate) fn register_feature_transform<T: FeatureTransform>(host: HostClient, 
         return Err(Error::invalid_argument("feature transform name must not be empty"));
     }
     let desc = FeatureTransformDescJson { name: name.to_owned() };
-    let desc_json = mln_plugin_abi::encode_json(&desc).map_err(abi_err)?;
+    let desc_json = mln_plugin_abi::encode_json(&desc);
     host.register(HostOp::RegisterFeatureTransform, &desc_json, Arc::new(FeatureTransformReg { transform }))?;
     Ok(())
 }

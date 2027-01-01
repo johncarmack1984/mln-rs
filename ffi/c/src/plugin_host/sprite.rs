@@ -5,8 +5,8 @@ use std::sync::Arc;
 use mln_engine::draw::{Group, Resources};
 use mln_engine::plugin::host::{SpriteProvider, SpriteRenderer, SpriteResult};
 use mln_plugin::{PreparedSprite, SpriteRequest, StyleImageInfo};
-use mln_plugin_abi::json::{SpriteInfoJson, SpriteRequestJson};
-use mln_plugin_abi::{GuestOp, decode_json, encode_json, pod};
+use mln_plugin_abi::wire::{WireSpriteInfo, WireSpriteRequest};
+use mln_plugin_abi::{GuestOp, decode_wire, encode_wire, pod};
 use mln_style::error::ErrorKind;
 
 use super::resources::HostResources;
@@ -32,7 +32,7 @@ impl SpriteProvider for Plugin {
         &self.name
     }
     fn prepare(&self, r: SpriteRequest<'_>) -> mln_plugin::Result<PreparedSprite> {
-        let req = encode_json(&SpriteRequestJson {
+        let req = encode_wire(&WireSpriteRequest {
             name: r.name.to_owned(),
             options: r.options.to_owned(),
             density: r.density,
@@ -47,7 +47,7 @@ impl SpriteProvider for Plugin {
                 &req,
                 r.data.unwrap_or_default(),
                 |reply, data| {
-                    let m: SpriteInfoJson = decode_json(reply).map_err(abi_error)?;
+                    let m: WireSpriteInfo = decode_wire(reply).map_err(abi_error)?;
                     let info =
                         StyleImageInfo { width: m.width, height: m.height, pixel_ratio: m.pixel_ratio, sdf: m.sdf };
                     if data.len() > 64 * 1024 * 1024 {
@@ -63,7 +63,7 @@ impl SpriteProvider for Plugin {
             .map_err(native)
     }
     fn create(&self, info: StyleImageInfo, recipe: &[u8]) -> mln_plugin::Result<Box<dyn SpriteRenderer>> {
-        let req = encode_json(&SpriteInfoJson {
+        let req = encode_wire(&WireSpriteInfo {
             width: info.width,
             height: info.height,
             pixel_ratio: info.pixel_ratio,

@@ -8,7 +8,7 @@ use mln_plugin::{Program, ProgramDesc, Result};
 use mln_plugin_abi::HostOp;
 use mln_plugin_abi::wire::{NameReq, U32Reply};
 
-use crate::convert::{abi_err, program_desc_to_json};
+use crate::convert::{abi_err, program_desc_to_wire};
 use crate::transport::HostClient;
 
 #[derive(Debug)]
@@ -49,7 +49,7 @@ impl ProgramHandle for AbiProgram {
 }
 
 pub(crate) fn create_program(host: HostClient, desc: &ProgramDesc<'_>) -> Result<Program> {
-    let desc_json = mln_plugin_abi::encode_json(&program_desc_to_json(desc)).map_err(abi_err)?;
-    let handle = host.call_u64(HostOp::ProgramCreate, 0, &desc_json, &[])?;
+    let desc_wire = mln_plugin_abi::encode_wire(&program_desc_to_wire(desc)).map_err(abi_err)?;
+    let handle = host.call_u64(HostOp::ProgramCreate, 0, &desc_wire, &[])?;
     Ok(Program::from_handle(Arc::new(AbiProgram { host, handle })))
 }

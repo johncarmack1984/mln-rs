@@ -102,7 +102,7 @@ pub(crate) fn register_expression<P: ExpressionPlugin>(host: HostClient, plugin:
         });
     }
     let desc = ExprFunctionDescJson { name: plugin.name().to_owned(), overloads };
-    let desc_json = mln_plugin_abi::encode_json(&desc).map_err(abi_err)?;
+    let desc_json = mln_plugin_abi::encode_json(&desc);
     host.register(HostOp::RegisterExpression, &desc_json, Arc::new(ExprReg { plugin }))?;
     Ok(())
 }

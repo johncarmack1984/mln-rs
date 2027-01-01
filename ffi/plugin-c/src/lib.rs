@@ -60,11 +60,11 @@ impl<'a> PluginRegistrar<'a> {
     }
 
     /// Configuration bytes parsed as JSON, or `Ok(None)` when empty.
-    pub fn config_json(&self) -> Result<Option<serde_json::Value>> {
+    pub fn config_json(&self) -> Result<Option<mln_wire::json::Value>> {
         if self.config.is_empty() {
             return Ok(None);
         }
-        serde_json::from_slice(self.config)
+        mln_wire::json::parse_bytes(self.config)
             .map(Some)
             .map_err(|err| Error::invalid_argument(format!("invalid plugin config JSON: {err}")))
     }

@@ -249,9 +249,9 @@ typedef enum mln_plugin_host_op : uint32_t {
   MLN_PLUGIN_HOST_OP_CLOCK_NOW_NS = 0x0010u,
 
   /* 0x0100: Shader programs & ground-height caches */
-  /** For Vulkan, the JSON program descriptor supplies `spirv` as a
-   * base64-encoded pack from the offline compiler. `glsl_es` supplies OpenGL
-   * ES. */
+  /** Creates a shader program from a wire-encoded `WireProgramDesc`. For
+   * Vulkan, `spirv` carries raw SPIR-V pack bytes from the offline compiler.
+   * `glsl_es` supplies OpenGL ES. */
   MLN_PLUGIN_HOST_OP_PROGRAM_CREATE = 0x0101u,
   MLN_PLUGIN_HOST_OP_PROGRAM_RELEASE = 0x0102u,
   MLN_PLUGIN_HOST_OP_PROGRAM_BUFFER_ID = 0x0103u,
@@ -460,14 +460,14 @@ typedef enum mln_plugin_guest_op : uint32_t {
   MLN_PLUGIN_GUEST_OP_FEATURE_TRANSFORM_PLAN = 0x0404u,
   MLN_PLUGIN_GUEST_OP_FEATURE_TRANSFORM_RUN = 0x0405u,
 
-  /** Worker call on a registration. JSON request with local name, options
-   * (JSON string), density and file (whether the payload contains file bytes).
-   * Return JSON width, height, pixel_ratio, sdf and render. Payload holds
-   * top-first premultiplied RGBA8 pixels or, for render=true, a portable
-   * recipe. */
+  /** Worker call on a registration. Wire-encoded `WireSpriteRequest` with
+   * local name, options (JSON string), density and file (whether the payload
+   * contains file bytes). Return wire-encoded `WireSpriteInfo` (width, height,
+   * pixel_ratio, sdf and render). Payload holds top-first premultiplied RGBA8
+   * pixels or, for render=true, a portable recipe. */
   MLN_PLUGIN_GUEST_OP_SPRITE_PREPARE = 0x0501u,
-  /** Renderer call on a registration with the prepared JSON and recipe.
-   * Return a nonzero u64 instance handle. All calls on this instance,
+  /** Renderer call on a registration with the prepared `WireSpriteInfo` and
+   * recipe. Return a nonzero u64 instance handle. All calls on this instance,
    * including destruction, run on the creating renderer thread. */
   MLN_PLUGIN_GUEST_OP_SPRITE_CREATE_INSTANCE = 0x0502u,
   /** Instance call with mln_plugin_sprite_render_req. Use DRAWS_PUSH with

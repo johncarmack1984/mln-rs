@@ -6,8 +6,8 @@ use mln_plugin::{
     DrawGroup, Error, PreparedSprite, Resources, Result, SpriteInstance, SpritePlugin, SpriteRenderCx, SpriteRequest,
     StyleImageInfo,
 };
-use mln_plugin_abi::json::{SpriteInfoJson, SpriteRequestJson};
-use mln_plugin_abi::{GuestOp, HostOp, decode_json, encode_json, pod};
+use mln_plugin_abi::wire::{WireSpriteInfo, WireSpriteRequest};
+use mln_plugin_abi::{GuestOp, HostOp, decode_wire, encode_wire, pod};
 
 use crate::convert::abi_err;
 use crate::layer::RenderThreadBox;
@@ -25,7 +25,7 @@ impl<P: SpritePlugin> GuestRegistration for Registration<P> {
         let poisoned = || Error::invalid_state("sprite instance table poisoned");
         match op {
             GuestOp::SpritePrepare => {
-                let r: SpriteRequestJson = decode_json(request).map_err(abi_err)?;
+                let r: WireSpriteRequest = decode_wire(request).map_err(abi_err)?;
                 let prepared = self.plugin.prepare(SpriteRequest {
                     name: &r.name,
                     options: &r.options,
@@ -36,7 +36,7 @@ impl<P: SpritePlugin> GuestRegistration for Registration<P> {
                     PreparedSprite::Pixels { info, rgba } => (info, false, rgba),
                     PreparedSprite::Render { info, recipe } => (info, true, recipe),
                 };
-                let meta = SpriteInfoJson {
+                let meta = WireSpriteInfo {
                     width: info.width,
                     height: info.height,
                     pixel_ratio: info.pixel_ratio,
@@ -44,12 +44,12 @@ impl<P: SpritePlugin> GuestRegistration for Registration<P> {
                     render,
                 };
                 Ok(GuestReply {
-                    reply: ReplyBytes::Owned(encode_json(&meta).map_err(abi_err)?),
+                    reply: ReplyBytes::Owned(encode_wire(&meta).map_err(abi_err)?),
                     payload: ReplyBytes::Owned(bytes),
                 })
             }
             GuestOp::SpriteCreateInstance => {
-                let m: SpriteInfoJson = decode_json(request).map_err(abi_err)?;
+                let m: WireSpriteInfo = decode_wire(request).map_err(abi_err)?;
                 let info = StyleImageInfo { width: m.width, height: m.height, pixel_ratio: m.pixel_ratio, sdf: m.sdf };
                 let instance = self.plugin.create_instance(info, payload)?;
                 let id = next_guest_handle();
