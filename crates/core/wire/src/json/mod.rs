@@ -20,6 +20,7 @@
 //! Elsewhere, a pure-Rust RFC 8259 parser reads directly into [`BorrowedValue`]
 //! (borrowing unescaped strings) or owned [`Value`].
 
+mod float;
 #[cfg(not(all(target_family = "wasm", feature = "js")))]
 mod parse;
 mod stringify;
@@ -30,9 +31,10 @@ use std::borrow::Cow;
 use std::fmt;
 use std::ops::{Index, IndexMut};
 
+pub use float::{DisplayF32, DisplayF64, f32_to_shortest_f64, format_f64_js, parse_f64, write_f64_js, write_f64_json};
 #[cfg(not(all(target_family = "wasm", feature = "js")))]
 pub use parse::Scanner;
-pub use stringify::{to_js_string, to_string, write_f64_js, write_f64_json, write_js_value, write_string, write_value};
+pub use stringify::{to_js_string, to_string, write_js_value, write_string, write_value};
 
 use crate::{Reader, Wire, Writer, write_len, write_tag};
 

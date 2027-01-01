@@ -43,9 +43,9 @@ mvt = ["dep:fast-mvt"]
 # Exports the browser host's `mlnWeb*` `wasm-bindgen` entry points
 # (`mlnWebConfigureTileWorkers`, `mlnWebEnsureTileWorkers`,
 # `mlnWebTileWorkerMessage`, `mlnWebSetPanicHook`, `mlnWebSetShaperLoader`,
-# `mlnWebStopPump`). Standalone Wasm helper modules that only link a subset of
-# `mln_engine` (such as `ffi/web-shaper`) leave this off so unused tile-worker
-# and layout code is not rooted in their Wasm exports.
+# `mlnWebStopPump`) and map-only `libm` overrides. Standalone Wasm helper
+# modules that only link a subset of `mln_engine` (such as `ffi/web-shaper`)
+# leave this off so unused exports are not rooted in their Wasm binaries.
 web-exports = []
 # The backends that render targets draw with, each where its platform has it:
 # Metal on Apple's, Vulkan elsewhere but in the browser, D3D12 on Windows,

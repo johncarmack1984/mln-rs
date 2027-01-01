@@ -65,7 +65,7 @@ fn string_to_number(s: &str) -> f64 {
         Some("0x" | "0X") => 16,
         Some("0o" | "0O") => 8,
         Some("0b" | "0B") => 2,
-        _ => return s.parse().unwrap_or(f64::NAN),
+        _ => return mln_wire::json::parse_f64(s).unwrap_or(f64::NAN),
     };
     u64::from_str_radix(&s[2..], radix).map_or(f64::NAN, |n| n as f64)
 }

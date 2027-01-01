@@ -75,7 +75,7 @@ pub fn from_identifier(id: Identifier) -> Option<PluginFeatureId> {
             if d.is_finite() && d.fract() == 0.0 && (-MAX_SAFE_INT..=MAX_SAFE_INT).contains(&d) {
                 if d >= 0.0 { Some(PluginFeatureId::U64(d as u64)) } else { Some(PluginFeatureId::I64(d as i64)) }
             } else {
-                Some(PluginFeatureId::String(d.to_string()))
+                Some(PluginFeatureId::String(mln_wire::json::DisplayF64(d).to_string()))
             }
         }
         Identifier::String(s) => Some(PluginFeatureId::String(s)),

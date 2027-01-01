@@ -8,22 +8,7 @@
 /// differ from JavaScript's, which picks the even one.
 #[must_use]
 pub fn to_string_double(value: f64) -> String {
-    if value == 0.0 {
-        "0".into()
-    } else if (1e-6..1e21).contains(&value.abs()) {
-        // `Display` writes the shortest round-trip digits without an exponent.
-        value.to_string()
-    } else if value.is_finite() {
-        // `LowerExp` writes the same digits as "1.5e-7" or "1e21".
-        let s = format!("{value:e}");
-        if s.contains("e-") { s } else { s.replacen('e', "e+", 1) }
-    } else if value.is_nan() {
-        "NaN".into()
-    } else if value > 0.0 {
-        "Infinity".into()
-    } else {
-        "-Infinity".into()
-    }
+    mln_wire::json::format_f64_js(value)
 }
 
 /// The longest prefix of `s`, after leading whitespace, that is a number

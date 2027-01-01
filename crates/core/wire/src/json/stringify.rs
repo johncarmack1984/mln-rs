@@ -1,9 +1,9 @@
-// Compact pure-Rust JSON serializer for `mln_wire::json::Value` and
-// primitive helpers shared with `mln_style`.
+// Compact pure-Rust JSON serializer for `mln_wire::json::Value`.
 
 use std::fmt::Write as _;
 
 use super::Value;
+use super::float::{write_f64_js, write_f64_json};
 
 /// Formats `value` as compact JSON text. Non-finite doubles become `null`,
 /// and whole-number `Double` values retain a `.0` suffix (matching
@@ -101,41 +101,4 @@ pub fn write_string(out: &mut String, s: &str) {
     }
     out.push_str(&s[start..]);
     out.push('"');
-}
-
-/// Formats `value` as a JSON number with `.0` for finite whole floats, or
-/// `null` for NaN/infinities.
-pub fn write_f64_json(out: &mut String, value: f64) {
-    if !value.is_finite() {
-        out.push_str("null");
-        return;
-    }
-    let start = out.len();
-    let _ = write!(out, "{value}");
-    if !out[start..].bytes().any(|b| matches!(b, b'.' | b'e' | b'E')) {
-        out.push_str(".0");
-    }
-}
-
-/// Formats `value` as ECMAScript's `JSON.stringify` writes a number: shortest
-/// round-trip digits (`-0.0` as `"0"`, positional in `[1e-6, 1e21)`, exponent
-/// with explicit `+`/`-` outside), or `"null"` for NaN and infinities.
-pub fn write_f64_js(out: &mut String, value: f64) {
-    if !value.is_finite() {
-        out.push_str("null");
-    } else if value == 0.0 {
-        out.push('0');
-    } else if (1e-6..1e21).contains(&value.abs()) {
-        let _ = write!(out, "{value}");
-    } else {
-        let start = out.len();
-        let _ = write!(out, "{value:e}");
-        // Rust writes positive exponents as `1e21`; ECMAScript writes `1e+21`.
-        if let Some(rel) = out[start..].find('e') {
-            let exp_pos = start + rel + 1;
-            if out.as_bytes().get(exp_pos) != Some(&b'-') {
-                out.insert(exp_pos, '+');
-            }
-        }
-    }
 }

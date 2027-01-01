@@ -492,8 +492,8 @@ impl WorldMapping {
             return Err(Error::invalid_argument(format!(
                 "the projection \"{}\" has no location at the world position {}, {}",
                 self.name(),
-                world.x,
-                world.y
+                mln_wire::json::DisplayF64(world.x),
+                mln_wire::json::DisplayF64(world.y)
             )));
         }
         LatLng::with_mode(coords[0].latitude, coords[0].longitude, WrapMode::Unwrapped)

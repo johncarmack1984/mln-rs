@@ -243,7 +243,7 @@ impl<K: TilesetKind> StyleSourceType for TilesetSourceType<K> {
 /// `value` as the shortest decimal that reads back as it, rather than as
 /// the `f64` that holds it exactly.
 fn shortest(value: f32) -> mln_wire::json::Value {
-    value.to_string().parse::<f64>().map_or(mln_wire::json::Value::Null, mln_wire::json::Value::from)
+    mln_wire::json::Value::from(mln_wire::json::f32_to_shortest_f64(value))
 }
 
 fn tileset_source<K: TilesetKind>(id: &str, url: Option<String>, tileset: PartialTileset, tile_size: u16) -> Source {

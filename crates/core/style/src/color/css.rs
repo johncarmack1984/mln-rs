@@ -68,7 +68,7 @@ fn parse_hex(hex: &str) -> Option<(Vector3, f64)> {
 fn legacy_value(text: &str) -> Option<(f64, &str)> {
     let end = text.find(|c: char| !(c.is_ascii_digit() || matches!(c, 'e' | '.' | '+' | '-'))).unwrap_or(text.len());
     let (number, unit) = text.split_at(end);
-    Some((number.parse().ok()?, unit))
+    Some((mln_wire::json::parse_f64(number)?, unit))
 }
 
 /// The alpha of `rgb()` or `hsl()`, a number or a percentage, 1 when it's
@@ -192,7 +192,7 @@ fn css_number(text: &str) -> Option<(f64, &str)> {
             end += 1 + sign + exponent;
         }
     }
-    Some((text[..end].parse().ok()?, &text[end..]))
+    Some((mln_wire::json::parse_f64(&text[..end])?, &text[end..]))
 }
 
 /// A component: `none` is 0, a percentage that share of `percent`, and with

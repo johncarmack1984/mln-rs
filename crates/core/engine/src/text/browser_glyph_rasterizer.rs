@@ -115,7 +115,7 @@ impl BrowserGlyphRasterizer {
             }
         }
         families.push(self.font_family.clone());
-        format!("{style} {} {FONT_SIZE}px {}", first.weight, families.join(", "))
+        format!("{style} {} {}px {}", first.weight, FONT_SIZE as u32, families.join(", "))
     }
 }
 

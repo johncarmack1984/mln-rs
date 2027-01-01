@@ -1025,7 +1025,10 @@ pub(crate) fn validate_color(r: f32, g: f32, b: f32, a: f32, label: &str) -> Res
         return Err(Error::invalid_argument(format!("{label} components must be finite")));
     }
     if !(0.0..=1.0).contains(&a) {
-        return Err(Error::invalid_argument(format!("{label} alpha {a} must be in 0.0..=1.0")));
+        return Err(Error::invalid_argument(format!(
+            "{label} alpha {} must be in 0.0..=1.0",
+            mln_wire::json::DisplayF32(a)
+        )));
     }
     Ok(Color::rgba(r, g, b, a))
 }

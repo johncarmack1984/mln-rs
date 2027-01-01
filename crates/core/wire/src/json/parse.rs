@@ -5,16 +5,8 @@
 
 use std::borrow::Cow;
 
+use super::float::ClingerAccum;
 use super::{BorrowedValue, JsonError, MAX_DEPTH};
-
-/// Exact powers of ten in IEEE 754 binary64 (`10^0` through `10^22`).
-const POW10: [f64; 23] = [
-    1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20,
-    1e21, 1e22,
-];
-
-/// Largest integer exactly representable in IEEE 754 binary64 (`2^53 - 1`).
-const MAX_EXACT_F64_INT: u64 = (1u64 << 53) - 1;
 
 pub(super) fn parse_borrowed(text: &str) -> Result<BorrowedValue<'_>, JsonError> {
     let mut s = Scanner::new(text);
@@ -420,8 +412,7 @@ impl<'a> Scanner<'a> {
     pub fn parse_f64(&mut self) -> Result<f64, JsonError> {
         let start = self.pos;
         let negative = self.consume(b'-');
-        let mut sig = 0u64;
-        let mut sig_exact = true;
+        let mut accum = ClingerAccum::new();
         match self.peek() {
             Some(b'0') => {
                 self.pos += 1;
@@ -432,14 +423,7 @@ impl<'a> Scanner<'a> {
             Some(b'1'..=b'9') => {
                 while let Some(b @ b'0'..=b'9') = self.peek() {
                     self.pos += 1;
-                    if sig_exact {
-                        let next = sig.wrapping_mul(10).wrapping_add(u64::from(b - b'0'));
-                        if next <= MAX_EXACT_F64_INT {
-                            sig = next;
-                        } else {
-                            sig_exact = false;
-                        }
-                    }
+                    accum.push_digit(b - b'0');
                 }
             }
             _ => return Err(self.err("invalid number")),
@@ -453,14 +437,7 @@ impl<'a> Scanner<'a> {
             while let Some(b @ b'0'..=b'9') = self.peek() {
                 self.pos += 1;
                 frac_digits += 1;
-                if sig_exact {
-                    let next = sig.wrapping_mul(10).wrapping_add(u64::from(b - b'0'));
-                    if next <= MAX_EXACT_F64_INT {
-                        sig = next;
-                    } else {
-                        sig_exact = false;
-                    }
-                }
+                accum.push_digit(b - b'0');
             }
         }
 
@@ -479,12 +456,8 @@ impl<'a> Scanner<'a> {
             }
         }
 
-        if sig_exact
-            && !has_exp
-            && let Some(&scale) = POW10.get(frac_digits)
-        {
-            let val = (sig as f64) / scale;
-            return Ok(if negative { -val } else { val });
+        if !has_exp && let Some(val) = accum.finish(frac_digits, negative) {
+            return Ok(val);
         }
 
         let slice = self.text.get(start..self.pos).ok_or_else(|| self.err("invalid UTF-8"))?;
@@ -523,8 +496,7 @@ impl<'a> Scanner<'a> {
         }
 
         let mut is_float = false;
-        let mut sig = int_val;
-        let mut sig_exact = !int_overflow && sig <= MAX_EXACT_F64_INT;
+        let mut accum = ClingerAccum::from_int(int_val, int_overflow);
         let mut frac_digits = 0usize;
         if self.consume(b'.') {
             is_float = true;
@@ -534,14 +506,7 @@ impl<'a> Scanner<'a> {
             while let Some(b @ b'0'..=b'9') = self.peek() {
                 self.pos += 1;
                 frac_digits += 1;
-                if sig_exact {
-                    let next = sig.wrapping_mul(10).wrapping_add(u64::from(b - b'0'));
-                    if next <= MAX_EXACT_F64_INT {
-                        sig = next;
-                    } else {
-                        sig_exact = false;
-                    }
-                }
+                accum.push_digit(b - b'0');
             }
         }
 
@@ -577,12 +542,8 @@ impl<'a> Scanner<'a> {
             }
         }
 
-        if sig_exact
-            && !has_exp
-            && let Some(&scale) = POW10.get(frac_digits)
-        {
-            let val = (sig as f64) / scale;
-            return Ok(BorrowedValue::Double(if negative { -val } else { val }));
+        if !has_exp && let Some(val) = accum.finish(frac_digits, negative) {
+            return Ok(BorrowedValue::Double(val));
         }
 
         let slice = self.text.get(start..self.pos).ok_or_else(|| self.err("invalid UTF-8"))?;

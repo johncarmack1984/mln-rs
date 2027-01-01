@@ -258,8 +258,8 @@ impl ViewConverter {
             return Err(Error::invalid_argument(format!(
                 "the projection \"{}\" has no location at the world position {}, {}",
                 world.name(),
-                point.x,
-                point.y
+                mln_wire::json::DisplayF64(point.x),
+                mln_wire::json::DisplayF64(point.y)
             )));
         }
         let lat_lng = LatLng::with_mode(coords[0].latitude, coords[0].longitude, WrapMode::Unwrapped)?;
@@ -286,8 +286,8 @@ impl ViewConverter {
                     return Err(Error::invalid_argument(format!(
                         "the projection \"{}\" has no location at the world position {}, {}",
                         world.name(),
-                        point.x,
-                        point.y
+                        mln_wire::json::DisplayF64(point.x),
+                        mln_wire::json::DisplayF64(point.y)
                     )));
                 }
                 let lat_lng = LatLng::with_mode(coord.latitude, coord.longitude, WrapMode::Unwrapped)?;

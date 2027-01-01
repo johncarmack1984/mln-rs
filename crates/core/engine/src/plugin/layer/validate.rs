@@ -85,7 +85,7 @@ fn validate_scalar_default(prop_name: &str, default: PropertyDefault<'_>) -> Plu
             if !(0.0..=1.0).contains(&c.a) {
                 return Err(PluginError::invalid_argument(format!(
                     "property '{prop_name}' default color alpha {} must be in 0.0..=1.0",
-                    c.a
+                    mln_wire::json::DisplayF32(c.a)
                 )));
             }
             Ok(ValidatedDefault::Color(to_color(c)))

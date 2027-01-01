@@ -56,7 +56,10 @@ impl From<Arc<FontFaces>> for FallbackFontFaces {
 pub fn validate_scale_factor(scale_factor: f64) -> Result<f32, Error> {
     let pixel_ratio = scale_factor as f32;
     if !scale_factor.is_finite() || scale_factor <= 0.0 || !pixel_ratio.is_finite() || pixel_ratio <= 0.0 {
-        return Err(Error::invalid_argument(format!("scale factor {scale_factor} isn't finite and positive")));
+        return Err(Error::invalid_argument(format!(
+            "scale factor {} isn't finite and positive",
+            mln_wire::json::DisplayF64(scale_factor)
+        )));
     }
     Ok(pixel_ratio)
 }

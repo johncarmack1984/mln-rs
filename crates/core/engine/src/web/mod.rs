@@ -18,6 +18,7 @@
 
 mod canvas_shaper;
 mod frames;
+mod math;
 pub mod pump;
 pub mod shaper;
 pub mod tile_worker;

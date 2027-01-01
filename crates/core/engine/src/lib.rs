@@ -41,6 +41,9 @@ pub mod text;
 pub mod tile;
 pub mod tile_store;
 pub mod video;
+#[cfg(all(test, not(target_family = "wasm")))]
+#[path = "web/math.rs"]
+mod wasm_math_test;
 #[cfg(target_family = "wasm")]
 pub mod web;
 pub mod worker;

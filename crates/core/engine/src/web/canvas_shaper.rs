@@ -145,7 +145,13 @@ fn is_sentinel_metric(measured: &TextMetrics) -> bool {
 fn format_variation_settings(variations: &[mln_style::font_face::FontVariation]) -> String {
     variations
         .iter()
-        .map(|v| format!("\"{}\" {}", std::str::from_utf8(&v.tag).unwrap_or("wght"), f64::from(v.value())))
+        .map(|v| {
+            format!(
+                "\"{}\" {}",
+                std::str::from_utf8(&v.tag).unwrap_or("wght"),
+                mln_style::string::to_string_double(f64::from(v.value()))
+            )
+        })
         .collect::<Vec<_>>()
         .join(", ")
 }
@@ -218,7 +224,7 @@ impl CanvasFace {
         JsFuture::from(face.load()).await.ok()?;
         fonts.add(&face).ok()?;
 
-        let css_font = format!("{style_str} {weight_str} {FONT_SIZE_PX}px '{family}', '{SENTINEL_FAMILY}'");
+        let css_font = format!("{style_str} {weight_str} {}px '{family}', '{SENTINEL_FAMILY}'", FONT_SIZE_PX as u32);
         Some(CanvasFace {
             font,
             css_font,

@@ -409,3 +409,20 @@ export function parseJsonBytesToWire(bytes) {
     throw err;
   }
 }
+
+/**
+ * Returns a short-decimal `f64` that rounds back bit-identically to `x` via
+ * `Math.fround`, avoiding `f32`-to-`f64` widening noise (e.g. `0.3` instead
+ * of `0.30000001192092896`) without linking Rust's `flt2dec` or `dec2flt`.
+ *
+ * @param {number} x
+ * @returns {number}
+ */
+export function f32ToShortestF64(x) {
+  if (!Number.isFinite(x) || x === 0) return x;
+  for (let p = 1; p <= 9; p++) {
+    const n = Number(x.toPrecision(p));
+    if (Math.fround(n) === x) return n;
+  }
+  return x;
+}

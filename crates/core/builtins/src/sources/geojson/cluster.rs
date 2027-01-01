@@ -462,11 +462,15 @@ fn cluster_properties(id: ClusterId, num_points: u32, aggregated: Option<&Proper
 /// `count` for a label, `point_count_abbreviated`: the number below 1,000, then
 /// text such as "1.2k" and, from 10,000 on, "12k".
 fn abbreviate(count: u32) -> Value {
-    let thousands = f64::from(count) / 1000.0;
     if count >= 10_000 {
-        Value::String(format!("{}k", thousands.round()))
+        Value::String(format!("{}k", (u64::from(count) + 500) / 1000))
     } else if count >= 1000 {
-        Value::String(format!("{}k", (thousands * 10.0).round() / 10.0))
+        let tenths = (count + 50) / 100;
+        if tenths % 10 == 0 {
+            Value::String(format!("{}k", tenths / 10))
+        } else {
+            Value::String(format!("{}.{}k", tenths / 10, tenths % 10))
+        }
     } else {
         Value::Uint(u64::from(count))
     }

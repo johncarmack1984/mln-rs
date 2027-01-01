@@ -373,7 +373,7 @@ fn milliseconds_json(duration: Duration) -> Json {
 /// `value` as the `f64` with the same shortest decimal digits, so that an
 /// `f32` of 0.3 reads back as 0.3.
 fn shortest_f64(value: f32) -> f64 {
-    value.to_string().parse().unwrap_or_else(|_| f64::from(value))
+    mln_wire::json::f32_to_shortest_f64(value)
 }
 
 /// The defaults of a root `state` object: each member is an object, whose
