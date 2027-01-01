@@ -179,8 +179,8 @@ impl Target {
         context: &mut Context,
     ) -> Result<(ColorAttachment, TextureFormat, Size), GpuError> {
         let texture = context.create_texture(gpu, &self.texture)?;
-        let format = context.texture(&self.texture).ok_or(GpuError::UnknownId("texture"))?.format();
-        let objects = context.target(self).ok_or(GpuError::UnknownId("render target"))?;
+        let format = context.texture(&self.texture).ok_or_else(|| GpuError::unknown_id("texture"))?.format();
+        let objects = context.target(self).ok_or_else(|| GpuError::unknown_id("render target"))?;
         Ok((ColorAttachment::stored(texture, LoadOp::Clear(objects.clear)), format, objects.size))
     }
 }

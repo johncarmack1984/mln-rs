@@ -164,7 +164,7 @@ pub(super) fn attribute_pointers(
             let format = enums::attribute_format(attribute.format);
             let start = offset as i64 + i64::from(attribute.offset) + i64::from(layout.stride) * first;
             let start = i32::try_from(start)
-                .map_err(|_| GpuError::Invalid(format!("vertex attribute {} at offset {start}", attribute.location)))?;
+                .map_err(|_| GpuError::invalid(format!("vertex attribute {} at offset {start}", attribute.location)))?;
             pointers.push(AttributePointer {
                 location,
                 buffer: object,
@@ -202,12 +202,12 @@ pub(super) fn delete_vertex_arrays(gl: &Gl, state: &mut State, geometry: &Geomet
 }
 
 /// The error of a shader that failed to compile or link, as `message` says:
-/// [`GpuError::OutOfMemory`] where GL recorded that it ran out of memory.
+/// [`GpuError::out_of_memory`] where GL recorded that it ran out of memory.
 pub(super) fn build_error(gl: &Gl, message: String) -> GpuError {
     if take_errors(gl).any(|error| error == glow::OUT_OF_MEMORY) {
-        GpuError::OutOfMemory(message)
+        GpuError::out_of_memory(message)
     } else {
-        GpuError::Invalid(message)
+        GpuError::invalid(message)
     }
 }
 

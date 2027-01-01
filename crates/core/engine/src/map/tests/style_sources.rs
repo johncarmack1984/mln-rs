@@ -87,24 +87,24 @@ fn a_source_id_is_taken_once() {
     let mut map = loaded_map();
     map.add_source(vector_source("sourceId")).unwrap();
     let error = map.add_source(vector_source("sourceId")).expect_err("a taken id");
-    assert_eq!(ErrorKind::AlreadyExists, error.kind);
+    assert_eq!(ErrorKind::AlreadyExists, error.kind());
 
     map.add_source_json("owned-source", EMPTY_GEOJSON_SOURCE).unwrap();
     assert_eq!(map.source("owned-source").unwrap().id(), "owned-source");
     let error = map.add_source_json("owned-source", EMPTY_GEOJSON_SOURCE).expect_err("a taken id");
-    assert_eq!(ErrorKind::AlreadyExists, error.kind);
-    assert_eq!(r#"source "owned-source" already exists"#, error.message);
+    assert_eq!(ErrorKind::AlreadyExists, error.kind());
+    assert_eq!(r#"source "owned-source" already exists"#, error.message());
 }
 
 #[test]
 fn malformed_sources_are_invalid_arguments() {
     let mut map = loaded_map();
     let error = map.add_source_json("unknown-type", r#"{"type":"no-such-source-type"}"#).unwrap_err();
-    assert_eq!(ErrorKind::InvalidArgument, error.kind);
-    assert!(error.message.starts_with(r#"style source "unknown-type": "#), "{}", error.message);
+    assert_eq!(ErrorKind::InvalidArgument, error.kind());
+    assert!(error.message().starts_with(r#"style source "unknown-type": "#), "{}", error.message());
     let error = map.add_source_json("truncated", r#"{"type":"#).unwrap_err();
-    assert_eq!(ErrorKind::InvalidArgument, error.kind);
-    assert!(error.message.starts_with(r#"style source "truncated" is not valid JSON"#), "{}", error.message);
+    assert_eq!(ErrorKind::InvalidArgument, error.kind());
+    assert!(error.message().starts_with(r#"style source "truncated" is not valid JSON"#), "{}", error.message());
     assert_eq!(0, map.sources().count());
 }
 
@@ -113,8 +113,8 @@ fn a_source_json_needs_a_loaded_style() {
     let file_source = Arc::new(StubFileSource::new(ResponseType::Manual));
     let mut map = super::test_map(file_source, MapOptions::default());
     let error = map.add_source_json("points", EMPTY_GEOJSON_SOURCE).unwrap_err();
-    assert_eq!(ErrorKind::InvalidState, error.kind);
-    assert_eq!("style is not loaded", error.message);
+    assert_eq!(ErrorKind::InvalidState, error.kind());
+    assert_eq!("style is not loaded", error.message());
 }
 
 // Description loads.

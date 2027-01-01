@@ -83,9 +83,9 @@ fn cluster_queries_follow_the_last_render_attempt_even_after_a_style_change() {
     check_cluster(&map);
 
     map.render();
-    assert_eq!(map.map.cluster_children("points", id).unwrap_err().kind, ErrorKind::NotFound);
-    assert_eq!(map.map.cluster_leaves("points", id, page).unwrap_err().kind, ErrorKind::NotFound);
-    assert_eq!(map.map.cluster_expansion_zoom("points", id).unwrap_err().kind, ErrorKind::NotFound);
+    assert_eq!(map.map.cluster_children("points", id).unwrap_err().kind(), ErrorKind::NotFound);
+    assert_eq!(map.map.cluster_leaves("points", id, page).unwrap_err().kind(), ErrorKind::NotFound);
+    assert_eq!(map.map.cluster_expansion_zoom("points", id).unwrap_err().kind(), ErrorKind::NotFound);
 }
 
 /// A still image with nothing to place finds no symbols: the icons of the

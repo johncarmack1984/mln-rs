@@ -299,7 +299,9 @@ fn create(request: Request) -> Result<(Device, Option<std::sync::Arc<HostQueueLo
         #[cfg(backend_vulkan)]
         (Some(lock), Device::Vulkan(device)) => {
             let lock = std::sync::Arc::new(lock);
-            let device = device.with_queue_lock(std::sync::Arc::<HostQueueLock>::clone(&lock))?;
+            let device = device
+                .with_queue_lock(std::sync::Arc::<HostQueueLock>::clone(&lock))
+                .map_err(crate::error::from_gfx)?;
             Ok((Device::Vulkan(device), Some(lock)))
         }
         (Some(_), _) => Err(Error::new(ErrorKind::Unsupported, "only a Vulkan device takes a queue lock")),
@@ -561,7 +563,7 @@ unsafe fn wrap_vulkan(descriptor: mln_vulkan_device_descriptor, out_device: *mut
         };
         // SAFETY: the host's live objects, which outlive the device and its
         // sessions (the header's contract).
-        let device = unsafe { mln_vulkan::Device::from_raw(host) }?;
+        let device = unsafe { mln_vulkan::Device::from_raw(host) }.map_err(crate::error::from_gfx)?;
         *out_device = DEVICES.insert(Device::Vulkan(device).into())?;
         // The user data is the caller's until the call succeeds.
         if let Some(lock) = lock {
@@ -671,7 +673,8 @@ unsafe fn wrap_metal(descriptor: mln_metal_device_descriptor, out_device: *mut m
     #[cfg(backend_metal)]
     {
         // SAFETY: the host's device and queue, which the device retains.
-        let device = unsafe { mln_mtl::Device::from_raw(descriptor.device, descriptor.command_queue) }?;
+        let device = unsafe { mln_mtl::Device::from_raw(descriptor.device, descriptor.command_queue) }
+            .map_err(crate::error::from_gfx)?;
         *out_device = DEVICES.insert(Device::Metal(device).into())?;
         Ok(())
     }
@@ -712,7 +715,7 @@ unsafe fn wrap_d3d12(descriptor: mln_d3d12_device_descriptor, out_device: *mut m
                 "mln_d3d12_device_descriptor names no ID3D12Device and ID3D12CommandQueue",
             ));
         };
-        let device = mln_d3d12::Device::wrap(device, queue)?;
+        let device = mln_d3d12::Device::wrap(device, queue).map_err(crate::error::from_gfx)?;
         *out_device = DEVICES.insert(Device::D3d12(device).into())?;
         Ok(())
     }
@@ -749,7 +752,8 @@ unsafe fn wrap_egl(egl: mln_egl_context_descriptor, out_device: *mut mln_gpu_dev
                 pointer(egl.share_context)?,
                 egl.get_proc_address,
             )
-        }?;
+        }
+        .map_err(crate::error::from_gfx)?;
         *out_device = DEVICES.insert(Device::Gl(device).into())?;
         Ok(())
     }
@@ -781,7 +785,8 @@ unsafe fn wrap_wgl(wgl: mln_wgl_context_descriptor, out_device: *mut mln_gpu_dev
         // `wglGetProcAddress` or null (the header's contract).
         let device = unsafe {
             mln_gl::Device::from_wgl(pointer(wgl.device_context)?, pointer(wgl.share_context)?, wgl.get_proc_address)
-        }?;
+        }
+        .map_err(crate::error::from_gfx)?;
         *out_device = DEVICES.insert(Device::Gl(device).into())?;
         Ok(())
     }
@@ -940,7 +945,7 @@ mod tests {
         // SAFETY: null options.
         assert!(unsafe { super::request(core::ptr::null()) }.unwrap().options.adapter.is_none());
 
-        let invalid = |options: mln_gpu_device_options| checked(&options).unwrap_err().status();
+        let invalid = |options: mln_gpu_device_options| crate::error::error_status(&checked(&options).unwrap_err());
         let mut short = options(MLN_GPU_DEVICE_OPTION_ADAPTER_LUID);
         short.adapter_luid = view(&uuid[..7]);
         assert_eq!(invalid(short), MLN_STATUS_INVALID_ARGUMENT);
@@ -956,7 +961,9 @@ mod tests {
     #[test]
     fn open_gl_options_need_an_open_gl_device() {
         let request = |client_api, single_context| Request { client_api, single_context, ..Request::default() };
-        let status = |request: &Request, backend| check_open_gl_options(request, backend).map_err(|e| e.status());
+        let status = |request: &Request, backend| {
+            check_open_gl_options(request, backend).map_err(|e| crate::error::error_status(&e))
+        };
         assert_eq!(status(&request(Some(MLN_OPEN_GL_CLIENT_API_GLES), Some(false)), BackendType::OpenGL), Ok(()));
         assert_eq!(status(&request(Some(MLN_OPEN_GL_CLIENT_API_GL), Some(true)), BackendType::OpenGL), Ok(()));
         assert_eq!(

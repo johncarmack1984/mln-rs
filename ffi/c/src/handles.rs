@@ -284,7 +284,6 @@ pub(crate) unsafe fn out_handle<'a>(out: *mut u64, name: &'static str) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::generated::types::{MLN_STATUS_INVALID_ARGUMENT, MLN_STATUS_INVALID_STATE};
 
     #[test]
     fn handles_carry_their_kind_and_never_repeat() {
@@ -301,12 +300,12 @@ mod tests {
         assert_eq!(*table.get(second).unwrap(), 2);
 
         let stale = table.get(first).unwrap_err();
-        assert_eq!(stale.status(), MLN_STATUS_INVALID_STATE);
+        assert_eq!(stale.kind(), ErrorKind::InvalidState);
         assert!(stale.message().contains("stale"), "{stale}");
-        assert_eq!(table.remove(first).unwrap_err().status(), MLN_STATUS_INVALID_STATE);
+        assert_eq!(table.remove(first).unwrap_err().kind(), ErrorKind::InvalidState);
 
         let ahead = table.get(second + 1).unwrap_err();
-        assert_eq!(ahead.status(), MLN_STATUS_INVALID_ARGUMENT);
+        assert_eq!(ahead.kind(), ErrorKind::InvalidArgument);
         assert!(ahead.message().contains("never created"), "{ahead}");
     }
 
@@ -314,20 +313,20 @@ mod tests {
     fn faults_name_what_is_wrong() {
         let table = HandleTable::<()>::new(HandleKind::Map);
         let null = table.get(0).unwrap_err();
-        assert_eq!(null.status(), MLN_STATUS_INVALID_ARGUMENT);
+        assert_eq!(null.kind(), ErrorKind::InvalidArgument);
         assert_eq!(null.message(), "mln_map handle must not be null");
 
         let runtime = encode(HandleKind::Runtime, 0, 1);
         let wrong = table.get(runtime).unwrap_err();
-        assert_eq!(wrong.status(), MLN_STATUS_INVALID_ARGUMENT);
+        assert_eq!(wrong.kind(), ErrorKind::InvalidArgument);
         assert!(wrong.message().contains("mln_runtime") && wrong.message().contains("mln_map"), "{wrong}");
 
         let unissued = table.get(0x0200_000F_FFFF_FFFF).unwrap_err();
-        assert_eq!(unissued.status(), MLN_STATUS_INVALID_ARGUMENT);
+        assert_eq!(unissued.kind(), ErrorKind::InvalidArgument);
         assert!(unissued.message().contains("never created"), "{unissued}");
 
         let malformed = table.get(0xDEAD_BEEF_DEAD_BEEF).unwrap_err();
-        assert_eq!(malformed.status(), MLN_STATUS_INVALID_ARGUMENT);
+        assert_eq!(malformed.kind(), ErrorKind::InvalidArgument);
         assert_eq!(malformed.message(), "0xdeadbeefdeadbeef is not a valid mln_map handle");
     }
 
@@ -341,7 +340,7 @@ mod tests {
         assert_eq!(table.slots.lock().free, Vec::<u32>::new());
         let next = table.insert(Arc::new(())).unwrap();
         assert_eq!(index_of(next), 1);
-        assert_eq!(table.get(last).unwrap_err().status(), MLN_STATUS_INVALID_STATE);
+        assert_eq!(table.get(last).unwrap_err().kind(), ErrorKind::InvalidState);
         assert_ne!(handle, next);
     }
 

@@ -342,13 +342,13 @@ impl Bindings {
             match (&block.range, &mut of.backing) {
                 (BlockRange::Uniform { .. }, _) if !rebind => {}
                 (BlockRange::Uniform { buffer, gl_buffer: Some(object), offset, size }, BlockBacking::Ubo { .. }) => {
-                    let entry = buffers.get_mut(*buffer).ok_or(GpuError::UnknownId("buffer"))?;
+                    let entry = buffers.get_mut(*buffer).ok_or_else(|| GpuError::unknown_id("buffer"))?;
                     // SAFETY: the context is current; `bind_uniform_buffer_range` follows.
                     unsafe { entry.ensure_allocated(gl, state) };
                     state.bind_uniform_buffer_range(gl, block.id, *object, *offset as i32, *size as i32);
                 }
                 (BlockRange::Element { elements: key, first }, BlockBacking::Ubo { elements: Some(of) }) => {
-                    let elements = elements.get_mut(*key).ok_or(GpuError::UnknownId("buffer"))?;
+                    let elements = elements.get_mut(*key).ok_or_else(|| GpuError::unknown_id("buffer"))?;
                     let object = elements.upload((gl, state, uploads), spaced, of.size, of.stride)?;
                     let index = *first + u64::from(global_index);
                     let offset = index * of.stride as u64;
@@ -358,7 +358,7 @@ impl Bindings {
                     BlockRange::Uniform { buffer, offset, .. },
                     BlockBacking::Uniforms { element_size: None, fields, last_words, last_upload },
                 ) => {
-                    let entry = buffers.get(*buffer).ok_or(GpuError::UnknownId("buffer"))?;
+                    let entry = buffers.get(*buffer).ok_or_else(|| GpuError::unknown_id("buffer"))?;
                     let offset = *offset as usize;
                     let stamp = UniformStamp { source: buffer.data(), offset, version: entry.version };
                     if *last_upload != Some(stamp) {
@@ -373,7 +373,7 @@ impl Bindings {
                     BlockRange::Element { elements: key, first },
                     BlockBacking::Uniforms { element_size: Some(element_size), fields, last_words, last_upload },
                 ) => {
-                    let entry = elements.get(*key).ok_or(GpuError::UnknownId("buffer"))?;
+                    let entry = elements.get(*key).ok_or_else(|| GpuError::unknown_id("buffer"))?;
                     let index = (*first + u64::from(global_index)) as usize;
                     let offset = index.saturating_mul(*element_size);
                     let stamp = UniformStamp { source: key.data(), offset, version: entry.version };
@@ -385,7 +385,7 @@ impl Bindings {
                         *last_upload = Some(stamp);
                     }
                 }
-                _ => return Err(GpuError::UnknownId("shader")),
+                _ => return Err(GpuError::unknown_id("shader")),
             }
         }
         if rebind {
@@ -1045,7 +1045,7 @@ impl GlGpu {
         static PROCS: std::sync::OnceLock<Option<AhbProcs>> = std::sync::OnceLock::new();
 
         let Some(device) = self.device.clone() else {
-            return Err(GpuError::Unsupported("OpenGL AHardwareBuffer import requires an EGL device".into()));
+            return Err(GpuError::unsupported("OpenGL AHardwareBuffer import requires an EGL device"));
         };
         let (egl_lib, display) = device.display();
         let procs = PROCS
@@ -1075,12 +1075,12 @@ impl GlGpu {
                 }
             })
             .as_ref()
-            .ok_or_else(|| GpuError::Unsupported("EGL lacks Android hardware buffer image import extensions".into()))?;
+            .ok_or_else(|| GpuError::unsupported("EGL lacks Android hardware buffer image import extensions"))?;
         let sync_fd = ahb
             .dup_sync_fd()
-            .map_err(|e| GpuError::Invalid(format!("duplicating AHardwareBuffer sync_fd failed: {e}")))?;
+            .map_err(|e| GpuError::invalid(format!("duplicating AHardwareBuffer sync_fd failed: {e}")))?;
         let sync_fns = if sync_fd.is_some() {
-            Some(procs.sync.ok_or_else(|| GpuError::Unsupported("EGL lacks native fence sync extensions".into()))?)
+            Some(procs.sync.ok_or_else(|| GpuError::unsupported("EGL lacks native fence sync extensions"))?)
         } else {
             None
         };
@@ -1096,7 +1096,7 @@ impl GlGpu {
                 if sync.is_null() {
                     // SAFETY: EGL did not take ownership of `raw`.
                     unsafe { libc::close(raw) };
-                    return Err(GpuError::Invalid("eglCreateSyncKHR failed for AHardwareBuffer sync_fd".into()));
+                    return Err(GpuError::invalid("eglCreateSyncKHR failed for AHardwareBuffer sync_fd"));
                 }
                 // SAFETY: current context waits on the imported fence, then destroys handle.
                 unsafe {
@@ -1109,14 +1109,14 @@ impl GlGpu {
                 fbo
             } else {
                 // SAFETY: context is current.
-                let fbo = unsafe { gpu.context.gl().create_framebuffer() }.map_err(GpuError::Invalid)?;
+                let fbo = unsafe { gpu.context.gl().create_framebuffer() }.map_err(GpuError::invalid)?;
                 gpu.copy_framebuffer = Some(fbo);
                 fbo
             };
             // SAFETY: `ahb` holds a live `AHardwareBuffer*`.
             let client = unsafe { get_client_buf(ahb.buffer() as *const c_void) };
             if client.is_null() {
-                return Err(GpuError::Invalid("eglGetNativeClientBufferANDROID returned null".into()));
+                return Err(GpuError::invalid("eglGetNativeClientBufferANDROID returned null"));
             }
             let attrs = [IMAGE_PRESERVED, egl::TRUE as egl::Int, egl::NONE];
             // SAFETY: `client` is valid for `display`.
@@ -1124,7 +1124,7 @@ impl GlGpu {
                 create_img(display.as_ptr(), std::ptr::null_mut(), NATIVE_BUFFER_ANDROID, client, attrs.as_ptr())
             };
             if egl_image.is_null() {
-                return Err(GpuError::Invalid("eglCreateImageKHR failed for AHardwareBuffer".into()));
+                return Err(GpuError::invalid("eglCreateImageKHR failed for AHardwareBuffer"));
             }
 
             let (gl, state) = gpu.context.parts();
@@ -1134,7 +1134,7 @@ impl GlGpu {
                 Err(e) => {
                     // SAFETY: clean up `egl_image`.
                     unsafe { destroy_img(display.as_ptr(), egl_image) };
-                    return Err(GpuError::Invalid(e));
+                    return Err(GpuError::invalid(e));
                 }
             };
             state.activate_texture(gl, 0, Some(temp_tex));
@@ -1416,7 +1416,7 @@ impl GlGpu {
         let (layout, formats) = mln_gfx::video::validate_dma_buf(fourcc, modifier, size, planes.len())?;
         let created = self.current(|gpu| {
             let images = *gpu.dma_buf_images.get_or_init(|| DmaBufImages::load(gpu.context.gl(), gpu.device.as_ref()));
-            let images = images.ok_or_else(|| GpuError::Unsupported("dmabufs on this EGL display".to_owned()))?;
+            let images = images.ok_or_else(|| GpuError::unsupported("dmabufs on this EGL display"))?;
             let (gl, state) = gpu.context.parts();
             let mut created = Vec::with_capacity(formats.len());
             for (plane, fmt) in planes.iter().zip(formats) {
@@ -1476,7 +1476,7 @@ impl GlGpu {
         lease: mln_gfx::gpu::GpuImage,
     ) -> Result<ImportedPlanes, GpuError> {
         if self.desktop {
-            return Err(GpuError::Unsupported("importing video frames on desktop OpenGL".to_owned()));
+            return Err(GpuError::unsupported("importing video frames on desktop OpenGL"));
         }
         let (name, size) = self.current(|gpu| {
             let (gl, state) = gpu.context.parts();
@@ -1596,7 +1596,7 @@ impl GlGpu {
         // SAFETY: the context is current; the flush sends the fence to the
         // GPU.
         self.current(|gpu| unsafe {
-            let fence = gpu.context.gl().fence_sync(glow::SYNC_GPU_COMMANDS_COMPLETE, 0).map_err(GpuError::Invalid)?;
+            let fence = gpu.context.gl().fence_sync(glow::SYNC_GPU_COMMANDS_COMPLETE, 0).map_err(GpuError::invalid)?;
             gpu.context.gl().flush();
             Ok(fence)
         })
@@ -1651,7 +1651,7 @@ impl GlGpu {
     fn start_build(&mut self, key: &ShaderKey, highp_fragment: bool) -> Result<Build, GpuError> {
         let declared = key.program();
         let name = declared.name;
-        let source = declared.sources.glsl_es.ok_or_else(|| GpuError::Unsupported(format!("{name} has no GLSL ES")))?;
+        let source = declared.sources.glsl_es.ok_or_else(|| GpuError::unsupported(format!("{name} has no GLSL ES")))?;
         // Desktop OpenGL compiles GLSL ES 3.00 only with
         // `GL_ARB_ES3_compatibility`, and every 3.3 context the GLSL 3.30
         // that the shaders are as well: what they use of GLSL ES is in it,
@@ -1664,7 +1664,7 @@ impl GlGpu {
         let gl = self.context.gl();
         let shader = |stage, stage_defines| {
             let text = compose(source, key, stage, &[version, &defines, stage_defines].concat(), windows)
-                .map_err(|error| GpuError::Invalid(format!("{name}: {error}")))?;
+                .map_err(|error| GpuError::invalid(format!("{name}: {error}")))?;
             let stage = match stage {
                 Stage::Vertex => glow::VERTEX_SHADER,
                 Stage::Fragment => glow::FRAGMENT_SHADER,
@@ -1673,7 +1673,7 @@ impl GlGpu {
             // memory or loses its context, which a later build may not.
             // SAFETY: the shader is new.
             unsafe {
-                let shader: ShaderID = gl.create_shader(stage).map_err(GpuError::OutOfMemory)?;
+                let shader: ShaderID = gl.create_shader(stage).map_err(GpuError::out_of_memory)?;
                 gl.shader_source(shader, &text);
                 gl.compile_shader(shader);
                 Ok(shader)
@@ -1684,7 +1684,7 @@ impl GlGpu {
         // new program does.
         unsafe {
             let made = shader(Stage::Fragment, fragment_defines).and_then(|fragment| {
-                let program = gl.create_program().map_err(GpuError::OutOfMemory).inspect_err(|_| {
+                let program = gl.create_program().map_err(GpuError::out_of_memory).inspect_err(|_| {
                     gl.delete_shader(fragment);
                 })?;
                 Ok((fragment, program))
@@ -1805,7 +1805,7 @@ impl GlGpu {
                     (0..block_count).try_for_each(|index| {
                         let block_name = gl.get_active_uniform_block_name(object, index);
                         let info = uniform_block(declared, &block_name, alignment).ok_or_else(|| {
-                            GpuError::Invalid(format!("{name}'s uniform block {block_name} has no buffer"))
+                            GpuError::invalid(format!("{name}'s uniform block {block_name} has no buffer"))
                         })?;
                         let size =
                             gl.get_active_uniform_block_parameter_i32(object, index, glow::UNIFORM_BLOCK_DATA_SIZE);
@@ -1829,7 +1829,7 @@ impl GlGpu {
                 {
                     if let Some(location) = gl.get_uniform_location(object, &format!("u_{}", texture.name)) {
                         if slot.index() >= MAX_ACTIVE_TEXTURE_UNITS as usize {
-                            return Err(GpuError::Unsupported(format!("{name} samples texture slot {slot}")));
+                            return Err(GpuError::unsupported(format!("{name} samples texture slot {slot}")));
                         }
                         gl.uniform_1_i32(Some(&location), slot.index() as i32);
                         program.textures.push(slot);
@@ -1878,7 +1878,7 @@ impl GlGpu {
             (None, Some(framebuffer)) if color.is_none() => return Ok(framebuffer),
             (Some(color), Some(depth_stencil)) if color == depth_stencil => return Ok(color),
             _ => {
-                return Err(GpuError::Invalid(format!(
+                return Err(GpuError::invalid(format!(
                     "{label}: an attachment of an imported framebuffer with another framebuffer's"
                 )));
             }
@@ -1941,7 +1941,7 @@ impl GlGpu {
         // framebuffer is deleted if GL can't draw into them.
         let framebuffer = unsafe {
             let (gl, state) = context.parts();
-            let framebuffer = gl.create_framebuffer().map_err(GpuError::Invalid)?;
+            let framebuffer = gl.create_framebuffer().map_err(GpuError::invalid)?;
             state.bind_framebuffer(gl, Some(framebuffer));
             if let Some(object) = color_object {
                 attach(context, glow::COLOR_ATTACHMENT0, object);
@@ -1966,7 +1966,7 @@ impl GlGpu {
                     let (gl, state) = context.parts();
                     state.forget_framebuffer(framebuffer);
                     gl.delete_framebuffer(framebuffer);
-                    return Err(GpuError::Invalid(format!(
+                    return Err(GpuError::invalid(format!(
                         "{label}: GL can't draw into its attachments ({status:#x})"
                     )));
                 }
@@ -1988,7 +1988,7 @@ impl GlGpu {
             return Ok(scratch.framebuffer);
         }
         let (internal_format, _, _) = texture_format(format)
-            .ok_or_else(|| GpuError::Unsupported(format!("{format:?} resolve target on OpenGL ES 3.0")))?;
+            .ok_or_else(|| GpuError::unsupported(format!("{format:?} resolve target on OpenGL ES 3.0")))?;
         let (gl, state) = self.context.parts();
         if let Some(old) = self.resolve_scratch.take() {
             state.forget_framebuffer(old.framebuffer);
@@ -2000,7 +2000,7 @@ impl GlGpu {
         }
         // SAFETY: the context is current; objects are cleaned up on error.
         let (framebuffer, renderbuffer) = unsafe {
-            let renderbuffer = gl.create_renderbuffer().map_err(GpuError::Invalid)?;
+            let renderbuffer = gl.create_renderbuffer().map_err(GpuError::invalid)?;
             gl.bind_renderbuffer(glow::RENDERBUFFER, Some(renderbuffer));
             gl.renderbuffer_storage(glow::RENDERBUFFER, internal_format, size.width as i32, size.height as i32);
             gl.bind_renderbuffer(glow::RENDERBUFFER, None);
@@ -2008,7 +2008,7 @@ impl GlGpu {
                 Ok(fb) => fb,
                 Err(error) => {
                     gl.delete_renderbuffer(renderbuffer);
-                    return Err(GpuError::Invalid(error));
+                    return Err(GpuError::invalid(error));
                 }
             };
             state.bind_framebuffer(gl, Some(framebuffer));
@@ -2024,7 +2024,7 @@ impl GlGpu {
                     state.forget_framebuffer(framebuffer);
                     gl.delete_framebuffer(framebuffer);
                     gl.delete_renderbuffer(renderbuffer);
-                    return Err(GpuError::Invalid(format!(
+                    return Err(GpuError::invalid(format!(
                         "GL can't create single-sampled resolve scratch framebuffer ({status:#x})"
                     )));
                 }
@@ -2067,16 +2067,16 @@ impl GlGpu {
     /// Binds the vertex array of `geometry` that draws from `bases`, the
     /// base vertex and first instance, made at its first draw.
     fn bind_vertex_array(&mut self, geometry: GeometryId, bases: DrawOffsets) -> Result<VertexArrayID, GpuError> {
-        let entry = self.geometries.get_mut(geometry).ok_or(GpuError::UnknownId("geometry"))?;
+        let entry = self.geometries.get_mut(geometry).ok_or_else(|| GpuError::unknown_id("geometry"))?;
         let (gl, state) = self.context.parts();
         if let Some(&(_, vertex_array)) = entry.vertex_arrays.iter().find(|(made, _)| *made == bases) {
             state.bind_vertex_array(gl, Some(vertex_array));
             return Ok(vertex_array);
         }
-        let program = self.shaders.get(entry.shader).ok_or(GpuError::UnknownId("shader"))?;
+        let program = self.shaders.get(entry.shader).ok_or_else(|| GpuError::unknown_id("shader"))?;
         let pointers = attribute_pointers(entry, program, bases)?;
         // SAFETY: the context is current.
-        let vertex_array = unsafe { gl.create_vertex_array() }.map_err(GpuError::Invalid)?;
+        let vertex_array = unsafe { gl.create_vertex_array() }.map_err(GpuError::invalid)?;
         state.bind_vertex_array(gl, Some(vertex_array));
         if let Some(buffer) = self.buffers.get_mut(entry.index_buffer.0) {
             // SAFETY: `vertex_array` is bound and `index_buffer` is bound below.
@@ -2155,7 +2155,7 @@ impl Gpu for GlGpu {
     #[cfg(all(unix, not(target_vendor = "apple")))]
     fn import_sampled_planes(&mut self, source: &mln_gfx::gpu::GpuImage) -> Result<ImportedPlanes, GpuError> {
         let Some(frame) = source.downcast_ref::<GpuFrame>() else {
-            return Err(GpuError::Unsupported("importing external planes on OpenGL".to_owned()));
+            return Err(GpuError::unsupported("importing external planes on OpenGL"));
         };
         match frame {
             #[cfg(not(target_os = "android"))]
@@ -2171,12 +2171,12 @@ impl Gpu for GlGpu {
             GpuFrame::OhosNativeBuffer { buffer, color } => {
                 self.import_external(buffer.as_ptr(), *color, source.clone())
             }
-            frame => Err(GpuError::Unsupported(format!("importing {} video frames", frame.kind()))),
+            frame => Err(GpuError::unsupported(format!("importing {} video frames", frame.kind()))),
         }
     }
     fn create_buffer(&mut self, desc: &BufferDesc<'_>) -> Result<BufferId, GpuError> {
         let size = desc.size.next_multiple_of(4);
-        let unsupported = || GpuError::Unsupported(format!("{size} bytes"));
+        let unsupported = || GpuError::unsupported(format!("{size} bytes"));
         if desc.usage == BufferUsage::Storage {
             let data = vec![0u8; usize::try_from(size).map_err(|_| unsupported())?];
             let elements = Elements { object: None, data, dirty: 0..0, layout: None, capacity: 0, version: 0 };
@@ -2210,7 +2210,7 @@ impl Gpu for GlGpu {
             let current = self.enter();
             // SAFETY: the context is current. Storage is allocated on the first
             // write or lazily if a draw binds the buffer before any write.
-            unsafe { current.context.gl().create_buffer() }.map_err(GpuError::Invalid)?
+            unsafe { current.context.gl().create_buffer() }.map_err(GpuError::invalid)?
         };
         let contents = if desc.usage == BufferUsage::Uniform { vec![0; gl_size as usize] } else { Vec::new() };
         let object = BufferObject::Buffer(object);
@@ -2226,7 +2226,7 @@ impl Gpu for GlGpu {
     }
 
     fn write_buffer(&mut self, buffer: BufferId, offset: u64, data: &[u8]) -> Result<(), GpuError> {
-        let entry = self.buffers.get_mut(buffer).ok_or(GpuError::UnknownId("buffer"))?;
+        let entry = self.buffers.get_mut(buffer).ok_or_else(|| GpuError::unknown_id("buffer"))?;
         validation::check_write(offset, data.len(), entry.size)?;
         let (usage, object) = match entry.object {
             BufferObject::Buffer(object) => (entry.usage, object),
@@ -2239,7 +2239,7 @@ impl Gpu for GlGpu {
                 return Ok(());
             }
             BufferObject::Elements(key) => {
-                let elements = self.elements.get_mut(key).ok_or(GpuError::UnknownId("buffer"))?;
+                let elements = self.elements.get_mut(key).ok_or_else(|| GpuError::unknown_id("buffer"))?;
                 // The open pass's next draw uploads them.
                 if elements.write(offset as usize, data)
                     && let Some(pass) = &mut self.pass
@@ -2287,7 +2287,7 @@ impl Gpu for GlGpu {
         offset: u64,
         data: &js_sys::Uint8Array,
     ) -> Result<(), GpuError> {
-        let entry = self.buffers.get_mut(buffer).ok_or(GpuError::UnknownId("buffer"))?;
+        let entry = self.buffers.get_mut(buffer).ok_or_else(|| GpuError::unknown_id("buffer"))?;
         let len = data.length() as usize;
         validation::check_write(offset, len.next_multiple_of(4), entry.size)?;
         let len = len as u64;
@@ -2334,10 +2334,10 @@ impl Gpu for GlGpu {
 
     fn create_texture(&mut self, desc: &TextureDesc<'_>) -> Result<TextureId, GpuError> {
         let (internal_format, format, kind) = texture_format(desc.format)
-            .ok_or_else(|| GpuError::Unsupported(format!("{:?} textures on OpenGL ES 3.0", desc.format)))?;
+            .ok_or_else(|| GpuError::unsupported(format!("{:?} textures on OpenGL ES 3.0", desc.format)))?;
         let max = self.caps.max_texture_size;
         if desc.size.width == 0 || desc.size.height == 0 || desc.size.width > max || desc.size.height > max {
-            return Err(GpuError::Invalid(format!("{}: a texture of {:?}", desc.label, desc.size)));
+            return Err(GpuError::invalid(format!("{}: a texture of {:?}", desc.label, desc.size)));
         }
         let sample_count = validation::check_samples(desc, self.caps.sample_counts)?;
         let levels = validation::check_mips(desc)?;
@@ -2354,7 +2354,7 @@ impl Gpu for GlGpu {
                 // SAFETY: the context is current, `internal_format` is a sized
                 // renderbuffer format, and `sample_count` was validated against `Caps::sample_counts`.
                 unsafe {
-                    let object = gl.create_renderbuffer().map_err(GpuError::Invalid)?;
+                    let object = gl.create_renderbuffer().map_err(GpuError::invalid)?;
                     gl.bind_renderbuffer(glow::RENDERBUFFER, Some(object));
                     gl.renderbuffer_storage_multisample(
                         glow::RENDERBUFFER,
@@ -2371,9 +2371,9 @@ impl Gpu for GlGpu {
                             desc.label, desc.format, sample_count
                         );
                         return Err(match error {
-                            glow::OUT_OF_MEMORY => GpuError::OutOfMemory(message),
-                            glow::INVALID_OPERATION => GpuError::Unsupported(message),
-                            _ => GpuError::Invalid(message),
+                            glow::OUT_OF_MEMORY => GpuError::out_of_memory(message),
+                            glow::INVALID_OPERATION => GpuError::unsupported(message),
+                            _ => GpuError::invalid(message),
                         });
                     }
                     Ok::<_, GpuError>(object)
@@ -2386,7 +2386,7 @@ impl Gpu for GlGpu {
                 // SAFETY: the texture is new, and its format, internal format
                 // and type are a combination GL ES 3.0 takes.
                 unsafe {
-                    let object = gl.create_texture().map_err(GpuError::Invalid)?;
+                    let object = gl.create_texture().map_err(GpuError::invalid)?;
                     state.activate_texture(gl, 0, Some(object));
                     for level in 0..levels {
                         gl.tex_image_2d(
@@ -2422,28 +2422,28 @@ impl Gpu for GlGpu {
         if self.pass.is_some() {
             return Err(open_pass("copying an image"));
         }
-        let entry = self.textures.get(texture).ok_or(GpuError::UnknownId("texture"))?;
+        let entry = self.textures.get(texture).ok_or_else(|| GpuError::unknown_id("texture"))?;
         #[cfg(all(unix, not(target_vendor = "apple")))]
         if let Object::Video { .. } = entry.object {
-            return Err(GpuError::Invalid("a write to a video frame's plane".to_owned()));
+            return Err(GpuError::invalid("a write to a video frame's plane"));
         }
-        let dest = entry.object.name().ok_or(GpuError::UnknownId("destination texture"))?;
+        let dest = entry.object.name().ok_or_else(|| GpuError::unknown_id("destination texture"))?;
         let dst_size = entry.size;
         if entry.format != TextureFormat::Rgba8Unorm || !entry.usage.sampled {
-            return Err(GpuError::Invalid("incompatible GL image destination".into()));
+            return Err(GpuError::invalid("incompatible GL image destination"));
         }
 
         let source = match source {
             CopySource::External(source) => source,
             CopySource::Texture(id) => {
-                let src = self.textures.get(id).ok_or(GpuError::UnknownId("source texture"))?;
+                let src = self.textures.get(id).ok_or_else(|| GpuError::unknown_id("source texture"))?;
                 if !src.usage.copy_src
                     || src.format != TextureFormat::Rgba8Unorm
                     || src.sample_count != 1
                     || id == texture
                     || src.object.name() == Some(dest)
                 {
-                    return Err(GpuError::Invalid("incompatible GL source".into()));
+                    return Err(GpuError::invalid("incompatible GL source"));
                 }
                 let size = src.size;
                 let flip = src.usage.render_target;
@@ -2495,9 +2495,8 @@ impl Gpu for GlGpu {
             return self.copy_from_android_hardware_buffer(dest, source, ahb, regions);
         }
 
-        let image = source
-            .downcast_ref::<crate::GlImage>()
-            .ok_or_else(|| GpuError::Unsupported("expected a GL image".into()))?;
+        let image =
+            source.downcast_ref::<crate::GlImage>().ok_or_else(|| GpuError::unsupported("expected a GL image"))?;
         for copy in regions {
             copy.validate(image.size, dst_size)?;
         }
@@ -2510,7 +2509,7 @@ impl Gpu for GlGpu {
                 let name = glow::NativeTexture(image.texture);
                 // SAFETY: the context is current. is_texture accepts any name.
                 if name == dest || !unsafe { gpu.context.gl().is_texture(name) } {
-                    return Err(GpuError::Invalid("invalid GL image".into()));
+                    return Err(GpuError::invalid("invalid GL image"));
                 }
                 name
             };
@@ -2524,7 +2523,7 @@ impl Gpu for GlGpu {
                 fbo
             } else {
                 // SAFETY: the context is current.
-                let fbo = unsafe { gpu.context.gl().create_framebuffer() }.map_err(GpuError::Invalid)?;
+                let fbo = unsafe { gpu.context.gl().create_framebuffer() }.map_err(GpuError::invalid)?;
                 gpu.copy_framebuffer = Some(fbo);
                 fbo
             };
@@ -2590,18 +2589,18 @@ impl Gpu for GlGpu {
     }
 
     fn write_texture(&mut self, texture: TextureId, region: TextureRegion, data: &[u8]) -> Result<(), GpuError> {
-        let entry = self.textures.get(texture).ok_or(GpuError::UnknownId("texture"))?;
+        let entry = self.textures.get(texture).ok_or_else(|| GpuError::unknown_id("texture"))?;
         if !entry.usage.sampled {
-            return Err(GpuError::Invalid("a write to a texture that isn't sampled".to_owned()));
+            return Err(GpuError::invalid("a write to a texture that isn't sampled"));
         }
         #[cfg(all(unix, not(target_vendor = "apple")))]
         if let Object::Video { .. } = entry.object {
-            return Err(GpuError::Invalid("a write to a video frame's plane".to_owned()));
+            return Err(GpuError::invalid("a write to a video frame's plane"));
         }
         region.write_bytes_per_row(entry.size, entry.format, data)?;
-        let object = entry.object.name().ok_or_else(|| GpuError::Invalid("a write to a framebuffer".to_owned()))?;
+        let object = entry.object.name().ok_or_else(|| GpuError::invalid("a write to a framebuffer"))?;
         let format = entry.format;
-        let (_, gl_format, kind) = texture_format(format).ok_or(GpuError::UnknownId("texture"))?;
+        let (_, gl_format, kind) = texture_format(format).ok_or_else(|| GpuError::unknown_id("texture"))?;
         self.current(|gpu| {
             let (gl, state, uploads) = gpu.context.parts_with_bytes();
             state.set_pixel_store_unpack_alignment(gl, 1);
@@ -2628,19 +2627,19 @@ impl Gpu for GlGpu {
         y: u32,
         bitmap: &web_sys::ImageBitmap,
     ) -> Result<(), GpuError> {
-        let entry = self.textures.get(texture).ok_or(GpuError::UnknownId("texture"))?;
+        let entry = self.textures.get(texture).ok_or_else(|| GpuError::unknown_id("texture"))?;
         if !entry.usage.sampled || entry.format != TextureFormat::Rgba8Unorm {
-            return Err(GpuError::Invalid("a bitmap written to a texture that isn't sampled RGBA8".to_owned()));
+            return Err(GpuError::invalid("a bitmap written to a texture that isn't sampled RGBA8"));
         }
         let (width, height) = (bitmap.width(), bitmap.height());
         if width == 0 || height == 0 {
-            return Err(GpuError::Invalid("a bitmap that was closed or transferred".to_owned()));
+            return Err(GpuError::invalid("a bitmap that was closed or transferred"));
         }
         if width > entry.size.width.saturating_sub(x) || height > entry.size.height.saturating_sub(y) {
-            return Err(GpuError::Invalid("a bitmap written outside its texture".to_owned()));
+            return Err(GpuError::invalid("a bitmap written outside its texture"));
         }
-        let object = entry.object.name().ok_or_else(|| GpuError::Invalid("a write to a framebuffer".to_owned()))?;
-        let (_, gl_format, kind) = texture_format(entry.format).ok_or(GpuError::UnknownId("texture"))?;
+        let object = entry.object.name().ok_or_else(|| GpuError::invalid("a write to a framebuffer"))?;
+        let (_, gl_format, kind) = texture_format(entry.format).ok_or_else(|| GpuError::unknown_id("texture"))?;
         self.current(|gpu| {
             let (gl, state) = gpu.context.parts();
             state.activate_texture(gl, 0, Some(object));
@@ -2654,19 +2653,19 @@ impl Gpu for GlGpu {
                 bitmap,
             )
         })
-        .map_err(|error| GpuError::Invalid(format!("texSubImage2D of a bitmap: {error:?}")))
+        .map_err(|error| GpuError::invalid(format!("texSubImage2D of a bitmap: {error:?}")))
     }
 
     fn generate_mipmaps(&mut self, texture: TextureId) -> Result<(), GpuError> {
         if self.pass.is_some() {
             return Err(open_pass("generating mips"));
         }
-        let entry = self.textures.get(texture).ok_or(GpuError::UnknownId("texture"))?;
+        let entry = self.textures.get(texture).ok_or_else(|| GpuError::unknown_id("texture"))?;
         let object = entry
             .object
             .name()
             .filter(|_| entry.mipmapped)
-            .ok_or_else(|| GpuError::Invalid("generating the mips of a texture without them".to_owned()))?;
+            .ok_or_else(|| GpuError::invalid("generating the mips of a texture without them"))?;
         self.current(|gpu| {
             let (gl, state) = gpu.context.parts();
             state.activate_texture(gl, 0, Some(object));
@@ -2684,7 +2683,7 @@ impl Gpu for GlGpu {
                 // SAFETY: the sampler is new, and the parameters are GL ES 3.0's
                 // or the anisotropy extension's, which the context has.
                 unsafe {
-                    let sampler = gl.create_sampler().map_err(GpuError::Invalid)?;
+                    let sampler = gl.create_sampler().map_err(GpuError::invalid)?;
                     gl.sampler_parameter_i32(sampler, glow::TEXTURE_MIN_FILTER, min_filter);
                     gl.sampler_parameter_i32(sampler, glow::TEXTURE_MAG_FILTER, enums::texture_filter(state.filter));
                     gl.sampler_parameter_i32(sampler, glow::TEXTURE_WRAP_S, enums::texture_wrap(state.wrap_u));
@@ -2766,7 +2765,7 @@ impl Gpu for GlGpu {
     }
 
     fn create_pipeline(&mut self, desc: &PipelineDesc<'_>) -> Result<PipelineId, GpuError> {
-        let program = self.shaders.get(desc.shader).ok_or(GpuError::UnknownId("shader"))?;
+        let program = self.shaders.get(desc.shader).ok_or_else(|| GpuError::unknown_id("shader"))?;
         for (step, locations) in
             [(VertexStep::Vertex, &program.vertex_locations), (VertexStep::Instance, &program.instance_locations)]
         {
@@ -2775,7 +2774,7 @@ impl Gpu for GlGpu {
                     layout.step == step && layout.attributes.iter().any(|attribute| attribute.location == id)
                 });
                 if !given {
-                    return Err(GpuError::Invalid(format!(
+                    return Err(GpuError::invalid(format!(
                         "{} reads attribute {id}, which no buffer gives",
                         program.name
                     )));
@@ -2806,7 +2805,7 @@ impl Gpu for GlGpu {
             )?
         };
         let invalid = |block: &Block, problem: &str| {
-            GpuError::Invalid(format!("{}: {} block {}: {problem}", desc.label, program.name, block.id))
+            GpuError::invalid(format!("{}: {} block {}: {problem}", desc.label, program.name, block.id))
         };
         let mut blocks = Vec::with_capacity(program.blocks.len());
         for block in &program.blocks {
@@ -2838,7 +2837,7 @@ impl Gpu for GlGpu {
         let mut textures = Vec::with_capacity(program.textures.len());
         for &texture_slot in &program.textures {
             let (texture, sampler) = desc.texture(texture_slot).ok_or_else(|| {
-                GpuError::Invalid(format!("{} samples texture {texture_slot}, which no entry binds", program.name))
+                GpuError::invalid(format!("{} samples texture {texture_slot}, which no entry binds", program.name))
             })?;
             let texture_entry = self.textures.require(texture)?;
             let sampler_entry = self.samplers.require(sampler)?;
@@ -2871,7 +2870,7 @@ impl Gpu for GlGpu {
         let native = |id| match self.buffers.require(id)?.object {
             BufferObject::Buffer(object) => Ok(object),
             BufferObject::CpuUniform | BufferObject::Elements(_) => {
-                Err(GpuError::Invalid("geometry of a uniform or storage buffer".to_owned()))
+                Err(GpuError::invalid("geometry of a uniform or storage buffer"))
             }
         };
         let vertex_buffers = desc
@@ -3049,7 +3048,7 @@ impl Gpu for GlGpu {
         set_state(self.context.parts(), open, pipeline, changed, &draw.dynamic, &self.line_widths);
         let rebind = open.state.bindings != Some(draw.bindings);
         if rebind || bindings.elements && open.state.global_index != Some(draw.global_index) {
-            let program = self.shaders.get_mut(pipeline.tags.shader).ok_or(GpuError::UnknownId("shader"))?;
+            let program = self.shaders.get_mut(pipeline.tags.shader).ok_or_else(|| GpuError::unknown_id("shader"))?;
             let (buffers, elements, spaced) = (&mut self.buffers, &mut self.elements, &mut self.spaced);
             bindings.bind(
                 self.context.parts_with_bytes(),
@@ -3274,12 +3273,12 @@ impl Gpu for GlGpu {
             let (_, info) = self.lookup();
             validation::check_readback(info(texture), region)?
         };
-        let entry = self.textures.get(texture).ok_or(GpuError::UnknownId("texture"))?;
+        let entry = self.textures.get(texture).ok_or_else(|| GpuError::unknown_id("texture"))?;
         let height = entry.size.height;
         let red = match readback.format {
             TextureFormat::Rgba8Unorm | TextureFormat::Rgba8UnormSrgb => false,
             TextureFormat::R8Unorm => true,
-            format => return Err(GpuError::Unsupported(format!("reading {format:?} texels back"))),
+            format => return Err(GpuError::unsupported(format!("reading {format:?} texels back"))),
         };
         let rgba = self.current(|gpu| {
             let finish_before_readback = gpu.quirks.finish_before_readback;
@@ -3301,7 +3300,7 @@ impl Gpu for GlGpu {
             }
             let rgba = read_pixels((gl, state, bytes), height, region);
             if let Some(error) = take_errors(gl).next() {
-                return Err(GpuError::Invalid(format!("reading the texture back failed (GL error {error:#x})")));
+                return Err(GpuError::invalid(format!("reading the texture back failed (GL error {error:#x})")));
             }
             // Reading the pixels waited for the passes before it.
             #[cfg(feature = "bench")]
@@ -3475,8 +3474,8 @@ impl Drop for CurrentGpu<'_> {
 #[cfg(all(unix, not(target_vendor = "apple")))]
 pub(crate) fn image_error(error: Option<khronos_egl::Error>, message: String) -> GpuError {
     match error {
-        Some(khronos_egl::Error::BadAlloc) => GpuError::OutOfMemory(message),
-        _ => GpuError::Unsupported(message),
+        Some(khronos_egl::Error::BadAlloc) => GpuError::out_of_memory(message),
+        _ => GpuError::unsupported(message),
     }
 }
 
@@ -3492,7 +3491,7 @@ pub(crate) fn video_texture(
     }
     // SAFETY: the context is current, and the texture is owned here until success.
     let texture = unsafe { gl.create_texture() }
-        .map_err(|message| texture_error(take_errors(gl)).unwrap_or(GpuError::Invalid(message)))?;
+        .map_err(|message| texture_error(take_errors(gl)).unwrap_or_else(|| GpuError::invalid(message)))?;
     bind(state, texture);
     if let Some(error) = texture_error(take_errors(gl)) {
         state.forget_texture(texture);
@@ -3509,7 +3508,7 @@ pub(crate) fn video_texture(
 fn texture_error(errors: impl Iterator<Item = u32>) -> Option<GpuError> {
     let error = errors.max_by_key(|&e| e == glow::OUT_OF_MEMORY)?;
     let message = format!("importing a video texture: OpenGL error {error:#x}");
-    Some(if error == glow::OUT_OF_MEMORY { GpuError::OutOfMemory(message) } else { GpuError::Unsupported(message) })
+    Some(if error == glow::OUT_OF_MEMORY { GpuError::out_of_memory(message) } else { GpuError::unsupported(message) })
 }
 
 /// Whether WebGL2 guarantees `format` is color- or depth/stencil-renderable
@@ -3544,8 +3543,12 @@ mod video_tests {
     #[test]
     fn allocation_failure_does_not_rule_out_future_imports() {
         let errors = [glow::INVALID_OPERATION, glow::OUT_OF_MEMORY, glow::INVALID_VALUE];
-        assert!(matches!(texture_error(errors.into_iter()), Some(GpuError::OutOfMemory(_))));
-        assert!(matches!(texture_error([glow::INVALID_OPERATION].into_iter()), Some(GpuError::Unsupported(_))));
+        assert!(
+            matches!(texture_error(errors.into_iter()), Some(ref e) if matches!(e.kind(), mln_gfx::gpu::GpuErrorKind::OutOfMemory(_)))
+        );
+        assert!(
+            matches!(texture_error([glow::INVALID_OPERATION].into_iter()), Some(ref e) if matches!(e.kind(), mln_gfx::gpu::GpuErrorKind::Unsupported(_)))
+        );
     }
 }
 

@@ -121,7 +121,7 @@ fn validate_layer_desc_rejects_paint_flags_on_layout_properties() {
 
     let error = |property| {
         let desc = LayerDesc { properties: &[property], ..LayerDesc::new("test", LayerInput::GeometryTiles) };
-        validate_layer_desc(&desc).err().map(|e| e.message)
+        validate_layer_desc(&desc).err().map(mln_plugin::Error::into_message)
     };
     let size = PropertyDesc::layout("size", PropertyDefault::Float(1.0));
 

@@ -393,7 +393,7 @@ impl Exporter {
             Err(error) => {
                 tracing::info!(
                     target: log_target::GRAPHICS_BACKEND,
-                    error = %error.message,
+                    error = %error.message(),
                     "WGL shares no DXGI textures without D3D11"
                 );
                 return None;
@@ -404,7 +404,7 @@ impl Exporter {
             Err(error) => {
                 tracing::info!(
                     target: log_target::GRAPHICS_BACKEND,
-                    error = %error.message,
+                    error = %error.message(),
                     "WGL made no probe context for DXGI export"
                 );
                 return None;
@@ -425,7 +425,7 @@ impl Exporter {
         let adapters = match candidate_adapters(functions, preferred_luid) {
             Ok(adapters) => adapters,
             Err(error) => {
-                tracing::info!(target: log_target::GRAPHICS_BACKEND, error = %error.message, "DXGI found no adapters");
+                tracing::info!(target: log_target::GRAPHICS_BACKEND, error = %error.message(), "DXGI found no adapters");
                 return None;
             }
         };
@@ -548,7 +548,7 @@ impl PlatformBlit for BlitBackend {
         if let Err(error) = self.sync.wait_idle() {
             tracing::error!(
                 target: log_target::RENDER,
-                error = %error.message,
+                error = %error.message(),
                 "Flushing D3D11 after exported WGL blit failed"
             );
             return false;

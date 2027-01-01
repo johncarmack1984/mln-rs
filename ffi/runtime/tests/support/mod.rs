@@ -54,7 +54,7 @@ impl Drop for TestRuntime {
                 // Refused while a map, or a session holding one, hasn't
                 // let go yet, which nothing reports: a test that leaks one
                 // hangs here.
-                Err(error) if error.message.contains("maps first") => std::thread::yield_now(),
+                Err(error) if error.message().contains("maps first") => std::thread::yield_now(),
                 // Released by the test already.
                 Err(_) => return,
             }
@@ -146,7 +146,7 @@ pub(crate) fn device_with(backend: BackendType, options: DeviceOptions) -> Optio
     }
     match Device::with_backend(backend, options) {
         Ok(device) => Some(device),
-        Err(error) if error.kind == ErrorKind::Unsupported => {
+        Err(error) if error.kind() == ErrorKind::Unsupported => {
             eprintln!("skipped: no {backend:?} device with {options:?}: {error}");
             None
         }

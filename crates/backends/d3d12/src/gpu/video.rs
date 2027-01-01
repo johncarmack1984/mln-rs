@@ -68,7 +68,7 @@ impl D3d12Gpu {
     /// ([`GpuFrame::DxgiSharedHandle`]), so the queue waits for nothing.
     pub(super) fn import_frame(&mut self, frame: &GpuFrame, keep_alive: &GpuImage) -> Result<ImportedPlanes, GpuError> {
         let GpuFrame::DxgiSharedHandle { handle, layout, color } = frame else {
-            return Err(GpuError::Unsupported(format!("importing {} video frames", frame.kind())));
+            return Err(GpuError::unsupported(format!("importing {} video frames", frame.kind())));
         };
         let mut resource: Option<ID3D12Resource> = None;
         // SAFETY: the frame owns the handle while the call reads it; the
@@ -79,24 +79,23 @@ impl D3d12Gpu {
             .map_err(|error| {
                 let message = format!("opening the video frame's shared texture: {error}");
                 if error.code() == E_OUTOFMEMORY {
-                    GpuError::OutOfMemory(message)
+                    GpuError::out_of_memory(message)
                 } else {
-                    GpuError::Unsupported(message)
+                    GpuError::unsupported(message)
                 }
             })?;
-        let resource =
-            resource.ok_or_else(|| GpuError::Invalid("the video frame's handle names no resource".to_owned()))?;
+        let resource = resource.ok_or_else(|| GpuError::invalid("the video frame's handle names no resource"))?;
         // SAFETY: a plain query.
         let desc = unsafe { resource.GetDesc() };
         let Ok(width) = u32::try_from(desc.Width) else {
-            return Err(GpuError::Invalid("the video frame's texture is too wide".to_owned()));
+            return Err(GpuError::invalid("the video frame's texture is too wide"));
         };
         let size = Size::new(width, desc.Height);
         if size.is_empty() {
-            return Err(GpuError::Invalid("the video frame's texture is empty".to_owned()));
+            return Err(GpuError::invalid("the video frame's texture is empty"));
         }
         let planes = planes(*layout, &desc, size)
-            .ok_or_else(|| GpuError::Unsupported(format!("cannot sample a {layout:?} video frame from {desc:?}")))?;
+            .ok_or_else(|| GpuError::unsupported(format!("cannot sample a {layout:?} video frame from {desc:?}")))?;
         let mut ids: Vec<TextureId> = Vec::with_capacity(planes.len());
         for plane in planes {
             let memory = TextureMemory::of_frame(resource.clone(), keep_alive.clone());
@@ -231,7 +230,10 @@ mod tests {
         let imported = gpu.import_sampled_planes(&GpuImage::new(frame)).expect("imported planes");
         let region = TextureRegion { x: 0, y: 0, size: Size::new(1, 1) };
         let write = gpu.write_texture(imported.planes[0], region, &[0, 0, 0, 255]);
-        assert!(matches!(write, Err(GpuError::Invalid(_))), "expected Invalid on write_texture, got {write:?}");
+        assert!(
+            matches!(write, Err(ref e) if matches!(e.kind(), mln_gfx::gpu::GpuErrorKind::Invalid(_))),
+            "expected Invalid on write_texture, got {write:?}"
+        );
         for plane in imported.planes {
             gpu.destroy(ResourceId::Texture(plane)).expect("destroy plane");
         }
@@ -269,7 +271,9 @@ mod tests {
         ];
         for (format, layout, array_size) in cases {
             let frame = shared_frame(&device, format, layout, Size::new(4, 4), array_size);
-            assert!(matches!(gpu.import_sampled_planes(&GpuImage::new(frame)), Err(GpuError::Unsupported(_))));
+            assert!(
+                matches!(gpu.import_sampled_planes(&GpuImage::new(frame)), Err(ref e) if matches!(e.kind(), mln_gfx::gpu::GpuErrorKind::Unsupported(_)))
+            );
         }
     }
 }

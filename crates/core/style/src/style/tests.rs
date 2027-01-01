@@ -196,7 +196,7 @@ fn a_layer_edit_that_changes_nothing_keeps_the_layers() {
     assert!(!Arc::ptr_eq(&before, style.layer_list()));
 
     let error = set_layer_property(&mut style, "absent", "background-color", mln_wire::json!("white")).unwrap_err();
-    assert_eq!(ErrorKind::NotFound, error.kind);
+    assert_eq!(ErrorKind::NotFound, error.kind());
 }
 
 #[test]
@@ -213,8 +213,8 @@ fn layer_changes_leave_earlier_versions_unchanged() {
     let error = style
         .apply(Edit::AddLayer { layer: new_layer("line", "a", "source"), before: Some("b".to_owned()) })
         .unwrap_err();
-    assert_eq!(ErrorKind::AlreadyExists, error.kind);
-    assert_eq!("Layer a already exists", error.message);
+    assert_eq!(ErrorKind::AlreadyExists, error.kind());
+    assert_eq!("Layer a already exists", error.message());
     let added = style.clone();
     assert_eq!(["a", "c", "b"], *ids(added.layer_list()));
     assert_eq!(["layers"], *parts_that_differ(&loaded, &added));
@@ -224,7 +224,7 @@ fn layer_changes_leave_earlier_versions_unchanged() {
     assert_eq!(["a", "b"], *ids(loaded.layer_list()));
     assert_eq!(["a", "c", "b"], *ids(added.layer_list()));
     let error = style.apply(Edit::RemoveLayer("a".to_owned())).unwrap_err();
-    assert_eq!(ErrorKind::NotFound, error.kind);
+    assert_eq!(ErrorKind::NotFound, error.kind());
 }
 
 #[test]
@@ -406,7 +406,7 @@ fn a_visibility_expression_reads_only_the_global_state() {
     // Visibility expressions may only depend on the global state.
     let json = mln_wire::json!(["case", [">", ["zoom"], 10], "visible", "none"]);
     let error = set_layer_property(&mut style, "background", "visibility", json).unwrap_err();
-    assert_eq!(ErrorKind::InvalidArgument, error.kind);
+    assert_eq!(ErrorKind::InvalidArgument, error.kind());
     assert_eq!(VisibilityType::Visible, style.layer("background").unwrap().visibility());
 }
 
@@ -508,7 +508,7 @@ fn a_terrain_needs_a_raster_dem_source_if_the_style_has_the_source() {
 
     let before = style.clone();
     let error = style.apply(Edit::SetTerrain(Some(Terrain::new("points")))).unwrap_err();
-    assert_eq!(ErrorKind::InvalidArgument, error.kind);
+    assert_eq!(ErrorKind::InvalidArgument, error.kind());
     assert!(before.is_same_version(&style));
 
     // A source the style lacks is accepted: the terrain waits for it.
@@ -524,7 +524,7 @@ fn a_terrains_exaggeration_is_finite_and_at_least_zero() {
     for exaggeration in [-1.0, f32::NAN, f32::INFINITY] {
         let terrain = Terrain { source: "dem".to_owned(), exaggeration };
         let error = style.apply(Edit::SetTerrain(Some(terrain))).unwrap_err();
-        assert_eq!(ErrorKind::InvalidArgument, error.kind, "{exaggeration}");
+        assert_eq!(ErrorKind::InvalidArgument, error.kind(), "{exaggeration}");
     }
     assert!(style.terrain().is_none());
 
@@ -584,7 +584,7 @@ fn sources_keep_the_order_they_were_added_in() {
     }
     assert_eq!(["c", "b", "a"], *ids_of(style.sources()));
     let error = style.apply(Edit::AddSource(vector_source("b"))).unwrap_err();
-    assert_eq!(ErrorKind::AlreadyExists, error.kind);
+    assert_eq!(ErrorKind::AlreadyExists, error.kind());
 
     // A changed source keeps its place.
     let before = style.clone();
@@ -603,7 +603,7 @@ fn sources_keep_the_order_they_were_added_in() {
     assert_eq!(["c", "a"], *ids_of(style.sources()));
     assert_eq!(["c", "b", "a"], *ids_of(before.sources()));
     let error = style.apply(Edit::RemoveSource("b".to_owned())).unwrap_err();
-    assert_eq!(ErrorKind::NotFound, error.kind);
+    assert_eq!(ErrorKind::NotFound, error.kind());
 }
 
 /// A style with the raster DEM source `dem`, the GeoJSON source `points`,
@@ -617,7 +617,7 @@ const DOTS_STYLE: &str = r#"{"version":8,"sources":{
 fn assert_incompatible(style: &mut Style, edit: Edit) {
     let before = style.clone();
     let error = style.apply(edit).unwrap_err();
-    assert_eq!(ErrorKind::InvalidArgument, error.kind, "{error}");
+    assert_eq!(ErrorKind::InvalidArgument, error.kind(), "{error}");
     assert!(error.to_string().contains("not compatible"), "{error}");
     assert!(before.is_same_version(style));
 }

@@ -67,10 +67,10 @@ impl SpriteFrame {
                 }
             }
             Self::Target(target) => {
-                let src = context.gpu_texture(target.texture()).ok_or(GpuError::UnknownId("sprite target"))?;
-                let dest = context.gpu_texture(texture).ok_or(GpuError::UnknownId("sprite destination"))?;
+                let src = context.gpu_texture(target.texture()).ok_or_else(|| GpuError::unknown_id("sprite target"))?;
+                let dest = context.gpu_texture(texture).ok_or_else(|| GpuError::unknown_id("sprite destination"))?;
                 let region = TextureRegion::whole(
-                    context.texture(target.texture()).ok_or(GpuError::UnknownId("sprite target"))?.size(),
+                    context.texture(target.texture()).ok_or_else(|| GpuError::unknown_id("sprite target"))?.size(),
                 );
                 let mut copies = Vec::new();
                 if bins.is_empty() {

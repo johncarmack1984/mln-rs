@@ -33,13 +33,14 @@ pub(crate) fn resolve(owner: HandleOwner, handle: u64) -> Result<&'static Progra
 /// Resolves an attribute name against `program`'s declared vertex and instance
 /// attributes, returning its `&'static str` name without allocating or leaking.
 pub(crate) fn resolve_attribute_name(program: &'static Program, name: &str) -> Result<&'static str, Error> {
-    mln_engine::plugin::resolve_attribute_name(program, name).map_err(|e| Error::invalid_argument(e.message))
+    mln_engine::plugin::resolve_attribute_name(program, name).map_err(|e| Error::invalid_argument(e.into_message()))
 }
 
 /// Resolves a shared layer uniform block (`BufferKind::Uniform`) by buffer name
 /// on `program`.
 pub(crate) fn resolve_uniform_block(program: &'static Program, buffer_name: &str) -> Result<&'static Block, Error> {
-    mln_engine::plugin::resolve_uniform_block(program, buffer_name).map_err(|e| Error::invalid_argument(e.message))
+    mln_engine::plugin::resolve_uniform_block(program, buffer_name)
+        .map_err(|e| Error::invalid_argument(e.into_message()))
 }
 
 pub(crate) fn wire_to_attribute_format(format: WireAttributeFormat) -> AttributeDataType {
@@ -272,7 +273,7 @@ fn create_program_from_wire(desc: &WireProgramDesc) -> Result<&'static Program, 
         spirv: desc.spirv.as_deref(),
         glsl_es,
     };
-    mln_engine::plugin::create_program_static(&sdk_desc).map_err(|e| Error::invalid_argument(e.message))
+    mln_engine::plugin::create_program_static(&sdk_desc).map_err(|e| Error::invalid_argument(e.into_message()))
 }
 
 pub(crate) fn create_program(owner: HandleOwner, req: &[u8]) -> Result<HostReply, Error> {

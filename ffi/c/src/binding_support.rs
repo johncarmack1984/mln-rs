@@ -51,7 +51,7 @@ pub(crate) unsafe extern "C" fn mln_binding_owner_finalize(token: *mut c_void) {
         tracing::error!(
             target: log_target::GENERAL,
             handle = token.handle,
-            status = error.status(),
+            status = crate::error::error_status(&error),
             error = error.message(),
             "owner finalization failed"
         );

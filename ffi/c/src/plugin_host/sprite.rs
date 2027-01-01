@@ -22,9 +22,8 @@ pub(super) struct Plugin {
     target: Arc<GuestTarget>,
 }
 
-#[expect(clippy::needless_pass_by_value, reason = "map_err passes the error by value")]
 fn native(e: Error) -> mln_plugin::Error {
-    mln_plugin::Error::native(e.message())
+    mln_plugin::Error::native(e.into_message())
 }
 
 impl SpriteProvider for Plugin {

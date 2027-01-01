@@ -53,9 +53,12 @@ fn lat_lng(lat: f64, lon: f64) -> LatLng {
 }
 
 fn frame_unproject(world: &WorldMapping, p: &Point<f64>, scale: f64, wrap_mode: WrapMode) -> Option<LatLng> {
-    world.unproject(p, scale, wrap_mode).map_err(|e| {
-        tracing::error!(target: log_target::GENERAL, error = %e.message, "An animation frame's point has no location");
-    }).ok()
+    world
+        .unproject(p, scale, wrap_mode)
+        .map_err(|e| {
+            tracing::error!(target: log_target::GENERAL, error = %e.message(), "An animation frame's point has no location");
+        })
+        .ok()
 }
 
 /// Identifies a camera command started on [`Transform`].

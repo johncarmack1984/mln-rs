@@ -56,7 +56,7 @@ impl Prepare {
         };
         let prepared = crate::exec::panic::catch(|| self.plugin.prepare(request))
             .map_err(Error::failed)?
-            .map_err(|e| Error::failed(e.message))?;
+            .map_err(|e| Error::failed(e.into_message()))?;
         Ok(match prepared {
             PreparedSprite::Pixels { info, rgba } => Output::new(info, rgba, false),
             PreparedSprite::Render { info, recipe } => Output::new(info, recipe, true),

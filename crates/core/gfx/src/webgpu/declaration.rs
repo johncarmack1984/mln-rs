@@ -227,7 +227,7 @@ impl Structs {
             return if written == size {
                 Ok(())
             } else {
-                Err(GpuError::Invalid(format!("{} is read with strides of {written} and {size}", block.name)))
+                Err(GpuError::invalid(format!("{} is read with strides of {written} and {size}", block.name)))
             };
         }
         self.written.push((block.name, size));

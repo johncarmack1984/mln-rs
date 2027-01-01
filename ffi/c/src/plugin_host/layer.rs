@@ -38,7 +38,6 @@ use mln_style::error::{Error as StyleError, ErrorKind};
 use mln_style::feature::{FeatureState, GeometryRef, GeometryTileFeature};
 
 use crate::error::Error;
-use crate::generated::types::MLN_STATUS_UNSUPPORTED;
 use crate::log_target;
 use crate::plugin_host::context::{HostEvaluateCx, HostPrepareCx, HostTileCx, HostUpdateCx};
 use crate::plugin_host::query::HostFrameQueryCx;
@@ -120,7 +119,7 @@ impl DynamicLayerHandler for PluginLayerHandler {
                 tracing::error!(
                     target: log_target::GENERAL,
                     layer_type = %self.name,
-                    status = err.status(),
+                    status = crate::error::error_status(&err),
                     error = err.message(),
                     "plugin layer create_instance failed; disabling layer instance"
                 );
@@ -185,7 +184,7 @@ impl DynamicLayerHandler for PluginLayerHandler {
         bucket.draw_resources = host_cx.take_draw_resources();
         drop(host_cx);
         if let Err(err) = outcome {
-            if err.status() == MLN_STATUS_UNSUPPORTED {
+            if err.kind() == ErrorKind::Unsupported {
                 return Ok(None);
             }
             return Err(StyleError::failed(format!(
@@ -783,7 +782,7 @@ fn validate_layer_type(desc: &WireLayerDesc) -> Result<ValidatedLayerDesc, Error
         participates_in_placement: desc.participates_in_placement,
         properties: &properties,
     };
-    validate_layer_desc(&sdk_desc).map_err(|e| Error::invalid_argument(e.message))
+    validate_layer_desc(&sdk_desc).map_err(|e| Error::invalid_argument(e.into_message()))
 }
 
 pub(crate) struct StagedLayer {
@@ -802,7 +801,7 @@ impl StagedLayer {
         let target = self.target;
         self.validated
             .build(|name| Arc::new(PluginLayerHandler { name, registration_id, target }))
-            .map_err(|e| Error::invalid_argument(e.message))
+            .map_err(|e| Error::invalid_argument(e.into_message()))
     }
 }
 

@@ -216,7 +216,7 @@ impl<M: StyleMember> ErasedMember for EngineStyleMember<M> {
         let json = feature_value_to_string(&value.to_owned_value());
         let mut backend = EngineExprCompileCx { functions, dependencies: Dependency::NONE };
         let mut cx = ExprCompileCx::from_backend(&mut backend);
-        let parsed = self.member.parse(&json, &mut cx).map_err(|err| ConversionError::new(err.message))?;
+        let parsed = self.member.parse(&json, &mut cx).map_err(|err| ConversionError::new(err.into_message()))?;
         Ok((Arc::from(parsed), backend.dependencies))
     }
 }
@@ -433,7 +433,7 @@ impl<T: FeatureTransform> FeatureTransformer for EngineFeatureTransform<T> {
         let mut plugin_cx = FeatureTransformCx::from_backend(&mut cx_backend);
         let mut out_backend = EngineTransformBuilder { out };
         let mut plugin_out = FeatureTransformBuilder::from_backend(&mut out_backend);
-        self.transform.transform(&mut plugin_cx, &mut plugin_out).map_err(|err| StyleError::failed(err.message))
+        self.transform.transform(&mut plugin_cx, &mut plugin_out).map_err(|err| StyleError::failed(err.into_message()))
     }
 }
 

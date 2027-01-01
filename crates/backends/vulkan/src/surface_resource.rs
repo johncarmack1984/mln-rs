@@ -466,7 +466,7 @@ impl SurfaceResource {
             match provider.create_surface(self.device.shared.entry(), self.device.shared.instance()) {
                 Ok(surface) => self.state.surface = surface,
                 Err(error) => {
-                    tracing::error!(target: log_target::RENDER, error = %error.message, "Making the window surface failed");
+                    tracing::error!(target: log_target::RENDER, error = %error.message(), "Making the window surface failed");
                     return false;
                 }
             }

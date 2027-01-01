@@ -634,7 +634,7 @@ mod tests {
             still_image: Some(still()),
             update_id: UpdateId::default(),
             stats: Arc::default(),
-            error: failed.then(|| Box::new(Error::failed("the device was reset"))),
+            error: failed.then(|| Error::failed("the device was reset")),
         }];
         disown_still(&mut events, outcome);
         let [RendererEvent::RenderFrameFinished { still_image, .. }] = events else { unreachable!() };

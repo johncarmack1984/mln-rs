@@ -327,10 +327,10 @@ fn attach_options_check_their_driver_and_sync_kinds() {
     let driver = check(mln_render_attach_options { driver: 9, ..attach_options() });
     assert!(driver.err().unwrap().message().contains("driver"));
     let kinds = check(mln_render_attach_options { producer_sync_kinds: 1 << 20, ..attach_options() });
-    assert_eq!(kinds.err().unwrap().status(), MLN_STATUS_INVALID_ARGUMENT);
+    assert_eq!(kinds.err().unwrap().kind(), ErrorKind::InvalidArgument);
     let queued = mln_wake { callback: None, user_data: core::ptr::null_mut(), release_user_data: None, queue: 5 };
     let wake = check(mln_render_attach_options { frame_wake: queued, ..attach_options() });
-    assert_eq!(wake.err().unwrap().status(), MLN_STATUS_INVALID_ARGUMENT);
+    assert_eq!(wake.err().unwrap().kind(), ErrorKind::InvalidArgument);
     // SAFETY: null.
     assert!(unsafe { super::attach_options(core::ptr::null()) }.is_err());
 }

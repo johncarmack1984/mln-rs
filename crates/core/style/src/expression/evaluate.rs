@@ -1,8 +1,6 @@
 //! Evaluating an expression: its inputs ([`EvaluationContext`]), why it
 //! fails ([`EvaluationError`]), and evaluation against a GeoJSON feature.
 
-use std::fmt;
-
 use crate::collections::VecSet;
 #[cfg(feature = "spatial-expressions")]
 use crate::crs::MERCATOR;
@@ -65,21 +63,29 @@ pub type GlobalStateMap = ValueObject;
 
 /// Why an expression failed to evaluate. One pointer wide, so that a typed
 /// result such as `Result<f64, EvaluationError>` fits in two registers.
-#[derive(Clone, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("{}", .0.message)]
 pub struct EvaluationError(Box<ErrorMessage>);
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct ErrorMessage {
-    message: String,
+    message: std::borrow::Cow<'static, str>,
 }
 
 impl EvaluationError {
-    pub fn new(message: impl Into<String>) -> Self {
-        EvaluationError(Box::new(ErrorMessage { message: message.into() }))
+    #[cold]
+    #[inline(never)]
+    fn boxed(message: std::borrow::Cow<'static, str>) -> Self {
+        EvaluationError(Box::new(ErrorMessage { message }))
+    }
+
+    #[cold]
+    pub fn new(message: impl Into<std::borrow::Cow<'static, str>>) -> Self {
+        EvaluationError::boxed(message.into())
     }
 
     /// The error for a value whose type isn't the one parsing checked for.
+    #[cold]
     pub(crate) fn type_mismatch(expected: &Type, value: &Value) -> Self {
         EvaluationError::new(format!(
             "Expected value to be of type {}, but found {} instead.",
@@ -92,12 +98,6 @@ impl EvaluationError {
     #[must_use]
     pub fn message(&self) -> &str {
         &self.0.message
-    }
-}
-
-impl fmt::Debug for EvaluationError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "EvaluationError({:?})", self.0.message)
     }
 }
 

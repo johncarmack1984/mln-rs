@@ -189,9 +189,12 @@ fn allocate_on_device(device: &Device, size: mln_gfx::Size, export: TextureExpor
         #[cfg(backend_metal)]
         Device::Metal(metal) => {
             let (image, surface) = match export {
-                TextureExport::None => (mln_mtl::MetalImage::allocate(metal.device(), size)?, None),
+                TextureExport::None => {
+                    (mln_mtl::MetalImage::allocate(metal.device(), size).map_err(crate::error::from_gfx)?, None)
+                }
                 TextureExport::IoSurface => {
-                    let (image, surface) = mln_mtl::MetalImage::allocate_iosurface(metal.device(), size)?;
+                    let (image, surface) = mln_mtl::MetalImage::allocate_iosurface(metal.device(), size)
+                        .map_err(crate::error::from_gfx)?;
                     (image, Some(SendIoSurface(surface)))
                 }
                 _ => {
@@ -219,7 +222,8 @@ fn allocate_on_device(device: &Device, size: mln_gfx::Size, export: TextureExpor
                     ));
                 }
             };
-            let allocated = mln_vulkan::AllocatedImage::allocate(vulkan, size, vk_export)?;
+            let allocated =
+                mln_vulkan::AllocatedImage::allocate(vulkan, size, vk_export).map_err(crate::error::from_gfx)?;
             let dma_buf_planes = match allocated.export() {
                 Some(ExportedImage::DmaBuf { planes, .. }) => planes
                     .iter()
@@ -241,7 +245,8 @@ fn allocate_on_device(device: &Device, size: mln_gfx::Size, export: TextureExpor
                     ));
                 }
             };
-            let allocated = mln_d3d12::AllocatedImage::allocate(d3d12, size, d3d_export)?;
+            let allocated =
+                mln_d3d12::AllocatedImage::allocate(d3d12, size, d3d_export).map_err(crate::error::from_gfx)?;
             Ok(GpuTextureObject { inner: GpuTextureInner::D3d12(allocated), dma_buf_planes: Vec::new() })
         }
         #[cfg(backend_gl)]
@@ -249,7 +254,7 @@ fn allocate_on_device(device: &Device, size: mln_gfx::Size, export: TextureExpor
             if !matches!(export, TextureExport::None) {
                 return Err(Error::new(ErrorKind::Unsupported, "OpenGL dynamic textures do not support export"));
             }
-            let allocated = gl.allocate_texture(size)?;
+            let allocated = gl.allocate_texture(size).map_err(crate::error::from_gfx)?;
             Ok(GpuTextureObject { inner: GpuTextureInner::Gl(allocated), dma_buf_planes: Vec::new() })
         }
         #[cfg(backend_webgl)]
@@ -263,7 +268,7 @@ fn allocate_on_device(device: &Device, size: mln_gfx::Size, export: TextureExpor
                     "WebGL dynamic texture allocation requires a wrapped WebGL2 context",
                 ));
             };
-            let texture = webgl.allocate_texture(size)?;
+            let texture = webgl.allocate_texture(size).map_err(crate::error::from_gfx)?;
             let web_object = crate::web::OwnedWebObject::new(texture.texture().raw().clone().into());
             Ok(GpuTextureObject { inner: GpuTextureInner::WebGl { texture, web_object }, dma_buf_planes: Vec::new() })
         }
@@ -272,7 +277,7 @@ fn allocate_on_device(device: &Device, size: mln_gfx::Size, export: TextureExpor
             if !matches!(export, TextureExport::None) {
                 return Err(Error::new(ErrorKind::Unsupported, "WebGPU dynamic textures do not support export"));
             }
-            let image = mln_webgpu::WebGpuImage::allocate(webgpu, size)?;
+            let image = mln_webgpu::WebGpuImage::allocate(webgpu, size).map_err(crate::error::from_gfx)?;
             let web_object = crate::web::OwnedWebObject::new(image.texture());
             Ok(GpuTextureObject {
                 inner: GpuTextureInner::WebGpu { device: webgpu.clone(), image, web_object },

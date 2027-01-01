@@ -183,7 +183,7 @@ impl RingBackend for WebGpuRing {
 
     fn import(gpu: &mut WebGpu, textures: &BorrowedTextures, slot: usize, depth: bool) -> Result<TextureId, GpuError> {
         let list = if depth { &textures.depth_textures } else { &textures.textures };
-        let texture = list.get(slot).ok_or_else(|| GpuError::Invalid(format!("the ring has no slot {slot}")))?;
+        let texture = list.get(slot).ok_or_else(|| GpuError::invalid(format!("the ring has no slot {slot}")))?;
         Ok(gpu.import_texture(texture))
     }
 

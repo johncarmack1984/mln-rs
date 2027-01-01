@@ -499,7 +499,7 @@ mod tests {
         let mut builder = RegistryBuilder::new();
         builder.add_expression_plugin(ContextPlugin).unwrap();
         let dup = builder.add_expression_plugin(ContextPlugin).unwrap_err();
-        assert_eq!(dup.status, Status::AlreadyExists);
+        assert_eq!(dup.status(), Status::AlreadyExists);
     }
 
     struct NanColorPlugin;

@@ -136,7 +136,7 @@ struct Failing<'a> {
 }
 
 fn failed<T>() -> Result<T, GpuError> {
-    Err(GpuError::Invalid("failed on purpose".to_owned()))
+    Err(GpuError::invalid("failed on purpose"))
 }
 
 impl Gpu for Failing<'_> {
@@ -165,7 +165,7 @@ impl Gpu for Failing<'_> {
         match self.fail {
             Fail::Shaders(name) if key.program().name.starts_with(name) => failed(),
             Fail::ShadersOutOfMemory(name) if key.program().name.starts_with(name) => {
-                Err(GpuError::OutOfMemory("failed on purpose".to_owned()))
+                Err(GpuError::out_of_memory("failed on purpose"))
             }
             _ => self.gpu.create_shader(key),
         }
@@ -402,8 +402,8 @@ impl Drop for FailingMap {
 /// purpose.
 fn assert_failed(ended: Option<Result<Vec<u8>, Error>>, fail: Fail) {
     let error = ended.expect("the still never ended").expect_err(&format!("the still drew through {fail:?}"));
-    assert_eq!(ErrorKind::Failed, error.kind);
-    assert!(error.message.contains("failed on purpose"), "{fail:?}: {error}");
+    assert_eq!(ErrorKind::Failed, error.kind());
+    assert!(error.message().contains("failed on purpose"), "{fail:?}: {error}");
 }
 
 /// The kinds of failures of a map.

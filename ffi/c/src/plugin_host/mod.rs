@@ -165,10 +165,10 @@ pub(crate) fn abi_error(err: AbiError) -> Error {
 }
 
 pub(crate) fn plugin_error(err: mln_plugin::Error) -> Error {
-    let kind = match err.status {
+    let kind = match err.status() {
         mln_plugin::Status::InvalidArgument => ErrorKind::InvalidArgument,
         mln_plugin::Status::InvalidState => ErrorKind::InvalidState,
-        mln_plugin::Status::WrongThread => return Error::wrong_thread(err.message),
+        mln_plugin::Status::WrongThread => ErrorKind::WrongThread,
         mln_plugin::Status::Unsupported => ErrorKind::Unsupported,
         mln_plugin::Status::Cancelled => ErrorKind::Cancelled,
         mln_plugin::Status::Busy => ErrorKind::Busy,
@@ -177,20 +177,20 @@ pub(crate) fn plugin_error(err: mln_plugin::Error) -> Error {
         mln_plugin::Status::AlreadyExists => ErrorKind::AlreadyExists,
         mln_plugin::Status::NativeError | mln_plugin::Status::Other(_) => ErrorKind::Failed,
     };
-    Error::new(kind, err.message)
+    Error::new(kind, err.into_message())
 }
 
 pub(crate) fn status_to_error(status: raw::Status, message: String) -> Error {
     let kind = match status {
         MLN_STATUS_INVALID_ARGUMENT => ErrorKind::InvalidArgument,
         MLN_STATUS_INVALID_STATE => ErrorKind::InvalidState,
+        MLN_STATUS_WRONG_THREAD => ErrorKind::WrongThread,
         MLN_STATUS_UNSUPPORTED => ErrorKind::Unsupported,
         MLN_STATUS_CANCELLED => ErrorKind::Cancelled,
         MLN_STATUS_BUSY => ErrorKind::Busy,
         MLN_STATUS_TARGET_LOST => ErrorKind::TargetLost,
         MLN_STATUS_NOT_FOUND => ErrorKind::NotFound,
         MLN_STATUS_ALREADY_EXISTS => ErrorKind::AlreadyExists,
-        MLN_STATUS_WRONG_THREAD => return Error::wrong_thread(message),
         _ => ErrorKind::Failed,
     };
     Error::new(kind, message)
@@ -298,7 +298,7 @@ impl GuestTarget {
                     });
                     match outcome {
                         Ok(Ok(())) => raw::STATUS_OK,
-                        Ok(Err(err)) => err.status(),
+                        Ok(Err(err)) => crate::error::error_status(&err),
                         Err(_) => raw::STATUS_NATIVE_ERROR,
                     }
                 }
@@ -988,7 +988,7 @@ pub(crate) fn instant_to_ns(instant: Instant) -> i64 {
 fn canonical_tile_id(z: u32, x: u32, y: u32) -> Result<CanonicalTileID, Error> {
     let z =
         u8::try_from(z).map_err(|_| Error::invalid_argument(format!("tile_id.canonical_z {z} exceeds maximum 32")))?;
-    Ok(CanonicalTileID::try_new(z, x, y)?)
+    CanonicalTileID::try_new(z, x, y)
 }
 
 pub(crate) fn overscaled_tile_id(id: WireTileId) -> Result<OverscaledTileID, Error> {
@@ -996,7 +996,7 @@ pub(crate) fn overscaled_tile_id(id: WireTileId) -> Result<OverscaledTileID, Err
     let overscaled_z =
         u8::try_from(id.overscaled_z).map_err(|_| Error::invalid_argument("tile_id.overscaled_z out of range"))?;
     let wrap = i16::try_from(id.wrap).map_err(|_| Error::invalid_argument("tile_id.wrap out of range"))?;
-    Ok(OverscaledTileID::try_new(overscaled_z, wrap, canonical)?)
+    OverscaledTileID::try_new(overscaled_z, wrap, canonical)
 }
 
 pub(crate) fn unwrapped_tile_id(id: WireTileId) -> Result<UnwrappedTileID, Error> {

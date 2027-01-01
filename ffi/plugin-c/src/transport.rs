@@ -357,8 +357,8 @@ mod imp {
         match outcome {
             Ok(Ok(reply)) => write_reply(out_reply, &reply.reply, &reply.payload),
             Ok(Err(err)) => {
-                write_diagnostic(out_diagnostic, &err.message);
-                status_to_raw(err.status)
+                write_diagnostic(out_diagnostic, err.message());
+                status_to_raw(err.status())
             }
             Err(_) => {
                 write_diagnostic(out_diagnostic, "panic inside plugin callback");
@@ -406,8 +406,8 @@ mod imp {
         match outcome {
             Ok(Ok(())) => STATUS_OK,
             Ok(Err(err)) => {
-                write_diagnostic(out_diagnostic, &err.message);
-                status_to_raw(err.status)
+                write_diagnostic(out_diagnostic, err.message());
+                status_to_raw(err.status())
             }
             Err(_) => {
                 write_diagnostic(out_diagnostic, "panic inside after-GPU callback");
@@ -453,8 +453,8 @@ mod imp {
         match outcome {
             Ok(Ok(())) => STATUS_OK,
             Ok(Err(err)) => {
-                write_diagnostic(out_diagnostic, &err.message);
-                status_to_raw(err.status)
+                write_diagnostic(out_diagnostic, err.message());
+                status_to_raw(err.status())
             }
             Err(_) => {
                 write_diagnostic(out_diagnostic, "panic inside plugin entry point");
@@ -751,8 +751,8 @@ mod imp {
             Ok(Ok(())) => STATUS_OK,
             Ok(Err(err)) => {
                 // SAFETY: Host provides `out_meta_ptr`.
-                unsafe { write_wasm_output(out_meta_ptr, &[], &[], &err.message) };
-                status_to_raw(err.status)
+                unsafe { write_wasm_output(out_meta_ptr, &[], &[], err.message()) };
+                status_to_raw(err.status())
             }
             Err(_) => {
                 // SAFETY: Host provides `out_meta_ptr`.
@@ -803,8 +803,8 @@ mod imp {
             }
             Ok(Err(err)) => {
                 // SAFETY: Host provides `out_meta_ptr`.
-                unsafe { write_wasm_output(out_meta_ptr, &[], &[], &err.message) };
-                status_to_raw(err.status)
+                unsafe { write_wasm_output(out_meta_ptr, &[], &[], err.message()) };
+                status_to_raw(err.status())
             }
             Err(_) => {
                 // SAFETY: Host provides `out_meta_ptr`.

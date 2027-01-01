@@ -233,7 +233,9 @@ mod inner {
             Ok(reply) => {
                 (make_host_call_result(raw::STATUS_OK, Some(&reply.reply), Some(&reply.payload), None), reply.on_commit)
             }
-            Err(err) => (make_host_call_result(err.status(), None, None, Some(err.message())), None),
+            Err(err) => {
+                (make_host_call_result(crate::error::error_status(&err), None, None, Some(err.message())), None)
+            }
         };
         PENDING_COMMITS.with(|pending| pending.borrow_mut().push(commit));
         result
@@ -256,7 +258,7 @@ mod inner {
         };
         match outcome {
             Ok(()) => make_host_call_result(raw::STATUS_OK, None, None, None),
-            Err(err) => make_host_call_result(err.status(), None, None, Some(err.message())),
+            Err(err) => make_host_call_result(crate::error::error_status(&err), None, None, Some(err.message())),
         }
     }
 }

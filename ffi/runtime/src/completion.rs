@@ -144,7 +144,7 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let resolver = Reply::<()>::callback(move |result| tx.send(result).unwrap()).into_resolver();
         drop(resolver);
-        assert_eq!(ErrorKind::Cancelled, rx.recv().unwrap().unwrap_err().kind);
+        assert_eq!(ErrorKind::Cancelled, rx.recv().unwrap().unwrap_err().kind());
     }
 
     #[test]
@@ -153,7 +153,7 @@ mod tests {
         thread_local! {
             static FAILURES: std::cell::RefCell<Vec<ErrorKind>> = const { std::cell::RefCell::new(Vec::new()) };
         }
-        let on_failure: fn(Error) = |error| FAILURES.with_borrow_mut(|failures| failures.push(error.kind));
+        let on_failure: fn(Error) = |error| FAILURES.with_borrow_mut(|failures| failures.push(error.kind()));
         Reply::<u32>::discard(on_failure).into_resolver().resolve(Ok(1));
         Reply::<u32>::discard(on_failure).into_resolver().resolve(Err(Error::invalid_argument("bad")));
         drop(Reply::<u32>::discard(on_failure).into_resolver());

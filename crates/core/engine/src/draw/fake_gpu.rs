@@ -3,10 +3,10 @@
 //! the engine makes, without a device.
 //!
 //! A call that names a resource it doesn't have fails with
-//! [`GpuError::UnknownId`], destroying a resource that live pipelines,
-//! bindings or geometry were made of fails with [`GpuError::InUse`] (in
+//! [`GpuError::unknown_id`], destroying a resource that live pipelines,
+//! bindings or geometry were made of fails with [`GpuError::in_use`] (in
 //! debug builds, as every backend's), and a pass, a draw or a flush out of
-//! order fails with [`GpuError::Invalid`], as does a draw of a pipeline made for
+//! order fails with [`GpuError::invalid`], as does a draw of a pipeline made for
 //! attachments of other formats than its pass's, a pass that loads a depth
 //! or stencil that the last pass into its texture discarded, whose draws
 //! would test undefined values, or that draws into a depth and stencil
@@ -315,10 +315,10 @@ impl Gpu for FakeGpu {
             return Err(error);
         }
         let info = self.texture(texture)?;
-        let format = info.format.ok_or_else(|| GpuError::Invalid("a texture without a format".to_owned()))?;
+        let format = info.format.ok_or_else(|| GpuError::invalid("a texture without a format"))?;
         let expected = region.bytes_per_row(info.size, format)? * region.size.height as usize;
         if data.len() != expected {
-            return Err(GpuError::Invalid(format!("{} bytes for a region of {expected}", data.len())));
+            return Err(GpuError::invalid(format!("{} bytes for a region of {expected}", data.len())));
         }
         if self.record_texture_writes {
             self.texture_writes.push((texture, region, data.to_vec()));
@@ -346,7 +346,7 @@ impl Gpu for FakeGpu {
         let generations = self
             .mip_generations
             .get_mut(&texture)
-            .ok_or_else(|| GpuError::Invalid("generating the mips of a texture without them".to_owned()))?;
+            .ok_or_else(|| GpuError::invalid("generating the mips of a texture without them"))?;
         *generations += 1;
         Ok(())
     }
@@ -447,21 +447,21 @@ impl Gpu for FakeGpu {
         let color = desc.color.map(|color| self.texture(color.texture)).transpose()?;
         let depth = desc.depth_stencil.map(|depth| self.texture(depth.texture)).transpose()?;
         if color.is_none() && depth.is_none() {
-            return Err(GpuError::Invalid("a pass without attachments".to_owned()));
+            return Err(GpuError::invalid("a pass without attachments"));
         }
         let targets = validation::check_pass(desc, &|id| self.textures.get(id).copied())?.targets;
         if let Some(attachment) = desc.depth_stencil
             && let Some(&paired) = self.paired.get(&attachment.texture)
             && desc.color.is_none_or(|color| color.texture != paired)
         {
-            return Err(GpuError::Invalid(format!("{}: a depth and stencil with another color", desc.label)));
+            return Err(GpuError::invalid(format!("{}: a depth and stencil with another color", desc.label)));
         }
         if let (Some(attachment), Some(info)) = (desc.depth_stencil, depth) {
             let (depth, stencil) = self.discarded.get(&attachment.texture).copied().unwrap_or_default();
             let has_stencil = info.format.is_some_and(TextureFormat::has_stencil);
             if depth && attachment.depth == LoadOp::Load || has_stencil && stencil && attachment.stencil == LoadOp::Load
             {
-                return Err(GpuError::Invalid(format!(
+                return Err(GpuError::invalid(format!(
                     "{}: loads a depth or stencil that the last pass discarded",
                     desc.label
                 )));
@@ -481,7 +481,7 @@ impl Gpu for FakeGpu {
         let made_for = *self.pipelines.require(draw.pipeline)?;
         if self.open_targets != Some(made_for) {
             let open = self.open_targets;
-            return Err(GpuError::Invalid(format!("a pipeline for {made_for:?} in a pass over {open:?}")));
+            return Err(GpuError::invalid(format!("a pipeline for {made_for:?} in a pass over {open:?}")));
         }
         self.bindings.check(draw.bindings)?;
         self.geometry.check(draw.geometry)?;

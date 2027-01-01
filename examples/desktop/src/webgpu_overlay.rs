@@ -274,7 +274,7 @@ mod tests {
         let required = std::env::var("MLN_RENDER_BACKEND").is_ok_and(|name| name.eq_ignore_ascii_case("webgpu"));
         let device = match Device::new(None) {
             Ok(device) => device,
-            Err(error) if error.kind == ErrorKind::Unsupported && !required => return,
+            Err(error) if error.kind() == ErrorKind::Unsupported && !required => return,
             Err(error) => panic!("WebGPU device: {error}"),
         };
         let size = Size::new(3, 1);

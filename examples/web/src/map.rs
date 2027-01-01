@@ -992,7 +992,7 @@ fn not_supported(reason: &impl std::fmt::Display) -> JsValue {
 }
 
 fn render_error(error: Error) -> JsValue {
-    match error.kind {
+    match error.kind() {
         ErrorKind::TargetLost => named_error("DeviceLostError", &error),
         _ => js_error(error),
     }

@@ -395,7 +395,7 @@ impl Worker {
     /// Logs device loss and fails the attached session.
     pub(super) fn log_and_fail_device_lost(&mut self, error: &Error, turn: &mut Outbox) {
         if self.fail(error.clone(), turn) {
-            tracing::error!(target: log_target::RENDER, error = %error.message, "The render session's device was lost");
+            tracing::error!(target: log_target::RENDER, error = %error.message(), "The render session's device was lost");
         }
     }
 

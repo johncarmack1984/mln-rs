@@ -52,7 +52,7 @@ fn context_validates_options() {
         ..ContextOptions::default()
     };
     let err = Context::with_registry(&bad_ua, registry()).unwrap_err();
-    assert_eq!(err.kind, ErrorKind::InvalidArgument);
+    assert_eq!(err.kind(), ErrorKind::InvalidArgument);
 
     // Unwritable cache path fails upfront.
     let bad_path = ContextOptions {
@@ -62,9 +62,9 @@ fn context_validates_options() {
     };
     let err = Context::with_registry(&bad_path, registry()).unwrap_err();
     #[cfg(has_cache_database)]
-    assert_eq!(err.kind, ErrorKind::InvalidArgument);
+    assert_eq!(err.kind(), ErrorKind::InvalidArgument);
     #[cfg(not(has_cache_database))]
-    assert_eq!(err.kind, ErrorKind::Unsupported);
+    assert_eq!(err.kind(), ErrorKind::Unsupported);
 }
 
 #[test]
@@ -153,8 +153,8 @@ fn context_transforms_and_cache_operations() {
     }
     #[cfg(not(any(has_cache_database, has_memory_cache)))]
     {
-        assert_eq!(op_res.unwrap_err().kind, ErrorKind::Unsupported);
-        assert_eq!(size_res.unwrap_err().kind, ErrorKind::Unsupported);
+        assert_eq!(op_res.unwrap_err().kind(), ErrorKind::Unsupported);
+        assert_eq!(size_res.unwrap_err().kind(), ErrorKind::Unsupported);
     }
 }
 
@@ -224,8 +224,8 @@ fn context_offline_regions_crud_and_merge() {
     offline.invalidate_region(created.id).expect("invalidate");
 
     // Merge rejects bad paths.
-    assert_eq!(offline.merge_regions("").unwrap_err().kind, ErrorKind::InvalidArgument);
-    assert_eq!(offline.merge_regions(":memory:").unwrap_err().kind, ErrorKind::InvalidArgument);
+    assert_eq!(offline.merge_regions("").unwrap_err().kind(), ErrorKind::InvalidArgument);
+    assert_eq!(offline.merge_regions(":memory:").unwrap_err().kind(), ErrorKind::InvalidArgument);
 
     // Merge from valid side database.
     let merged = offline.merge_regions(side_path.to_str().expect("utf8")).expect("merge");
@@ -241,5 +241,5 @@ fn context_offline_regions_crud_and_merge() {
 #[test]
 fn context_offline_is_unsupported_without_sqlite_cache() {
     let ctx = test_context();
-    assert_eq!(ctx.offline().err().expect("unsupported").kind, ErrorKind::Unsupported);
+    assert_eq!(ctx.offline().err().expect("unsupported").kind(), ErrorKind::Unsupported);
 }

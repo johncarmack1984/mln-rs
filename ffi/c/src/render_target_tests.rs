@@ -7,7 +7,7 @@ fn target(kind: u32, data: crate::generated::types::mln_render_target_data) -> m
 
 fn read(target: &mln_render_target, scale_factor: Option<f64>) -> Result<Target, mln_status> {
     // SAFETY: a local target.
-    unsafe { read_target(target, scale_factor) }.map_err(|error| error.status())
+    unsafe { read_target(target, scale_factor) }.map_err(|error| crate::error::error_status(&error))
 }
 
 fn wayland(display: *mut c_void, surface: *mut c_void) -> mln_render_target {

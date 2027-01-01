@@ -266,7 +266,7 @@ fn the_images_of_another_sprite_take_its_id() {
 fn a_root_that_isnt_an_object_fails_to_parse() {
     for json in [&b"[]"[..], b"null", b"1"] {
         let err = parse_sprite("default", &emerald(), json).expect_err("a root that isn't an object");
-        assert_eq!("Sprite JSON root must be an object", err.message, "{}", String::from_utf8_lossy(json));
+        assert_eq!("Sprite JSON root must be an object", err.message(), "{}", String::from_utf8_lossy(json));
     }
 }
 

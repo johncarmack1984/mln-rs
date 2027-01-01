@@ -60,7 +60,7 @@ fn run_child(angle_path: &OsStr) {
     // 1. With no ANGLE on the loader path, library device creation must fail
     //    with `Unsupported` and must not cache the failure.
     let first = Device::with_options(DeviceOptions::default()).expect_err("first probe must fail without ANGLE");
-    assert_eq!(first.kind, ErrorKind::Unsupported);
+    assert_eq!(first.kind(), ErrorKind::Unsupported);
 
     // 2. Load ANGLE privately (`RTLD_LOCAL`) and wrap its context using its own
     //    `eglGetProcAddress`.

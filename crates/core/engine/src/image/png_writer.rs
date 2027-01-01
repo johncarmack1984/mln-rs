@@ -117,11 +117,11 @@ mod tests {
     fn a_truncated_png_fails_to_decode() {
         for data in [&b"\x89PNG"[..], b"\x89PNGxxxxxxxx"] {
             assert_eq!(
-                crate::image::png_reader::decode_png(data).unwrap_err().message,
+                crate::image::png_reader::decode_png(data).unwrap_err().message(),
                 "invalid PNG: no PNG signature"
             );
         }
         let truncated = &encode_png(&PremultipliedImage::new(Size::new(4, 4)))[..40];
-        assert!(crate::image::png_reader::decode_png(truncated).unwrap_err().message.starts_with("invalid PNG: "));
+        assert!(crate::image::png_reader::decode_png(truncated).unwrap_err().message().starts_with("invalid PNG: "));
     }
 }

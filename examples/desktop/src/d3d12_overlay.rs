@@ -429,7 +429,7 @@ impl Painter {
             self.free_texture(gpu, old);
         }
         let Some(slot) = self.free_slots.borrow_mut().pop() else {
-            return Err(GpuError::Invalid("egui's textures fill the painter's descriptor heap".to_owned()));
+            return Err(GpuError::invalid("egui's textures fill the painter's descriptor heap"));
         };
         let texture = match mesh::create_texture(gpu, size, &pixels) {
             Ok(texture) => texture,
@@ -441,7 +441,7 @@ impl Painter {
         let Some((resource, _)) = gpu.native_texture(texture) else {
             destroy_unused(gpu, [ResourceId::Texture(texture)]);
             self.free_slots.borrow_mut().push(slot);
-            return Err(GpuError::UnknownId("texture"));
+            return Err(GpuError::unknown_id("texture"));
         };
         // SAFETY: the view is of the live texture, into a descriptor no frame
         // reads: a free slot's.

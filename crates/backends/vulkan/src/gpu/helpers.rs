@@ -9,9 +9,9 @@ use super::Texture;
 pub(super) fn vk_error(what: &str) -> impl FnOnce(vk::Result) -> GpuError + '_ {
     move |error| match error {
         vk::Result::ERROR_OUT_OF_HOST_MEMORY | vk::Result::ERROR_OUT_OF_DEVICE_MEMORY => {
-            GpuError::OutOfMemory(format!("{what}: {error}"))
+            GpuError::out_of_memory(format!("{what}: {error}"))
         }
-        _ => GpuError::Invalid(format!("{what}: {error}")),
+        _ => GpuError::invalid(format!("{what}: {error}")),
     }
 }
 

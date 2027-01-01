@@ -197,7 +197,7 @@ impl Shader {
     fn location(&self, step: VertexStep, location: u32) -> Result<u32, GpuError> {
         match self.program.attribute_at(location as usize) {
             Some((at, _)) if at == step => Ok(location),
-            _ => Err(GpuError::Invalid(format!("{} has no {step:?} attribute at {location}", self.program.name))),
+            _ => Err(GpuError::invalid(format!("{} has no {step:?} attribute at {location}", self.program.name))),
         }
     }
 }
@@ -474,7 +474,7 @@ impl VulkanGpu {
     pub(crate) fn with_frames(device: &Device, max_frames: u32) -> Result<VulkanGpu, GpuError> {
         let shared = &device.shared;
         let mut allocator =
-            crate::allocation::allocator(device).map_err(|error| GpuError::Invalid(error.to_string()))?;
+            crate::allocation::allocator(device).map_err(|error| GpuError::invalid(error.to_string()))?;
         let raw = shared.device();
         let placeholder_buffer = BufferAllocation::create(
             raw,
@@ -486,7 +486,7 @@ impl VulkanGpu {
             MemoryLocation::GpuOnly,
             "Gpu_PlaceholderBuffer",
         )
-        .ok_or_else(|| GpuError::Invalid("Vulkan couldn't make the placeholder buffer".to_owned()))?;
+        .ok_or_else(|| GpuError::invalid("Vulkan couldn't make the placeholder buffer"))?;
         let placeholder_image = ImageAllocation::create(
             raw,
             &mut allocator,
@@ -504,12 +504,12 @@ impl VulkanGpu {
         );
         let Some(mut placeholder_image) = placeholder_image else {
             placeholder_buffer.destroy(raw, &mut allocator);
-            return Err(GpuError::Invalid("Vulkan couldn't make the placeholder image".to_owned()));
+            return Err(GpuError::invalid("Vulkan couldn't make the placeholder image"));
         };
         if !placeholder_image.create_view(raw, vk::Format::R8G8B8A8_UNORM, vk::ImageAspectFlags::COLOR, 1) {
             placeholder_image.destroy(raw, &mut allocator);
             placeholder_buffer.destroy(raw, &mut allocator);
-            return Err(GpuError::Invalid("Vulkan couldn't make the placeholder image's view".to_owned()));
+            return Err(GpuError::invalid("Vulkan couldn't make the placeholder image's view"));
         }
 
         // SAFETY: plain queries of the GPU.
@@ -653,11 +653,11 @@ impl VulkanGpu {
             unsafe { raw.create_command_pool(&create_info, None) }.map_err(vk_error("the command pool"))?;
         for kind in DescriptorSetType::ALL {
             gpu.set_layouts[kind as usize] =
-                build_descriptor_set_layout(device, kind, gpu.caps.binds_vertex_buffers).map_err(GpuError::Invalid)?;
+                build_descriptor_set_layout(device, kind, gpu.caps.binds_vertex_buffers).map_err(GpuError::invalid)?;
         }
         gpu.pipeline_layout =
             build_pipeline_layout(device, &gpu.set_layouts, UBO_INDEX_PUSH_CONSTANT_SIZE, "Gpu_PipelineLayout")
-                .map_err(GpuError::Invalid)?;
+                .map_err(GpuError::invalid)?;
         gpu.pipeline_cache = shared.pipeline_cache().map_err(vk_error("the pipeline cache"))?;
         // SAFETY: the create info is valid for the device.
         gpu.placeholder_sampler = unsafe { gpu.vk().create_sampler(&vk::SamplerCreateInfo::default(), None) }
@@ -705,16 +705,16 @@ impl VulkanGpu {
     /// ([`Gpu::flush`] that waits, or a semaphore of
     /// [`signal_after_next_submit`](Self::signal_after_next_submit)).
     ///
-    /// Fails with [`GpuError::Unsupported`] for a format that no
-    /// [`TextureFormat`] names, and with [`GpuError::Invalid`] for a sampled
+    /// Fails with [`GpuError::unsupported`] for a format that no
+    /// [`TextureFormat`] names, and with [`GpuError::invalid`] for a sampled
     /// image of another queue family.
     pub fn import_image(&mut self, imported: &ImportedImage) -> Result<TextureId, GpuError> {
         if imported.usage.sampled && imported.release_to.is_some() {
-            return Err(GpuError::Invalid("a sampled image of another queue family".to_owned()));
+            return Err(GpuError::invalid("a sampled image of another queue family"));
         }
         let format = self
             .texture_format(imported.format)
-            .ok_or_else(|| GpuError::Unsupported(format!("importing an image of {:?}", imported.format)))?;
+            .ok_or_else(|| GpuError::unsupported(format!("importing an image of {:?}", imported.format)))?;
         let image = Image::Imported { image: imported.image, view: imported.view };
         Ok(self.textures.insert(Texture {
             image,
@@ -949,7 +949,7 @@ impl VulkanGpu {
         value: Option<u64>,
         stages: vk::PipelineStageFlags,
     ) -> Result<(), GpuError> {
-        let texture = self.textures.get_mut(texture).ok_or(GpuError::UnknownId("texture"))?;
+        let texture = self.textures.get_mut(texture).ok_or_else(|| GpuError::unknown_id("texture"))?;
         texture.waits.push((semaphore, value, stages));
         Ok(())
     }
@@ -1146,7 +1146,7 @@ impl VulkanGpu {
                     MemoryLocation::CpuToGpu,
                     "Gpu_Staging",
                 )
-                .ok_or_else(|| GpuError::Invalid("Vulkan couldn't make a staging buffer".to_owned()))
+                .ok_or_else(|| GpuError::invalid("Vulkan couldn't make a staging buffer"))
             })?;
         copy_mapped(staging, from as usize, data);
         Ok((staging.buffer(), from))
@@ -1241,13 +1241,13 @@ impl VulkanGpu {
                 ] {
                     let info = match resource(binding) {
                         Some(Resource::Texture(id)) => {
-                            let texture = self.textures.get(id).ok_or(GpuError::UnknownId("texture"))?;
+                            let texture = self.textures.get(id).ok_or_else(|| GpuError::unknown_id("texture"))?;
                             vk::DescriptorImageInfo::default()
                                 .image_view(texture.image.image_view())
                                 .image_layout(texture.layout)
                         }
                         Some(Resource::Sampler(id)) => {
-                            let (sampler, _) = *self.samplers.get(id).ok_or(GpuError::UnknownId("sampler"))?;
+                            let (sampler, _) = *self.samplers.get(id).ok_or_else(|| GpuError::unknown_id("sampler"))?;
                             vk::DescriptorImageInfo::default().sampler(sampler)
                         }
                         _ if descriptor_type == vk::DescriptorType::SAMPLER => {
@@ -1266,14 +1266,14 @@ impl VulkanGpu {
             for binding in 0..shape.len() as u32 {
                 let storage = shape.is_storage(binding as usize);
                 let info = if let Some(Resource::Buffer(BufferRange { buffer: id, offset, size })) = resource(binding) {
-                    let buffer = self.buffers.get(id).ok_or(GpuError::UnknownId("buffer"))?;
+                    let buffer = self.buffers.get(id).ok_or_else(|| GpuError::unknown_id("buffer"))?;
                     let expected = match binding as usize {
                         binding if binding < shape.storage => BufferUsage::Storage,
                         binding if binding < shape.storage + shape.uniform => BufferUsage::Uniform,
                         _ => BufferUsage::Vertex,
                     };
                     if buffer.usage != expected {
-                        return Err(GpuError::Invalid(format!(
+                        return Err(GpuError::invalid(format!(
                             "a {:?} buffer bound where the shader reads a {expected:?} buffer",
                             buffer.usage
                         )));
@@ -1304,7 +1304,7 @@ impl VulkanGpu {
                 for &(set, pool) in &sets {
                     self.descriptor_pools[kind as usize].give_back(pool, set);
                 }
-                return Err(GpuError::Invalid("Vulkan couldn't allocate a descriptor set".to_owned()));
+                return Err(GpuError::invalid("Vulkan couldn't allocate a descriptor set"));
             };
             let window_infos: Vec<vk::DescriptorBufferInfo> = buffer_infos
                 .iter()
@@ -1398,7 +1398,7 @@ impl VulkanGpu {
         &mut self,
         texture: TextureId,
     ) -> Result<(vk::RenderPass, vk::Framebuffer, vk::Extent2D), GpuError> {
-        let entry = self.textures.get(texture).ok_or(GpuError::UnknownId("texture"))?;
+        let entry = self.textures.get(texture).ok_or_else(|| GpuError::unknown_id("texture"))?;
         let size = entry.size;
         let sample_count = entry.sample_count;
         let color = AttachmentKey {
@@ -1618,7 +1618,7 @@ impl VulkanGpu {
             .in_flight
             .iter()
             .find(|submission| submission.serial == serial)
-            .ok_or_else(|| GpuError::Invalid(format!("submit {serial} was never made")))?
+            .ok_or_else(|| GpuError::invalid(format!("submit {serial} was never made")))?
             .fence;
         // SAFETY: the fence is this backend's, and its submission was made.
         let waited = unsafe { self.vk().wait_for_fences(&[fence], true, u64::MAX) };
@@ -1754,7 +1754,7 @@ impl VulkanGpu {
                     }
                 };
                 let resource = resource.ok_or_else(|| {
-                    GpuError::Invalid(format!("{} reads {read:?}, which no entry binds", shader.program.name))
+                    GpuError::invalid(format!("{} reads {read:?}, which no entry binds", shader.program.name))
                 })?;
                 resources.push((binding, resource));
             }
@@ -1790,12 +1790,12 @@ impl Gpu for VulkanGpu {
                     let (layout, planes) = self.import_dma_buf(*fourcc, *modifier, *size, planes, source)?;
                     Ok(ImportedPlanes { layout, planes, color: *color, external: false })
                 }
-                frame => Err(GpuError::Unsupported(format!("importing {} video frames", frame.kind()))),
+                frame => Err(GpuError::unsupported(format!("importing {} video frames", frame.kind()))),
             };
         }
         #[cfg(not(unix))]
         let _ = source;
-        Err(GpuError::Unsupported("importing external planes on Vulkan".to_owned()))
+        Err(GpuError::unsupported("importing external planes on Vulkan"))
     }
 
     fn create_buffer(&mut self, desc: &BufferDesc<'_>) -> Result<BufferId, GpuError> {
@@ -1832,7 +1832,7 @@ impl Gpu for VulkanGpu {
                 desc.label,
             )
         }
-        .ok_or_else(|| GpuError::Invalid(format!("{}: Vulkan couldn't make the buffer", desc.label)))?;
+        .ok_or_else(|| GpuError::invalid(format!("{}: Vulkan couldn't make the buffer", desc.label)))?;
         self.device.set_debug_name(allocation.buffer(), desc.label);
         if windows.is_some() {
             // SAFETY: the mapping holds every window, which nothing reads yet.
@@ -1856,7 +1856,7 @@ impl Gpu for VulkanGpu {
             }
             let window = self.open_window()?;
             let Buffer { allocation, windows: Some(windows), .. } = self.buffers.require_mut(buffer)? else {
-                return Err(GpuError::UnknownId("buffer"));
+                return Err(GpuError::unknown_id("buffer"));
             };
             self.windows.write(buffer, windows, window, start, data, |at, bytes| copy_mapped(allocation, at, bytes));
             return Ok(());
@@ -1865,7 +1865,7 @@ impl Gpu for VulkanGpu {
         let uploads = self.uploads()?;
         // After the writes recorded before it to the buffer, which may
         // overlap it. Writes to other buffers don't.
-        let entry = self.buffers.get_mut(buffer).ok_or(GpuError::UnknownId("buffer"))?;
+        let entry = self.buffers.get_mut(buffer).ok_or_else(|| GpuError::unknown_id("buffer"))?;
         if entry.written == self.uploads_epoch {
             memory_barrier(
                 self.device.shared.device(),
@@ -1898,7 +1898,7 @@ impl Gpu for VulkanGpu {
         let aspect = aspect(format);
         let usage = desc.usage;
         if usage.sampled && format.has_stencil() {
-            return Err(GpuError::Unsupported(format!("sampling a {format:?} texture")));
+            return Err(GpuError::unsupported(format!("sampling a {format:?} texture")));
         }
         let mut vk_usage = vk::ImageUsageFlags::empty();
         let mut features = vk::FormatFeatureFlags::empty();
@@ -1929,7 +1929,7 @@ impl Gpu for VulkanGpu {
                 | vk::FormatFeatureFlags::SAMPLED_IMAGE_FILTER_LINEAR;
         }
         if vk_usage.is_empty() {
-            return Err(GpuError::Invalid(format!("{}: a texture without a usage", desc.label)));
+            return Err(GpuError::invalid(format!("{}: a texture without a usage", desc.label)));
         }
         // SAFETY: a plain query of the GPU.
         let properties = unsafe {
@@ -1937,12 +1937,12 @@ impl Gpu for VulkanGpu {
             shared.instance().get_physical_device_format_properties(shared.physical_device(), vk_format)
         };
         if !properties.optimal_tiling_features.contains(features) {
-            return Err(GpuError::Unsupported(format!("{format:?} textures for {usage:?}, {mip_levels} levels")));
+            return Err(GpuError::unsupported(format!("{format:?} textures for {usage:?}, {mip_levels} levels")));
         }
         let max = self.caps.max_texture_size;
         let size = desc.size;
         if size.width == 0 || size.height == 0 || size.width > max || size.height > max {
-            return Err(GpuError::Invalid(format!("{}: a texture of {}x{}", desc.label, size.width, size.height)));
+            return Err(GpuError::invalid(format!("{}: a texture of {}x{}", desc.label, size.width, size.height)));
         }
 
         let image_info = vk::ImageCreateInfo::default()
@@ -1981,10 +1981,10 @@ impl Gpu for VulkanGpu {
                 desc.label,
             )
         }
-        .ok_or_else(|| GpuError::Invalid(format!("{}: Vulkan couldn't make the texture", desc.label)))?;
+        .ok_or_else(|| GpuError::invalid(format!("{}: Vulkan couldn't make the texture", desc.label)))?;
         if !image.create_view(self.vk(), vk_format, aspect, mip_levels) {
             image.destroy(self.device.shared.device(), &mut self.allocator);
-            return Err(GpuError::Invalid(format!("{}: Vulkan couldn't make the texture's view", desc.label)));
+            return Err(GpuError::invalid(format!("{}: Vulkan couldn't make the texture's view", desc.label)));
         }
         self.device.set_debug_name(image.image(), desc.label);
 
@@ -2037,19 +2037,19 @@ impl Gpu for VulkanGpu {
             CopySource::Texture(id) => id,
             CopySource::External(image) => return self.write_texture_from_gpu(texture, image, regions),
         };
-        let src = self.textures.get(id).ok_or(GpuError::UnknownId("source texture"))?;
-        let dst = self.textures.get(texture).ok_or(GpuError::UnknownId("texture"))?;
+        let src = self.textures.get(id).ok_or_else(|| GpuError::unknown_id("source texture"))?;
+        let dst = self.textures.get(texture).ok_or_else(|| GpuError::unknown_id("texture"))?;
         if src.image.image() == dst.image.image()
             || !src.usage.copy_src
             || !dst.usage.sampled
             || src.format != TextureFormat::Rgba8Unorm
             || dst.format != TextureFormat::Rgba8Unorm
         {
-            return Err(GpuError::Invalid("incompatible Vulkan texture copy".into()));
+            return Err(GpuError::invalid("incompatible Vulkan texture copy"));
         }
         #[cfg(unix)]
         if matches!(dst.image, Image::Video { .. }) {
-            return Err(GpuError::Invalid("a write to a video frame's plane".into()));
+            return Err(GpuError::invalid("a write to a video frame's plane"));
         }
         let color = vk::ImageAspectFlags::COLOR;
         let range = levels(color, 0, 1);
@@ -2105,10 +2105,10 @@ impl Gpu for VulkanGpu {
         if self.pass.is_some() {
             return Err(open_pass("copying an image"));
         }
-        let dst = self.textures.get(texture).ok_or(GpuError::UnknownId("texture"))?;
+        let dst = self.textures.get(texture).ok_or_else(|| GpuError::unknown_id("texture"))?;
         #[cfg(unix)]
         if let Image::Video { .. } = dst.image {
-            return Err(GpuError::Invalid("a write to a video frame's plane".to_owned()));
+            return Err(GpuError::invalid("a write to a video frame's plane"));
         }
         let (image, layout, aspect, dst_size, dst_ok) = (
             dst.image.image(),
@@ -2118,7 +2118,7 @@ impl Gpu for VulkanGpu {
             dst.usage.sampled && dst.format == TextureFormat::Rgba8Unorm,
         );
         if !dst_ok {
-            return Err(GpuError::Invalid("incompatible Vulkan image destination".into()));
+            return Err(GpuError::invalid("incompatible Vulkan image destination"));
         }
 
         // Validate source type, compatibility, and copy rectangles BEFORE
@@ -2127,7 +2127,7 @@ impl Gpu for VulkanGpu {
             source.downcast_ref::<crate::VulkanImage>()
         {
             if src.device != self.device.ash_device().handle() || image == src.image || src.image == vk::Image::null() {
-                return Err(GpuError::Invalid("incompatible Vulkan image".into()));
+                return Err(GpuError::invalid("incompatible Vulkan image"));
             }
             let external_family = match src.owner {
                 crate::ImageOwner::GraphicsQueue => None,
@@ -2149,10 +2149,10 @@ impl Gpu for VulkanGpu {
                 };
                 (ahb.size(), vk::ImageLayout::GENERAL, Some(family), true)
             } else {
-                return Err(GpuError::Unsupported("expected a Vulkan image or Android hardware buffer".into()));
+                return Err(GpuError::unsupported("expected a Vulkan image or Android hardware buffer"));
             }
             #[cfg(not(target_os = "android"))]
-            return Err(GpuError::Unsupported("expected a Vulkan image".into()));
+            return Err(GpuError::unsupported("expected a Vulkan image"));
         };
 
         let layer =
@@ -2185,24 +2185,21 @@ impl Gpu for VulkanGpu {
             {
                 let ahb = source
                     .downcast_ref::<mln_gfx::gpu::AndroidHardwareBufferImage>()
-                    .ok_or_else(|| GpuError::Invalid("missing Android hardware buffer".into()))?;
+                    .ok_or_else(|| GpuError::invalid("missing Android hardware buffer"))?;
                 let (vk_img, vk_mem) = crate::image::import_android_hardware_buffer(&self.device, ahb)?;
                 ahb_import = Some((vk_img, vk_mem));
                 vk_img
             }
             #[cfg(not(target_os = "android"))]
             {
-                return Err(GpuError::Unsupported("expected a Vulkan image".into()));
+                return Err(GpuError::unsupported("expected a Vulkan image"));
             }
         } else {
             #[cfg(target_os = "android")]
             {
                 ahb_import = None;
             }
-            source
-                .downcast_ref::<crate::VulkanImage>()
-                .ok_or_else(|| GpuError::Invalid("missing Vulkan image".into()))?
-                .image
+            source.downcast_ref::<crate::VulkanImage>().ok_or_else(|| GpuError::invalid("missing Vulkan image"))?.image
         };
 
         // Import any producer-ready sync fd (duplicating so retries / multiple
@@ -2210,10 +2207,11 @@ impl Gpu for VulkanGpu {
         #[cfg(unix)]
         let import_sync_fd = |fd: std::os::fd::OwnedFd| -> Result<vk::Semaphore, GpuError> {
             use std::os::fd::{FromRawFd as _, IntoRawFd as _, OwnedFd};
-            let loader =
-                self.device.shared.semaphore_fd().ok_or_else(|| {
-                    GpuError::Unsupported("the Vulkan device imports no sync file descriptors".into())
-                })?;
+            let loader = self
+                .device
+                .shared
+                .semaphore_fd()
+                .ok_or_else(|| GpuError::unsupported("the Vulkan device imports no sync file descriptors"))?;
             let vk_device = self.device.shared.device();
             // SAFETY: valid create info on `vk_device`.
             let sem = self
@@ -2253,13 +2251,13 @@ impl Gpu for VulkanGpu {
                 match source.downcast_ref::<mln_gfx::gpu::AndroidHardwareBufferImage>() {
                     Some(ahb) => match ahb
                         .dup_sync_fd()
-                        .map_err(|e| GpuError::Invalid(format!("duplicating sync fd failed: {e}")))
+                        .map_err(|e| GpuError::invalid(format!("duplicating sync fd failed: {e}")))
                     {
                         Ok(Some(fd)) => import_sync_fd(fd).inspect(|&sem| self.waits.push((sem, 0, ready_stage))),
                         Ok(None) => Ok(vk::Semaphore::null()),
                         Err(err) => Err(err),
                     },
-                    None => Err(GpuError::Invalid("missing Android hardware buffer".into())),
+                    None => Err(GpuError::invalid("missing Android hardware buffer")),
                 }
             }
             #[cfg(not(target_os = "android"))]
@@ -2267,9 +2265,8 @@ impl Gpu for VulkanGpu {
                 Ok(vk::Semaphore::null())
             }
         } else {
-            let src = source
-                .downcast_ref::<crate::VulkanImage>()
-                .ok_or_else(|| GpuError::Invalid("missing Vulkan image".into()))?;
+            let src =
+                source.downcast_ref::<crate::VulkanImage>().ok_or_else(|| GpuError::invalid("missing Vulkan image"))?;
             match &src.ready {
                 None => Ok(vk::Semaphore::null()),
                 Some(crate::image::VulkanReady::TimelineSemaphore { semaphore, value }) => {
@@ -2281,7 +2278,7 @@ impl Gpu for VulkanGpu {
                 }
                 #[cfg(unix)]
                 Some(crate::image::VulkanReady::SyncFd(fd)) => {
-                    let dup = fd.try_clone().map_err(|e| GpuError::Invalid(format!("duplicating sync fd failed: {e}")));
+                    let dup = fd.try_clone().map_err(|e| GpuError::invalid(format!("duplicating sync fd failed: {e}")));
                     dup.and_then(import_sync_fd).inspect(|&sem| self.waits.push((sem, 0, ready_stage)))
                 }
             }
@@ -2414,13 +2411,13 @@ impl Gpu for VulkanGpu {
     }
 
     fn write_texture(&mut self, texture: TextureId, region: TextureRegion, data: &[u8]) -> Result<(), GpuError> {
-        let entry = self.textures.get(texture).ok_or(GpuError::UnknownId("texture"))?;
+        let entry = self.textures.get(texture).ok_or_else(|| GpuError::unknown_id("texture"))?;
         if !entry.usage.sampled {
-            return Err(GpuError::Invalid("a write to a texture that isn't sampled".to_owned()));
+            return Err(GpuError::invalid("a write to a texture that isn't sampled"));
         }
         #[cfg(unix)]
         if let Image::Video { .. } = entry.image {
-            return Err(GpuError::Invalid("a write to a video frame's plane".to_owned()));
+            return Err(GpuError::invalid("a write to a video frame's plane"));
         }
         region.write_bytes_per_row(entry.size, entry.format, data)?;
         let size = region.size;
@@ -2474,9 +2471,9 @@ impl Gpu for VulkanGpu {
         if self.pass.is_some() {
             return Err(open_pass("generating mips"));
         }
-        let entry = self.textures.get(texture).ok_or(GpuError::UnknownId("texture"))?;
+        let entry = self.textures.get(texture).ok_or_else(|| GpuError::unknown_id("texture"))?;
         if !entry.mipmapped {
-            return Err(GpuError::Invalid("generating the mips of a texture without them".to_owned()));
+            return Err(GpuError::invalid("generating the mips of a texture without them"));
         }
         let (image, layout, size, count) = (entry.image.image(), entry.layout, entry.size, entry.mip_levels);
         if count == 1 {
@@ -3067,7 +3064,7 @@ impl Gpu for VulkanGpu {
         let acquired = self.acquire(frame, [(texture, true)]);
         self.take_waits([texture], acquired);
         let (image, layout, dst_stage, dst_access) = {
-            let entry = self.textures.get(texture).ok_or(GpuError::UnknownId("texture"))?;
+            let entry = self.textures.get(texture).ok_or_else(|| GpuError::unknown_id("texture"))?;
             let (dst_stage, dst_access) = texture_dst_sync(entry.format, entry.usage, entry.mipmapped);
             (entry.image.image(), entry.layout, dst_stage, dst_access)
         };
@@ -3079,7 +3076,7 @@ impl Gpu for VulkanGpu {
             MemoryLocation::GpuToCpu,
             "Gpu_Readback",
         )
-        .ok_or_else(|| GpuError::Invalid("Vulkan couldn't make a readback buffer".to_owned()))?;
+        .ok_or_else(|| GpuError::invalid("Vulkan couldn't make a readback buffer"))?;
         let device = self.device.shared.device();
         let range = levels(vk::ImageAspectFlags::COLOR, 0, 1);
         transition_image(
@@ -3135,7 +3132,7 @@ impl Gpu for VulkanGpu {
     }
 
     fn take_readback(&mut self, readback: ReadbackId, wait: Wait) -> Result<Option<Vec<u8>>, GpuError> {
-        let serial = self.readbacks.get(readback).ok_or(GpuError::UnknownId("readback"))?.serial;
+        let serial = self.readbacks.get(readback).ok_or_else(|| GpuError::unknown_id("readback"))?.serial;
         if wait == Wait::UntilDone {
             if let Err(error) = self.wait_for(serial) {
                 if let Some(Readback { staging, .. }) = self.readbacks.remove(readback) {
@@ -3149,7 +3146,8 @@ impl Gpu for VulkanGpu {
         if serial > self.finished_serial {
             return Ok(None);
         }
-        let Readback { staging, len, .. } = self.readbacks.remove(readback).ok_or(GpuError::UnknownId("readback"))?;
+        let Readback { staging, len, .. } =
+            self.readbacks.remove(readback).ok_or_else(|| GpuError::unknown_id("readback"))?;
         // SAFETY: the copy has finished, and the mapping starts with the
         // region's `len` bytes of texels.
         let texels = unsafe { std::slice::from_raw_parts(staging.mapped_buffer(), len) }.to_vec();

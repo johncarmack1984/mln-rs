@@ -42,7 +42,7 @@ fn custom_layers_get_the_backends_encoder_and_pass() {
 #[test]
 fn imported_textures_draw_like_the_backends_own() {
     imported_textures(&mut gpu(), |gpu, texture| {
-        let (resource, state) = gpu.native_texture(texture).ok_or(GpuError::UnknownId("texture"))?;
+        let (resource, state) = gpu.native_texture(texture).ok_or_else(|| GpuError::unknown_id("texture"))?;
         let resource = resource.clone();
         gpu.import_texture(&resource, state)
     })

@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use mln_gfx::gpu::{Gpu, GpuError, TextureFormat};
+use mln_gfx::gpu::{Gpu, GpuErrorKind, TextureFormat};
 use mln_style::bitmap::PremultipliedImage;
 use mln_style::crs::{WorldBox, WorldMapping};
 use mln_style::geo::LatLng;
@@ -373,7 +373,7 @@ impl ImageTile {
         });
         if let Err(error) = context.upload_image_frame(gpu, tex, frame) {
             context.fail(format!("Updating a dynamic image source failed: {error}"));
-            return !matches!(error, GpuError::Invalid(_) | GpuError::Unsupported(_));
+            return !matches!(error.kind(), GpuErrorKind::Invalid(_) | GpuErrorKind::Unsupported(_));
         }
         false
     }

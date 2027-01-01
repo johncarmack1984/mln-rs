@@ -140,15 +140,15 @@ pub(super) fn overscaled_tile_id(id: TileId) -> PluginResult<OverscaledTileID> {
     let wrap = i16::try_from(id.wrap).map_err(|_| PluginError::invalid_argument("tile wrap out of range"))?;
     let cz = u8::try_from(id.canonical_z).map_err(|_| PluginError::invalid_argument("canonical_z out of range"))?;
     let canonical = CanonicalTileID::try_new(cz, id.canonical_x, id.canonical_y)
-        .map_err(|error| PluginError::invalid_argument(error.message))?;
-    OverscaledTileID::try_new(oz, wrap, canonical).map_err(|error| PluginError::invalid_argument(error.message))
+        .map_err(|error| PluginError::invalid_argument(error.into_message()))?;
+    OverscaledTileID::try_new(oz, wrap, canonical).map_err(|error| PluginError::invalid_argument(error.into_message()))
 }
 
 pub(super) fn unwrapped_tile_id(id: TileId) -> PluginResult<UnwrappedTileID> {
     let wrap = i16::try_from(id.wrap).map_err(|_| PluginError::invalid_argument("tile wrap out of range"))?;
     let cz = u8::try_from(id.canonical_z).map_err(|_| PluginError::invalid_argument("canonical_z out of range"))?;
     let canonical = CanonicalTileID::try_new(cz, id.canonical_x, id.canonical_y)
-        .map_err(|error| PluginError::invalid_argument(error.message))?;
+        .map_err(|error| PluginError::invalid_argument(error.into_message()))?;
     Ok(UnwrappedTileID::with_wrap(wrap, canonical))
 }
 

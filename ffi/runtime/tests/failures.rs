@@ -93,7 +93,7 @@ fn broken_display() -> Option<(Display, Arc<AtomicBool>)> {
 /// The render errors the map reported so far.
 fn render_errors(log: &EventLog) -> Vec<String> {
     let errors = log.events().into_iter().filter_map(|event| match event.kind {
-        RuntimeEventKind::Map(MapEvent::RenderError(error)) => Some(error.message),
+        RuntimeEventKind::Map(MapEvent::RenderError(error)) => Some(error.into_message()),
         _ => None,
     });
     errors.collect()
@@ -113,8 +113,8 @@ fn a_still_image_whose_frame_fails_ends_with_the_error() {
 
     broken.store(true, Ordering::SeqCst);
     let error = wait_err(|r| map.request_still_image(r));
-    assert_eq!(ErrorKind::Failed, error.kind);
-    assert!(error.message.contains("Submitting the frame failed"), "{error}");
+    assert_eq!(ErrorKind::Failed, error.kind());
+    assert!(error.message().contains("Submitting the frame failed"), "{error}");
     let results = map.drain_frame_results().unwrap();
     let still = |result: &FrameResult| result.origin == DemandOrigin::StillImage;
     assert!(
@@ -138,8 +138,8 @@ fn a_still_image_whose_frames_always_fail_ends_with_the_error_each_time() {
     broken.store(true, Ordering::SeqCst);
     for attempt in 0..2 {
         let error = wait_err(|r| map.request_still_image(r));
-        assert_eq!(ErrorKind::Failed, error.kind, "still {attempt}");
-        assert!(error.message.contains("Submitting the frame failed"), "still {attempt}: {error}");
+        assert_eq!(ErrorKind::Failed, error.kind(), "still {attempt}");
+        assert!(error.message().contains("Submitting the frame failed"), "still {attempt}: {error}");
         let results = map.drain_frame_results().unwrap();
         assert!(
             matches!(&results[..], [result] if result.origin == DemandOrigin::StillImage && result.disposition == FrameDisposition::NoUpdate),
@@ -158,7 +158,7 @@ fn a_still_image_whose_target_cant_make_its_textures_ends_with_the_error() {
     let map = red_map(&runtime, MapMode::Static, size);
     let Some(()) = attach_offscreen(&map, size) else { return };
     let error = wait_err(|r| map.request_still_image(r));
-    assert_eq!(ErrorKind::InvalidState, error.kind, "{error}");
+    assert_eq!(ErrorKind::InvalidState, error.kind(), "{error}");
     let results = map.drain_frame_results().unwrap();
     assert!(
         matches!(&results[..], [result] if result.origin == DemandOrigin::StillImage && result.disposition == FrameDisposition::NoUpdate),
@@ -182,8 +182,8 @@ fn a_still_image_of_a_target_without_pixels_ends_with_an_error() {
     let Some(()) = attach_offscreen(&map, SIZE) else { return };
     wait(|r| map.resize(NO_PIXELS, r));
     let error = wait_err(|r| map.request_still_image(r));
-    assert_eq!(ErrorKind::InvalidState, error.kind, "{error}");
-    assert!(error.message.contains("no pixels"), "{error}");
+    assert_eq!(ErrorKind::InvalidState, error.kind(), "{error}");
+    assert!(error.message().contains("no pixels"), "{error}");
     let results = map.drain_frame_results().unwrap();
     assert!(
         matches!(&results[..], [result] if result.origin == DemandOrigin::StillImage && result.disposition == FrameDisposition::NoUpdate),

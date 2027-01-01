@@ -60,8 +60,15 @@ use crate::types::{CompareFunction, DepthMaskType, StencilOpType};
 use crate::video::ImportedPlanes;
 
 /// Why a [`Gpu`] call failed.
+///
+/// Boxed so `Result<(), GpuError>` is one pointer wide.
 #[derive(Clone, Debug, thiserror::Error)]
-pub enum GpuError {
+#[error("{}", .0)]
+pub struct GpuError(Box<GpuErrorKind>);
+
+/// The failure kind carried by [`GpuError`].
+#[derive(Clone, Debug, thiserror::Error)]
+pub enum GpuErrorKind {
     /// The call named a resource this backend doesn't have: one another
     /// backend made, or one already destroyed.
     #[error("no such {0}")]
@@ -73,16 +80,57 @@ pub enum GpuError {
     /// The backend can't make what the descriptor asks for, such as a
     /// texture format the device lacks.
     #[error("unsupported: {0}")]
-    Unsupported(String),
+    Unsupported(Cow<'static, str>),
     /// The backend rejected the call: a shader that doesn't compile, a
     /// descriptor its API refuses, bindings missing a buffer their shader
     /// reads, or a draw past its geometry.
     #[error("{0}")]
-    Invalid(String),
+    Invalid(Cow<'static, str>),
     /// The device ran out of memory for the call. The same call may succeed
     /// once memory is freed.
     #[error("out of memory: {0}")]
-    OutOfMemory(String),
+    OutOfMemory(Cow<'static, str>),
+}
+
+impl GpuError {
+    #[cold]
+    #[inline(never)]
+    fn boxed(kind: GpuErrorKind) -> Self {
+        Self(Box::new(kind))
+    }
+
+    #[cold]
+    #[must_use]
+    pub fn unknown_id(what: &'static str) -> Self {
+        Self::boxed(GpuErrorKind::UnknownId(what))
+    }
+
+    #[cold]
+    #[must_use]
+    pub fn in_use(what: &'static str) -> Self {
+        Self::boxed(GpuErrorKind::InUse(what))
+    }
+
+    #[cold]
+    pub fn unsupported(message: impl Into<Cow<'static, str>>) -> Self {
+        Self::boxed(GpuErrorKind::Unsupported(message.into()))
+    }
+
+    #[cold]
+    pub fn invalid(message: impl Into<Cow<'static, str>>) -> Self {
+        Self::boxed(GpuErrorKind::Invalid(message.into()))
+    }
+
+    #[cold]
+    pub fn out_of_memory(message: impl Into<Cow<'static, str>>) -> Self {
+        Self::boxed(GpuErrorKind::OutOfMemory(message.into()))
+    }
+
+    /// The underlying failure kind.
+    #[must_use]
+    pub fn kind(&self) -> &GpuErrorKind {
+        &self.0
+    }
 }
 
 /// Set of power-of-two MSAA sample counts (`1`, `2`, `4`, `8`, `16`) that a
@@ -559,7 +607,7 @@ impl TextureCopy {
     /// Checks both rectangles before encoding a copy of an RGBA8 image.
     pub fn validate(&self, source: Size, destination: Size) -> Result<(), GpuError> {
         if self.source.size.is_empty() {
-            return Err(GpuError::Invalid("empty image region".to_owned()));
+            return Err(GpuError::invalid("empty image region"));
         }
         self.source.bytes_per_row(source, TextureFormat::Rgba8Unorm)?;
         TextureRegion { x: self.x, y: self.y, size: self.source.size }
@@ -590,10 +638,10 @@ impl TextureRegion {
     pub fn bytes_per_row(&self, size: Size, format: TextureFormat) -> Result<usize, GpuError> {
         let bytes_per_texel = format
             .bytes_per_texel()
-            .ok_or_else(|| GpuError::Invalid(format!("{format:?} textures have no texels to copy")))?;
+            .ok_or_else(|| GpuError::invalid(format!("{format:?} textures have no texels to copy")))?;
         let past = |start: u32, length: u32, limit: u32| u64::from(start) + u64::from(length) > u64::from(limit);
         if past(self.x, self.size.width, size.width) || past(self.y, self.size.height, size.height) {
-            return Err(GpuError::Invalid(format!("{self:?} of a texture of {size:?}")));
+            return Err(GpuError::invalid(format!("{self:?} of a texture of {size:?}")));
         }
         Ok(self.size.width as usize * bytes_per_texel as usize)
     }
@@ -607,7 +655,7 @@ impl TextureRegion {
         let bytes_per_row = self.bytes_per_row(size, format)?;
         let expected = bytes_per_row * self.size.height as usize;
         if data.len() != expected {
-            return Err(GpuError::Invalid(format!("a write of {} bytes to a region of {expected}", data.len())));
+            return Err(GpuError::invalid(format!("a write of {} bytes to a region of {expected}", data.len())));
         }
         Ok(bytes_per_row)
     }
@@ -1265,19 +1313,19 @@ pub enum Wait {
 ///
 /// An id names a resource of the backend that made it, which keeps it in a
 /// [`SlotMap`]. Another backend's id names nothing there: a call that names
-/// one fails with [`GpuError::UnknownId`], and destroying it does nothing.
+/// one fails with [`GpuError::unknown_id`], and destroying it does nothing.
 ///
 /// The caller destroys what was made of a resource before the resource:
 /// pipelines before their shader, and bindings and geometry before the
 /// buffers, textures, samplers and shader they were made of. In debug
 /// builds, destroying a resource that live pipelines, bindings or geometry
-/// were made of fails with [`GpuError::InUse`] and keeps it, as every
+/// were made of fails with [`GpuError::in_use`] and keeps it, as every
 /// backend checks with [`validation::Dependents`]; release builds don't
 /// check, and a draw with what was made of a destroyed resource is then
 /// the caller's error.
 ///
 /// A destroyed resource's id is invalid from the call on: a later call that
-/// names it fails with [`GpuError::UnknownId`], and destroying it again
+/// names it fails with [`GpuError::unknown_id`], and destroying it again
 /// does nothing. The backend keeps the native object alive while the work
 /// recorded before the call, flushed or not, still reads it.
 ///
@@ -1346,7 +1394,7 @@ pub trait Gpu {
         _source: CopySource<'_>,
         _regions: &[TextureCopy],
     ) -> Result<(), GpuError> {
-        Err(GpuError::Unsupported("GPU image import".to_owned()))
+        Err(GpuError::unsupported("GPU image import"))
     }
 
     /// Writes the texels of `bitmap`, premultiplied RGBA8 as the browser
@@ -1356,7 +1404,7 @@ pub trait Gpu {
     /// [`Rgba8Unorm`](TextureFormat::Rgba8Unorm). The texels go from the
     /// bitmap to the GPU without entering wasm memory. A backend that can
     /// upload a bitmap overrides this, which fails with
-    /// [`GpuError::Unsupported`].
+    /// [`GpuError::unsupported`].
     #[cfg(target_family = "wasm")]
     fn write_texture_from_bitmap(
         &mut self,
@@ -1365,7 +1413,7 @@ pub trait Gpu {
         _y: u32,
         _bitmap: &web_sys::ImageBitmap,
     ) -> Result<(), GpuError> {
-        Err(GpuError::Unsupported("image bitmap uploads".to_owned()))
+        Err(GpuError::unsupported("image bitmap uploads"))
     }
 
     /// Fills mip levels 1 and on of `texture`, which is
@@ -1377,7 +1425,7 @@ pub trait Gpu {
 
     fn create_sampler(&mut self, state: SamplerState) -> Result<SamplerId, GpuError>;
 
-    /// Compiles the program of `key`. Fails with [`GpuError::Unsupported`]
+    /// Compiles the program of `key`. Fails with [`GpuError::unsupported`]
     /// for a program the backend has no source for.
     fn create_shader(&mut self, key: &ShaderKey) -> Result<ShaderId, GpuError>;
     /// Starts compiling the program of `key` ahead of a
@@ -1400,7 +1448,7 @@ pub trait Gpu {
         false
     }
     /// Makes a pipeline of `desc`'s shader and state. Fails with
-    /// [`GpuError::Unsupported`] for a primitive the backend doesn't draw.
+    /// [`GpuError::unsupported`] for a primitive the backend doesn't draw.
     fn create_pipeline(&mut self, desc: &PipelineDesc<'_>) -> Result<PipelineId, GpuError>;
     /// Starts compiling the pipeline of `desc` ahead of a
     /// [`create_pipeline`](Self::create_pipeline) of an equal `desc`, as
@@ -1443,10 +1491,10 @@ pub trait Gpu {
     /// [`write_texture_from_gpu`](Self::write_texture_from_gpu)).
     /// The backend retains `source` (and any owners attached via
     /// [`GpuImage::with_owner`]) until all GPU reads finish. Unsupported
-    /// formats fail with [`GpuError::Unsupported`], letting a decoder switch
+    /// formats fail with [`GpuError::unsupported`], letting a decoder switch
     /// to frames in memory.
     fn import_sampled_planes(&mut self, _source: &GpuImage) -> Result<ImportedPlanes, GpuError> {
-        Err(GpuError::Unsupported("importing external video planes".to_owned()))
+        Err(GpuError::unsupported("importing external video planes"))
     }
 
     /// Destroys `resource`, or drops a readback without reading it. Fails,
@@ -1468,10 +1516,10 @@ pub trait Gpu {
     /// Sets the whole stencil of the open pass's depth attachment to
     /// `value`, keeping its depth and color, as the draws after it see it;
     /// nothing for a pass without a stencil. Fails outside a pass, and with
-    /// [`GpuError::Unsupported`] on a backend whose
+    /// [`GpuError::unsupported`] on a backend whose
     /// [`Caps::stencil_clear`] isn't [`StencilClearMethod::Command`].
     fn clear_stencil(&mut self, _value: u32) -> Result<(), GpuError> {
-        Err(GpuError::Unsupported("clearing the stencil inside a pass".to_owned()))
+        Err(GpuError::unsupported("clearing the stencil inside a pass"))
     }
     /// Lends the backend's own commands to `f`: inside the open pass, its
     /// `CustomLayerPass`, which records into the pass after its draws so
@@ -1491,7 +1539,7 @@ pub trait Gpu {
     /// done, which it flushes: later work and writes don't change what the
     /// copy holds. [`take_readback`](Self::take_readback) reads it. Fails
     /// while a pass is open, as [`validation::check_readback`] does, or
-    /// with [`GpuError::Unsupported`] for a format the backend reads no
+    /// with [`GpuError::unsupported`] for a format the backend reads no
     /// texels of.
     fn read_texture(&mut self, texture: TextureId, region: TextureRegion) -> Result<ReadbackId, GpuError>;
     /// The texels that `readback` copied, in the texture's format and with
@@ -1508,7 +1556,7 @@ pub trait Gpu {
 /// The texels of `region` of `texture` once the work recorded so far is
 /// done: [`read_texture`](Gpu::read_texture), then a
 /// [`take_readback`](Gpu::take_readback) that waits. Fails with
-/// [`GpuError::Unsupported`] on a backend that can't block.
+/// [`GpuError::unsupported`] on a backend that can't block.
 pub fn read_texels(
     gpu: &mut (impl Gpu + ?Sized),
     texture: TextureId,
@@ -1519,7 +1567,7 @@ pub fn read_texels(
         return Ok(texels);
     }
     gpu.destroy(ResourceId::Readback(readback))?;
-    Err(GpuError::Unsupported("waiting for a readback".to_owned()))
+    Err(GpuError::unsupported("waiting for a readback"))
 }
 
 /// Destroys `resources`, of which no bindings or geometry were made, such as

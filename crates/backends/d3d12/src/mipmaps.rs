@@ -148,7 +148,7 @@ impl Mipmapper {
                 };
                 // SAFETY: the description and its bytecode outlive the call.
                 let pipeline = unsafe { device.CreateGraphicsPipelineState(&raw const desc) }
-                    .map_err(|error| GpuError::Invalid(format!("mipmaps: CreateGraphicsPipelineState: {error}")))?;
+                    .map_err(|error| GpuError::invalid(format!("mipmaps: CreateGraphicsPipelineState: {error}")))?;
                 entry.insert(pipeline)
             }
         };

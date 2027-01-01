@@ -133,7 +133,7 @@ fn a_registered_projection_is_its_name() {
     // An unknown bare name or oversized/NUL name is rejected, changing nothing.
     let too_long = format!("test:{}", "a".repeat(123));
     for name in ["orthographic", "", "test:bad\0name", too_long.as_str()] {
-        let kind = projection.set_name(name).err().map(|error| error.kind);
+        let kind = projection.set_name(name).err().map(|error| error.kind());
         assert_eq!(Some(ErrorKind::InvalidArgument), kind, "{name:?}");
     }
     assert_eq!(Some("EPSG:3413"), projection.plain_name());

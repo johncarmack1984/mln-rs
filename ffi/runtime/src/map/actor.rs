@@ -74,9 +74,9 @@ pub(super) struct SessionLink {
 
 /// A still-image completion reports resource errors as render failures.
 pub(super) fn still_image_error(error: Error) -> Error {
-    match error.kind {
+    match error.kind() {
         mln_style::error::ErrorKind::InvalidState => error,
-        _ => Error::failed(error.message),
+        _ => Error::failed(error.into_message()),
     }
 }
 
@@ -420,9 +420,9 @@ fn flush_map(core: &mut RuntimeCore, id: MapId, created: Option<Resolver<Applied
         match event {
             MapEvent::StyleLoaded => style_outcome = Some(Ok(())),
             MapEvent::LoadingFailed(StyleLoadError::Parse(message)) if from_json => {
-                style_outcome = Some(Err(Error::invalid_argument(message)));
+                style_outcome = Some(Err(Error::invalid_argument(message.clone())));
             }
-            MapEvent::LoadingFailed(error) => style_outcome = Some(Err(Error::failed(error.message()))),
+            MapEvent::LoadingFailed(error) => style_outcome = Some(Err(Error::failed(error.message().to_owned()))),
             _ => {}
         }
     }

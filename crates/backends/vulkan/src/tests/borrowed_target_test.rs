@@ -40,7 +40,7 @@ fn imports_that_fail_are_destroyed() {
     for size in bad_sizes(&device) {
         let error =
             Imports::new::<VulkanRing>(backend.gpu(), &images(size)).err().expect("no depth texture of that size");
-        assert_eq!(error.kind, ErrorKind::Failed, "{size:?}");
+        assert_eq!(error.kind(), ErrorKind::Failed, "{size:?}");
     }
 }
 
@@ -52,7 +52,7 @@ fn a_ring_of_images_of_no_size_or_too_large_is_rejected() {
     for size in bad_sizes(&device) {
         let error =
             BorrowedTarget::new(&mut backend, images(size), SyncKind::CpuComplete).err().expect("no ring of that size");
-        assert_eq!(error.kind, ErrorKind::InvalidArgument, "{size:?}");
+        assert_eq!(error.kind(), ErrorKind::InvalidArgument, "{size:?}");
     }
 
     let mut target = BorrowedTarget::new(&mut backend, images(Size::new(4, 4)), SyncKind::CpuComplete)
@@ -60,7 +60,7 @@ fn a_ring_of_images_of_no_size_or_too_large_is_rejected() {
     let gpu = backend.gpu();
     for size in bad_sizes(&device) {
         let error = target.replace(gpu, images(size)).expect_err("no ring of that size");
-        assert_eq!(error.kind, ErrorKind::InvalidArgument, "{size:?}");
+        assert_eq!(error.kind(), ErrorKind::InvalidArgument, "{size:?}");
     }
     target.replace(gpu, images(Size::new(8, 8))).expect("a ring of 8x8 images");
     target.tear_down(gpu);

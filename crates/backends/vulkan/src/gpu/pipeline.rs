@@ -21,7 +21,7 @@ impl VulkanGpu {
     pub(super) fn load_shader(&self, key: &ShaderKey) -> Result<Shader, GpuError> {
         let program = key.program();
         let name = program.name;
-        let invalid = |e: String| GpuError::Invalid(format!("{name}: {e}"));
+        let invalid = |e: String| GpuError::invalid(format!("{name}: {e}"));
         let stages = offline::load(key).map_err(invalid)?;
         let mut bindings: [Vec<(u32, layout::Resource)>; DescriptorSetType::COUNT] = Default::default();
         let mut reads = Vec::new();
@@ -42,7 +42,7 @@ impl VulkanGpu {
         let mut uniforms = None;
         for buffer in key.buffers() {
             let (kind, binding) = layout::buffer_binding(&buffer)
-                .ok_or_else(|| GpuError::Invalid(format!("{name}: no binding for {}", buffer.name)))?;
+                .ok_or_else(|| GpuError::invalid(format!("{name}: no binding for {}", buffer.name)))?;
             bind(kind, binding, layout::Resource::Buffer(buffer.id), buffer.min_size() as u64);
         }
         let mut vertex_texture_slots = 0u8;
@@ -257,15 +257,15 @@ impl VulkanGpu {
     pub(super) fn pipeline_inputs(&mut self, desc: &PipelineDesc<'_>) -> Result<PipelineInputs, GpuError> {
         // Vulkan has no line loops; a strip would leave the loop open.
         if desc.state.primitive == DrawModeType::LineLoop {
-            return Err(GpuError::Unsupported(format!("{:?} primitives", desc.state.primitive)));
+            return Err(GpuError::unsupported(format!("{:?} primitives", desc.state.primitive)));
         }
         if !matches!(desc.targets.sample_count, 1 | 2 | 4 | 8 | 16) {
-            return Err(GpuError::Invalid(format!("invalid sample count {}", desc.targets.sample_count)));
+            return Err(GpuError::invalid(format!("invalid sample count {}", desc.targets.sample_count)));
         }
         if !self.caps.sample_counts.contains(desc.targets.sample_count) {
-            return Err(GpuError::Unsupported(format!("sample count {} not supported", desc.targets.sample_count)));
+            return Err(GpuError::unsupported(format!("sample count {} not supported", desc.targets.sample_count)));
         }
-        let shader = self.shaders.get(desc.shader).ok_or(GpuError::UnknownId("shader"))?;
+        let shader = self.shaders.get(desc.shader).ok_or_else(|| GpuError::unknown_id("shader"))?;
         let mut input_bindings = Vec::with_capacity(desc.vertex_buffers.len());
         let mut input_attributes = Vec::new();
         for (slot, layout) in desc.vertex_buffers.iter().enumerate() {
@@ -338,7 +338,7 @@ impl VulkanGpu {
             .flatten()
             .map(|id| self.textures.get(id).map(|texture| texture.image.level_view()))
             .collect::<Option<_>>()
-            .ok_or(GpuError::UnknownId("texture"))?;
+            .ok_or_else(|| GpuError::unknown_id("texture"))?;
         let create_info = vk::FramebufferCreateInfo::default()
             .render_pass(render_pass)
             .attachments(&views)
@@ -361,7 +361,7 @@ impl VulkanGpu {
         command_buffer: vk::CommandBuffer,
         pass: &PassDesc<'_>,
     ) -> Result<(vk::RenderPass, vk::Extent2D), GpuError> {
-        let lookup = |id| self.textures.get(id).ok_or(GpuError::UnknownId("texture"));
+        let lookup = |id| self.textures.get(id).ok_or_else(|| GpuError::unknown_id("texture"));
         let mut size = None;
         let mut sample_count = 1;
         let mut key = RenderPassKey { sample_count: 1, color: None, resolve: None, depth_stencil: None };
@@ -410,7 +410,7 @@ impl VulkanGpu {
             clear_values.push(vk::ClearValue { depth_stencil: vk::ClearDepthStencilValue { depth, stencil } });
         }
         key.sample_count = sample_count;
-        let size = size.ok_or_else(|| GpuError::Invalid(format!("{}: a pass without attachments", pass.label)))?;
+        let size = size.ok_or_else(|| GpuError::invalid(format!("{}: a pass without attachments", pass.label)))?;
         let render_pass = self.render_pass(key)?;
         let framebuffer = self.framebuffer(
             render_pass,

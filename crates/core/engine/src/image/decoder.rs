@@ -185,7 +185,7 @@ mod tests {
 
     #[test]
     fn native_decoder_answers_at_once() {
-        assert_eq!(decode_now(b"GIF89a").unwrap_err().message, UNSUPPORTED);
+        assert_eq!(decode_now(b"GIF89a").unwrap_err().message(), UNSUPPORTED);
         let png = crate::image::encode_png(&PremultipliedImage::from_vec(Size::new(1, 1), vec![64, 0, 0, 128]));
         let image = decode_now(&png).unwrap();
         assert_eq!(image.data, vec![64, 0, 0, 128]);

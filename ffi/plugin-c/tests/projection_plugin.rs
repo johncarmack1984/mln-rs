@@ -91,11 +91,11 @@ fn projection_plugins_round_trip_panic_safely_and_drop_cleanly_over_c_plugin_abi
 
     // Duplicate registration fails with AlreadyExists.
     let dup = builder.register_projection(Epsg3413Plugin::new()).unwrap_err();
-    assert_eq!(dup.status, Status::AlreadyExists);
+    assert_eq!(dup.status(), Status::AlreadyExists);
 
     // Invalid (unnamespaced) name fails with InvalidArgument and drops the plugin immediately.
     let bad = builder.register_projection(InvalidNameProjection).unwrap_err();
-    assert_eq!(bad.status, Status::InvalidArgument);
+    assert_eq!(bad.status(), Status::InvalidArgument);
 
     let registry = builder.build().expect("build");
     let extracted = maplibre_native_c::extract_registry(registry.raw()).expect("extract");

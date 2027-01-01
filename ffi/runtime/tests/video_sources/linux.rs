@@ -208,7 +208,7 @@ fn gstreamer_plays_a_video_source() {
     let image = match map.try_render() {
         Ok(image) => image,
         Err(error)
-            if error.message.contains("GStreamer 1.x isn't installed")
+            if error.message().contains("GStreamer 1.x isn't installed")
                 && std::env::var_os("MLN_REQUIRE_GSTREAMER").is_none() =>
         {
             eprintln!("skipped: {error}");

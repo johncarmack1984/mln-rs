@@ -219,7 +219,7 @@ mod egl_backend {
                     tracing::info!(
                         target: log_target::GRAPHICS_BACKEND,
                         kind = ?platform::KIND,
-                        error = %error.message,
+                        error = %error.message(),
                         "The EGL display imports no memory of this kind"
                     );
                     None
@@ -695,8 +695,7 @@ impl RingBackend for ExportedGlRing {
         depth: bool,
     ) -> Result<TextureId, GpuError> {
         let (texture, label, format) = if depth {
-            let depth =
-                textures.canvas_depth.ok_or_else(|| GpuError::Invalid("the ring has no depth texture".to_owned()))?;
+            let depth = textures.canvas_depth.ok_or_else(|| GpuError::invalid("the ring has no depth texture"))?;
             (depth, "exported canvas depth", DEPTH_STENCIL)
         } else {
             (textures.canvas, "exported canvas", COLOR)
@@ -748,7 +747,7 @@ impl RingBackend for ExportedGlRing {
                 && let Some(fences) = self.exporter.fences()
                 && let Err(error) = fences.wait(&wait.0)
             {
-                tracing::error!(target: log_target::RENDER, error = %error.message, "Waiting for the host's sync file failed");
+                tracing::error!(target: log_target::RENDER, error = %error.message(), "Waiting for the host's sync file failed");
                 return false;
             }
             #[cfg(not(target_os = "android"))]
@@ -770,7 +769,7 @@ impl RingBackend for ExportedGlRing {
             return match fences.signal(current.context_mut().gl()) {
                 Ok(file) => Some((ProducerSync::sync_fd(SharedFd::new(file)), None)),
                 Err(error) => {
-                    tracing::error!(target: log_target::RENDER, error = %error.message, "Handing an exported frame over failed");
+                    tracing::error!(target: log_target::RENDER, error = %error.message(), "Handing an exported frame over failed");
                     None
                 }
             };

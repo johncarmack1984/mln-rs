@@ -924,7 +924,7 @@ impl Transform {
             let unwrapped = match self.center_panning_on_plane(&pt, &center, self.view().center_altitude()) {
                 Ok(ll) => ll,
                 Err(e) => {
-                    tracing::error!(target: log_target::GENERAL, error = %e.message, "Stopping a momentum step that has no location");
+                    tracing::error!(target: log_target::GENERAL, error = %e.message(), "Stopping a momentum step that has no location");
                     break;
                 }
             };

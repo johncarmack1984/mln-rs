@@ -907,7 +907,7 @@ fn projection_from_a_view_rejects_views_no_map_shows() {
         let mut changed = view.clone();
         change(&mut changed);
         let error = ViewConverter::from_view(&changed).err();
-        assert_eq!(error.map(|error| error.kind), Some(ErrorKind::InvalidArgument), "view {index}");
+        assert_eq!(error.map(|error| error.kind()), Some(ErrorKind::InvalidArgument), "view {index}");
     }
 }
 
@@ -964,7 +964,7 @@ fn projection_from_a_globe_view_matches_the_map() {
         view.camera.zoom,
         map.style().registry(),
     );
-    assert_eq!(nan.err().map(|error| error.kind), Some(ErrorKind::InvalidArgument));
+    assert_eq!(nan.err().map(|error| error.kind()), Some(ErrorKind::InvalidArgument));
 }
 
 /// Clamping a globe's center latitude to `Screen` bounds re-evaluates the

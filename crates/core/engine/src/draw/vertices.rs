@@ -256,7 +256,7 @@ impl Vertices {
             if let VertexData::Dynamic(bytes) = &self.data {
                 if let Some(range) = self.dirty.clone() {
                     let changed =
-                        bytes.get(range.clone()).ok_or(GpuError::Invalid("a dirty range out of bounds".to_owned()))?;
+                        bytes.get(range.clone()).ok_or_else(|| GpuError::invalid("a dirty range out of bounds"))?;
                     device.write_at(gpu, buffer, range.start, changed)?;
                 }
                 self.written();
@@ -277,7 +277,7 @@ impl Vertices {
             data => {
                 let Some(bytes) = data.bytes() else {
                     debug_assert!(false, "vertices without data or a buffer");
-                    return Err(GpuError::Invalid("vertices without data or a buffer".to_owned()));
+                    return Err(GpuError::invalid("vertices without data or a buffer"));
                 };
                 device.buffer(gpu, BufferUsage::Vertex, &bytes[..size])?
             }
@@ -356,7 +356,7 @@ impl VertexStore {
         device: &mut Device,
         shared: &VertexBuffer,
     ) -> Result<Option<BufferId>, GpuError> {
-        self.0.get_mut(&shared.handle).ok_or(GpuError::UnknownId("vertices"))?.upload(gpu, device)
+        self.0.get_mut(&shared.handle).ok_or_else(|| GpuError::unknown_id("vertices"))?.upload(gpu, device)
     }
 
     /// Makes the next uploads of the dynamic vertices write all their bytes

@@ -208,7 +208,7 @@ fn shifted_offset(vb: &VertexBuffer, offsets: DrawOffsets) -> Result<usize, GpuE
         .ok()
         .and_then(|offset| i64::try_from(vb.stride).ok()?.checked_mul(first)?.checked_add(offset))
         .and_then(|start| usize::try_from(start).ok()?.checked_add(vb.base))
-        .ok_or_else(|| GpuError::Unsupported("a draw from a base vertex or instance".to_owned()))
+        .ok_or_else(|| GpuError::unsupported("a draw from a base vertex or instance"))
 }
 
 /// The vertex buffers, at their buffer indexes and from their offsets, and
@@ -606,7 +606,7 @@ impl MetalGpu {
     /// format). Its usage is what its `MTLTextureUsage` allows. Destroying
     /// it drops this backend's reference.
     ///
-    /// Fails with [`GpuError::Invalid`] for a texture of another pixel
+    /// Fails with [`GpuError::invalid`] for a texture of another pixel
     /// format.
     pub fn import_texture(
         &mut self,
@@ -614,7 +614,7 @@ impl MetalGpu {
         format: TextureFormat,
     ) -> Result<TextureId, GpuError> {
         if texture.pixelFormat() != pixel_format(format) {
-            return Err(GpuError::Invalid(format!("a texture of {:?} imported as {format:?}", texture.pixelFormat())));
+            return Err(GpuError::invalid(format!("a texture of {:?} imported as {format:?}", texture.pixelFormat())));
         }
         Ok(self.textures.insert(Texture {
             texture: texture.retain(),
@@ -636,7 +636,7 @@ impl MetalGpu {
         event: &ProtocolObject<dyn MTLEvent>,
         value: u64,
     ) -> Result<(), GpuError> {
-        let texture = self.textures.get_mut(texture).ok_or(GpuError::UnknownId("texture"))?;
+        let texture = self.textures.get_mut(texture).ok_or_else(|| GpuError::unknown_id("texture"))?;
         texture.waits.push((event.retain(), value));
         Ok(())
     }
@@ -722,7 +722,7 @@ impl MetalGpu {
             self.staging.take(self.submitted + 1, self.finished(), data.len() as u64, 16, |size| {
                 device
                     .newBufferWithLength_options(size as usize, MTLResourceOptions::StorageModeShared)
-                    .ok_or_else(|| GpuError::Invalid("Metal made no staging buffer".to_owned()))
+                    .ok_or_else(|| GpuError::invalid("Metal made no staging buffer"))
             })?;
         copy_shared(staging, from as usize, data);
         Ok((staging.clone(), from as usize))
@@ -774,7 +774,7 @@ impl MetalGpu {
             .device
             .queue()
             .commandBuffer()
-            .ok_or_else(|| GpuError::Invalid("the command queue gave no command buffer".to_owned()))?;
+            .ok_or_else(|| GpuError::invalid("the command queue gave no command buffer"))?;
         command_buffer.setLabel(Some(&NSString::from_str(label)));
         Ok(command_buffer)
     }
@@ -882,7 +882,7 @@ impl MetalGpu {
     }
 
     fn texture(&self, id: TextureId) -> Result<&Texture, GpuError> {
-        self.textures.get(id).ok_or(GpuError::UnknownId("texture"))
+        self.textures.get(id).ok_or_else(|| GpuError::unknown_id("texture"))
     }
 
     /// The depth-stencil state of `depth` and `stencil`, for attachments of
@@ -919,7 +919,7 @@ impl MetalGpu {
             .device
             .device()
             .newDepthStencilStateWithDescriptor(&descriptor)
-            .ok_or_else(|| GpuError::Invalid("Metal made no depth-stencil state".to_owned()))?;
+            .ok_or_else(|| GpuError::invalid("Metal made no depth-stencil state"))?;
         self.depth_stencil_states.insert((depth, stencil, stencil_key), state.clone());
         Ok(state)
     }
@@ -928,7 +928,7 @@ impl MetalGpu {
     fn make_pipeline(&mut self, desc: &PipelineDesc<'_>) -> Result<Pipeline, GpuError> {
         let state = &desc.state;
         let primitive = primitive_type(state.primitive)
-            .ok_or_else(|| GpuError::Unsupported(format!("{:?} primitives", state.primitive)))?;
+            .ok_or_else(|| GpuError::unsupported(format!("{:?} primitives", state.primitive)))?;
         let depth_stencil = self.depth_stencil_state(state.depth, state.stencil, desc.targets.depth_stencil)?;
         let shader = self.shaders.require(desc.shader)?;
         let name = shader.program.name;
@@ -942,7 +942,7 @@ impl MetalGpu {
         descriptor.setVertexDescriptor(Some(&vertex_descriptor));
         let sample_count = desc.targets.sample_count.max(1);
         if !self.caps.sample_counts.contains(sample_count) {
-            return Err(GpuError::Unsupported(format!("{name}: sample count {sample_count} not supported")));
+            return Err(GpuError::unsupported(format!("{name}: sample count {sample_count} not supported")));
         }
         descriptor.setRasterSampleCount(usize::from(sample_count));
         // A pipeline without a color target leaves the attachment's format
@@ -960,7 +960,7 @@ impl MetalGpu {
             .device
             .device()
             .newRenderPipelineStateWithDescriptor_error(&descriptor)
-            .map_err(|error| GpuError::Invalid(format!("{name}: {}", error.localizedDescription())))?;
+            .map_err(|error| GpuError::invalid(format!("{name}: {}", error.localizedDescription())))?;
 
         let CullFaceMode { enabled, side, winding } = state.cull;
         let tags = PipelineTags {
@@ -1039,7 +1039,7 @@ impl MetalGpu {
         }
         let encoder = command_buffer
             .renderCommandEncoderWithDescriptor(&descriptor)
-            .ok_or_else(|| GpuError::Invalid(format!("{}: Metal made no render encoder", pass.label)))?;
+            .ok_or_else(|| GpuError::invalid(format!("{}: Metal made no render encoder", pass.label)))?;
         encoder.setLabel(Some(&NSString::from_str(pass.label)));
         Ok(encoder)
     }
@@ -1051,7 +1051,7 @@ impl Gpu for MetalGpu {
     }
 
     fn create_buffer(&mut self, desc: &BufferDesc<'_>) -> Result<BufferId, GpuError> {
-        let too_large = || GpuError::Invalid(format!("{}: buffer of {} bytes is too large", desc.label, desc.size));
+        let too_large = || GpuError::invalid(format!("{}: buffer of {} bytes is too large", desc.label, desc.size));
         let size = desc.size.max(4).checked_next_multiple_of(4).ok_or_else(too_large)?;
         let max_length = self.device.device().maxBufferLength();
         let (buffer, offset, windows, slot) = if matches!(desc.usage, BufferUsage::Uniform | BufferUsage::Storage) {
@@ -1072,7 +1072,7 @@ impl Gpu for MetalGpu {
                         let buffer = device
                             .newBufferWithLength_options(page_size, MTLResourceOptions::StorageModeShared)
                             .ok_or_else(|| {
-                                GpuError::Invalid(format!("Metal made no shared buffer page of {page_size} bytes"))
+                                GpuError::invalid(format!("Metal made no shared buffer page of {page_size} bytes"))
                             })?;
                         buffer.setLabel(Some(&NSString::from_str("shared buffer page")));
                         Ok(buffer)
@@ -1085,7 +1085,7 @@ impl Gpu for MetalGpu {
                     .device()
                     .newBufferWithLength_options(length, MTLResourceOptions::StorageModeShared)
                     .ok_or_else(|| {
-                        GpuError::Invalid(format!("{}: Metal made no buffer of {length} bytes", desc.label))
+                        GpuError::invalid(format!("{}: Metal made no buffer of {length} bytes", desc.label))
                     })?;
                 buffer.setLabel(Some(&NSString::from_str(desc.label)));
                 (buffer, 0, None)
@@ -1112,7 +1112,7 @@ impl Gpu for MetalGpu {
                     let buffer = device
                         .newBufferWithLength_options(page_size, MTLResourceOptions::StorageModePrivate)
                         .ok_or_else(|| {
-                            GpuError::Invalid(format!("Metal made no private buffer page of {page_size} bytes"))
+                            GpuError::invalid(format!("Metal made no private buffer page of {page_size} bytes"))
                         })?;
                     buffer.setLabel(Some(&NSString::from_str("private buffer page")));
                     Ok(buffer)
@@ -1125,7 +1125,7 @@ impl Gpu for MetalGpu {
                     .device()
                     .newBufferWithLength_options(length, MTLResourceOptions::StorageModePrivate)
                     .ok_or_else(|| {
-                        GpuError::Invalid(format!("{}: Metal made no buffer of {length} bytes", desc.label))
+                        GpuError::invalid(format!("{}: Metal made no buffer of {length} bytes", desc.label))
                     })?;
                 buffer.setLabel(Some(&NSString::from_str(desc.label)));
                 (buffer, 0, None, None)
@@ -1144,7 +1144,7 @@ impl Gpu for MetalGpu {
                 let Buffer { buffer: native, offset: base, windows: Some(windows), .. } =
                     self.buffers.require_mut(buffer)?
                 else {
-                    return Err(GpuError::UnknownId("buffer"));
+                    return Err(GpuError::unknown_id("buffer"));
                 };
                 let base = *base;
                 self.windows
@@ -1163,7 +1163,7 @@ impl Gpu for MetalGpu {
         let (width, height) = (desc.size.width, desc.size.height);
         let max = self.caps.max_texture_size;
         if !(1..=max).contains(&width) || !(1..=max).contains(&height) {
-            return Err(GpuError::Unsupported(format!("{}: a {width}x{height} texture", desc.label)));
+            return Err(GpuError::unsupported(format!("{}: a {width}x{height} texture", desc.label)));
         }
         let sample_count = validation::check_samples(desc, self.caps.sample_counts)?;
         let mip_levels = validation::check_mips(desc)?;
@@ -1190,7 +1190,7 @@ impl Gpu for MetalGpu {
             .device
             .device()
             .newTextureWithDescriptor(&descriptor)
-            .ok_or_else(|| GpuError::Invalid(format!("{}: Metal made no texture", desc.label)))?;
+            .ok_or_else(|| GpuError::invalid(format!("{}: Metal made no texture", desc.label)))?;
         texture.setLabel(Some(&NSString::from_str(desc.label)));
         Ok(self.textures.insert(Texture {
             texture,
@@ -1206,10 +1206,10 @@ impl Gpu for MetalGpu {
     fn write_texture(&mut self, texture: TextureId, region: TextureRegion, data: &[u8]) -> Result<(), GpuError> {
         let Texture { texture, format, keep_alive, .. } = self.texture(texture)?;
         if keep_alive.is_some() {
-            return Err(GpuError::Invalid("a write to a video frame's plane".to_owned()));
+            return Err(GpuError::invalid("a write to a video frame's plane"));
         }
         if !texture.usage().contains(MTLTextureUsage::ShaderRead) {
-            return Err(GpuError::Invalid("a write to a texture that isn't sampled".to_owned()));
+            return Err(GpuError::invalid("a write to a texture that isn't sampled"));
         }
         let format = *format;
         let size = Size { width: texture.width() as u32, height: texture.height() as u32 };
@@ -1236,7 +1236,7 @@ impl Gpu for MetalGpu {
             CopySource::Texture(id) => {
                 let entry = self.texture(id)?;
                 if !entry.copy_src || entry.format != TextureFormat::Rgba8Unorm || entry.texture.sampleCount() != 1 {
-                    return Err(GpuError::Invalid("incompatible Metal source".into()));
+                    return Err(GpuError::invalid("incompatible Metal source"));
                 }
                 (entry.texture.clone(), None)
             }
@@ -1250,16 +1250,16 @@ impl Gpu for MetalGpu {
                         .device
                         .device()
                         .newTextureWithDescriptor_iosurface_plane(&descriptor, &io.surface, 0)
-                        .ok_or_else(|| GpuError::Invalid("Metal could not wrap IOSurface".to_owned()))?;
+                        .ok_or_else(|| GpuError::invalid("Metal could not wrap IOSurface"))?;
                     (texture, io.ready.clone())
                 } else {
-                    return Err(GpuError::Unsupported("expected a Metal image or IOSurface".to_owned()));
+                    return Err(GpuError::unsupported("expected a Metal image or IOSurface"));
                 }
             }
         };
         let entry = self.texture(texture)?;
         if entry.keep_alive.is_some() {
-            return Err(GpuError::Invalid("a write to a video frame's plane".to_owned()));
+            return Err(GpuError::invalid("a write to a video frame's plane"));
         }
         let dst = entry.texture.clone();
         if Retained::as_ptr(&src.device()) != Retained::as_ptr(self.device.device())
@@ -1267,7 +1267,7 @@ impl Gpu for MetalGpu {
             || !dst.usage().contains(MTLTextureUsage::ShaderRead)
             || Retained::as_ptr(&src) == Retained::as_ptr(&dst)
         {
-            return Err(GpuError::Invalid("incompatible Metal image or destination".to_owned()));
+            return Err(GpuError::invalid("incompatible Metal image or destination"));
         }
         let size = |t: &Id<dyn MTLTexture>| Size::new(t.width() as u32, t.height() as u32);
         for copy in regions {
@@ -1281,9 +1281,8 @@ impl Gpu for MetalGpu {
             if let Some((event, value)) = &ready {
                 frame.encodeWaitForEvent_value(event, *value);
             }
-            let blit = frame
-                .blitCommandEncoder()
-                .ok_or_else(|| GpuError::Invalid("Metal gave no image blit encoder".to_owned()))?;
+            let blit =
+                frame.blitCommandEncoder().ok_or_else(|| GpuError::invalid("Metal gave no image blit encoder"))?;
             let origin = |x: u32, y: u32| MTLOrigin { x: x as usize, y: y as usize, z: 0 };
             for copy in regions {
                 let r = copy.source;
@@ -1313,7 +1312,7 @@ impl Gpu for MetalGpu {
         }
         let entry = self.texture(texture)?;
         if !entry.mipmapped {
-            return Err(GpuError::Invalid("generating the mips of a texture without them".to_owned()));
+            return Err(GpuError::invalid("generating the mips of a texture without them"));
         }
         let texture = entry.texture.clone();
         // Metal rejects a texture of one level, which a 1x1 texture's chain is.
@@ -1324,7 +1323,7 @@ impl Gpu for MetalGpu {
             let blit = self
                 .frame()?
                 .blitCommandEncoder()
-                .ok_or_else(|| GpuError::Invalid("the command buffer gave no blit encoder".to_owned()))?;
+                .ok_or_else(|| GpuError::invalid("the command buffer gave no blit encoder"))?;
             blit.generateMipmapsForTexture(&texture);
             blit.endEncoding();
             Ok(())
@@ -1359,7 +1358,7 @@ impl Gpu for MetalGpu {
             .device
             .device()
             .newSamplerStateWithDescriptor(&descriptor)
-            .ok_or_else(|| GpuError::Invalid("Metal made no sampler".to_owned()))?;
+            .ok_or_else(|| GpuError::invalid("Metal made no sampler"))?;
         Ok(self.samplers.insert((sampler, state.compare.is_some())))
     }
 
@@ -1414,7 +1413,7 @@ impl Gpu for MetalGpu {
                 &lookup,
             )?
         };
-        let missing = |what: String| GpuError::Invalid(format!("{name} reads {what}, which no entry binds"));
+        let missing = |what: String| GpuError::invalid(format!("{name} reads {what}, which no entry binds"));
         let mut bindings = Bindings {
             buffers: Vec::new(),
             textures: Vec::new(),
@@ -1487,11 +1486,11 @@ impl Gpu for MetalGpu {
 
     fn import_sampled_planes(&mut self, source: &mln_gfx::gpu::GpuImage) -> Result<ImportedPlanes, GpuError> {
         let Some(frame) = source.downcast_ref::<GpuFrame>() else {
-            return Err(GpuError::Unsupported("importing external planes on Metal".to_owned()));
+            return Err(GpuError::unsupported("importing external planes on Metal"));
         };
         match frame {
             GpuFrame::CvPixelBuffer { buffer, color } => self.import_pixel_buffer(buffer, *color, source),
-            _ => Err(GpuError::Unsupported(format!("importing {} video frames", frame.kind()))),
+            _ => Err(GpuError::unsupported(format!("importing {} video frames", frame.kind()))),
         }
     }
 
@@ -1585,7 +1584,7 @@ impl Gpu for MetalGpu {
                 || (draw.first_instance != 0
                     && !geometry.vertex_buffers.iter().any(|vb| vb.step == VertexStep::Instance))
             {
-                return Err(GpuError::Unsupported("a draw from a base vertex or instance".to_owned()));
+                return Err(GpuError::unsupported("a draw from a base vertex or instance"));
             }
             for vb in &geometry.vertex_buffers {
                 shifted_offset(vb, bind_offsets)?;
@@ -1784,7 +1783,7 @@ impl Gpu for MetalGpu {
             self.retire();
         }
         if let Some(error) = self.pending_error.take() {
-            return Err(GpuError::Invalid(error));
+            return Err(GpuError::invalid(error));
         }
         Ok(())
     }
@@ -1801,11 +1800,11 @@ impl Gpu for MetalGpu {
                 .device
                 .device()
                 .newBufferWithLength_options(readback.len(), MTLResourceOptions::StorageModeShared)
-                .ok_or_else(|| GpuError::Invalid("Metal made no readback buffer".to_owned()))?;
+                .ok_or_else(|| GpuError::invalid("Metal made no readback buffer"))?;
             let frame = self.frame()?;
             self.take_waits([texture]);
             if !encode_region_copy(&frame, &source, region, readback.bytes_per_row, &buffer) {
-                return Err(GpuError::Invalid("the command buffer gave no blit encoder".to_owned()));
+                return Err(GpuError::invalid("the command buffer gave no blit encoder"));
             }
             self.commit_frame()?;
             Ok(self.readbacks.insert(Readback { buffer, len: readback.len(), number: self.submitted }))
@@ -1813,7 +1812,7 @@ impl Gpu for MetalGpu {
     }
 
     fn take_readback(&mut self, readback: ReadbackId, wait: Wait) -> Result<Option<Vec<u8>>, GpuError> {
-        let number = self.readbacks.get(readback).ok_or(GpuError::UnknownId("readback"))?.number;
+        let number = self.readbacks.get(readback).ok_or_else(|| GpuError::unknown_id("readback"))?.number;
         if wait == Wait::UntilDone {
             self.wait_for(number);
         }
@@ -1821,9 +1820,10 @@ impl Gpu for MetalGpu {
         if number > self.finished() {
             return Ok(None);
         }
-        let Readback { buffer, len, .. } = self.readbacks.remove(readback).ok_or(GpuError::UnknownId("readback"))?;
+        let Readback { buffer, len, .. } =
+            self.readbacks.remove(readback).ok_or_else(|| GpuError::unknown_id("readback"))?;
         if let Some(error) = self.pending_error.take() {
-            return Err(GpuError::Invalid(error));
+            return Err(GpuError::invalid(error));
         }
         Ok(Some(buffer_bytes(&buffer, len).to_vec()))
     }

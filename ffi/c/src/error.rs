@@ -1,9 +1,6 @@
-//! The failure that a C entry point reports as an `mln_status` and a
-//! diagnostic message.
+//! Maps [`mln_style::error::Error`] to the C API's `mln_status` codes.
 
-use std::borrow::Cow;
-
-use mln_style::error::ErrorKind;
+pub(crate) use mln_style::error::{Error, ErrorKind};
 
 use crate::generated::types::{
     MLN_STATUS_ALREADY_EXISTS, MLN_STATUS_BUSY, MLN_STATUS_CANCELLED, MLN_STATUS_INVALID_ARGUMENT,
@@ -11,11 +8,12 @@ use crate::generated::types::{
     MLN_STATUS_UNSUPPORTED, MLN_STATUS_WRONG_THREAD, mln_status,
 };
 
-/// The `mln_status` that reports a failure of `kind`.
+/// The `mln_status` that reports a failure of `kind`, never `MLN_STATUS_OK`.
 pub(crate) const fn status(kind: ErrorKind) -> mln_status {
     match kind {
         ErrorKind::InvalidArgument => MLN_STATUS_INVALID_ARGUMENT,
         ErrorKind::InvalidState => MLN_STATUS_INVALID_STATE,
+        ErrorKind::WrongThread => MLN_STATUS_WRONG_THREAD,
         ErrorKind::Unsupported => MLN_STATUS_UNSUPPORTED,
         ErrorKind::Failed => MLN_STATUS_NATIVE_ERROR,
         ErrorKind::Cancelled => MLN_STATUS_CANCELLED,
@@ -26,82 +24,22 @@ pub(crate) const fn status(kind: ErrorKind) -> mln_status {
     }
 }
 
-/// What kind of failure an [`Error`] is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Kind {
-    Core(ErrorKind),
-    /// A call on a thread other than the one that an object belongs to,
-    /// which no core error reports.
-    WrongThread,
+/// The `mln_status` that reports `error`.
+pub(crate) fn error_status(error: &Error) -> mln_status {
+    status(error.kind())
 }
 
-impl Kind {
-    /// The `mln_status` that reports a failure of this kind.
-    pub(crate) const fn status(self) -> mln_status {
-        match self {
-            Self::Core(kind) => status(kind),
-            Self::WrongThread => MLN_STATUS_WRONG_THREAD,
-        }
-    }
-}
-
-/// A failure: its kind, which gives the status a C function returns or a
-/// completion carries, and the message its diagnostic shows.
-#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
-#[error("{message}")]
-pub(crate) struct Error {
-    kind: Kind,
-    message: Cow<'static, str>,
-}
-
-impl Error {
-    pub(crate) fn new(kind: ErrorKind, message: impl Into<Cow<'static, str>>) -> Self {
-        Self { kind: Kind::Core(kind), message: message.into() }
-    }
-
-    pub(crate) fn invalid_argument(message: impl Into<Cow<'static, str>>) -> Self {
-        Self::new(ErrorKind::InvalidArgument, message)
-    }
-
-    pub(crate) fn invalid_state(message: impl Into<Cow<'static, str>>) -> Self {
-        Self::new(ErrorKind::InvalidState, message)
-    }
-
-    pub(crate) fn failed(message: impl Into<Cow<'static, str>>) -> Self {
-        Self::new(ErrorKind::Failed, message)
-    }
-
-    pub(crate) fn wrong_thread(message: impl Into<Cow<'static, str>>) -> Self {
-        Self { kind: Kind::WrongThread, message: message.into() }
-    }
-
-    /// The status, never `MLN_STATUS_OK`.
-    pub(crate) fn status(&self) -> mln_status {
-        self.kind.status()
-    }
-
-    pub(crate) fn message(&self) -> &str {
-        &self.message
-    }
-}
-
-impl From<mln_style::error::Error> for Error {
-    fn from(error: mln_style::error::Error) -> Self {
-        Self::new(error.kind, error.message)
-    }
-}
-
-impl From<mln_gfx::Error> for Error {
-    fn from(error: mln_gfx::Error) -> Self {
-        let kind = match error.kind {
-            mln_gfx::ErrorKind::InvalidArgument => ErrorKind::InvalidArgument,
-            mln_gfx::ErrorKind::InvalidState => ErrorKind::InvalidState,
-            mln_gfx::ErrorKind::Unsupported => ErrorKind::Unsupported,
-            mln_gfx::ErrorKind::Failed => ErrorKind::Failed,
-            mln_gfx::ErrorKind::NotFound => ErrorKind::NotFound,
-        };
-        Self::new(kind, error.message)
-    }
+/// Converts a graphics error into the shared core [`Error`].
+#[cold]
+pub(crate) fn from_gfx(error: mln_gfx::Error) -> Error {
+    let kind = match error.kind() {
+        mln_gfx::ErrorKind::InvalidArgument => ErrorKind::InvalidArgument,
+        mln_gfx::ErrorKind::InvalidState => ErrorKind::InvalidState,
+        mln_gfx::ErrorKind::Unsupported => ErrorKind::Unsupported,
+        mln_gfx::ErrorKind::Failed => ErrorKind::Failed,
+        mln_gfx::ErrorKind::NotFound => ErrorKind::NotFound,
+    };
+    Error::new(kind, error.into_message())
 }
 
 #[cfg(test)]
@@ -113,6 +51,7 @@ mod tests {
         let kinds = [
             (ErrorKind::InvalidArgument, MLN_STATUS_INVALID_ARGUMENT),
             (ErrorKind::InvalidState, MLN_STATUS_INVALID_STATE),
+            (ErrorKind::WrongThread, MLN_STATUS_WRONG_THREAD),
             (ErrorKind::Unsupported, MLN_STATUS_UNSUPPORTED),
             (ErrorKind::Failed, MLN_STATUS_NATIVE_ERROR),
             (ErrorKind::Cancelled, MLN_STATUS_CANCELLED),
@@ -123,16 +62,13 @@ mod tests {
         ];
         for (kind, expected) in kinds {
             assert_eq!(status(kind), expected);
-            assert_eq!(Error::new(kind, "message").status(), expected);
+            assert_eq!(error_status(&Error::new(kind, "message")), expected);
         }
-        assert_eq!(Error::wrong_thread("message").status(), MLN_STATUS_WRONG_THREAD);
     }
 
     #[test]
-    fn a_core_error_keeps_its_kind_and_message() {
-        let error = Error::from(mln_style::error::Error::not_found("no layer"));
-        assert_eq!((error.status(), error.message()), (MLN_STATUS_NOT_FOUND, "no layer"));
-        let error = Error::from(mln_gfx::Error::unsupported("no Vulkan"));
-        assert_eq!((error.status(), error.message()), (MLN_STATUS_UNSUPPORTED, "no Vulkan"));
+    fn a_gfx_error_keeps_its_kind_and_message() {
+        let error = from_gfx(mln_gfx::Error::unsupported("no Vulkan"));
+        assert_eq!((error_status(&error), error.message()), (MLN_STATUS_UNSUPPORTED, "no Vulkan"));
     }
 }

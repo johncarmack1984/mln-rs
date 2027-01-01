@@ -186,7 +186,7 @@ fn map_payload<'a>(
             payload.loading_failed = mln_runtime_event_loading_failed { error: error_kind };
             (MLN_RUNTIME_EVENT_PAYLOAD_LOADING_FAILED, Some(error.message()))
         }
-        MapEvent::RenderError(error) => (MLN_RUNTIME_EVENT_PAYLOAD_NONE, Some(error.message.as_str())),
+        MapEvent::RenderError(error) => (MLN_RUNTIME_EVENT_PAYLOAD_NONE, Some(error.message())),
         MapEvent::RenderFrameFinished(status) => {
             let stats = &status.rendering_stats;
             let running = |count: u64| i64::try_from(count).unwrap_or(i64::MAX);
@@ -232,7 +232,7 @@ fn map_payload<'a>(
         }
         MapEvent::GlyphsError { font_stack, range, error } => {
             payload.glyphs = glyphs(font_stack, *range, builder);
-            (MLN_RUNTIME_EVENT_PAYLOAD_GLYPHS, Some(error.message.as_str()))
+            (MLN_RUNTIME_EVENT_PAYLOAD_GLYPHS, Some(error.message()))
         }
         MapEvent::SpriteRequested(sprite) | MapEvent::SpriteLoaded(sprite) => {
             payload.sprite = self::sprite(sprite.as_ref(), builder);
@@ -240,7 +240,7 @@ fn map_payload<'a>(
         }
         MapEvent::SpriteError(sprite, error) => {
             payload.sprite = self::sprite(sprite.as_ref(), builder);
-            (MLN_RUNTIME_EVENT_PAYLOAD_SPRITE, Some(error.message.as_str()))
+            (MLN_RUNTIME_EVENT_PAYLOAD_SPRITE, Some(error.message()))
         }
         MapEvent::StyleLoaded
         | MapEvent::LoadingStarted

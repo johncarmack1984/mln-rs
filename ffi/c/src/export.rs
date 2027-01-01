@@ -104,7 +104,7 @@ pub(crate) unsafe fn finish(out_diagnostic: *mut mln_diagnostic, result: Result<
         Err(error) => {
             // SAFETY: the caller's contract.
             unsafe { diagnostic::write(out_diagnostic, error.message()) };
-            error.status()
+            crate::error::error_status(&error)
         }
     }
 }

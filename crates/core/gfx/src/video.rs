@@ -243,15 +243,15 @@ pub fn validate_dma_buf(
     plane_count: usize,
 ) -> Result<(PlaneLayout, &'static [DmaBufPlaneFormat]), GpuError> {
     if size.width == 0 || size.height == 0 {
-        return Err(GpuError::Invalid("an empty dmabuf video frame".to_owned()));
+        return Err(GpuError::invalid("an empty dmabuf video frame"));
     }
     let (layout, formats) = dma_buf_plane_formats(fourcc)
-        .ok_or_else(|| GpuError::Unsupported(format!("dmabufs of the fourcc {fourcc:#x}")))?;
+        .ok_or_else(|| GpuError::unsupported(format!("dmabufs of the fourcc {fourcc:#x}")))?;
     if plane_count > formats.len() && modifier != crate::export::DRM_FORMAT_MOD_LINEAR {
-        return Err(GpuError::Unsupported(format!("auxiliary dmabuf planes for modifier {modifier:#x}")));
+        return Err(GpuError::unsupported(format!("auxiliary dmabuf planes for modifier {modifier:#x}")));
     }
     if plane_count != formats.len() {
-        return Err(GpuError::Invalid(format!(
+        return Err(GpuError::invalid(format!(
             "a dmabuf of {plane_count} planes for {fourcc:#x} (expected {})",
             formats.len()
         )));
@@ -349,9 +349,13 @@ mod tests {
     fn auxiliary_planes_require_fallback_but_missing_color_planes_are_invalid() {
         let nv12 = |modifier, count| validate_dma_buf(u32::from_le_bytes(*b"NV12"), modifier, Size::new(5, 3), count);
         let gen12_mc_ccs = 0x0100_0000_0000_0007;
-        assert!(matches!(nv12(gen12_mc_ccs, 4), Err(GpuError::Unsupported(_))));
-        assert!(matches!(nv12(gen12_mc_ccs, 1), Err(GpuError::Invalid(_))));
-        assert!(matches!(nv12(0, 4), Err(GpuError::Invalid(_))));
+        assert!(
+            matches!(nv12(gen12_mc_ccs, 4), Err(ref e) if matches!(e.kind(), crate::gpu::GpuErrorKind::Unsupported(_)))
+        );
+        assert!(
+            matches!(nv12(gen12_mc_ccs, 1), Err(ref e) if matches!(e.kind(), crate::gpu::GpuErrorKind::Invalid(_)))
+        );
+        assert!(matches!(nv12(0, 4), Err(ref e) if matches!(e.kind(), crate::gpu::GpuErrorKind::Invalid(_))));
     }
 
     fn rgb(color: YuvColor, [y, u, v]: [u8; 3]) -> [f32; 3] {

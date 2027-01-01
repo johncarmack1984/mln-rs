@@ -103,8 +103,8 @@ pub enum RendererEvent {
         stats: Arc<RenderingStats>,
         /// Why the frame failed on the GPU, if it did
         /// ([`DrawnFrame::error`](crate::DrawnFrame::error)): its image
-        /// lacks what failed. Boxed, so that the events don't grow for it.
-        error: Option<Box<Error>>,
+        /// lacks what failed.
+        error: Option<Error>,
     },
     /// The ground of the terrain changed: the tiles that draw it, or the DEM
     /// data they read; or it comes again for an update that carried a

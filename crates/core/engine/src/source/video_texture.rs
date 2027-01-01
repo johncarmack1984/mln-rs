@@ -117,7 +117,7 @@ impl VideoTexture {
                 UploadStatus::Updated { rebound }
             }
             Err(error) => {
-                if let GpuError::Unsupported(what) = &error
+                if let mln_gfx::gpu::GpuErrorKind::Unsupported(what) = error.kind()
                     && on_gpu
                     && let Some(first) = self.frames.try_refuse_gpu_frames()
                 {
@@ -127,7 +127,7 @@ impl VideoTexture {
                     return UploadStatus::Pending;
                 }
                 let reason = format!("Drawing a video frame failed: {error}");
-                if !matches!(error, GpuError::OutOfMemory(_)) {
+                if !matches!(error.kind(), mln_gfx::gpu::GpuErrorKind::OutOfMemory(_)) {
                     self.last = Upload::Rejected(generation, reason.clone());
                 }
                 context.fail(reason);
@@ -145,21 +145,21 @@ impl VideoTexture {
     ) -> Result<(), GpuError> {
         let size = frame.size;
         if size.is_empty() || size.width.max(size.height) > context.caps().max_texture_size {
-            return Err(GpuError::Invalid("invalid video frame dimensions".to_owned()));
+            return Err(GpuError::invalid("invalid video frame dimensions"));
         }
         match &frame.pixels {
             VideoPixels::Image(image) => {
                 if texture_size(image.size()) != size || matches!(image, ImageFrame::Pixels(pixels) if !pixels.valid())
                 {
-                    return Err(GpuError::Invalid("invalid video image".into()));
+                    return Err(GpuError::invalid("invalid video image"));
                 }
                 context.upload_image_frame(gpu, texture, image)
             }
             #[cfg(target_family = "wasm")]
             VideoPixels::Bitmap(bitmap) => {
-                let image = bitmap.bitmap().ok_or_else(|| GpuError::Invalid("missing video bitmap".into()))?;
+                let image = bitmap.bitmap().ok_or_else(|| GpuError::invalid("missing video bitmap"))?;
                 if Size::new(image.width(), image.height()) != size {
-                    return Err(GpuError::Invalid("invalid video bitmap".into()));
+                    return Err(GpuError::invalid("invalid video bitmap"));
                 }
                 if let Some(mut handle) = context.texture_mut(texture) {
                     handle.set_size(size);
@@ -178,7 +178,7 @@ impl VideoTexture {
 /// The rows of `plane` with no padding between them, `row_bytes` each.
 fn tight_rows(plane: &CpuPlane, row_bytes: usize, rows: usize) -> Result<Cow<'_, [u8]>, GpuError> {
     let short =
-        || GpuError::Invalid(format!("a video plane of {} bytes for {rows} rows of {row_bytes}", plane.data.len()));
+        || GpuError::invalid(format!("a video plane of {} bytes for {rows} rows of {row_bytes}", plane.data.len()));
     if plane.stride < row_bytes {
         return Err(short());
     }
@@ -281,7 +281,7 @@ impl VideoConverter {
     /// Draws the frame of `size` with `pixels` into `target`, an RGBA
     /// texture of the context's store, at the frame's size. The backend
     /// holds a decoder frame until the GPU finishes reading it. Fails with
-    /// [`GpuError::Unsupported`] for a GPU frame the backend doesn't import.
+    /// [`GpuError::unsupported`] for a GPU frame the backend doesn't import.
     fn convert(
         &mut self,
         gpu: &mut dyn Gpu,
@@ -316,7 +316,7 @@ impl VideoConverter {
                 let owned = planes.into_iter().map(|id| context.own(id, Vec::new())).collect();
                 (layout, color, external, Planes::Imported(owned))
             }
-            _ => return Err(GpuError::Unsupported("this kind of video frame".to_owned())),
+            _ => return Err(GpuError::unsupported("this kind of video frame")),
         };
         let cache_bindings = matches!(planes, Planes::Uploaded(_));
         let plane_ids = match &planes {
@@ -376,7 +376,7 @@ impl VideoConverter {
     ) -> Result<(), GpuError> {
         let expected_planes = layout.plane_count();
         if planes.len() != expected_planes {
-            return Err(GpuError::Invalid(format!(
+            return Err(GpuError::invalid(format!(
                 "expected {expected_planes} video planes for {layout:?}, got {}",
                 planes.len()
             )));
@@ -402,7 +402,7 @@ impl VideoConverter {
             ));
         }
         let (Some(props), Some((vertices, indices))) = (&self.props, &self.quad) else {
-            return Err(GpuError::Invalid("the video frame program's buffers weren't made".to_owned()));
+            return Err(GpuError::invalid("the video frame program's buffers weren't made"));
         };
         let made = self.programs.iter().position(|program| program.layout == layout && program.external == external);
         let index = if let Some(index) = made {
@@ -550,7 +550,10 @@ mod tests {
     fn a_plane_too_short_for_its_rows_is_invalid() {
         let cases = [CpuPlane { data: vec![0; 4], stride: 3 }, CpuPlane { data: vec![0; 8], stride: 1 }];
         for plane in cases {
-            assert!(matches!(tight_rows(&plane, 2, 2), Err(GpuError::Invalid(_))), "{plane:?}");
+            assert!(
+                matches!(tight_rows(&plane, 2, 2), Err(ref e) if matches!(e.kind(), mln_gfx::gpu::GpuErrorKind::Invalid(_))),
+                "{plane:?}"
+            );
         }
     }
 

@@ -452,8 +452,8 @@ fn a_nan_point_has_no_location() {
     let mut transform = sized(1000, 1000);
     let nan = sc(f64::NAN, 500.0);
     let error = transform.screen_coordinate_to_lat_lng(&nan, WrapMode::Wrapped).unwrap_err();
-    assert_eq!(error.kind, mln_style::error::ErrorKind::InvalidArgument);
-    assert!(error.message.ends_with("NaN, NaN"), "{error}");
+    assert_eq!(error.kind(), mln_style::error::ErrorKind::InvalidArgument);
+    assert!(error.message().ends_with("NaN, NaN"), "{error}");
     let before = center(&transform);
     assert!(transform.move_by(&nan, &AnimationOptions::default()).is_err());
     assert_eq!(before, center(&transform));

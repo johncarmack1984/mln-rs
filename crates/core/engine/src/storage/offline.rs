@@ -415,7 +415,7 @@ mod tests {
         ] {
             assert_eq!(
                 "Malformed offline region definition",
-                decode_offline_region_definition(malformed.as_bytes()).unwrap_err().message,
+                decode_offline_region_definition(malformed.as_bytes()).unwrap_err().message(),
                 "{malformed}"
             );
         }

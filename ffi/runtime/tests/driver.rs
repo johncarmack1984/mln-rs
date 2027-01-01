@@ -217,14 +217,14 @@ fn driver_work_is_taken_once_and_only_from_a_caller_driven_session() {
     let runtime = runtime();
     let map = map_of(&runtime, "#ff0000");
     wait(|r| map.attach_target(offscreen(), AttachOptions::default(), r));
-    assert_eq!(ErrorKind::Unsupported, map.take_driver_work().unwrap_err().kind);
+    assert_eq!(ErrorKind::Unsupported, map.take_driver_work().unwrap_err().kind());
     wait(|r| map.detach_target(r));
 
     let driven = attach(&map, caller_options());
-    assert_eq!(ErrorKind::InvalidState, map.take_driver_work().unwrap_err().kind);
+    assert_eq!(ErrorKind::InvalidState, map.take_driver_work().unwrap_err().kind());
     // Another thread can't take it either.
     let other = map.clone();
-    let taken = std::thread::spawn(move || other.take_driver_work().map(drop).unwrap_err().kind);
+    let taken = std::thread::spawn(move || other.take_driver_work().map(drop).unwrap_err().kind());
     assert_eq!(ErrorKind::InvalidState, taken.join().unwrap());
     driven.release(&map);
 }
@@ -270,7 +270,7 @@ fn a_service_inside_a_service_is_busy() {
         if std::thread::current().id() == host {
             let status = REENTRANT.with(|driver| driver.borrow().as_ref().map(DriverWork::service));
             if let Some(Err(error)) = status {
-                assert_eq!(ErrorKind::Busy, error.kind);
+                assert_eq!(ErrorKind::Busy, error.kind());
                 counted.fetch_add(1, Ordering::SeqCst);
             }
         }
@@ -316,7 +316,7 @@ fn a_target_released_while_attaching_lets_go_without_a_service() {
     let attached = start(|r| map.attach_target(offscreen(), caller_options(), r));
     let driver = map.take_driver_work().unwrap();
     wait(|r| map.release(r));
-    assert_eq!(ErrorKind::TargetLost, attached.wait().unwrap_err().kind);
+    assert_eq!(ErrorKind::TargetLost, attached.wait().unwrap_err().kind());
     assert_eq!(ServiceOutcome::Ended, driver.service().unwrap());
     assert!(driver.is_finished());
 }
@@ -329,7 +329,7 @@ fn an_abandon_completes_pending_work_at_once() {
     let pending = start(|r| map.reduce_memory_use(r));
     map.demand_frame(FrameDemand::new(DemandMode::Force, 6)).unwrap();
     map.abandon_target().unwrap();
-    assert_eq!(ErrorKind::TargetLost, pending.try_recv().unwrap().unwrap_err().kind);
+    assert_eq!(ErrorKind::TargetLost, pending.try_recv().unwrap().unwrap_err().kind());
     assert_eq!(RenderSessionState::Abandoned, map.render_snapshot().unwrap().unwrap().state);
 
     // The next service lets go of the graphics objects, reports that the
@@ -368,9 +368,9 @@ fn a_send_from_a_completion_that_a_release_settles_runs_at_once() {
     .unwrap();
     map.release(Reply::callback(|result| result.unwrap())).unwrap();
     let (result, resent) = received.recv().unwrap();
-    assert_eq!(ErrorKind::TargetLost, result.unwrap_err().kind);
-    assert_eq!(ErrorKind::InvalidState, resent.unwrap_err().kind);
-    assert_eq!(ErrorKind::TargetLost, attached.wait().unwrap_err().kind);
+    assert_eq!(ErrorKind::TargetLost, result.unwrap_err().kind());
+    assert_eq!(ErrorKind::InvalidState, resent.unwrap_err().kind());
+    assert_eq!(ErrorKind::TargetLost, attached.wait().unwrap_err().kind());
 }
 
 #[test]
@@ -451,7 +451,7 @@ fn dropping_the_driver_work_abandons_the_session() {
     let pending = start(|r| map.reduce_memory_use(r));
     drop(driven);
     assert_eq!(RenderSessionState::Abandoned, map.render_snapshot().unwrap().unwrap().state);
-    assert_eq!(ErrorKind::TargetLost, pending.wait().unwrap_err().kind);
+    assert_eq!(ErrorKind::TargetLost, pending.wait().unwrap_err().kind());
     wait(|r| map.attach_target(offscreen(), AttachOptions::default(), r));
     wait(|r| map.release(r));
 }
@@ -621,7 +621,7 @@ fn a_driver_wake_can_retire_itself_even_if_both_the_wake_and_its_drop_panic() {
         )
     });
     assert_eq!(drops.get(), 1);
-    assert_eq!(attached.wait().unwrap_err().kind, ErrorKind::TargetLost);
+    assert_eq!(attached.wait().unwrap_err().kind(), ErrorKind::TargetLost);
     wait(|r| map.release(r));
 }
 
@@ -689,7 +689,7 @@ fn a_service_from_the_driver_wake_is_never_busy() {
         if live.load(Ordering::SeqCst) && std::thread::current().id() == host {
             let status = FROM_WAKE.with(|driver| driver.borrow().as_ref().map(DriverWork::service));
             if let Some(Err(error)) = status
-                && error.kind == ErrorKind::Busy
+                && error.kind() == ErrorKind::Busy
             {
                 counted.fetch_add(1, Ordering::SeqCst);
             }
@@ -780,7 +780,7 @@ fn an_abandon_from_a_completion_inside_a_service_is_busy() {
     let (sender, receiver) = std::sync::mpsc::channel();
     let abandoned = map.clone();
     map.render_barrier(Reply::callback(move |result| {
-        let _ = sender.send((result, abandoned.abandon_target().map_err(|error| error.kind)));
+        let _ = sender.send((result, abandoned.abandon_target().map_err(|error| error.kind())));
     }))
     .unwrap();
     let mut received = None;
@@ -809,7 +809,7 @@ fn an_abandon_while_another_thread_services_is_busy() {
         if std::thread::current().id() == host
             && let Some(map) = reader.get().cloned()
         {
-            let abandon = std::thread::spawn(move || map.abandon_target().map_err(|error| error.kind));
+            let abandon = std::thread::spawn(move || map.abandon_target().map_err(|error| error.kind()));
             let _ = sender.send(abandon.join().unwrap());
         }
     });
@@ -922,7 +922,7 @@ fn each_still_image_ends_its_own_demand() {
         driven.service().unwrap();
         driven.wakes.wait_for(seen + 1);
     };
-    assert_eq!(ErrorKind::Failed, first.unwrap_err().kind);
+    assert_eq!(ErrorKind::Failed, first.unwrap_err().kind());
     let (reply, second) = driven.reply();
     map.request_still_image(reply).unwrap();
     // A read behind the request: the map waits for the second image.
@@ -964,7 +964,7 @@ fn a_caller_driven_attach_wakes_the_driver_only_after_with_returns() {
         )
     });
     assert_eq!(0, wakes.get(), "driver-work wake ran for a target abandoned inside attach_target_with");
-    assert_eq!(Err(ErrorKind::TargetLost), attached.wait().map_err(|error| error.kind));
+    assert_eq!(Err(ErrorKind::TargetLost), attached.wait().map_err(|error| error.kind()));
 
     assert!(registered.upgrade().is_none());
 

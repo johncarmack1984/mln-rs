@@ -64,8 +64,8 @@ fn parse_bounds(value: &Convertible<'_>) -> Result<LatLngBounds, String> {
     else {
         return Err("bounds must be an array of 4 numbers".to_owned());
     };
-    let sw = LatLng::new(south, west).map_err(|e| e.message)?;
-    let ne = LatLng::new(north, east).map_err(|e| e.message)?;
+    let sw = LatLng::new(south, west).map_err(Error::into_message)?;
+    let ne = LatLng::new(north, east).map_err(Error::into_message)?;
     if south > north || west > east {
         return Err("bounds southwest must be less than or equal to northeast".into());
     }
@@ -87,13 +87,13 @@ impl Options {
         let mut options = self.clone();
         let grid = &mut options.grid;
         if let Some(n) = optional_member(&conv, "minzoom", Convertible::to_double)? {
-            grid.zoom_range.min = zoom(n, "min_zoom").map_err(|e| e.message)?;
+            grid.zoom_range.min = zoom(n, "min_zoom").map_err(Error::into_message)?;
         }
         if let Some(n) = optional_member(&conv, "maxzoom", Convertible::to_double)? {
-            grid.zoom_range.max = zoom(n, "max_zoom").map_err(|e| e.message)?;
+            grid.zoom_range.max = zoom(n, "max_zoom").map_err(Error::into_message)?;
         }
         if let Some(n) = optional_member(&conv, "tileSize", non_negative_u32)? {
-            grid.tile_size = TileSourceOptions::tile_size(n).map_err(|e| e.message)?;
+            grid.tile_size = TileSourceOptions::tile_size(n).map_err(Error::into_message)?;
         }
         if let Some(scheme) = optional_member(&conv, "scheme", Convertible::to_string)? {
             grid.scheme = match scheme.as_str() {
@@ -139,7 +139,9 @@ impl Options {
         if let Some(wrap) = optional_member(&conv, "wrap", Convertible::to_bool)? {
             options.geometry.wrap = wrap;
         }
-        options.check(kind == SourceKind::Geometry || conv.object_member("buffer").is_some()).map_err(|e| e.message)?;
+        options
+            .check(kind == SourceKind::Geometry || conv.object_member("buffer").is_some())
+            .map_err(Error::into_message)?;
         Ok(options)
     }
 

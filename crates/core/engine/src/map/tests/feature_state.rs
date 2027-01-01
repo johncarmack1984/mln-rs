@@ -36,7 +36,7 @@ fn source() -> FeatureStateSelector {
 #[test]
 fn the_map_keeps_state_without_a_style_and_checks_each_selector() {
     fn kind<T>(result: Result<T, mln_style::error::Error>) -> ErrorKind {
-        result.map(drop).unwrap_err().kind
+        result.map(drop).unwrap_err().kind()
     }
 
     let run_loop = Queue::<()>::new();

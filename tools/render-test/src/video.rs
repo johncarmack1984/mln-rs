@@ -40,7 +40,9 @@ impl VideoPlayers for StillVideos {
             let Some(frames) = frames.take() else { return };
             let image = match (response.error_ref(), response.data()) {
                 (Some(error), _) => Err(error.message.clone()),
-                (None, Some(data)) => mln_engine::image::decode_image(data).map_err(|error| error.message),
+                (None, Some(data)) => {
+                    mln_engine::image::decode_image(data).map_err(mln_style::error::Error::into_message)
+                }
                 (None, None) => Err("an empty response".to_owned()),
             };
             match image {

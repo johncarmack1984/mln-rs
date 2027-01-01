@@ -54,10 +54,10 @@ fn import_error<'a>(device: &'a Device, what: &'a str) -> impl Fn(vk::Result) ->
         let _ = device.note_loss(what, Err::<(), _>(error));
         match error {
             vk::Result::ERROR_OUT_OF_HOST_MEMORY | vk::Result::ERROR_OUT_OF_DEVICE_MEMORY => {
-                GpuError::OutOfMemory(format!("{what}: {error}"))
+                GpuError::out_of_memory(format!("{what}: {error}"))
             }
-            vk::Result::ERROR_DEVICE_LOST => GpuError::Invalid(format!("{what}: {error}")),
-            _ => GpuError::Unsupported(format!("{what}: {error}")),
+            vk::Result::ERROR_DEVICE_LOST => GpuError::invalid(format!("{what}: {error}")),
+            _ => GpuError::unsupported(format!("{what}: {error}")),
         }
     }
 }
@@ -118,15 +118,15 @@ pub(crate) fn import(
             .filter(|_| features.dma_buf && features.foreign_queue_family && features.import_sync_fd),
         device.shared.semaphore_fd(),
     ) else {
-        return Err(GpuError::Unsupported("dmabufs on this Vulkan device".to_owned()));
+        return Err(GpuError::unsupported("dmabufs on this Vulkan device"));
     };
     if modifier == DRM_FORMAT_MOD_INVALID {
-        return Err(GpuError::Unsupported("dmabufs of an implicit layout on Vulkan".to_owned()));
+        return Err(GpuError::unsupported("dmabufs of an implicit layout on Vulkan"));
     }
     let (layout, formats) = validate_dma_buf(fourcc, modifier, size, planes.len())?;
     let (distinct_fds, shared) = distinct_plane_fds(planes)?;
     if formats.len() > 1 && modifier != DRM_FORMAT_MOD_LINEAR && shared {
-        return Err(GpuError::Unsupported(format!("shared-buffer tiled dmabuf with the modifier {modifier:#x}")));
+        return Err(GpuError::unsupported(format!("shared-buffer tiled dmabuf with the modifier {modifier:#x}")));
     }
 
     let vk_device = device.shared.device();
@@ -161,7 +161,7 @@ fn distinct_plane_fds(planes: &[DmaBufPlane]) -> Result<(Vec<RawFd>, bool), GpuE
         let mut stat: libc::stat = unsafe { std::mem::zeroed() };
         // SAFETY: `fd` is an open descriptor and `stat` is writable.
         if unsafe { libc::fstat(fd, &raw mut stat) } != 0 {
-            return Err(GpuError::Unsupported("identifying a dmabuf plane".to_owned()));
+            return Err(GpuError::unsupported("identifying a dmabuf plane"));
         }
         let id = (stat.st_dev, stat.st_ino);
         if seen.contains(&id) {
@@ -192,9 +192,9 @@ fn import_sync_semaphores(
                 })
                 .map_err(|error| match error {
                     vk::Result::ERROR_OUT_OF_HOST_MEMORY | vk::Result::ERROR_OUT_OF_DEVICE_MEMORY => {
-                        GpuError::OutOfMemory(format!("the video frame's semaphore: {error}"))
+                        GpuError::out_of_memory(format!("the video frame's semaphore: {error}"))
                     }
-                    _ => GpuError::Invalid(format!("the video frame's semaphore: {error}")),
+                    _ => GpuError::invalid(format!("the video frame's semaphore: {error}")),
                 })?;
             semaphores.push(semaphore);
             let import = vk::ImportSemaphoreFdInfoKHR::default()
@@ -267,7 +267,7 @@ fn import_plane(
     };
     let result = (|| -> Result<(), GpuError> {
         let unsupported = |what: &str| {
-            GpuError::Unsupported(format!("a {format:?} dmabuf plane with the modifier {modifier:#x}: {what}"))
+            GpuError::unsupported(format!("a {format:?} dmabuf plane with the modifier {modifier:#x}: {what}"))
         };
         let modifier_props = drm_format_modifier_properties(device, format, modifier)
             .ok_or_else(|| unsupported("the device doesn't support this modifier"))?;
@@ -330,7 +330,7 @@ fn import_plane(
         out.image = unsafe { vk_device.create_image(&image_info, None) }
             .map_err(import_error(device, "creating a dmabuf image"))?;
 
-        let failed = |what: &str| GpuError::Unsupported(format!("importing a dmabuf plane's memory: {what}"));
+        let failed = |what: &str| GpuError::unsupported(format!("importing a dmabuf plane's memory: {what}"));
         let fd = dmabuf.fd.try_clone().map_err(|e| failed(&e.to_string()))?;
         let mut fd_properties = vk::MemoryFdPropertiesKHR::default();
         // SAFETY: `fd` is an open dmabuf.
@@ -403,13 +403,13 @@ fn export_sync_file(dmabuf_fd: RawFd) -> Result<OwnedFd, GpuError> {
         // SAFETY: the ioctl returned a new owned sync-file descriptor.
         Ok(unsafe { OwnedFd::from_raw_fd(export.fd) })
     } else {
-        Err(GpuError::Unsupported(format!("exporting a dmabuf sync file: {}", std::io::Error::last_os_error())))
+        Err(GpuError::unsupported(format!("exporting a dmabuf sync file: {}", std::io::Error::last_os_error())))
     }
 }
 
 #[cfg(not(target_os = "linux"))]
 fn export_sync_file(_dmabuf_fd: RawFd) -> Result<OwnedFd, GpuError> {
-    Err(GpuError::Unsupported("exporting dmabuf sync files on this platform".to_owned()))
+    Err(GpuError::unsupported("exporting dmabuf sync files on this platform"))
 }
 
 #[cfg(test)]

@@ -489,10 +489,10 @@ impl RingBackend for VulkanRing {
         };
         let (ring, format, layout) = match (&images.depth, depth) {
             (Some(depth), true) => (&depth.images, depth.format, depth.final_layout),
-            (None, true) => return Err(GpuError::Invalid("the ring has no depth images".to_owned())),
+            (None, true) => return Err(GpuError::invalid("the ring has no depth images")),
             (_, false) => (&images.images, images.format, images.final_layout),
         };
-        let image = ring.get(slot).ok_or_else(|| GpuError::Invalid(format!("the ring has no slot {slot}")))?;
+        let image = ring.get(slot).ok_or_else(|| GpuError::invalid(format!("the ring has no slot {slot}")))?;
         gpu.import_image(&ImportedImage {
             image: image.image,
             view: image.view,

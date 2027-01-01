@@ -30,8 +30,8 @@ fn style_with_dots() -> Style {
 #[track_caller]
 fn assert_fails(result: Result<impl std::fmt::Debug, Error>, kind: ErrorKind, message: &str) {
     let error = result.expect_err("the call should fail");
-    assert_eq!(error.kind, kind, "{}", error.message);
-    assert!(error.message.contains(message), "{:?} doesn't contain {message:?}", error.message);
+    assert_eq!(error.kind(), kind, "{}", error.message());
+    assert!(error.message().contains(message), "{:?} doesn't contain {message:?}", error.message());
 }
 
 fn property(style: &Style, layer_id: &str, name: &str) -> Option<String> {

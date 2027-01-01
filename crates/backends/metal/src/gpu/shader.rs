@@ -43,7 +43,7 @@ pub(super) fn vertex_descriptor<'a>(
         for attribute in &layout.attributes {
             let location = attribute.location as usize;
             if program.attribute_at(location).is_none_or(|(step, _)| step != layout.step) {
-                return Err(GpuError::Invalid(format!("{name} has no {:?} attribute at {location}", layout.step)));
+                return Err(GpuError::invalid(format!("{name} has no {:?} attribute at {location}", layout.step)));
             }
             if active & (1 << location) != 0 {
                 attributes.push((attribute, location));
@@ -54,7 +54,7 @@ pub(super) fn vertex_descriptor<'a>(
             continue;
         }
         let buffer_index = first.map(|first| first + slot).filter(|&index| index < MAX_BUFFERS).ok_or_else(|| {
-            GpuError::Unsupported(format!("{name}: vertex buffer slot {slot} past Metal's buffer indexes"))
+            GpuError::unsupported(format!("{name}: vertex buffer slot {slot} past Metal's buffer indexes"))
         })?;
         for (attribute, location) in attributes {
             let format = vertex_format(attribute.format);
@@ -147,11 +147,11 @@ pub(super) fn shader_table(key: &ShaderKey, has_fragment: bool) -> ShaderTable {
 pub(super) type Functions = (Id<dyn MTLFunction>, Option<Id<dyn MTLFunction>>);
 
 /// Compiles the MSL of `key`'s program with its defines, in an autorelease
-/// pool of its own. Fails with [`GpuError::Unsupported`] for a program
+/// pool of its own. Fails with [`GpuError::unsupported`] for a program
 /// without MSL.
 pub(super) fn compile_shader(device: &ProtocolObject<dyn MTLDevice>, key: &ShaderKey) -> Result<Functions, GpuError> {
     let program = key.program();
-    let source = program.sources.msl.ok_or_else(|| GpuError::Unsupported(format!("{} has no MSL", program.name)))?;
+    let source = program.sources.msl.ok_or_else(|| GpuError::unsupported(format!("{} has no MSL", program.name)))?;
     let text = compose(source, program)?;
     autoreleasepool(|_| {
         compile(
@@ -199,11 +199,11 @@ fn compile<'a>(
 
     let library = device
         .newLibraryWithSource_options_error(&NSString::from_str(source), Some(&options))
-        .map_err(|error| GpuError::Invalid(format!("{name}: {}", error.localizedDescription())))?;
+        .map_err(|error| GpuError::invalid(format!("{name}: {}", error.localizedDescription())))?;
     let function = |function: &str| {
         library
             .newFunctionWithName(&NSString::from_str(function))
-            .ok_or_else(|| GpuError::Invalid(format!("{name} has no function {function}")))
+            .ok_or_else(|| GpuError::invalid(format!("{name} has no function {function}")))
     };
     let vertex = function(vertex)?;
     let fragment = if fragment.is_empty() { None } else { Some(function(fragment)?) };

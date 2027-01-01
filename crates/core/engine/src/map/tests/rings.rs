@@ -19,19 +19,19 @@ fn non_ring_targets_reject_ring_operations() {
     let mut map = portable_map(Size::new(32, 32));
     assert!(map.ring_plan().is_none());
     assert_eq!(map.acquired_frames(), 0);
-    assert_eq!(map.acquire_frame().unwrap_err().kind, ErrorKind::InvalidState);
-    assert_eq!(map.release_target().unwrap_err().kind, ErrorKind::InvalidState);
+    assert_eq!(map.acquire_frame().unwrap_err().kind(), ErrorKind::InvalidState);
+    assert_eq!(map.release_target().unwrap_err().kind(), ErrorKind::InvalidState);
     assert_eq!(
-        map.restore_exported(LogicalExtent::new(Size::new(32, 32), 1.0)).unwrap_err().kind,
+        map.restore_exported(LogicalExtent::new(Size::new(32, 32), 1.0)).unwrap_err().kind(),
         ErrorKind::InvalidState
     );
 
     map.set_target(MapTarget::Offscreen { size: Size::new(32, 32), device: None }).expect("attach offscreen");
     assert!(map.ring_plan().is_none());
-    assert_eq!(map.acquire_frame().unwrap_err().kind, ErrorKind::Unsupported);
-    assert_eq!(map.release_target().unwrap_err().kind, ErrorKind::Unsupported);
+    assert_eq!(map.acquire_frame().unwrap_err().kind(), ErrorKind::Unsupported);
+    assert_eq!(map.release_target().unwrap_err().kind(), ErrorKind::Unsupported);
     assert_eq!(
-        map.restore_exported(LogicalExtent::new(Size::new(32, 32), 1.0)).unwrap_err().kind,
+        map.restore_exported(LogicalExtent::new(Size::new(32, 32), 1.0)).unwrap_err().kind(),
         ErrorKind::Unsupported
     );
 }
@@ -52,7 +52,7 @@ fn exported_ring_renders_resizes_with_held_frames_and_restores() {
     let target =
         MapTarget::Exported { size: Size::new(32, 32), ring, device: None, producer_sync_kinds: SyncKinds::NONE };
     if let Err(error) = map.set_target(target) {
-        if error.kind == ErrorKind::Unsupported {
+        if error.kind() == ErrorKind::Unsupported {
             return;
         }
         panic!("attach exported ring: {error:?}");
@@ -111,7 +111,7 @@ fn exported_ring_renders_resizes_with_held_frames_and_restores() {
     );
 
     // Releasing target while frames are held fails with InvalidState.
-    assert_eq!(map.release_target().unwrap_err().kind, ErrorKind::InvalidState);
+    assert_eq!(map.release_target().unwrap_err().kind(), ErrorKind::InvalidState);
 
     map.release_frame(next, ConsumerSync::of(GpuSync::of(SyncKind::CpuComplete))).expect("release slot 1");
     map.release_frame(reused_frame, ConsumerSync::of(GpuSync::of(SyncKind::CpuComplete))).expect("release slot 0");
@@ -144,7 +144,7 @@ mod webgpu_rings {
     fn webgpu_device() -> Option<Device> {
         match Device::with_backend(BackendType::WebGPU, DeviceOptions::default()) {
             Ok(device) => Some(device),
-            Err(error) if error.kind == ErrorKind::Unsupported => None,
+            Err(error) if error.kind() == ErrorKind::Unsupported => None,
             Err(error) => panic!("webgpu device: {error:?}"),
         }
     }
@@ -241,13 +241,13 @@ mod webgpu_rings {
         assert_eq!(plan.export_kind, None);
 
         // Borrowed rings cannot use Map::resize directly.
-        assert_eq!(map.resize(LogicalExtent::new(Size::new(64, 64), 1.0)).unwrap_err().kind, ErrorKind::Unsupported);
+        assert_eq!(map.resize(LogicalExtent::new(Size::new(64, 64), 1.0)).unwrap_err().kind(), ErrorKind::Unsupported);
 
         // Render red into slot 0, sample on the shared wgpu queue without read_pixels().
         map.set_style_json(solid_background_style("#ff0000")).expect("load red");
         let r1 = map.render(DemandMode::IfChanged).expect("render red");
         assert_eq!(r1.disposition, FrameDisposition::Rendered);
-        assert_eq!(map.read_pixels().unwrap_err().kind, ErrorKind::Unsupported);
+        assert_eq!(map.read_pixels().unwrap_err().kind(), ErrorKind::Unsupported);
 
         let f1 = map.acquire_frame().expect("acquire 1").expect("frame 1");
         assert_eq!(f1.slot(), 0);
@@ -284,15 +284,15 @@ mod webgpu_rings {
         assert_eq!(
             map.set_ring(LogicalExtent::new(new_size, 2.0), borrowed_ring(&new_textures, Size::new(80, 48)))
                 .unwrap_err()
-                .kind,
+                .kind(),
             ErrorKind::InvalidState
         );
-        assert_eq!(map.release_target().unwrap_err().kind, ErrorKind::InvalidState);
+        assert_eq!(map.release_target().unwrap_err().kind(), ErrorKind::InvalidState);
 
         // Unsupported consumer sync kind returns frame + consumer unconsumed without quarantining.
         let bad_sync =
             map.release_frame(held3, ConsumerSync::of(GpuSync::of(SyncKind::SyncFd))).expect_err("unsupported sync");
-        assert_eq!(bad_sync.error.kind, ErrorKind::Unsupported);
+        assert_eq!(bad_sync.error.kind(), ErrorKind::Unsupported);
         assert!(bad_sync.consumer.is_some());
         let held3 = bad_sync.frame.expect("unconsumed frame returned");
         assert_eq!(map.acquired_frames(), 3);
@@ -344,11 +344,11 @@ mod webgpu_rings {
         let wrong_release = other_map
             .release_frame(frame_new, ConsumerSync::of(GpuSync::of(SyncKind::QueueOrder)))
             .expect_err("wrong map release");
-        assert_eq!(wrong_release.error.kind, ErrorKind::InvalidState);
+        assert_eq!(wrong_release.error.kind(), ErrorKind::InvalidState);
         let wrong_discard = other_map
             .discard_frame(wrong_release.frame.expect("returned from wrong release"))
             .expect_err("wrong map discard");
-        assert_eq!(wrong_discard.error.kind, ErrorKind::InvalidState);
+        assert_eq!(wrong_discard.error.kind(), ErrorKind::InvalidState);
         map.release_frame(wrong_discard.frame, wrong_release.consumer.expect("returned consumer"))
             .expect("release on owning map");
         assert_eq!(map.acquired_frames(), 0);

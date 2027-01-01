@@ -42,7 +42,7 @@ fn clearing_the_stencil_zeroes_every_pixel_on_the_globe() {
     let requested = std::env::var("MLN_RENDER_BACKEND").is_ok_and(|backend| backend.eq_ignore_ascii_case("webgpu"));
     let device = match mln_wgpu::Device::new(None) {
         Ok(device) => device,
-        Err(error) if error.kind == mln_gfx::ErrorKind::Unsupported && !requested => {
+        Err(error) if error.kind() == mln_gfx::ErrorKind::Unsupported && !requested => {
             eprintln!("skipped: {error}");
             return;
         }

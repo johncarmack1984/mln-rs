@@ -283,10 +283,7 @@ impl Animation {
 /// once it is on its way and gives the handler the command's end on the
 /// runtime's thread. `send` sends the command with the end callback it is
 /// given. A send that fails gives the user data back to the caller.
-fn send_with(
-    handler: Option<EndHandler>,
-    send: impl FnOnce(EndCallbackFn) -> Result<(), mln_style::error::Error>,
-) -> Result<(), mln_style::error::Error> {
+fn send_with(handler: Option<EndHandler>, send: impl FnOnce(EndCallbackFn) -> Result<(), Error>) -> Result<(), Error> {
     let handler = handler.map(Arc::new);
     let claim = handler.as_ref().map(|handler| handler.claim());
     let ended = handler.clone();
@@ -308,7 +305,7 @@ fn send_with(
 }
 
 /// What [`send_with`] gives the command to call with its end.
-type EndCallbackFn = Box<dyn FnOnce(Result<TransitionEnd, mln_style::error::Error>) + Send>;
+type EndCallbackFn = Box<dyn FnOnce(Result<TransitionEnd, Error>) + Send>;
 
 fn update_mode(mode: u32) -> Option<CameraUpdateMode> {
     match mode {
@@ -587,7 +584,7 @@ fn axis_detent(d: mln_axis_detent, axis: &str) -> Result<Detent, Error> {
         snap_tolerance: d.snap_tolerance,
         snap_duration,
     };
-    detent.validate().map_err(|error| Error::invalid_argument(format!("detents.{axis}: {}", error.message)))?;
+    detent.validate().map_err(|error| Error::invalid_argument(format!("detents.{axis}: {}", error.message())))?;
     Ok(detent)
 }
 
@@ -687,7 +684,7 @@ unsafe fn axis_momentum(m: *const mln_axis_momentum, axis: &str) -> Result<Optio
         ((&raw const (*m).min_speed).read(), (&raw const (*m).max_speed).read(), (&raw const (*m).max_distance).read())
     };
     let decay = MomentumDecay { model, min_speed, max_speed, max_distance };
-    decay.validate().map_err(|error| Error::invalid_argument(format!("momentum.{axis}: {}", error.message)))?;
+    decay.validate().map_err(|error| Error::invalid_argument(format!("momentum.{axis}: {}", error.message())))?;
     Ok(Some(decay))
 }
 

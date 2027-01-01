@@ -339,7 +339,7 @@ pub(crate) unsafe extern "C" fn mln_runtime_set_resource_provider(
         } else {
             drop(claim);
         }
-        command.map_err(Error::from)
+        command
     })
 }
 
@@ -475,12 +475,12 @@ unsafe fn host_answer(response: *const mln_resource_response) -> Result<HostAnsw
 /// cancelled it.
 fn answer(
     handle: mln_resource_request,
-    answer: impl FnOnce(ResourceRequest) -> Result<(), mln_style::error::Error>,
+    answer: impl FnOnce(ResourceRequest) -> Result<(), Error>,
 ) -> Result<(), Error> {
     let object = REQUESTS.remove(handle)?;
     let request = object.request.lock().take();
     let request = request.ok_or_else(|| Error::invalid_state("the resource request was answered"))?;
-    answer(request).map_err(Error::from)
+    answer(request)
 }
 
 /// `mln_resource_request_complete()`.
@@ -571,7 +571,7 @@ pub(crate) unsafe extern "C" fn mln_resource_request_set_cancel_callback(
         };
         let registered = match object.request.lock().as_ref() {
             Some(request) => request.on_cancel(on_cancel),
-            None => Err(mln_style::error::Error::invalid_state("the resource request was answered")),
+            None => Err(Error::invalid_state("the resource request was answered")),
         };
         let cancelled = match registered {
             Ok(()) => {
@@ -582,8 +582,8 @@ pub(crate) unsafe extern "C" fn mln_resource_request_set_cancel_callback(
             }
             // The callback never runs, and the user data stays with the
             // caller.
-            Err(error) if error.kind == mln_style::error::ErrorKind::Cancelled => true,
-            Err(error) => return Err(error.into()),
+            Err(error) if error.kind() == mln_style::error::ErrorKind::Cancelled => true,
+            Err(error) => return Err(error),
         };
         // SAFETY: non-null, and the caller's contract.
         unsafe { out_cancelled.write(cancelled) };
@@ -714,10 +714,10 @@ mod tests {
         };
         // SAFETY: local responses.
         unsafe {
-            assert_eq!(host_response(&raw const refused).unwrap_err().status(), MLN_STATUS_INVALID_ARGUMENT);
-            assert_eq!(host_response(core::ptr::null()).unwrap_err().status(), MLN_STATUS_INVALID_ARGUMENT);
+            assert_eq!(host_response(&raw const refused).unwrap_err().kind(), crate::error::ErrorKind::InvalidArgument);
+            assert_eq!(host_response(core::ptr::null()).unwrap_err().kind(), crate::error::ErrorKind::InvalidArgument);
             let small = mln_resource_response { size: 4, ..response() };
-            assert_eq!(host_response(&raw const small).unwrap_err().status(), MLN_STATUS_INVALID_ARGUMENT);
+            assert_eq!(host_response(&raw const small).unwrap_err().kind(), crate::error::ErrorKind::InvalidArgument);
             let unknown = mln_resource_response { status: 9, ..response() };
             let unknown_res = host_response(&raw const unknown).unwrap();
             assert_eq!(

@@ -185,7 +185,7 @@ fn array<T>(value: &Value, of: &str, mut element: impl FnMut(&Value) -> Result<T
     let Some(items) = value.as_array() else {
         return Err(Error::invalid_argument(format!("expected an array of {of}")));
     };
-    let at = |i: usize| move |error: Error| Error::invalid_argument(format!("[{i}]: {}", error.message));
+    let at = |i: usize| move |error: Error| Error::invalid_argument(format!("[{i}]: {}", error.message()));
     items.iter().enumerate().map(|(i, item)| element(item).map_err(at(i))).collect()
 }
 
@@ -195,7 +195,7 @@ fn parse_operations(value: &Value, cx: &mut ExprCompileCx<'_>) -> Result<Operati
 
 fn compile_f32_value(value: &Value, field: &str, cx: &mut ExprCompileCx<'_>) -> Result<CompiledExpr<f32>> {
     let json = mln_wire::json::to_string(value);
-    cx.compile_f32(&json).map_err(|err| Error::invalid_argument(format!("{field}: {}", err.message)))
+    cx.compile_f32(&json).map_err(|err| Error::invalid_argument(format!("{field}: {}", err.message())))
 }
 
 fn compile_f32_param(object: &Object, field: &str, cx: &mut ExprCompileCx<'_>) -> Result<Option<CompiledExpr<f32>>> {
@@ -210,7 +210,7 @@ fn compile_f32_param(object: &Object, field: &str, cx: &mut ExprCompileCx<'_>) -
 
 fn compile_color_value(value: &Value, field: &str, cx: &mut ExprCompileCx<'_>) -> Result<CompiledExpr<Color>> {
     let json = mln_wire::json::to_string(value);
-    cx.compile_color(&json).map_err(|err| Error::invalid_argument(format!("{field}: {}", err.message)))
+    cx.compile_color(&json).map_err(|err| Error::invalid_argument(format!("{field}: {}", err.message())))
 }
 
 fn compile_color_param(
@@ -235,7 +235,7 @@ fn compile_vec2_param(object: &Object, field: &str, cx: &mut ExprCompileCx<'_>) 
         return Ok(None);
     }
     let json = mln_wire::json::to_string(member);
-    cx.compile_vec2(&json).map(Some).map_err(|err| Error::invalid_argument(format!("{field}: {}", err.message)))
+    cx.compile_vec2(&json).map(Some).map_err(|err| Error::invalid_argument(format!("{field}: {}", err.message())))
 }
 
 fn parse_kernel(object: &Object) -> Result<Vec<f32>> {
@@ -250,7 +250,7 @@ fn parse_kernel(object: &Object) -> Result<Vec<f32>> {
         }
         Ok(weight)
     })
-    .map_err(|err| Error::invalid_argument(format!("kernel: {}", err.message)))?;
+    .map_err(|err| Error::invalid_argument(format!("kernel: {}", err.message())))?;
     if !matches!(weights.len(), 9 | 25 | 49) {
         return Err(Error::invalid_argument(format!(
             "kernel: expected 9, 25, or 49 weights (3x3, 5x5, or 7x7), got {}",
@@ -273,7 +273,7 @@ fn parse_ramp_stops(object: &Object, cx: &mut ExprCompileCx<'_>) -> Result<Vec<R
         let color = compile_color_value(&pair[1], "color", cx)?;
         Ok(RampStop { at, color })
     })
-    .map_err(|err| Error::invalid_argument(format!("stops: {}", err.message)))?;
+    .map_err(|err| Error::invalid_argument(format!("stops: {}", err.message())))?;
     if stops.is_empty() || stops.len() > MAX_RAMP_STOPS {
         return Err(Error::invalid_argument(format!(
             "stops: expected 1 to {MAX_RAMP_STOPS} stops, got {}",
@@ -487,14 +487,14 @@ mod tests {
             style
                 .set_root_property_json("org.maplibre.mlnrs:targets", "[]")
                 .unwrap_err()
-                .message
+                .message()
                 .contains("experimental")
         );
         assert!(
             style
                 .set_layer_property_json("process", "org.maplibre.mlnrs:destination-target", r#""t""#)
                 .unwrap_err()
-                .message
+                .message()
                 .contains("experimental")
         );
     }
@@ -506,8 +506,8 @@ mod tests {
     #[track_caller]
     fn layer_refusal(name: &str, json: &str) -> String {
         let error = style(PROCESS).set_layer_property_json("process", name, json).unwrap_err();
-        assert_eq!(ErrorKind::InvalidArgument, error.kind, "{}", error.message);
-        error.message
+        assert_eq!(ErrorKind::InvalidArgument, error.kind(), "{}", error.message());
+        error.into_message()
     }
 
     #[track_caller]

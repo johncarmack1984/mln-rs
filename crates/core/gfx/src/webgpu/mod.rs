@@ -50,7 +50,7 @@ pub fn specialize(key: &ShaderKey, source: &WgslSource, immediates: bool) -> Res
     let mut defines = HashMap::default();
     for (name, value) in key.define_values() {
         if !value.is_empty() {
-            return Err(GpuError::Unsupported(format!("WGSL shaders do not support valued define `{name}={value}`")));
+            return Err(GpuError::unsupported(format!("WGSL shaders do not support valued define `{name}={value}`")));
         }
         defines.insert(name.into_owned(), true);
     }

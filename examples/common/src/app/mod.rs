@@ -259,7 +259,7 @@ impl Scene<'_> {
 
 pub(super) fn log_err(result: Result<(), Error>) {
     if let Err(err) = result {
-        tracing::debug!(target: "mln_example::app", error = %err.message, "map command rejected");
+        tracing::debug!(target: "mln_example::app", error = %err.message(), "map command rejected");
     }
 }
 

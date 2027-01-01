@@ -295,8 +295,8 @@ mod tests {
             database.list_offline_regions(reply);
             drop(paused);
         });
-        assert_eq!(waiting.unwrap_err().kind, ErrorKind::Cancelled);
-        assert_eq!(Offline::new(&database).regions().unwrap_err().kind, ErrorKind::Cancelled);
+        assert_eq!(waiting.unwrap_err().kind(), ErrorKind::Cancelled);
+        assert_eq!(Offline::new(&database).regions().unwrap_err().kind(), ErrorKind::Cancelled);
     }
 
     #[test]
@@ -323,8 +323,8 @@ mod tests {
         let offline = Offline::new(&database);
         let region = create_region(&offline).unwrap();
         let update = |id| offline.update_region(id, Some(b"new".to_vec()), None, Some(Active));
-        assert_eq!(update(region.id).unwrap_err().kind, ErrorKind::Failed);
-        assert_eq!(update(region.id + 1).unwrap_err().kind, ErrorKind::NotFound);
+        assert_eq!(update(region.id).unwrap_err().kind(), ErrorKind::Failed);
+        assert_eq!(update(region.id + 1).unwrap_err().kind(), ErrorKind::NotFound);
         assert_eq!(offline.regions().unwrap(), [region]);
     }
 }

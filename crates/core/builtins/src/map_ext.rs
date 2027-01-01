@@ -798,8 +798,8 @@ mod tests {
             None => result.unwrap(),
             Some(reason) => {
                 let error = result.unwrap_err();
-                assert_eq!(error.kind, ErrorKind::InvalidArgument);
-                assert!(error.message.contains(reason), "{}", error.message);
+                assert_eq!(error.kind(), ErrorKind::InvalidArgument);
+                assert!(error.message().contains(reason), "{}", error.message());
             }
         }
     }
@@ -810,11 +810,11 @@ mod tests {
         assert!(matches!(parsed, GeoJson::FeatureCollection { .. }));
 
         let bad_json = parse_geojson("{not json").expect_err("invalid JSON fails");
-        assert_eq!(bad_json.kind, ErrorKind::InvalidArgument);
+        assert_eq!(bad_json.kind(), ErrorKind::InvalidArgument);
         assert!(bad_json.to_string().contains("not valid JSON"));
 
         let bad_geojson = parse_geojson(r#"{"type":"Unknown"}"#).expect_err("invalid GeoJSON fails");
-        assert_eq!(bad_geojson.kind, ErrorKind::InvalidArgument);
+        assert_eq!(bad_geojson.kind(), ErrorKind::InvalidArgument);
         assert!(bad_geojson.to_string().contains("invalid"));
     }
 
@@ -837,7 +837,7 @@ mod tests {
         let before_style = map
             .add_geojson_source("points", parse_geojson(POINT_A).expect("GeoJSON"), &GeoJsonSourceOptions::default())
             .expect_err("style must be loaded");
-        assert_eq!(before_style.kind, ErrorKind::InvalidState);
+        assert_eq!(before_style.kind(), ErrorKind::InvalidState);
 
         map.set_style_json(EMPTY_STYLE).expect("empty style");
         map.add_geojson_source("points", parse_geojson(POINT_A).expect("GeoJSON"), &GeoJsonSourceOptions::default())
@@ -852,7 +852,7 @@ mod tests {
         let duplicate = map
             .add_geojson_source("points", parse_geojson(POINT_A).expect("GeoJSON"), &GeoJsonSourceOptions::default())
             .expect_err("duplicate source fails");
-        assert_eq!(duplicate.kind, ErrorKind::AlreadyExists);
+        assert_eq!(duplicate.kind(), ErrorKind::AlreadyExists);
 
         map.set_geojson_source_data("points", parse_geojson(POINT_B).expect("GeoJSON")).expect("update GeoJSON source");
         let source = map.source("points").expect("source exists");
@@ -864,13 +864,13 @@ mod tests {
         let missing = map
             .set_geojson_source_data("missing", parse_geojson(POINT_B).expect("GeoJSON"))
             .expect_err("missing source fails");
-        assert_eq!(missing.kind, ErrorKind::NotFound);
+        assert_eq!(missing.kind(), ErrorKind::NotFound);
 
         let bad_options = GeoJsonSourceOptions { max_zoom: 25, ..GeoJsonSourceOptions::default() };
         let invalid = map
             .add_geojson_source("bad", parse_geojson(POINT_A).expect("GeoJSON"), &bad_options)
             .expect_err("out-of-range options fail");
-        assert_eq!(invalid.kind, ErrorKind::InvalidArgument);
+        assert_eq!(invalid.kind(), ErrorKind::InvalidArgument);
     }
 
     #[test]

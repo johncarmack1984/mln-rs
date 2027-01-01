@@ -85,7 +85,7 @@ fn source_options_change_together_or_not_at_all() {
 
     let refused = wait_err(|r| map.set_style_source_options("raster", both, r));
     assert_eq!(
-        (refused.kind, refused.message.as_str()),
+        (refused.kind(), refused.message()),
         (ErrorKind::InvalidArgument, "source \"raster\" is not a GeoJSON source")
     );
     assert_eq!(source_json(&map, "raster").unwrap().get("volatile"), None);
@@ -94,7 +94,7 @@ fn source_options_change_together_or_not_at_all() {
     });
     assert_eq!(source_json(&map, "raster").unwrap()["volatile"], true);
     let missing = wait_err(|r| map.set_style_source_options("missing", both, r));
-    assert_eq!(missing.kind, ErrorKind::NotFound);
+    assert_eq!(missing.kind(), ErrorKind::NotFound);
 }
 
 /// GeoJSON data goes to an existing GeoJSON source, and a clustered one
@@ -108,14 +108,14 @@ fn geojson_data_checks_its_source_and_its_options() {
     let line = r#"{"type":"FeatureCollection","features":[{"type":"Feature","geometry":{"type":"LineString","coordinates":[[0,0],[1,1]]},"properties":{}}]}"#;
 
     wait(|r| map.set_geojson_source_data("plain", line, r));
-    assert_eq!(wait_err(|r| map.set_geojson_source_data("clustered", line, r)).kind, ErrorKind::InvalidArgument);
+    assert_eq!(wait_err(|r| map.set_geojson_source_data("clustered", line, r)).kind(), ErrorKind::InvalidArgument);
     let garbage = wait_err(|r| map.set_geojson_source_data("plain", "garbage", r));
-    assert_eq!(garbage.kind, ErrorKind::InvalidArgument);
+    assert_eq!(garbage.kind(), ErrorKind::InvalidArgument);
     let missing = wait_err(|r| map.set_geojson_source_data("missing", point_collection("lost"), r));
-    assert_eq!((missing.kind, missing.message.as_str()), (ErrorKind::NotFound, "source \"missing\" does not exist"));
+    assert_eq!((missing.kind(), missing.message()), (ErrorKind::NotFound, "source \"missing\" does not exist"));
     wait(|r| map.add_style_source_json("raster", r#"{"type":"raster","tiles":["fixture://{z}/{x}/{y}.png"]}"#, r));
     let raster = wait_err(|r| map.set_geojson_source_data("raster", point_collection("lost"), r));
-    assert_eq!(raster.message, "source \"raster\" is not a GeoJSON source");
+    assert_eq!(raster.message(), "source \"raster\" is not a GeoJSON source");
 }
 
 #[test]
@@ -127,7 +127,7 @@ fn only_the_newest_waiting_geojson_data_follows_the_data_being_built() {
     let last = start(|r| map.set_geojson_source_data("points", point_collection("last"), r));
     assert!(first.wait().is_ok());
     let middle = middle.wait();
-    assert!(middle.as_ref().map_or_else(|error| error.kind == ErrorKind::Cancelled, |_| true), "{middle:?}");
+    assert!(middle.as_ref().map_or_else(|error| error.kind() == ErrorKind::Cancelled, |_| true), "{middle:?}");
     assert!(last.wait().is_ok());
 
     // A URL replaces what still waits, and the removal of the source what is
@@ -137,7 +137,7 @@ fn only_the_newest_waiting_geojson_data_follows_the_data_being_built() {
     wait(|r| map.set_geojson_source_url("points", "fixture://points.geojson", r));
     let removed = start(|r| map.remove_style_source("points", r));
     for result in [building.wait(), waiting.wait()] {
-        assert!(result.as_ref().map_or_else(|error| error.kind == ErrorKind::Cancelled, |_| true), "{result:?}");
+        assert!(result.as_ref().map_or_else(|error| error.kind() == ErrorKind::Cancelled, |_| true), "{result:?}");
     }
     removed.wait().unwrap();
 }
@@ -198,10 +198,10 @@ fn image_sources_take_corners_images_and_urls() {
     wait(|r| map.add_style_source_json("geojson", EMPTY_GEOJSON_SOURCE, r));
     let wrong = wait_err(|r| map.update_image_source("geojson", Some(corners(0.0)), url(), r));
     assert_eq!(
-        (wrong.kind, wrong.message.as_str()),
+        (wrong.kind(), wrong.message()),
         (ErrorKind::InvalidArgument, "source \"geojson\" is not an image source")
     );
-    assert_eq!(wait_err(|r| map.update_image_source("missing", None, None, r)).kind, ErrorKind::NotFound);
+    assert_eq!(wait_err(|r| map.update_image_source("missing", None, None, r)).kind(), ErrorKind::NotFound);
 }
 
 #[test]
@@ -219,7 +219,7 @@ fn layers_move_below_their_before_layer() {
     assert_eq!((dots.source_layer, dots.min_zoom, dots.max_zoom), (None, None, None));
     assert_eq!(paper.source_id, None);
     let missing = wait_err(|r| map.move_style_layer("dots", Some("absent".to_owned()), r));
-    assert_eq!(missing.message, "before_layer_id \"absent\" does not exist");
+    assert_eq!(missing.message(), "before_layer_id \"absent\" does not exist");
 }
 
 #[test]
@@ -245,10 +245,7 @@ fn style_images_keep_what_they_were_set_with() {
     wait(|r| map.remove_style_image("marker", r));
     assert!(wait(|r| map.style_image("marker", r)).is_none());
     let missing = wait_err(|r| map.remove_style_image("marker", r));
-    assert_eq!(
-        (missing.kind, missing.message.as_str()),
-        (ErrorKind::NotFound, "style image \"marker\" does not exist")
-    );
+    assert_eq!((missing.kind(), missing.message()), (ErrorKind::NotFound, "style image \"marker\" does not exist"));
 }
 
 #[test]
@@ -304,5 +301,5 @@ fn a_root_property_changes_the_view_that_the_snapshot_shows() {
 
     wait(|r| map.set_style_root_property("projection", "null", r));
     assert!(!map.snapshot().unwrap().globe_rendering);
-    assert_eq!(ErrorKind::InvalidArgument, wait_err(|r| map.set_style_root_property("layers", "[]", r)).kind);
+    assert_eq!(ErrorKind::InvalidArgument, wait_err(|r| map.set_style_root_property("layers", "[]", r)).kind());
 }

@@ -1028,7 +1028,7 @@ impl Encoder {
         } = frame;
         let read_back = matches!(handoff, Ok(Handoff::ReadBack));
         let submitted_ok = pass_ended && handoff.is_ok();
-        let error = error.or_else(|| handoff.err().map(|error| Error::failed(error.message)));
+        let error = error.or_else(|| handoff.err().map(|error| Error::failed(error.into_message())));
         let submitted = Instant::now();
         let context = &mut self.context;
         if !submitted_ok {
@@ -1077,7 +1077,7 @@ impl Encoder {
                 still_image,
                 update_id,
                 stats,
-                error: error.map(Box::new),
+                error,
             },
         );
 

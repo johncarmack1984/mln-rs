@@ -134,7 +134,7 @@ type SegmentGeometry = (usize, Owned<GeometryId>);
 /// per-vertex buffers at, and the base vertex the range draws it at.
 fn segment_start(base_vertex: i32) -> Result<(usize, u16), GpuError> {
     let start =
-        usize::try_from(base_vertex).map_err(|_| GpuError::Invalid(format!("a base vertex of {base_vertex}")))?;
+        usize::try_from(base_vertex).map_err(|_| GpuError::invalid(format!("a base vertex of {base_vertex}")))?;
     Ok(u16::try_from(start).map_or((start, 0), |base_vertex| (0, base_vertex)))
 }
 
@@ -459,7 +459,7 @@ impl DrawBuffers {
         context: &mut Context,
         mesh: &Mesh,
     ) -> Result<BindingsId, GpuError> {
-        let objects = context.take_mesh(mesh).ok_or(GpuError::UnknownId("mesh"))?;
+        let objects = context.take_mesh(mesh).ok_or_else(|| GpuError::unknown_id("mesh"))?;
         let mut cursor = 0;
         let bound = context
             .shader(gpu, &objects.shader)
@@ -906,7 +906,7 @@ impl DrawObjects {
             "a draw of {} draws indexes it didn't upload",
             self.shader.program().name
         );
-        Err(GpuError::Invalid("its indexes aren't uploaded".to_owned()))
+        Err(GpuError::invalid("its indexes aren't uploaded"))
     }
 
     #[expect(clippy::too_many_arguments, reason = "hot draw dispatch passes per-group state by value/ref")]
@@ -949,7 +949,7 @@ impl DrawObjects {
         let bindings = frame.bindings(gpu, context, self, shader_id, bindings_cursor)?;
         let ranges = selected(&self.ranges, at_ranges);
         let Some(slots) = &self.vertex_slots else {
-            return Err(GpuError::Invalid("its vertex slots aren't made".to_owned()));
+            return Err(GpuError::invalid("its vertex slots aren't made"));
         };
         let geometries = match &mut self.geometry {
             Some((indices, geometries)) if *indices == index_buffer => geometries,
@@ -1467,7 +1467,7 @@ fn vertex_slots(
 
 #[cfg(test)]
 mod tests {
-    use super::{GpuError, segment_start};
+    use super::segment_start;
 
     #[test]
     fn a_base_vertex_within_u16_draws_from_the_shared_geometry() {
@@ -1484,7 +1484,9 @@ mod tests {
 
     #[test]
     fn a_negative_base_vertex_is_invalid() {
-        assert!(matches!(segment_start(-1), Err(GpuError::Invalid(_))));
-        assert!(matches!(segment_start(i32::MIN), Err(GpuError::Invalid(_))));
+        assert!(matches!(segment_start(-1), Err(ref e) if matches!(e.kind(), mln_gfx::gpu::GpuErrorKind::Invalid(_))));
+        assert!(
+            matches!(segment_start(i32::MIN), Err(ref e) if matches!(e.kind(), mln_gfx::gpu::GpuErrorKind::Invalid(_)))
+        );
     }
 }

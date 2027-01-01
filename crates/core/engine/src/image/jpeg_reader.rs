@@ -105,7 +105,7 @@ mod tests {
         let data = tile();
         for bytes in [&data[..2], &data[..data.len() / 2], b"\xff\xd8\xff\xc0\x00\x02"] {
             let error = decode_jpeg(bytes).unwrap_err();
-            assert!(error.message.starts_with("invalid JPEG: "), "{error}");
+            assert!(error.message().starts_with("invalid JPEG: "), "{error}");
         }
     }
 

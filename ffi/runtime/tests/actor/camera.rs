@@ -85,7 +85,7 @@ fn a_fit_moves_the_camera_where_the_query_fits_or_ends_cancelled() {
     let refused = CameraFitUpdate { fit: crowded, animation: animation(Duration::from_secs(1)), ..Default::default() };
     let (on_end, ended) = end_channel();
     let error = wait_err(|r| map.fit_camera_then(area, &refused, on_end, r));
-    assert_eq!(error.kind, ErrorKind::InvalidArgument);
+    assert_eq!(error.kind(), ErrorKind::InvalidArgument);
     assert_eq!(ended.try_recv().unwrap().outcome, TransitionOutcome::Cancelled);
     assert_eq!(wait(|r| map.camera(r)).camera, moved);
     wait(|r| map.release(r));

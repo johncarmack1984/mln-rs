@@ -98,7 +98,7 @@ fn a_ring_takes_the_first_kind_that_its_device_exports() {
         let map = red_map(&runtime);
         let Some(best) = exported.iter().next() else {
             let error = attach(&map, ring(&EVERY_KIND), Some(device), SyncKinds::NONE).unwrap_err();
-            assert_eq!(ErrorKind::Unsupported, error.kind, "{backend:?}");
+            assert_eq!(ErrorKind::Unsupported, error.kind(), "{backend:?}");
             continue;
         };
         let session = attach(&map, ring(&EVERY_KIND), Some(device.clone()), SyncKinds::NONE).unwrap();
@@ -121,7 +121,7 @@ fn a_ring_takes_the_first_kind_that_its_device_exports() {
         // No kind that the device exports.
         let others: Vec<ExportKind> = EVERY_KIND.into_iter().filter(|kind| !exported.contains(*kind)).collect();
         let error = attach(&map, ring(&others), Some(device), SyncKinds::NONE).unwrap_err();
-        assert_eq!(ErrorKind::Unsupported, error.kind, "{backend:?}");
+        assert_eq!(ErrorKind::Unsupported, error.kind(), "{backend:?}");
     }
 }
 
@@ -140,7 +140,7 @@ fn a_ring_without_a_device_renders_on_one_that_exports_its_kind() {
         assert_eq!(SIZE, exported_image(&frame).0);
     } else if crate::support::selected_backend().is_none() {
         let error = attach(&map, ring(&EVERY_KIND), None, SyncKinds::NONE).unwrap_err();
-        assert_eq!(ErrorKind::Unsupported, error.kind);
+        assert_eq!(ErrorKind::Unsupported, error.kind());
     }
 }
 
@@ -150,8 +150,8 @@ fn an_exported_ring_rejects_what_it_cannot_take() {
     let map = red_map(&runtime);
     let mut empty = ring(&EVERY_KIND);
     empty.depth = 0;
-    assert_eq!(ErrorKind::InvalidArgument, attach(&map, empty, None, SyncKinds::NONE).unwrap_err().kind);
-    assert_eq!(ErrorKind::InvalidArgument, attach(&map, ring(&[]), None, SyncKinds::NONE).unwrap_err().kind);
+    assert_eq!(ErrorKind::InvalidArgument, attach(&map, empty, None, SyncKinds::NONE).unwrap_err().kind());
+    assert_eq!(ErrorKind::InvalidArgument, attach(&map, ring(&[]), None, SyncKinds::NONE).unwrap_err().kind());
     let Some((device, kind)) = BACKENDS
         .into_iter()
         .filter_map(device_of)
@@ -163,15 +163,18 @@ fn an_exported_ring_rejects_what_it_cannot_take() {
     let session = attach(&map, ring(&[kind]), Some(device), SyncKinds::NONE).unwrap();
     let mut deeper = ring(&[kind]);
     deeper.depth += 1;
-    assert_eq!(ErrorKind::InvalidArgument, session.set_exported(SIZE, &deeper, Reply::ignore()).unwrap_err().kind);
+    assert_eq!(ErrorKind::InvalidArgument, session.set_exported(SIZE, &deeper, Reply::ignore()).unwrap_err().kind());
     let others: Vec<ExportKind> = EVERY_KIND.into_iter().filter(|other| *other != kind).collect();
     assert_eq!(
         ErrorKind::InvalidArgument,
-        session.set_exported(SIZE, &ring(&others), Reply::ignore()).unwrap_err().kind
+        session.set_exported(SIZE, &ring(&others), Reply::ignore()).unwrap_err().kind()
     );
     let held = render_and_acquire(&session, 1);
-    assert_eq!(ErrorKind::InvalidState, session.release_target(Reply::ignore()).unwrap_err().kind);
-    assert_eq!(ErrorKind::InvalidState, session.set_exported(SIZE, &ring(&[kind]), Reply::ignore()).unwrap_err().kind);
+    assert_eq!(ErrorKind::InvalidState, session.release_target(Reply::ignore()).unwrap_err().kind());
+    assert_eq!(
+        ErrorKind::InvalidState,
+        session.set_exported(SIZE, &ring(&[kind]), Reply::ignore()).unwrap_err().kind()
+    );
     drop(held);
 }
 
@@ -1353,7 +1356,7 @@ mod apple {
         let map = red_map(&runtime);
         let queue_order = SyncKinds::of(&[SyncKind::QueueOrder]);
         let error = attach(&map, ring(&[ExportKind::IoSurface]), Some(library), queue_order).unwrap_err();
-        assert_eq!(ErrorKind::Unsupported, error.kind);
+        assert_eq!(ErrorKind::Unsupported, error.kind());
 
         // Wrapping the host's command queue lets an exported ring synchronize
         // by queue order alone.

@@ -186,13 +186,13 @@ fn library_path_reports_not_found_for_missing_file_or_symbol() {
     let err = builder
         .load_library_path(missing_path.to_str().expect("path"), None, &[])
         .expect_err("missing library path must fail");
-    assert_eq!(err.status, Status::NotFound);
+    assert_eq!(err.status(), Status::NotFound);
 
     let lib_path = locate_or_build_dynamic_test_plugin();
     let err = builder
         .load_library_path(lib_path.to_str().expect("path"), Some("mln_nonexistent_symbol_xyz"), &[])
         .expect_err("missing symbol must fail");
-    assert_eq!(err.status, Status::NotFound);
+    assert_eq!(err.status(), Status::NotFound);
 }
 
 #[test]

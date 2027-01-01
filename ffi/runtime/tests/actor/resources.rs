@@ -141,7 +141,7 @@ fn a_provider_passes_through_or_leaves_what_it_doesnt_serve() {
     assert_eq!(2, style.calls());
 
     wait(|r| runtime.clear_resource_provider(r));
-    assert_eq!(ErrorKind::Failed, wait_err(|r| map.set_style_url("custom://styles/empty", r)).kind);
+    assert_eq!(ErrorKind::Failed, wait_err(|r| map.set_style_url("custom://styles/empty", r)).kind());
 }
 
 #[test]
@@ -150,8 +150,8 @@ fn a_request_dropped_unanswered_fails() {
     wait(|r| runtime.set_resource_provider(drop::<ResourceRequest>, r));
     let map = map(&runtime);
     let error = wait_err(|r| map.set_style_url("custom://dropped", r));
-    assert_eq!(ErrorKind::Failed, error.kind);
-    assert!(error.message.contains("without a response"), "{}", error.message);
+    assert_eq!(ErrorKind::Failed, error.kind());
+    assert!(error.message().contains("without a response"), "{}", error.message());
 }
 
 #[test]
@@ -159,16 +159,16 @@ fn a_scheme_that_nothing_loads_fails_and_says_why() {
     let runtime = runtime();
     let map = map(&runtime);
     let error = wait_err(|r| map.set_style_url("jar://user:password@archive/style.json?access_token=secret#token", r));
-    assert!(error.message.contains(r#"unsupported URL scheme "jar""#), "{}", error.message);
-    assert!(error.message.contains(r#""jar://archive/style.json""#), "{}", error.message);
-    assert!(error.message.contains("register a resource provider"), "{}", error.message);
+    assert!(error.message().contains(r#"unsupported URL scheme "jar""#), "{}", error.message());
+    assert!(error.message().contains(r#""jar://archive/style.json""#), "{}", error.message());
+    assert!(error.message().contains("register a resource provider"), "{}", error.message());
     for secret in ["user", "password", "access_token", "secret"] {
-        assert!(!error.message.contains(secret), "{}", error.message);
+        assert!(!error.message().contains(secret), "{}", error.message());
     }
 
     wait(|r| runtime.set_resource_provider(|request: ResourceRequest| request.pass_through().unwrap(), r));
     let error = wait_err(|r| map.set_style_url("jar:file:/packaged/style.json", r));
-    assert!(error.message.contains("the registered resource provider declined"), "{}", error.message);
+    assert!(error.message().contains("the registered resource provider declined"), "{}", error.message());
 }
 
 #[test]
@@ -218,15 +218,15 @@ fn a_cancelled_request_calls_back_and_takes_no_answer() {
     let request = held.recv().unwrap();
     let (cancelled, on_cancel) = channel();
     request.on_cancel(move || cancelled.send(()).unwrap()).unwrap();
-    assert_eq!(ErrorKind::InvalidState, request.on_cancel(|| {}).unwrap_err().kind);
+    assert_eq!(ErrorKind::InvalidState, request.on_cancel(|| {}).unwrap_err().kind());
 
     // A new style load drops the first one's request.
     wait(|r| map.set_style_json(EMPTY_STYLE, r));
-    assert_eq!(ErrorKind::Cancelled, load.wait().unwrap_err().kind);
+    assert_eq!(ErrorKind::Cancelled, load.wait().unwrap_err().kind());
     on_cancel.recv().unwrap();
     assert!(request.is_cancelled());
-    assert_eq!(ErrorKind::Cancelled, request.on_cancel(|| {}).unwrap_err().kind);
-    assert_eq!(ErrorKind::InvalidState, request.respond(style_response()).unwrap_err().kind);
+    assert_eq!(ErrorKind::Cancelled, request.on_cancel(|| {}).unwrap_err().kind());
+    assert_eq!(ErrorKind::InvalidState, request.respond(style_response()).unwrap_err().kind());
 }
 
 #[test]
@@ -265,11 +265,11 @@ fn a_resource_transform_rewrites_adds_headers_or_fails_requests() {
     wait(|r| map.set_style_url("http://nowhere.invalid/style.json", r));
     assert_eq!(1, style.calls());
     let error = wait_err(|r| map.set_style_url("http://nowhere.invalid/blocked.json", r));
-    assert!(error.message.contains("blocked by the transform"), "{}", error.message);
+    assert!(error.message().contains("blocked by the transform"), "{}", error.message());
 
     wait(|r| runtime.clear_resource_transform(r));
-    assert_eq!(ErrorKind::Failed, wait_err(|r| map.set_style_url("http://nowhere.invalid/style.json?2", r)).kind);
-    assert_eq!(ErrorKind::Failed, wait_err(|r| map.set_style_url(server.url("/style.json?3"), r)).kind);
+    assert_eq!(ErrorKind::Failed, wait_err(|r| map.set_style_url("http://nowhere.invalid/style.json?2", r)).kind());
+    assert_eq!(ErrorKind::Failed, wait_err(|r| map.set_style_url(server.url("/style.json?3"), r)).kind());
 }
 
 #[test]
@@ -277,7 +277,7 @@ fn runtime_user_agent_is_validated_and_sent() {
     for bad in ["", "   ", "bad\r\nagent", "café/1.0"] {
         let error = Runtime::new(&RuntimeOptions { user_agent: Some(bad.to_owned()), ..RuntimeOptions::default() })
             .unwrap_err();
-        assert_eq!(ErrorKind::InvalidArgument, error.kind, "{bad:?}");
+        assert_eq!(ErrorKind::InvalidArgument, error.kind(), "{bad:?}");
     }
 
     let server = MockServer::start();
@@ -419,11 +419,15 @@ fn an_offline_operation_sent_before_a_release_completes_first() {
         .create_region(
             definition,
             b"raced".to_vec(),
-            Reply::callback(move |result| drop(record_created.send(result.map(|_| "created").map_err(|e| e.message)))),
+            Reply::callback(move |result| {
+                drop(record_created.send(result.map(|_| "created").map_err(mln_runtime::Error::into_message)));
+            }),
         )
         .unwrap();
     runtime
-        .release(Reply::callback(move |result| drop(record.send(result.map(|()| "released").map_err(|e| e.message)))))
+        .release(Reply::callback(move |result| {
+            drop(record.send(result.map(|()| "released").map_err(mln_runtime::Error::into_message)));
+        }))
         .unwrap();
     drop(open);
     cleared.wait().unwrap();
@@ -451,8 +455,8 @@ fn a_merge_takes_only_a_readable_database_file() {
     let offline = runtime.offline();
     for path in [missing.to_str().unwrap(), "", ":memory:", "file::memory:"] {
         let error = offline.merge_regions(path, Reply::ignore()).unwrap_err();
-        assert_eq!(ErrorKind::InvalidArgument, error.kind, "{path}");
-        assert!(error.message.contains("readable database file"), "{}", error.message);
+        assert_eq!(ErrorKind::InvalidArgument, error.kind(), "{path}");
+        assert!(error.message().contains("readable database file"), "{}", error.message());
     }
     assert!(!missing.exists());
     let merged = wait(|r| offline.merge_regions(side.to_str().unwrap(), r));
@@ -487,7 +491,7 @@ fn an_offline_region_downloads_and_reports_its_progress() {
     assert_eq!(b"two", wait(|r| offline.update_region(id, OfflineRegionUpdate::default(), r)).metadata.as_slice());
 
     let observe_all = OfflineRegionUpdate { observed_events: Some(EventMask::ALL), ..OfflineRegionUpdate::default() };
-    assert_eq!(ErrorKind::InvalidArgument, offline.update_region(id, observe_all, Reply::ignore()).unwrap_err().kind);
+    assert_eq!(ErrorKind::InvalidArgument, offline.update_region(id, observe_all, Reply::ignore()).unwrap_err().kind());
     wait(|r| {
         offline.update_region(
             id,
@@ -516,15 +520,15 @@ fn an_offline_region_downloads_and_reports_its_progress() {
     wait(|r| offline.invalidate_region(id, r));
     wait(|r| offline.delete_region(id, r));
     assert_eq!(wait(|r| offline.regions(r)), Vec::<mln_engine::storage::offline::OfflineRegion>::new());
-    assert_eq!(ErrorKind::NotFound, wait_err(|r| offline.region_status(id, r)).kind);
-    assert_eq!(ErrorKind::NotFound, wait_err(|r| offline.region_expiry(id, r)).kind);
-    assert_eq!(ErrorKind::NotFound, wait_err(|r| offline.delete_region(id, r)).kind);
+    assert_eq!(ErrorKind::NotFound, wait_err(|r| offline.region_status(id, r)).kind());
+    assert_eq!(ErrorKind::NotFound, wait_err(|r| offline.region_expiry(id, r)).kind());
+    assert_eq!(ErrorKind::NotFound, wait_err(|r| offline.delete_region(id, r)).kind());
     for update in [
         OfflineRegionUpdate::default(),
         OfflineRegionUpdate { observed_events: Some(EventMask::NONE), ..OfflineRegionUpdate::default() },
         OfflineRegionUpdate { metadata: Some(Vec::new()), ..OfflineRegionUpdate::default() },
     ] {
-        assert_eq!(ErrorKind::NotFound, wait_err(|r| offline.update_region(id, update, r)).kind);
+        assert_eq!(ErrorKind::NotFound, wait_err(|r| offline.update_region(id, update, r)).kind());
     }
     wait(|r| runtime.release(r));
 }

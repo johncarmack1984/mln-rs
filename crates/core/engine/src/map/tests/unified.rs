@@ -107,13 +107,13 @@ fn map_options_validation() {
     let ctx = test_context();
 
     let empty = MapOptions { size: Size::new(0, 64), ..MapOptions::default() };
-    assert_eq!(ctx.create_map(empty).unwrap_err().kind, ErrorKind::InvalidArgument);
+    assert_eq!(ctx.create_map(empty).unwrap_err().kind(), ErrorKind::InvalidArgument);
 
     let bad_ratio = MapOptions { scale_factor: 0.0, ..MapOptions::default() };
-    assert_eq!(ctx.create_map(bad_ratio).unwrap_err().kind, ErrorKind::InvalidArgument);
+    assert_eq!(ctx.create_map(bad_ratio).unwrap_err().kind(), ErrorKind::InvalidArgument);
 
     let bad_fonts = MapOptions { fallback_font_faces: Some("not-json".into()), ..MapOptions::default() };
-    assert_eq!(ctx.create_map(bad_fonts).unwrap_err().kind, ErrorKind::InvalidArgument);
+    assert_eq!(ctx.create_map(bad_fonts).unwrap_err().kind(), ErrorKind::InvalidArgument);
 }
 
 #[test]
@@ -216,14 +216,14 @@ fn headless_map_style_camera_projection_feature_state_and_target_not_ready() {
     // Render without a target returns TargetNotReady.
     let result = map.render(DemandMode::IfChanged).expect("render without target");
     assert_eq!(result.disposition, FrameDisposition::TargetNotReady);
-    assert_eq!(map.read_pixels().unwrap_err().kind, ErrorKind::InvalidState);
+    assert_eq!(map.read_pixels().unwrap_err().kind(), ErrorKind::InvalidState);
     assert_eq!(
         map.query_rendered_features(
             &RenderedQueryGeometry::Point(ScreenCoordinate::new(10.0, 10.0)),
             &RenderedQueryOptions::default()
         )
         .unwrap_err()
-        .kind,
+        .kind(),
         ErrorKind::InvalidState
     );
 }
@@ -370,8 +370,8 @@ pub(super) mod gpu_tests {
         map.request_still_image().unwrap();
         let frame = map.render(DemandMode::IfChanged).unwrap();
         assert_eq!(frame.disposition, FrameDisposition::NoUpdate);
-        assert_eq!(map.take_still_image().unwrap().unwrap_err().kind, ErrorKind::InvalidState);
-        assert_eq!(map.read_pixels().unwrap_err().kind, ErrorKind::InvalidState);
+        assert_eq!(map.take_still_image().unwrap().unwrap_err().kind(), ErrorKind::InvalidState);
+        assert_eq!(map.read_pixels().unwrap_err().kind(), ErrorKind::InvalidState);
     }
 
     #[test]
@@ -487,7 +487,7 @@ pub(super) mod gpu_tests {
 
         let device = match Device::with_backend(BackendType::WebGPU, DeviceOptions::default()) {
             Ok(device) => device,
-            Err(error) if error.kind == ErrorKind::Unsupported => return,
+            Err(error) if error.kind() == ErrorKind::Unsupported => return,
             Err(error) => panic!("webgpu device: {error:?}"),
         };
         let mut map = headless_map(MapMode::Static, Size::new(64, 64));

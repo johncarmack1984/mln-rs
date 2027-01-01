@@ -37,8 +37,8 @@ pub(crate) fn validated<T>(device: &wgpu::Device, create: impl FnOnce() -> T) ->
 /// The error of the call that `what` names, which failed with `error`.
 pub(crate) fn wgpu_error(what: &str, error: &wgpu::Error) -> GpuError {
     match error {
-        wgpu::Error::OutOfMemory { .. } => GpuError::OutOfMemory(format!("{what}: {error}")),
-        _ => GpuError::Invalid(format!("{what}: {error}")),
+        wgpu::Error::OutOfMemory { .. } => GpuError::out_of_memory(format!("{what}: {error}")),
+        _ => GpuError::invalid(format!("{what}: {error}")),
     }
 }
 
@@ -225,7 +225,7 @@ impl ShaderProgram {
         let name = program.name;
         let create_module = |stage: &str, source: &str| -> Result<wgpu::ShaderModule, GpuError> {
             if source.trim_ascii().is_empty() {
-                return Err(GpuError::Invalid(format!("shader {name} has no {stage} stage")));
+                return Err(GpuError::invalid(format!("shader {name} has no {stage} stage")));
             }
             let label = format!("{name} {stage}");
             validated(device, || {
@@ -242,7 +242,7 @@ impl ShaderProgram {
         let index_group = match declaration.index {
             DrawIndex::Uniform(slot) => Some(slot),
             DrawIndex::Unused => None,
-            DrawIndex::Immediate => return Err(GpuError::Unsupported("WGSL immediate data".into())),
+            DrawIndex::Immediate => return Err(GpuError::unsupported("WGSL immediate data")),
         };
         // The layouts are device objects too, which a device out of memory
         // fails to make.
@@ -327,7 +327,7 @@ impl ShaderProgram {
     /// The pipeline of this program with `state`, reading vertex buffers of
     /// `layouts`, drawing into a `color` attachment and a `depth_stencil`
     /// one, either of which may be absent.
-    /// Fails with [`GpuError::Unsupported`] for a primitive WebGPU lacks: a
+    /// Fails with [`GpuError::unsupported`] for a primitive WebGPU lacks: a
     /// line loop or a triangle fan.
     pub(crate) fn render_pipeline(
         &self,
@@ -345,10 +345,10 @@ impl ShaderProgram {
                     .iter()
                     .map(|attribute| {
                         let format = vertex_format(attribute.format).ok_or_else(|| {
-                            GpuError::Unsupported(format!("vertex attribute format {:?}", attribute.format))
+                            GpuError::unsupported(format!("vertex attribute format {:?}", attribute.format))
                         })?;
                         let shader_location = self.location(layout.step, attribute.location).ok_or_else(|| {
-                            GpuError::Invalid(format!("{} has no attribute at {}", self.name(), attribute.location))
+                            GpuError::invalid(format!("{} has no attribute at {}", self.name(), attribute.location))
                         })?;
                         Ok(wgpu::VertexAttribute { format, offset: u64::from(attribute.offset), shader_location })
                     })
@@ -387,7 +387,7 @@ impl ShaderProgram {
         let targets = [color_format.map(|format| wgpu::ColorTargetState { format, blend, write_mask })];
 
         let topology = to_primitive_topology(state.primitive)
-            .ok_or_else(|| GpuError::Unsupported(format!("{:?} primitives", state.primitive)))?;
+            .ok_or_else(|| GpuError::unsupported(format!("{:?} primitives", state.primitive)))?;
         let primitive = wgpu::PrimitiveState {
             topology,
             strip_index_format: matches!(state.primitive, DrawModeType::LineStrip | DrawModeType::TriangleStrip)

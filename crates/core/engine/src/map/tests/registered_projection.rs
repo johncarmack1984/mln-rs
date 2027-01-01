@@ -191,7 +191,7 @@ fn a_view_whose_center_the_projection_has_no_place_for_is_refused() {
     view.camera.center = ll(-10.0, 0.0);
     view.projection = ViewProjection::planar(crs::mapping(northern));
 
-    let error = ViewConverter::from_view(&view).err().map(|error| error.kind);
+    let error = ViewConverter::from_view(&view).err().map(|error| error.kind());
     assert_eq!(Some(ErrorKind::InvalidArgument), error);
 }
 
@@ -792,16 +792,16 @@ fn view_converter_world_points_match_the_active_projection() {
     assert_eq!(back_batch.len(), samples.len());
     assert_eq!(
         ErrorKind::InvalidArgument,
-        conv.lat_lng_for_world(&mln_style::geometry::Point::new(f64::NAN, 0.5), WrapMode::Wrapped).unwrap_err().kind
+        conv.lat_lng_for_world(&mln_style::geometry::Point::new(f64::NAN, 0.5), WrapMode::Wrapped).unwrap_err().kind()
     );
 
     // Out-of-domain world points on a bounded disc projection are rejected rather than clamped.
     map.load_style_json(&style("test:disc", [0.0, 0.0], 0.0));
     let disc = map.view_converter();
     let outside = mln_style::geometry::Point::new(1.0, 1.0);
-    assert_eq!(ErrorKind::InvalidArgument, disc.lat_lng_for_world(&outside, WrapMode::Wrapped).unwrap_err().kind);
+    assert_eq!(ErrorKind::InvalidArgument, disc.lat_lng_for_world(&outside, WrapMode::Wrapped).unwrap_err().kind());
     assert_eq!(
         ErrorKind::InvalidArgument,
-        disc.lat_lngs_for_world_points(&[outside], WrapMode::Wrapped).unwrap_err().kind
+        disc.lat_lngs_for_world_points(&[outside], WrapMode::Wrapped).unwrap_err().kind()
     );
 }

@@ -222,7 +222,9 @@ fn draws_read_only_what_is_bound() {
     let desc = PipelineDesc { shader: background.shader, vertex_buffers: &layouts, state: background_state(), targets };
     let pipeline = gpu.create_pipeline(&desc).unwrap();
     // A pipeline without its shader's attributes isn't made.
-    assert!(matches!(gpu.create_pipeline(&PipelineDesc { vertex_buffers: &[], ..desc }), Err(GpuError::Invalid(_))));
+    assert!(
+        matches!(gpu.create_pipeline(&PipelineDesc { vertex_buffers: &[], ..desc }), Err(ref e) if matches!(e.kind(), mln_gfx::gpu::GpuErrorKind::Invalid(_)))
+    );
 
     let pass = PassDesc {
         label: "frame",
@@ -246,7 +248,9 @@ fn draws_read_only_what_is_bound() {
     frame(&mut gpu, draw).unwrap();
     assert_eq!(read_texels(&mut gpu, color, TextureRegion::whole(size)).unwrap()[..4], [0, 255, 0, 255]);
 
-    assert!(matches!(frame(&mut gpu, Draw { global_index: 1, ..draw }), Err(GpuError::Invalid(_))));
+    assert!(
+        matches!(frame(&mut gpu, Draw { global_index: 1, ..draw }), Err(ref e) if matches!(e.kind(), mln_gfx::gpu::GpuErrorKind::Invalid(_)))
+    );
 }
 
 /// A draw at each global index reads the element there of a storage buffer
@@ -614,8 +618,10 @@ fn imported_textures_draw_like_the_backends_own() {
     let Some(mut gpu) = gpu() else {
         return;
     };
-    imported_textures(&mut gpu, |gpu, texture| gpu.import_again(texture).ok_or(GpuError::UnknownId("texture")))
-        .expect("the frames");
+    imported_textures(&mut gpu, |gpu, texture| {
+        gpu.import_again(texture).ok_or_else(|| GpuError::unknown_id("texture"))
+    })
+    .expect("the frames");
 }
 
 // A framebuffer made elsewhere is drawn into as it is, or one attachment of
@@ -687,7 +693,9 @@ fn imported_framebuffers_draw_as_they_are() {
             sample_count: 1,
         })
         .unwrap();
-    assert!(matches!(gpu.begin_pass(&pass(Some(color_id), Some(own_depth))), Err(GpuError::Invalid(_))));
+    assert!(
+        matches!(gpu.begin_pass(&pass(Some(color_id), Some(own_depth))), Err(ref e) if matches!(e.kind(), mln_gfx::gpu::GpuErrorKind::Invalid(_)))
+    );
     gpu.destroy(ResourceId::Texture(color_id)).expect("the destroy");
     gpu.destroy(ResourceId::Texture(depth_id)).expect("the destroy");
     // SAFETY: the objects are the test's, which the backend forgot.
@@ -803,8 +811,10 @@ fn refusal(program: &'static Program, ahead: bool) -> Option<String> {
         drop(gpu.prepare_shader(&key));
     }
     match gpu.create_shader(&key) {
-        Err(GpuError::Invalid(message)) => Some(message),
-        Err(error) => panic!("{error}"),
+        Err(error) => match error.kind() {
+            mln_gfx::gpu::GpuErrorKind::Invalid(message) => Some(message.to_string()),
+            _ => panic!("{error}"),
+        },
         Ok(_) => panic!("the backend made the shader of {}", program.name),
     }
 }

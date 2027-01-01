@@ -229,7 +229,7 @@ mod android {
     }
 
     fn unsupported(why: impl std::fmt::Display) -> GpuError {
-        GpuError::Unsupported(format!("importing Android hardware buffer video frames: {why}"))
+        GpuError::unsupported(format!("importing Android hardware buffer video frames: {why}"))
     }
 
     /// Binds the hardware buffer to an external texture in the current context.
@@ -287,7 +287,7 @@ mod ohos {
     }
 
     fn unsupported(why: impl std::fmt::Display) -> GpuError {
-        GpuError::Unsupported(format!("importing OpenHarmony native buffer video frames: {why}"))
+        GpuError::unsupported(format!("importing OpenHarmony native buffer video frames: {why}"))
     }
 
     /// Binds the native buffer to an external texture in the current context.

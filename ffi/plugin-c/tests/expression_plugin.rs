@@ -143,11 +143,11 @@ fn expression_plugins_round_trip_and_drop_cleanly_over_c_plugin_abi() {
 
     // Duplicate registration fails with AlreadyExists.
     let dup = builder.register_expression(ColorEchoPlugin).unwrap_err();
-    assert_eq!(dup.status, Status::AlreadyExists);
+    assert_eq!(dup.status(), Status::AlreadyExists);
 
     // Fixed zero-length array signature is rejected rather than silently widened.
     let bad_empty = builder.register_expression(EmptyFixedArray).unwrap_err();
-    assert_eq!(bad_empty.status, Status::InvalidArgument);
+    assert_eq!(bad_empty.status(), Status::InvalidArgument);
 
     let registry = builder.build().expect("build");
     let extracted = maplibre_native_c::extract_registry(registry.raw()).expect("extract");

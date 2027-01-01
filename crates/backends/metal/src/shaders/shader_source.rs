@@ -33,7 +33,7 @@ pub(crate) fn compose(source: &MslSource, program: &Program) -> Result<String, G
             continue;
         }
         if text.matches(placeholder).count() != 1 {
-            return Err(GpuError::Invalid(format!("{}'s MSL names {placeholder} other than once", program.name)));
+            return Err(GpuError::invalid(format!("{}'s MSL names {placeholder} other than once", program.name)));
         }
         let parameters = declarations::parameters(program, stage);
         let parameters = if parameters.is_empty() { parameters } else { format!("\n{parameters}") };

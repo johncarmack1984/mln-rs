@@ -175,15 +175,13 @@ fn expiry(expiry: &OfflineRegionExpiry) -> mln_offline_region_expiry {
 unsafe fn operation<T: Send + 'static, V: CompletionValue>(
     runtime: mln_runtime,
     completion: *const mln_completion,
-    send: impl FnOnce(Offline<'_>, ::mln_runtime::Reply<T>) -> Result<(), mln_style::error::Error>,
+    send: impl FnOnce(Offline<'_>, ::mln_runtime::Reply<T>) -> Result<(), Error>,
     value: impl FnOnce(T) -> V + Send + 'static,
 ) -> Result<(), Error> {
     let object = runtime::resolve(runtime)?;
     // SAFETY: the caller's contract.
     let pending = unsafe { PendingCompletion::new(completion) }?;
-    let reply = completion::reply(Some(pending), move |result| {
-        (result.map(value).map_err(Error::from), Generations::default())
-    });
+    let reply = completion::reply(Some(pending), move |result| (result.map(value), Generations::default()));
     send(object.runtime.offline(), reply)?;
     Ok(())
 }

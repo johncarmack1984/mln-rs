@@ -309,7 +309,7 @@ impl RingBackend for D3d12Ring {
     ) -> Result<TextureId, GpuError> {
         let (resources, state) =
             if depth { (&textures.depth_textures, textures.depth_state) } else { (&textures.textures, textures.state) };
-        let resource = resources.get(slot).ok_or_else(|| GpuError::Invalid(format!("the ring has no slot {slot}")))?;
+        let resource = resources.get(slot).ok_or_else(|| GpuError::invalid(format!("the ring has no slot {slot}")))?;
         gpu.import_texture(resource, state)
     }
 

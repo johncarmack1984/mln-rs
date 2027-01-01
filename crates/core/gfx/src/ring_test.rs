@@ -46,7 +46,7 @@ impl FakeGpu {
 }
 
 fn unsupported<T>() -> Result<T, GpuError> {
-    Err(GpuError::Unsupported("a fake".to_owned()))
+    Err(GpuError::unsupported("a fake"))
 }
 
 impl Gpu for FakeGpu {
@@ -74,7 +74,7 @@ impl Gpu for FakeGpu {
     }
     fn create_texture(&mut self, desc: &TextureDesc<'_>) -> Result<TextureId, GpuError> {
         if desc.size.width == 0 {
-            return Err(GpuError::Invalid("an empty texture".to_owned()));
+            return Err(GpuError::invalid("an empty texture"));
         }
         Ok(self.textures.insert(None))
     }
@@ -120,7 +120,7 @@ impl Gpu for FakeGpu {
     }
     fn flush(&mut self, wait: Wait) -> Result<(), GpuError> {
         if self.lost {
-            return Err(GpuError::Invalid("lost".to_owned()));
+            return Err(GpuError::invalid("lost"));
         }
         self.submits.push(std::mem::take(&mut self.next_waits));
         self.flush_waits.push(wait);
@@ -237,7 +237,7 @@ impl RingBackend for FakeRing {
         Ok(TargetFormats::single(Some(TextureFormat::Rgba8Unorm), Some(TextureFormat::Depth24PlusStencil8)))
     }
     fn import(gpu: &mut FakeGpu, images: &Images, slot: usize, depth: bool) -> Result<TextureId, GpuError> {
-        let name = images.names.get(slot).ok_or(GpuError::UnknownId("slot"))? + u32::from(depth);
+        let name = images.names.get(slot).ok_or_else(|| GpuError::unknown_id("slot"))? + u32::from(depth);
         Ok(gpu.textures.insert(Some(name)))
     }
     fn wait_for(&mut self, _: &mut FakeGpu, consumer: ConsumerSync) -> Result<Option<u32>, Error> {

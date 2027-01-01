@@ -468,8 +468,14 @@ fn a_texture_past_the_device_limit_is_invalid() {
         mipmapped: false,
         sample_count: 1,
     };
-    assert!(matches!(gpu.create_texture(&desc(Size::new(max + 1, 1))), Err(mln_gfx::gpu::GpuError::Invalid(_))));
-    assert!(matches!(gpu.create_texture(&desc(Size::new(1, max + 1))), Err(mln_gfx::gpu::GpuError::Invalid(_))));
+    assert!(matches!(
+        gpu.create_texture(&desc(Size::new(max + 1, 1))),
+        Err(ref e) if matches!(e.kind(), mln_gfx::gpu::GpuErrorKind::Invalid(_))
+    ));
+    assert!(matches!(
+        gpu.create_texture(&desc(Size::new(1, max + 1))),
+        Err(ref e) if matches!(e.kind(), mln_gfx::gpu::GpuErrorKind::Invalid(_))
+    ));
     gpu.flush(Wait::No).expect("a flush after the refused textures");
 }
 

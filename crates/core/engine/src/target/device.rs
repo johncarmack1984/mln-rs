@@ -833,7 +833,7 @@ impl SurfaceType {
 /// may take its place.
 #[cfg(not(target_family = "wasm"))]
 fn missing(error: &Error) -> bool {
-    error.kind == mln_style::error::ErrorKind::Unsupported
+    error.kind() == mln_style::error::ErrorKind::Unsupported
 }
 
 /// A session's hold on what its [`Device`] shares with the host: a Vulkan

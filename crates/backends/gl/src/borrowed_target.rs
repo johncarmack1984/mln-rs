@@ -148,10 +148,10 @@ impl RingBackend for GlRing {
 
     fn import(gpu: &mut GlGpu, textures: &BorrowedTextures, slot: usize, depth: bool) -> Result<TextureId, GpuError> {
         let list = if depth { &textures.depth_textures } else { &textures.textures };
-        let &name = list.get(slot).ok_or_else(|| GpuError::Invalid(format!("the ring has no slot {slot}")))?;
+        let &name = list.get(slot).ok_or_else(|| GpuError::invalid(format!("the ring has no slot {slot}")))?;
         let texture = std::num::NonZeroU32::new(name)
             .map(glow::NativeTexture)
-            .ok_or_else(|| GpuError::Invalid("a texture name is zero".to_owned()))?;
+            .ok_or_else(|| GpuError::invalid("a texture name is zero"))?;
         let desc = TextureDesc {
             label: if depth { "borrowed depth" } else { "borrowed texture" },
             size: textures.size,

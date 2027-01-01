@@ -145,7 +145,7 @@ fn is_sentinel_metric(measured: &TextMetrics) -> bool {
 fn format_variation_settings(variations: &[mln_style::font_face::FontVariation]) -> String {
     variations
         .iter()
-        .map(|v| format!("\"{}\" {}", std::str::from_utf8(&v.tag).unwrap_or("wght"), v.value()))
+        .map(|v| format!("\"{}\" {}", std::str::from_utf8(&v.tag).unwrap_or("wght"), f64::from(v.value())))
         .collect::<Vec<_>>()
         .join(", ")
 }

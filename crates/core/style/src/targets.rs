@@ -89,12 +89,12 @@ mod tests {
         let mut style = Style::from_json(&StyleRegistry::with_builtins(), STYLE).unwrap();
         assert!(style.root_property_json(TARGETS.name()).unwrap().is_none());
         assert!(!style.layer_json("bg").unwrap().contains(DESTINATION.name()));
-        assert!(style.set_root_property_json(TARGETS.name(), "[]").unwrap_err().message.contains("experimental"));
+        assert!(style.set_root_property_json(TARGETS.name(), "[]").unwrap_err().message().contains("experimental"));
         assert!(
             style
                 .set_layer_property_json("bg", DESTINATION.name(), r#""t""#)
                 .unwrap_err()
-                .message
+                .message()
                 .contains("experimental")
         );
     }
@@ -112,7 +112,7 @@ mod tests {
         );
         assert_eq!(style.layer("bg").unwrap().members().get(&DESTINATION).map(AsRef::as_ref), Some("t"));
         assert_refused(
-            &style.set_layer_property_json("bg", DESTINATION.name(), "1").unwrap_err().message,
+            style.set_layer_property_json("bg", DESTINATION.name(), "1").unwrap_err().message(),
             "expected a target's id",
         );
     }
@@ -120,8 +120,8 @@ mod tests {
     #[track_caller]
     fn root_refusal(name: &str, json: &str) -> String {
         let error = Style::new(StyleRegistry::experimental_builtins()).set_root_property_json(name, json).unwrap_err();
-        assert_eq!(ErrorKind::InvalidArgument, error.kind, "{}", error.message);
-        error.message
+        assert_eq!(ErrorKind::InvalidArgument, error.kind(), "{}", error.message());
+        error.into_message()
     }
 
     #[track_caller]

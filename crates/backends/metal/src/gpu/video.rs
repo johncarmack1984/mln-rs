@@ -23,7 +23,7 @@ impl MetalGpu {
     /// BGRA as one plane, biplanar 4:2:0 YUV as luma and chroma. The range of
     /// YUV comes from the pixel format, and its matrix from the buffer's
     /// attachment where it names one, `color`'s otherwise. Fails with
-    /// [`GpuError::Unsupported`] for a buffer without an IOSurface or of
+    /// [`GpuError::unsupported`] for a buffer without an IOSurface or of
     /// another pixel format.
     pub(super) fn import_pixel_buffer(
         &mut self,
@@ -35,7 +35,7 @@ impl MetalGpu {
         // `CVPixelBufferRef` that outlives this call.
         let buffer = unsafe { &*buffer.as_ptr().cast::<CVPixelBuffer>() };
         let surface = CVPixelBufferGetIOSurface(Some(buffer))
-            .ok_or_else(|| GpuError::Unsupported("importing a CVPixelBuffer without an IOSurface".to_owned()))?;
+            .ok_or_else(|| GpuError::unsupported("importing a CVPixelBuffer without an IOSurface"))?;
         let format = CVPixelBufferGetPixelFormatType(buffer);
         let (layout, color, planes): (_, _, &[TextureFormat]) = if format == kCVPixelFormatType_32BGRA {
             (PlaneLayout::Rgba, color, &[TextureFormat::Bgra8Unorm])
@@ -50,7 +50,7 @@ impl MetalGpu {
             let color = YuvColor { matrix: yuv_matrix(buffer).unwrap_or(color.matrix), range };
             (PlaneLayout::Nv12, color, &[TextureFormat::R8Unorm, TextureFormat::Rg8Unorm])
         } else {
-            return Err(GpuError::Unsupported(format!(
+            return Err(GpuError::unsupported(format!(
                 "importing CVPixelBuffers of pixel format {:?}",
                 String::from_utf8_lossy(&format.to_be_bytes())
             )));
@@ -76,7 +76,7 @@ impl MetalGpu {
                 for id in ids {
                     self.textures.remove(id);
                 }
-                return Err(GpuError::Invalid(format!("Metal made no texture over plane {plane} of a CVPixelBuffer")));
+                return Err(GpuError::invalid(format!("Metal made no texture over plane {plane} of a CVPixelBuffer")));
             };
             texture.setLabel(Some(&NSString::from_str("video frame plane")));
             ids.push(self.textures.insert(Texture {
@@ -204,6 +204,9 @@ mod tests {
         let device = Device::new(None).expect("Metal device");
         let mut gpu = MetalGpu::new(&device);
         let result = gpu.import_sampled_planes(&GpuImage::new(frame(kCVPixelFormatType_422YpCbCr8)));
-        assert!(matches!(result, Err(GpuError::Unsupported(_))), "{result:?}");
+        assert!(
+            matches!(result, Err(ref e) if matches!(e.kind(), mln_gfx::gpu::GpuErrorKind::Unsupported(_))),
+            "{result:?}"
+        );
     }
 }

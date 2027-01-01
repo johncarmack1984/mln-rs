@@ -56,7 +56,7 @@ fn location_index(location: MemoryLocation) -> usize {
 }
 
 fn allocation_error(what: &str) -> impl Fn(gpu_allocator::AllocationError) -> GpuError + '_ {
-    move |error| GpuError::Invalid(format!("allocating {what}: {error}"))
+    move |error| GpuError::invalid(format!("allocating {what}: {error}"))
 }
 
 /// The description of a buffer of `size` bytes.
@@ -307,7 +307,7 @@ impl Memory {
         }
         let slabs = &mut self.slabs[index];
         let Some((page, offset)) = slabs.free[slab].pop() else {
-            return Err(GpuError::Invalid("no free slab".to_owned()));
+            return Err(GpuError::invalid("no free slab"));
         };
         let Page { resource, mapped } = &slabs.pages[page];
         Ok(BufferMemory {
@@ -401,6 +401,6 @@ fn map(resource: &ID3D12Resource, location: MemoryLocation) -> Result<*mut u8, G
     let mut data = std::ptr::null_mut();
     // SAFETY: a buffer in upload memory, which the CPU only writes.
     unsafe { resource.Map(0, Some(&raw const NO_RANGE), Some(&raw mut data)) }
-        .map_err(|error| GpuError::Invalid(format!("mapping a buffer: {error}")))?;
+        .map_err(|error| GpuError::invalid(format!("mapping a buffer: {error}")))?;
     Ok(data.cast())
 }

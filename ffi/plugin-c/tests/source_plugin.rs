@@ -141,7 +141,7 @@ fn direct_geojson_source_renders_queries_and_drops_cleanly() {
             _drop_signal: dup_drop_signal,
         })
         .expect_err("duplicate registration should fail");
-    assert_eq!(dup_err.status, Status::AlreadyExists);
+    assert_eq!(dup_err.status(), Status::AlreadyExists);
     assert_eq!(dup_dropped.try_recv(), Ok(()), "rejected plugin must be dropped immediately");
 
     let registry = builder.build().expect("build registry");

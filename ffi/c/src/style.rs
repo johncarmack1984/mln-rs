@@ -96,7 +96,7 @@ pub(crate) unsafe fn command_with<T>(
     map: mln_map,
     completion: *const mln_completion,
     checked: Result<T, Error>,
-    send: impl FnOnce(&::mln_runtime::Map, T, ::mln_runtime::Reply<Applied>) -> Result<(), mln_style::error::Error>,
+    send: impl FnOnce(&::mln_runtime::Map, T, ::mln_runtime::Reply<Applied>) -> Result<(), Error>,
 ) -> Result<(), Error> {
     match checked {
         // SAFETY: the caller's contract.
@@ -252,7 +252,7 @@ unsafe fn style_image(
         "mln_style_image_options.fields",
     )?;
     let Some(options) = options else {
-        return StyleImage::new(id, pixels, 1.0, false, Vec::new(), Vec::new(), None, None, None).map_err(Error::from);
+        return StyleImage::new(id, pixels, 1.0, false, Vec::new(), Vec::new(), None, None, None);
     };
     let pixel_ratio = fields.get(MLN_STYLE_IMAGE_OPTION_PIXEL_RATIO, options.pixel_ratio).unwrap_or(1.0);
     if !pixel_ratio.is_finite() || pixel_ratio <= 0.0 {

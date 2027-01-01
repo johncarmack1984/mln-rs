@@ -478,14 +478,14 @@ fn failed_frame(map: &Map, still_image: Option<StillImageId>, message: Option<&s
         still_image,
         update_id: latest_update(map),
         stats: Arc::default(),
-        error: message.map(|message| Box::new(Error::failed(message))),
+        error: message.map(|message| Error::failed(message.to_owned())),
     }
 }
 
 /// The render errors in `events`.
 fn render_errors(events: &[MapEvent]) -> Vec<String> {
     let errors = events.iter().filter_map(|event| match event {
-        MapEvent::RenderError(error) => Some(error.message.clone()),
+        MapEvent::RenderError(error) => Some(error.message().to_owned()),
         _ => None,
     });
     errors.collect()
@@ -506,7 +506,7 @@ fn a_failed_frame_fails_only_the_still_image_it_was_drawn_for() {
     report(&map, failed_frame(&map, Some(still(1)), Some("the GPU failed")));
     map.process_events();
     let ended = map.take_still_image().expect("the image ended").expect_err("the image succeeded");
-    assert_eq!(("the GPU failed", ErrorKind::Failed), (ended.message.as_str(), ended.kind));
+    assert_eq!(("the GPU failed", ErrorKind::Failed), (ended.message(), ended.kind()));
     assert_eq!(vec!["the GPU failed".to_owned()], render_errors(&map.drain_events()));
 
     // The first image ends, by a resource that failed, before its frame

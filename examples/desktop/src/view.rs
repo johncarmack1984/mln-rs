@@ -157,7 +157,7 @@ pub(crate) fn run(launch: Launch) -> Result<(), String> {
         }
     };
     let (registry, plugin_handles) = mln_example_common::registry_with_handles();
-    let context = Context::with_registry(&context_options, registry).map_err(|e| e.message)?;
+    let context = Context::with_registry(&context_options, registry).map_err(Error::into_message)?;
     let network = if benchmark.is_some() { Network::Offline } else { settings.network };
     if network != Network::Online {
         log_failure(network.apply(&context));
@@ -176,7 +176,7 @@ pub(crate) fn run(launch: Launch) -> Result<(), String> {
         system_fonts: !args.no_system_fonts && benchmark.is_none(),
         ..MapOptions::default()
     };
-    let mut map = context.create_map(options).map_err(|e| e.message)?;
+    let mut map = context.create_map(options).map_err(Error::into_message)?;
     let wake_inbox = Arc::clone(&inbox);
     map.set_waker(Some(Arc::new(move || wake_inbox.wake())));
     log_failure(map.set_camera_settings(&CameraSettingsOptions {
@@ -214,9 +214,10 @@ pub(crate) fn run(launch: Launch) -> Result<(), String> {
     let paint = SharedPaint::default();
     let (kind, device) = match args.backend {
         Some(kind) => (kind, None),
-        None => backend::default_device().map(|(kind, device)| (kind, Some(device))).map_err(|e| e.message)?,
+        None => backend::default_device().map(|(kind, device)| (kind, Some(device))).map_err(Error::into_message)?,
     };
-    backend::attach_surface(&mut map, kind, device, &surfaces, map_size, Rc::clone(&paint)).map_err(|e| e.message)?;
+    backend::attach_surface(&mut map, kind, device, &surfaces, map_size, Rc::clone(&paint))
+        .map_err(Error::into_message)?;
 
     let refreshes = match frame_pacer {
         Some(Ok(pacer)) => {
@@ -225,7 +226,7 @@ pub(crate) fn run(launch: Launch) -> Result<(), String> {
             Some(DisplayRefreshes { pacer, waiter, inbox: Arc::clone(&inbox) })
         }
         Some(Err(e)) => {
-            tracing::info!(error = %e.message, "Pacing frames on a timer");
+            tracing::info!(error = %e.message(), "Pacing frames on a timer");
             None
         }
         None => None,
@@ -348,14 +349,14 @@ fn logical_size(size: PhysicalSize<u32>, pixel_ratio: f64) -> Size {
 /// Logs a map or context operation's failure.
 fn log_failure<T>(result: Result<T, Error>) {
     if let Err(e) = result {
-        tracing::warn!(error = %e.message, "A map command failed");
+        tracing::warn!(error = %e.message(), "A map command failed");
     }
 }
 
 /// Logs the failure of an edit of the map's style.
 fn log_edit_failure(result: Result<(), Error>) {
     if let Err(e) = result {
-        tracing::warn!(error = %e.message, "A style edit failed");
+        tracing::warn!(error = %e.message(), "A style edit failed");
     }
 }
 
@@ -1044,7 +1045,7 @@ impl View {
             self.reattach(old, None)
         });
         if let Err(e) = attached {
-            tracing::error!(error = %e.message, "Attaching a render target failed");
+            tracing::error!(error = %e.message(), "Attaching a render target failed");
             self.quit = true;
         }
     }
@@ -1178,7 +1179,7 @@ impl View {
         if !self.quit
             && let Err(e) = self.reattach(self.kind, Some(device))
         {
-            tracing::error!(error = %e.message, "Attaching a render target failed");
+            tracing::error!(error = %e.message(), "Attaching a render target failed");
             self.quit = true;
         }
     }

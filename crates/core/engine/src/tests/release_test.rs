@@ -1,8 +1,8 @@
 use mln_gfx::gfx_types::AttributeDataType;
 use mln_gfx::gpu::{
     BindGroupEntry, BindingsDesc, BindingsId, BufferSlice, ColorAttachment, Draw, DynamicState, GeometryDesc,
-    GeometryId, GpuError, LoadOp, PassDesc, Scissor, ShaderKey, TextureDesc, TextureFormat, TextureRegion,
-    TextureUsage, VertexAttribute, VertexBufferBinding, VertexBufferLayout, VertexStep,
+    GeometryId, LoadOp, PassDesc, Scissor, ShaderKey, TextureDesc, TextureFormat, TextureRegion, TextureUsage,
+    VertexAttribute, VertexBufferBinding, VertexBufferLayout, VertexStep,
 };
 use mln_gfx::shaders::bindings::{PROJECTION_ID, TextureSlot};
 use mln_gfx::shaders::layer_ubo::ProjectionUBO;
@@ -71,9 +71,13 @@ fn bindings_and_geometry_go_before_what_they_were_made_of() {
         drop((ubo, bindings, geometry));
         context.destroy_released(gpu);
         for buffer in [ubo_id, vertices_id, indices_id] {
-            assert!(matches!(gpu.write_buffer(buffer, 0, &[0; 4]), Err(GpuError::UnknownId("buffer"))));
+            assert!(
+                matches!(gpu.write_buffer(buffer, 0, &[0; 4]), Err(ref e) if matches!(e.kind(), mln_gfx::gpu::GpuErrorKind::UnknownId("buffer")))
+            );
         }
-        assert!(matches!(gpu.write_texture(texture_id, texel, &[0; 4]), Err(GpuError::UnknownId("texture"))));
+        assert!(
+            matches!(gpu.write_texture(texture_id, texel, &[0; 4]), Err(ref e) if matches!(e.kind(), mln_gfx::gpu::GpuErrorKind::UnknownId("texture")))
+        );
         let gone = context.stats();
         assert_eq!(gone.num_buffers, stats.num_buffers - 3);
         assert_eq!(gone.num_active_textures, stats.num_active_textures - 1);
@@ -145,7 +149,10 @@ fn released_shaders_and_pipelines_go() {
         context.destroy_released(gpu);
 
         let gone = gpu.create_pipeline(&pipeline_key.desc());
-        assert!(matches!(gone, Err(GpuError::UnknownId("shader"))), "{gone:?}");
+        assert!(
+            matches!(gone, Err(ref e) if matches!(e.kind(), mln_gfx::gpu::GpuErrorKind::UnknownId("shader"))),
+            "{gone:?}"
+        );
         let size = Size::new(1, 1);
         let usage = TextureUsage { render_target: true, ..TextureUsage::default() };
         let target = gpu
@@ -179,7 +186,10 @@ fn released_shaders_and_pipelines_go() {
             global_index: 0,
             dynamic,
         };
-        assert!(matches!(gpu.draw(&draw), Err(GpuError::UnknownId("pipeline"))), "a draw of the pipeline");
+        assert!(
+            matches!(gpu.draw(&draw), Err(ref e) if matches!(e.kind(), mln_gfx::gpu::GpuErrorKind::UnknownId("pipeline"))),
+            "a draw of the pipeline"
+        );
         gpu.end_pass().expect("the pass's end");
         gpu.destroy(target.into()).expect("the target's destroy");
         let remade = context.shader(gpu, &key).expect("a new shader");

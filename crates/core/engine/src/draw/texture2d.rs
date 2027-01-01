@@ -242,7 +242,7 @@ impl Texture2D {
             return Ok(());
         }
         let texture = self.create(gpu, device)?;
-        let image = bitmap.bitmap().ok_or_else(|| GpuError::Invalid("an image bitmap that is gone".to_owned()))?;
+        let image = bitmap.bitmap().ok_or_else(|| GpuError::invalid("an image bitmap that is gone"))?;
         gpu.write_texture_from_bitmap(texture, 0, 0, &image)?;
         device.stats.num_texture_updates += 1;
         device.stats.texture_update_bytes += u64::from(size.width) * u64::from(size.height) * 4;

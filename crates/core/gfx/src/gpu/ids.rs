@@ -17,8 +17,8 @@ pub struct IdData {
 
 /// An id that a [`SlotMap`] hands out.
 pub trait Id: Copy {
-    /// The resource kind name used in [`GpuError::UnknownId`] and
-    /// [`GpuError::InUse`].
+    /// The resource kind name used in [`GpuError::unknown_id`] and
+    /// [`GpuError::in_use`].
     const KIND: &'static str;
 
     fn from_data(data: IdData) -> Self;
@@ -78,8 +78,8 @@ pub enum ResourceId {
 }
 
 impl ResourceId {
-    /// The resource kind name used in [`GpuError::UnknownId`] and
-    /// [`GpuError::InUse`].
+    /// The resource kind name used in [`GpuError::unknown_id`] and
+    /// [`GpuError::in_use`].
     #[must_use]
     pub const fn kind(self) -> &'static str {
         match self {
@@ -119,7 +119,7 @@ resource_ids! {
 /// A [`slotmap::SlotMap`] wrapper that tags keys with a per-map identifier.
 ///
 /// Lookups using a key from a different `SlotMap` instance return `None`, behaving the same as removed keys.
-/// [`Gpu`](super::Gpu) stores each resource type in its own `SlotMap` so that passing an ID from another backend fails with [`GpuError::UnknownId`](super::GpuError::UnknownId).
+/// [`Gpu`](super::Gpu) stores each resource type in its own `SlotMap` so that passing an ID from another backend fails with [`GpuError::unknown_id`](super::GpuError::unknown_id).
 pub struct SlotMap<K, V> {
     map: slotmap::SlotMap<DefaultKey, V>,
     tag: u32,
@@ -157,19 +157,19 @@ impl<K: Id, V> SlotMap<K, V> {
         self.map.get_mut(slot)
     }
 
-    /// The entry for `key`, or [`GpuError::UnknownId`] naming `K::KIND`.
+    /// The entry for `key`, or [`GpuError::unknown_id`] naming `K::KIND`.
     pub fn require(&self, key: K) -> Result<&V, GpuError> {
-        self.get(key).ok_or(GpuError::UnknownId(K::KIND))
+        self.get(key).ok_or_else(|| GpuError::unknown_id(K::KIND))
     }
 
-    /// The mutable entry for `key`, or [`GpuError::UnknownId`] naming `K::KIND`.
+    /// The mutable entry for `key`, or [`GpuError::unknown_id`] naming `K::KIND`.
     pub fn require_mut(&mut self, key: K) -> Result<&mut V, GpuError> {
-        self.get_mut(key).ok_or(GpuError::UnknownId(K::KIND))
+        self.get_mut(key).ok_or_else(|| GpuError::unknown_id(K::KIND))
     }
 
-    /// Fails with [`GpuError::UnknownId`] if `key` isn't in this map.
+    /// Fails with [`GpuError::unknown_id`] if `key` isn't in this map.
     pub fn check(&self, key: K) -> Result<(), GpuError> {
-        if self.contains_key(key) { Ok(()) } else { Err(GpuError::UnknownId(K::KIND)) }
+        if self.contains_key(key) { Ok(()) } else { Err(GpuError::unknown_id(K::KIND)) }
     }
 
     pub fn contains_key(&self, key: K) -> bool {
@@ -181,10 +181,10 @@ impl<K: Id, V> SlotMap<K, V> {
         self.map.remove(slot)
     }
 
-    /// Removes and returns the entry for `key`, or [`GpuError::UnknownId`]
+    /// Removes and returns the entry for `key`, or [`GpuError::unknown_id`]
     /// naming `K::KIND`.
     pub fn take(&mut self, key: K) -> Result<V, GpuError> {
-        self.remove(key).ok_or(GpuError::UnknownId(K::KIND))
+        self.remove(key).ok_or_else(|| GpuError::unknown_id(K::KIND))
     }
 
     #[must_use]

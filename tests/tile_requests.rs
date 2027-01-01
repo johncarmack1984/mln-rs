@@ -149,7 +149,7 @@ fn a_still_image_retries_what_failed_to_load() {
         map.load_json(case.style);
 
         let error = map.try_render().expect_err(case.name);
-        assert_eq!(error.message, "failed", "{}", case.name);
+        assert_eq!(error.message(), "failed", "{}", case.name);
         let failed = requests();
         assert!(failed >= 1, "{}", case.name);
         if case.labels {
@@ -187,10 +187,10 @@ fn a_still_image_after_a_tile_error_reports_it_again() {
     let mut map = StillMap::still();
     serve(&map.context, |_| server_error("Tile failed"));
     map.load_json(FAILING_VECTOR_STYLE);
-    assert_eq!(map.try_render().err().map(|error| error.message).as_deref(), Some("Tile failed"));
+    assert_eq!(map.try_render().err().map(mln_rs::Error::into_message).as_deref(), Some("Tile failed"));
 
     map.map.add_style_layer_json(LINE_LAYER, None).unwrap();
-    assert_eq!(map.try_render().err().map(|error| error.message).as_deref(), Some("Tile failed"));
+    assert_eq!(map.try_render().err().map(mln_rs::Error::into_message).as_deref(), Some("Tile failed"));
 }
 
 /// A continuous map whose vector tile requests fail finishes loading, and

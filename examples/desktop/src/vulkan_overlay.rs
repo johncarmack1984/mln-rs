@@ -364,7 +364,7 @@ impl Painter {
         gpu: &VulkanGpu,
         texture: &Texture,
     ) -> Result<vk::DescriptorSet, GpuError> {
-        let invalid = |what: &str| GpuError::Invalid(format!("egui's texture: {what}"));
+        let invalid = |what: &str| GpuError::invalid(format!("egui's texture: {what}"));
         let (view, layout) = gpu.raw_texture(texture.texture).ok_or_else(|| invalid("no view"))?;
         let sampler = gpu.raw_sampler(texture.sampler).ok_or_else(|| invalid("no sampler"))?;
         let set = self.allocate_set(device).map_err(|e| invalid(&e))?;

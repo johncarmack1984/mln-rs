@@ -343,9 +343,9 @@ fn a_fit_of_no_area_or_into_no_room_fails() {
         (empty_geometry, CameraFitOptions::default()),
     ] {
         let what = format!("{area:?} {options:?}");
-        assert_eq!(ErrorKind::InvalidArgument, map.camera_for(&area, &options).unwrap_err().kind, "{what}");
+        assert_eq!(ErrorKind::InvalidArgument, map.camera_for(&area, &options).unwrap_err().kind(), "{what}");
         let update = CameraFitUpdate { fit: options, ..CameraFitUpdate::default() };
-        assert_eq!(ErrorKind::InvalidArgument, map.fit_camera(&area, &update).unwrap_err().kind, "{what}");
+        assert_eq!(ErrorKind::InvalidArgument, map.fit_camera(&area, &update).unwrap_err().kind(), "{what}");
         assert_eq!(map.snapshot().view.camera, before, "{what}");
     }
 }
@@ -520,7 +520,7 @@ fn a_geometry_fits_as_its_points() {
     );
 
     let past_the_pole = Geometry::MultiPoint(MultiPoint(vec![Point::new(0.0, 0.0), Point::new(0.0, 91.0)]));
-    assert_eq!(ErrorKind::InvalidArgument, map.camera_for_geometry(&past_the_pole, &options).unwrap_err().kind);
+    assert_eq!(ErrorKind::InvalidArgument, map.camera_for_geometry(&past_the_pole, &options).unwrap_err().kind());
 }
 
 /// The area that a globe's camera shows, near the poles too, and looking

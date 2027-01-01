@@ -98,11 +98,11 @@ fn a_registered_member_refuses_what_it_doesnt_parse() {
     );
 
     let error = style.set_root_property_json("test:theme", "1").unwrap_err();
-    assert_eq!(ErrorKind::InvalidArgument, error.kind, "{}", error.message);
+    assert_eq!(ErrorKind::InvalidArgument, error.kind(), "{}", error.message());
     let error = style.set_layer_property_json("paper", "test:group", "[]").unwrap_err();
-    assert_eq!(ErrorKind::InvalidArgument, error.kind, "{}", error.message);
+    assert_eq!(ErrorKind::InvalidArgument, error.kind(), "{}", error.message());
     let error = style.add_layer_json(r#"{"id":"ink","type":"background","test:group":false}"#, None).unwrap_err();
-    assert_eq!(ErrorKind::InvalidArgument, error.kind, "{}", error.message);
+    assert_eq!(ErrorKind::InvalidArgument, error.kind(), "{}", error.message());
 }
 
 #[test]

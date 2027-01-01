@@ -5,8 +5,8 @@ use ash::vk;
 use mln_builtins::conformance::{assert_checks_pass, custom_layers, foreign_ids, imported_textures, wall_quads};
 use mln_builtins::shaders::{every_program, projection_variants};
 use mln_gfx::gpu::{
-    ColorAttachment, Gpu as _, GpuError, LoadOp, PassDesc, TextureDesc, TextureFormat, TextureRegion, TextureUsage,
-    Wait, read_texels,
+    ColorAttachment, Gpu as _, LoadOp, PassDesc, TextureDesc, TextureFormat, TextureRegion, TextureUsage, Wait,
+    read_texels,
 };
 use mln_gfx::{Rgba, Size};
 
@@ -163,7 +163,10 @@ fn imported_images_go_to_their_queue_family_and_signal() {
     let imported = gpu.as_imported(owned).unwrap();
     let external = ImportedImage { release_to: Some(vk::QUEUE_FAMILY_EXTERNAL), ..imported };
     let sampled = ImportedImage { usage: TextureUsage { sampled: true, ..imported.usage }, ..external };
-    assert!(matches!(gpu.import_image(&sampled), Err(GpuError::Invalid(_))), "no draw acquires it");
+    assert!(
+        matches!(gpu.import_image(&sampled), Err(ref e) if matches!(e.kind(), mln_gfx::gpu::GpuErrorKind::Invalid(_))),
+        "no draw acquires it"
+    );
     let external = gpu.import_image(&external).unwrap();
     let passes = |gpu: &mut VulkanGpu, loads: &[LoadOp<Rgba>]| {
         for &load in loads {

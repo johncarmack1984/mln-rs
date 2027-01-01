@@ -134,7 +134,7 @@ pub(crate) unsafe extern "C" fn mln_runtime_set_resource_transform(
         } else {
             drop(claim);
         }
-        command.map_err(Error::from)
+        command
     })
 }
 

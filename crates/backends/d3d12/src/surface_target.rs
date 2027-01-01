@@ -463,7 +463,7 @@ impl FrameTarget for SurfaceTarget {
             return None;
         }
         if let Err(error) = self.buffers(gpu) {
-            tracing::error!(target: log_target::RENDER, error = %error.message, "Making the swap chain's buffers failed");
+            tracing::error!(target: log_target::RENDER, error = %error.message(), "Making the swap chain's buffers failed");
             return None;
         }
         if !self.wait_turn() {

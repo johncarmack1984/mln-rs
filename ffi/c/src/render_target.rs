@@ -230,7 +230,8 @@ impl PendingComposition {
         } else {
             // SAFETY: the caller's contract.
             unsafe { mln_d3d12::Composition::from_swap_chain_panel(self.object.as_ptr()) }
-        }?;
+        }
+        .map_err(crate::error::from_gfx)?;
         Ok(Surface::d3d12_composition(composition))
     }
 }
@@ -1141,7 +1142,7 @@ pub(crate) unsafe extern "C" fn mln_map_set_target(
                             let applied = result.as_ref().ok().map(|(applied, _)| applied);
                             let generations = map::generations(&map, applied);
                             let value = result.map(|(_, sync)| Plain(acquired_frame::c_sync(sync)));
-                            (value.map_err(Error::from), generations)
+                            (value, generations)
                         })
                     }
                 };

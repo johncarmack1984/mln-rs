@@ -190,7 +190,7 @@ mod tests {
     ) -> Result<StyleImage, String> {
         let pixels = PremultipliedImage::new(Size::new(width, height));
         StyleImage::new("test".to_owned(), pixels, pixel_ratio, false, stretch_x, stretch_y, content, None, None)
-            .map_err(|error| error.message)
+            .map_err(Error::into_message)
     }
 
     fn content(left: f32, top: f32, right: f32, bottom: f32) -> ImageContent {
@@ -235,7 +235,7 @@ mod tests {
             let pixels = PremultipliedImage::from_vec(Size::new(2, 2), vec![0; bytes]);
             let error = StyleImage::new("test".to_owned(), pixels, 1.0, false, vec![], vec![], None, None, None)
                 .expect_err("too few bytes");
-            assert_eq!(error.message, "the pixels do not fill the image's dimensions", "{bytes} bytes");
+            assert_eq!(error.message(), "the pixels do not fill the image's dimensions", "{bytes} bytes");
         }
     }
 

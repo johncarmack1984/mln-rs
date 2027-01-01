@@ -170,7 +170,7 @@ mod upload {
                 self.flush(device.queue_id());
             }
             js::write_buffer_host(device.queue_id(), buffer, offset as f64, data, len as u32)
-                .map_err(|e| GpuError::Invalid(format!("writing a JS array: {e:?}")))?;
+                .map_err(|e| GpuError::invalid(format!("writing a JS array: {e:?}")))?;
             self.queue_writes = true;
             Ok(())
         }

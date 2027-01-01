@@ -174,9 +174,9 @@ fn a_map_that_fails_to_build_fails_its_commands() {
     opts.map.fallback_font_faces = Some("not JSON".into());
     let (map, created) = create_map(&runtime, opts);
     let repaint = start(|r| map.request_repaint(r));
-    assert_eq!(ErrorKind::InvalidArgument, created.wait().unwrap_err().kind);
-    assert_eq!(ErrorKind::InvalidState, repaint.wait().unwrap_err().kind);
-    assert_eq!(ErrorKind::InvalidState, map.snapshot().unwrap_err().kind);
+    assert_eq!(ErrorKind::InvalidArgument, created.wait().unwrap_err().kind());
+    assert_eq!(ErrorKind::InvalidState, repaint.wait().unwrap_err().kind());
+    assert_eq!(ErrorKind::InvalidState, map.snapshot().unwrap_err().kind());
     wait(|r| map.release(r));
 }
 
@@ -187,12 +187,12 @@ fn creation_rejects_options_that_no_map_can_have() {
         map: mln_engine::map::MapOptions { size: Size::new(0, 10), ..Default::default() },
         ..Default::default()
     };
-    assert_eq!(ErrorKind::InvalidArgument, runtime.create_map(empty, Reply::ignore()).unwrap_err().kind);
+    assert_eq!(ErrorKind::InvalidArgument, runtime.create_map(empty, Reply::ignore()).unwrap_err().kind());
     let scale = MapOptions {
         map: mln_engine::map::MapOptions { scale_factor: f64::INFINITY, ..Default::default() },
         ..Default::default()
     };
-    assert_eq!(ErrorKind::InvalidArgument, runtime.create_map(scale, Reply::ignore()).unwrap_err().kind);
+    assert_eq!(ErrorKind::InvalidArgument, runtime.create_map(scale, Reply::ignore()).unwrap_err().kind());
 }
 
 #[test]
@@ -203,9 +203,9 @@ fn failed_map_publication_releases_the_runtime_even_if_the_handle_escaped() {
         published = Some(map);
         Err::<(), _>(mln_style::error::Error::invalid_state("registration failed"))
     });
-    assert_eq!(ErrorKind::InvalidState, result.unwrap_err().kind);
+    assert_eq!(ErrorKind::InvalidState, result.unwrap_err().kind());
     wait(|r| runtime.release(r));
-    assert_eq!(ErrorKind::InvalidState, published.unwrap().request_repaint(Reply::ignore()).unwrap_err().kind);
+    assert_eq!(ErrorKind::InvalidState, published.unwrap().request_repaint(Reply::ignore()).unwrap_err().kind());
 }
 
 #[test]
@@ -214,25 +214,25 @@ fn a_released_map_rejects_its_commands() {
     let map = map(&runtime);
     let clone = map.clone();
     wait(|r| map.release(r));
-    assert_eq!(ErrorKind::InvalidState, clone.request_repaint(Reply::ignore()).unwrap_err().kind);
-    assert_eq!(ErrorKind::InvalidState, clone.snapshot().unwrap_err().kind);
-    assert_eq!(ErrorKind::InvalidState, clone.release(Reply::ignore()).unwrap_err().kind);
+    assert_eq!(ErrorKind::InvalidState, clone.request_repaint(Reply::ignore()).unwrap_err().kind());
+    assert_eq!(ErrorKind::InvalidState, clone.snapshot().unwrap_err().kind());
+    assert_eq!(ErrorKind::InvalidState, clone.release(Reply::ignore()).unwrap_err().kind());
 }
 
 #[test]
 fn a_runtime_releases_after_its_maps() {
     let runtime = runtime();
     let map = map(&runtime);
-    assert_eq!(ErrorKind::InvalidState, runtime.release(Reply::ignore()).unwrap_err().kind);
+    assert_eq!(ErrorKind::InvalidState, runtime.release(Reply::ignore()).unwrap_err().kind());
     wait(|r| runtime.clear_resource_transform(r));
 
     wait(|r| map.release(r));
     let clone = runtime.clone();
     wait(|r| runtime.release(r));
-    assert_eq!(ErrorKind::InvalidState, clone.create_map(map_options(), Reply::ignore()).unwrap_err().kind);
-    assert_eq!(ErrorKind::InvalidState, clone.clear_event_handler(Reply::ignore()).unwrap_err().kind);
-    assert_eq!(ErrorKind::InvalidState, clone.release(Reply::ignore()).unwrap_err().kind);
-    assert_eq!(ErrorKind::InvalidState, clone.dispose().unwrap_err().kind);
+    assert_eq!(ErrorKind::InvalidState, clone.create_map(map_options(), Reply::ignore()).unwrap_err().kind());
+    assert_eq!(ErrorKind::InvalidState, clone.clear_event_handler(Reply::ignore()).unwrap_err().kind());
+    assert_eq!(ErrorKind::InvalidState, clone.release(Reply::ignore()).unwrap_err().kind());
+    assert_eq!(ErrorKind::InvalidState, clone.dispose().unwrap_err().kind());
 }
 
 #[test]
@@ -272,7 +272,7 @@ fn a_runtime_disposed_or_dropped_shuts_down_after_its_last_map() {
         let map = map(&runtime);
         if dispose {
             runtime.dispose().unwrap();
-            assert_eq!(ErrorKind::InvalidState, runtime.clear_resource_provider(Reply::ignore()).unwrap_err().kind);
+            assert_eq!(ErrorKind::InvalidState, runtime.clear_resource_provider(Reply::ignore()).unwrap_err().kind());
         } else {
             drop(runtime);
         }
@@ -289,8 +289,8 @@ fn a_cache_file_that_cant_be_created_fails_the_runtime() {
     let unwritable = dir.path("missing-directory").join("cache.db");
     let options = RuntimeOptions { cache_path: Some(unwritable.clone()), ..RuntimeOptions::default() };
     let error = Runtime::new(&options).unwrap_err();
-    assert_eq!(ErrorKind::InvalidArgument, error.kind);
-    assert!(error.message.contains(unwritable.to_str().unwrap()), "{}", error.message);
+    assert_eq!(ErrorKind::InvalidArgument, error.kind());
+    assert!(error.message().contains(unwritable.to_str().unwrap()), "{}", error.message());
 
     let writable = dir.path("cache.db");
     let runtime = Runtime::new(&RuntimeOptions { cache_path: Some(writable.clone()), ..RuntimeOptions::default() });
@@ -381,13 +381,13 @@ fn a_command_group_holds_updates_back_until_it_ends() {
 
     drop(group);
     assert!(wait(|r| map.request_repaint(r)).render_update_generation > before);
-    assert_eq!(ErrorKind::InvalidState, wait_err(|r| map.end_command_group(r)).kind);
+    assert_eq!(ErrorKind::InvalidState, wait_err(|r| map.end_command_group(r)).kind());
 }
 
 #[test]
 fn a_discard_reply_passes_on_only_failures() {
     static FAILURES: Mutex<Vec<ErrorKind>> = Mutex::new(Vec::new());
-    let on_failure: fn(mln_runtime::Error) = |error| FAILURES.lock().push(error.kind);
+    let on_failure: fn(mln_runtime::Error) = |error| FAILURES.lock().push(error.kind());
     let runtime = runtime();
     let map = map(&runtime);
     map.request_repaint(Reply::discard(on_failure)).unwrap();
@@ -436,9 +436,9 @@ fn a_resize_sets_the_extent_and_rejects_a_bad_one() {
     assert_eq!(2.0, map.scale_factor());
     for scale_factor in [0.0, -1.0, f64::NAN, f64::INFINITY, 1e9] {
         let rejected = map.resize(LogicalExtent::new(Size::new(128, 64), scale_factor), Reply::ignore());
-        assert_eq!(ErrorKind::InvalidArgument, rejected.unwrap_err().kind, "{scale_factor}");
+        assert_eq!(ErrorKind::InvalidArgument, rejected.unwrap_err().kind(), "{scale_factor}");
     }
-    assert_eq!(ErrorKind::InvalidArgument, map.resize(extent(0, 64), Reply::ignore()).unwrap_err().kind);
+    assert_eq!(ErrorKind::InvalidArgument, map.resize(extent(0, 64), Reply::ignore()).unwrap_err().kind());
     assert_eq!(LogicalExtent::new(Size::new(128, 64), 2.0), map.snapshot().unwrap().view.extent);
     assert_eq!(2.0, map.scale_factor());
 }
@@ -452,7 +452,7 @@ fn only_a_continuous_map_repaints() {
         ..options
     };
     let map = map_with(&runtime, still);
-    assert_eq!(ErrorKind::InvalidState, map.request_repaint(Reply::ignore()).unwrap_err().kind);
+    assert_eq!(ErrorKind::InvalidState, map.request_repaint(Reply::ignore()).unwrap_err().kind());
 }
 
 #[test]
@@ -461,7 +461,7 @@ fn a_disposed_map_lets_its_runtime_release() {
     let map = map(&runtime);
     let clone = map.clone();
     let disposed = start(|r| map.dispose(r));
-    assert_eq!(ErrorKind::InvalidState, clone.dispose(Reply::ignore()).unwrap_err().kind);
+    assert_eq!(ErrorKind::InvalidState, clone.dispose(Reply::ignore()).unwrap_err().kind());
     disposed.wait().unwrap();
     wait(|r| runtime.release(r));
 }
@@ -479,16 +479,16 @@ fn a_panic_on_the_runtimes_thread_stops_the_runtime() {
     open.send(()).unwrap();
 
     let error = panicked.wait().unwrap_err();
-    assert_eq!(ErrorKind::Failed, error.kind, "{error:?}");
-    assert_eq!(ErrorKind::Cancelled, waited.wait().unwrap_err().kind);
+    assert_eq!(ErrorKind::Failed, error.kind(), "{error:?}");
+    assert_eq!(ErrorKind::Cancelled, waited.wait().unwrap_err().kind());
     let error = map.request_repaint(Reply::ignore()).unwrap_err();
-    assert_eq!(ErrorKind::Failed, error.kind);
-    assert!(error.message.contains("a bug in the library"), "{error:?}");
-    assert_eq!(ErrorKind::Failed, runtime.clear_event_handler(Reply::ignore()).unwrap_err().kind);
-    assert_eq!(ErrorKind::Failed, runtime.create_map(map_options(), Reply::ignore()).unwrap_err().kind);
+    assert_eq!(ErrorKind::Failed, error.kind());
+    assert!(error.message().contains("a bug in the library"), "{error:?}");
+    assert_eq!(ErrorKind::Failed, runtime.clear_event_handler(Reply::ignore()).unwrap_err().kind());
+    assert_eq!(ErrorKind::Failed, runtime.create_map(map_options(), Reply::ignore()).unwrap_err().kind());
     let scale_factor = map.scale_factor();
     let rejected = map.resize(LogicalExtent::new(Size::new(128, 64), scale_factor * 2.0), Reply::ignore());
-    assert_eq!(ErrorKind::Failed, rejected.unwrap_err().kind);
+    assert_eq!(ErrorKind::Failed, rejected.unwrap_err().kind());
     assert_eq!(scale_factor, map.scale_factor());
     // The runtime and its maps release as usual.
     wait(|r| map.release(r));
@@ -512,8 +512,8 @@ fn a_panic_in_a_pool_task_stops_the_runtime() {
     wait(|r| map.with_core(|core| core.pool().spawn(|| panic!("a bug in the library")), r));
     assert!(stopped.recv().is_err(), "the runtime stops");
     let error = map.request_repaint(Reply::ignore()).unwrap_err();
-    assert_eq!(ErrorKind::Failed, error.kind);
-    assert!(error.message.contains("a bug in the library"), "{error:?}");
+    assert_eq!(ErrorKind::Failed, error.kind());
+    assert!(error.message().contains("a bug in the library"), "{error:?}");
     wait(|r| map.release(r));
     wait(|r| runtime.release(r));
 }

@@ -43,7 +43,7 @@ unsafe fn converter_for(map: mln_map, view: *const mln_map_view) -> Result<ViewC
     };
     let map = crate::map::resolve(map)?;
     let view = raw_view.as_ref().map(|raw| map_view(raw, map.map.registry().style())).transpose()?;
-    Ok(map.map.view_converter(view.as_ref())?)
+    map.map.view_converter(view.as_ref())
 }
 
 fn north_orientation(value: u32) -> Result<NorthOrientation, Error> {
@@ -126,7 +126,7 @@ fn view_projection(
     let from = read_projection_name(&definition.from, "view.projection.from")?;
     let to = read_projection_name(&definition.to, "view.projection.to")?;
     let def = ProjectionDefinition::between(from, to, definition.transition);
-    Ok(ViewProjection::from_definition(&def, zoom, registry)?)
+    ViewProjection::from_definition(&def, zoom, registry)
 }
 
 /// The view that a caller's `mln_map_view` describes, resolving its

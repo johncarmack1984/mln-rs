@@ -312,15 +312,25 @@ impl Jobs {
             return;
         }
         let (sent, got) = self.workers.bytes();
-        let share = |part: u64, whole: u64| if whole == 0 { 0.0 } else { part as f64 * 100.0 / whole as f64 };
+        // Format percentages and milliseconds to 1 decimal place with integer
+        // arithmetic so release builds don't pull in float-precision formatting.
+        let share_tenths = |part: u64, whole: u64| -> (u64, u64) {
+            if whole == 0 {
+                return (0, 0);
+            }
+            let tenths = (u128::from(part) * 1000 + u128::from(whole) / 2) / u128::from(whole);
+            ((tenths / 10) as u64, (tenths % 10) as u64)
+        };
         let layout = discover + build;
-        let discover_share = if layout.is_zero() { 0.0 } else { discover.as_secs_f64() * 100.0 / layout.as_secs_f64() };
+        let (deps_w, deps_d) = share_tenths(needs_deps, received);
+        let (data_w, data_d) = share_tenths(needs_data, received);
+        let (disc_w, disc_d) = share_tenths(discover.as_micros() as u64, layout.as_micros() as u64);
+        let layout_tenths = ((layout.as_micros() + 50) / 100) as u64;
         let mut line = format!(
-            "tile jobs: {submitted} submitted, {received} replied, {:.1}% NeedsDeps, {:.1}% NeedsData, \
-             discovery {discover_share:.1}% of {:.1} ms layout",
-            share(needs_deps, received),
-            share(needs_data, received),
-            layout.as_secs_f64() * 1000.0,
+            "tile jobs: {submitted} submitted, {received} replied, {deps_w}.{deps_d}% NeedsDeps, \
+             {data_w}.{data_d}% NeedsData, discovery {disc_w}.{disc_d}% of {}.{} ms layout",
+            layout_tenths / 10,
+            layout_tenths % 10,
         );
         if sent > 0 || got > 0 {
             use std::fmt::Write as _;

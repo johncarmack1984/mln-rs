@@ -24,7 +24,7 @@ pub(crate) fn lat_lng(coordinate: mln_lat_lng) -> Result<LatLng, Error> {
             "latitude must be finite and within [-90, 90], and longitude must be finite",
         ));
     }
-    Ok(LatLng::new(latitude, longitude)?)
+    LatLng::new(latitude, longitude)
 }
 
 pub(crate) fn from_lat_lng(coordinate: LatLng) -> mln_lat_lng {
@@ -146,7 +146,7 @@ pub(crate) fn canonical_tile_id(tile: mln_canonical_tile_id, name: &str) -> Resu
     let z =
         u8::try_from(tile.z).map_err(|_| Error::invalid_argument(format!("{name}.z {} exceeds maximum 32", tile.z)))?;
     CanonicalTileID::try_new(z, tile.x, tile.y)
-        .map_err(|error| Error::invalid_argument(format!("{name}: {}", error.message)))
+        .map_err(|error| Error::invalid_argument(format!("{name}: {}", error.message())))
 }
 
 #[cfg(test)]

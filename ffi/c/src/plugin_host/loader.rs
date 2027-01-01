@@ -152,14 +152,14 @@ unsafe extern "C" fn native_host_call(
             {
                 // SAFETY: `raw::Diagnostic` has identical layout to `mln_diagnostic`.
                 unsafe { diagnostic::write(out_diagnostic.cast(), err.message()) };
-                return err.status();
+                return crate::error::error_status(&err);
             }
             raw::STATUS_OK
         }
         Err(err) => {
             // SAFETY: `raw::Diagnostic` has identical layout to `mln_diagnostic`.
             unsafe { diagnostic::write(out_diagnostic.cast(), err.message()) };
-            err.status()
+            crate::error::error_status(&err)
         }
     }
 }

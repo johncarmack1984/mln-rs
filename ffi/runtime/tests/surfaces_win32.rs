@@ -225,12 +225,12 @@ fn a_minimized_window_takes_no_session_and_no_frames_on_each_backend() {
         minimized.set_minimized(true);
         let target = RenderTarget::Surface { size: SIZE, surface: surface(&minimized), device: Some(device.clone()) };
         let refused = map.attach_target(target, AttachOptions::default(), Reply::ignore()).unwrap_err();
-        assert_eq!(ErrorKind::InvalidState, refused.kind, "{backend:?}: {refused:?}");
+        assert_eq!(ErrorKind::InvalidState, refused.kind(), "{backend:?}: {refused:?}");
 
         let target = RenderTarget::Surface { size: SIZE, surface: surface(&shown), device: Some(device) };
         let (session, attached) = Session::attach(&map, target, AttachOptions::default()).unwrap();
         if let Err(error) = attached.wait() {
-            if error.kind == ErrorKind::Unsupported || is_headless_session(&error.message) {
+            if error.kind() == ErrorKind::Unsupported || is_headless_session(error.message()) {
                 eprintln!("skipped: {backend:?} cannot present to a Win32 HWND in this session: {error}");
                 wait(|r| map.detach_target(r));
                 continue;
@@ -241,7 +241,7 @@ fn a_minimized_window_takes_no_session_and_no_frames_on_each_backend() {
             assert_eq!(FrameDisposition::Rendered, frame(&session, 1).disposition, "{backend:?}");
         }
         let refused = session.set_surface(SIZE, surface(&minimized), Reply::ignore()).unwrap_err();
-        assert_eq!(ErrorKind::InvalidState, refused.kind, "{backend:?}: {refused:?}");
+        assert_eq!(ErrorKind::InvalidState, refused.kind(), "{backend:?}: {refused:?}");
 
         if shows_windows {
             shown.set_minimized(true);
@@ -310,7 +310,7 @@ fn a_vulkan_target_takes_no_frame_once_its_window_is_minimized() {
     let refused = mln_vulkan::SurfaceTarget::new(&mut backend, Arc::<TestWindow>::clone(&window), TEXTURE_SIZE, true)
         .err()
         .unwrap();
-    assert_eq!(mln_gfx::ErrorKind::InvalidState, refused.kind, "{refused:?}");
+    assert_eq!(mln_gfx::ErrorKind::InvalidState, refused.kind(), "{refused:?}");
     let frames: Vec<_> = (0..12).map(|_| clear_frame(&mut backend, &mut target)).collect();
     let presented = frames.iter().take_while(|frame| **frame == Some(Handoff::Presented)).count();
     let rest = &frames[presented..];
@@ -339,7 +339,7 @@ fn a_d3d12_target_takes_no_frame_while_its_window_is_minimized() {
     let window = TestWindow::new();
     let mut target = match mln_d3d12::SurfaceTarget::new(&backend, Arc::<TestWindow>::clone(&window), TEXTURE_SIZE) {
         Ok(target) => target,
-        Err(error) if is_headless_session(&error.message) => {
+        Err(error) if is_headless_session(error.message()) => {
             eprintln!("skipped: no interactive Windows desktop for D3D12 HWND swap chains: {error}");
             return;
         }
@@ -353,7 +353,7 @@ fn a_d3d12_target_takes_no_frame_while_its_window_is_minimized() {
     window.set_minimized(true);
     let refused =
         mln_d3d12::SurfaceTarget::new(&backend, Arc::<TestWindow>::clone(&window), TEXTURE_SIZE).err().unwrap();
-    assert_eq!(mln_gfx::ErrorKind::InvalidState, refused.kind, "{refused:?}");
+    assert_eq!(mln_gfx::ErrorKind::InvalidState, refused.kind(), "{refused:?}");
     assert_eq!(None, clear_frame(&mut backend, &mut target));
     window.set_minimized(false);
     assert_eq!(Some(Handoff::Presented), clear_frame(&mut backend, &mut target));

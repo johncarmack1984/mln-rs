@@ -193,10 +193,10 @@ pub(crate) fn serialize(
                 let bytes = std::slice::from_raw_parts(errors.GetBufferPointer().cast::<u8>(), errors.GetBufferSize());
                 String::from_utf8_lossy(bytes).into_owned()
             });
-            return Err(GpuError::Invalid(format!("serializing the root signature: {error} {message}")));
+            return Err(GpuError::invalid(format!("serializing the root signature: {error} {message}")));
         }
-        let blob = blob.ok_or_else(|| GpuError::Invalid("no serialized root signature".to_owned()))?;
+        let blob = blob.ok_or_else(|| GpuError::invalid("no serialized root signature"))?;
         let bytes = std::slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize());
-        device.CreateRootSignature(0, bytes).map_err(|error| GpuError::Invalid(format!("CreateRootSignature: {error}")))
+        device.CreateRootSignature(0, bytes).map_err(|error| GpuError::invalid(format!("CreateRootSignature: {error}")))
     }
 }

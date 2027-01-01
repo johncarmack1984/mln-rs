@@ -257,10 +257,10 @@ impl RingBackend for MetalRing {
         depth: bool,
     ) -> Result<TextureId, GpuError> {
         let textures = if depth { &textures.depth_textures } else { &textures.textures };
-        let texture = textures.get(slot).ok_or_else(|| GpuError::Invalid(format!("the ring has no slot {slot}")))?;
+        let texture = textures.get(slot).ok_or_else(|| GpuError::invalid(format!("the ring has no slot {slot}")))?;
         let pixel_format = texture.pixelFormat();
         let format = if depth { Some(DEPTH_STENCIL) } else { texture_format(pixel_format) }
-            .ok_or_else(|| GpuError::Unsupported(format!("a texture of {pixel_format:?}")))?;
+            .ok_or_else(|| GpuError::unsupported(format!("a texture of {pixel_format:?}")))?;
         gpu.import_texture(texture, format)
     }
 

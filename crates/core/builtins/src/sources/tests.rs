@@ -309,7 +309,7 @@ fn a_cluster_id_above_u32_is_an_unknown_cluster() {
         assert!(value.is_ok(), "{value:?}");
     }
     for value in query(u64::from(u32::MAX) - 1).iter().chain(&query(*id + (1 << 32))) {
-        assert_eq!(Err(ErrorKind::NotFound), value.as_ref().map_err(|e| e.kind), "{value:?}");
+        assert_eq!(Err(ErrorKind::NotFound), value.as_ref().map_err(mln_style::error::Error::kind), "{value:?}");
     }
 }
 

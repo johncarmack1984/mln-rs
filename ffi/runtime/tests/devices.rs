@@ -97,8 +97,8 @@ fn a_session_fails_once_its_web_gpu_device_is_lost() {
     lose_device(&device);
     assert_eq!(FrameDisposition::Failed, render(&session));
     let failure = session.render_snapshot().unwrap().unwrap().failure.expect("a failure");
-    assert_eq!(failure.kind, ErrorKind::TargetLost);
-    assert!(failure.message.contains("the WebGPU device was lost"), "{}", failure.message);
+    assert_eq!(failure.kind(), ErrorKind::TargetLost);
+    assert!(failure.message().contains("the WebGPU device was lost"), "{}", failure.message());
 }
 
 #[cfg(feature = "webgpu")]
@@ -155,7 +155,7 @@ fn device_loss_ends_a_still_even_after_the_last_texture_is_discarded() {
     held.discard();
     driven.service().unwrap();
     gate.wait();
-    assert_eq!(ErrorKind::Failed, driven.serviced(still).unwrap_err().kind);
+    assert_eq!(ErrorKind::Failed, driven.serviced(still).unwrap_err().kind());
     let results = map.drain_frame_results().unwrap();
     let failed: Vec<_> = results.iter().map(|frame| (frame.origin, frame.disposition)).collect();
     assert_eq!(
@@ -195,10 +195,10 @@ fn a_parked_demand_cannot_block_detach_after_device_loss() {
 #[test]
 fn a_device_names_its_gpu_by_index() {
     let past = |index| DeviceOptions { adapter: Some(Adapter::Index(index)), ..DeviceOptions::default() };
-    assert_eq!(ErrorKind::NotFound, Device::new(past(usize::MAX)).unwrap_err().kind);
+    assert_eq!(ErrorKind::NotFound, Device::new(past(usize::MAX)).unwrap_err().kind());
     let Some(device) = device_with(BackendType::OpenGL, past(0)) else { return };
     sessions_of_two_maps_share(device, &"the first OpenGL GPU");
-    assert_eq!(ErrorKind::NotFound, Device::with_backend(BackendType::OpenGL, past(1)).unwrap_err().kind);
+    assert_eq!(ErrorKind::NotFound, Device::with_backend(BackendType::OpenGL, past(1)).unwrap_err().kind());
 }
 
 /// A host of a ring of its own textures, which hands frames back with a
@@ -1205,7 +1205,7 @@ mod d3d12_ring {
             else {
                 panic!("a foreign texture attached")
             };
-            assert_eq!(ErrorKind::InvalidArgument, refused.kind, "{refused:?}");
+            assert_eq!(ErrorKind::InvalidArgument, refused.kind(), "{refused:?}");
         }
 
         let target = RenderTarget::Borrowed {
@@ -1220,7 +1220,7 @@ mod d3d12_ring {
             D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
         );
         let refused = crate::support::wait_err(|r| session.set_ring(SIZE, Host::ring(&[bgra], &[]), r));
-        assert_eq!(ErrorKind::Unsupported, refused.kind, "{refused:?}");
+        assert_eq!(ErrorKind::Unsupported, refused.kind(), "{refused:?}");
         wait(|r| session.detach_target(r));
     }
 }
@@ -1275,8 +1275,8 @@ fn a_webgpu_ring_hands_each_frame_back() {
     assert_eq!(RED, read(&textures[first.slot()]));
     // The ring is sized by its owner, and the host reads its own textures.
     let extent = mln_runtime::LogicalExtent::new(SIZE, 1.0);
-    assert_eq!(ErrorKind::Unsupported, session.resize(extent, mln_runtime::Reply::ignore()).unwrap_err().kind);
-    assert_eq!(ErrorKind::Unsupported, session.read_texture(mln_runtime::Reply::ignore()).unwrap_err().kind);
+    assert_eq!(ErrorKind::Unsupported, session.resize(extent, mln_runtime::Reply::ignore()).unwrap_err().kind());
+    assert_eq!(ErrorKind::Unsupported, session.read_texture(mln_runtime::Reply::ignore()).unwrap_err().kind());
 
     wait(|r| map.set_style_json(crate::support::solid_style("#0000ff"), r));
     assert_eq!(FrameDisposition::Rendered, render(&session));
@@ -1492,7 +1492,7 @@ fn a_texture_that_the_host_gave_up_stays_quarantined_in_a_new_ring() {
     let quarantined = |session: &Session| {
         session
             .demand_frame(FrameDemand::new(DemandMode::Force, 2))
-            .is_err_and(|error| error.kind == ErrorKind::InvalidState)
+            .is_err_and(|error| error.kind() == ErrorKind::InvalidState)
     };
     assert!(quarantined(&session));
 
@@ -1518,7 +1518,7 @@ fn a_released_ring_forgets_the_textures_that_the_host_gave_up() {
     assert_eq!(FrameDisposition::Rendered, render(&session));
     session.acquire_frame().unwrap().expect("a frame").discard();
     let quarantined = session.demand_frame(FrameDemand::new(DemandMode::Force, 2));
-    assert!(quarantined.is_err_and(|error| error.kind == ErrorKind::InvalidState));
+    assert!(quarantined.is_err_and(|error| error.kind() == ErrorKind::InvalidState));
 
     wait(|r| session.release_target(r));
     session.demand_frame(FrameDemand::new(DemandMode::WaitForUpdate, 3)).unwrap();
@@ -1751,7 +1751,7 @@ mod gl {
                 }
             }
             drop(runtime);
-            assert_eq!(ErrorKind::TargetLost, frame.view().unwrap_err().kind);
+            assert_eq!(ErrorKind::TargetLost, frame.view().unwrap_err().kind());
             assert!(is_fence(), "runtime shutdown deleted the fence of a frame that a view holds");
             drop(view);
             eventually(|| !is_fence());

@@ -219,13 +219,13 @@ pub fn resource(set: u32, binding: u32) -> Option<(DescriptorSetType, Resource)>
 /// against `program`'s declared textures.
 pub fn resource_for(program: &Program, set: u32, binding: u32) -> Result<(DescriptorSetType, Resource), GpuError> {
     let Some((set_type, resource)) = resource(set, binding) else {
-        return Err(GpuError::Invalid(format!("{}: no binding {binding} in descriptor set {set}", program.name)));
+        return Err(GpuError::invalid(format!("{}: no binding {binding} in descriptor set {set}", program.name)));
     };
     if let Resource::Texture(slot) | Resource::Sampler(slot) = resource {
         match program.textures.get(slot.index()) {
             Some(texture) if !texture.is_unused() => {}
             _ => {
-                return Err(GpuError::Invalid(format!("{}: no texture at slot {slot} of set {set}", program.name)));
+                return Err(GpuError::invalid(format!("{}: no texture at slot {slot} of set {set}", program.name)));
             }
         }
     }

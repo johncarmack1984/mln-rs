@@ -158,7 +158,7 @@ mod tests {
         let mut webp = b"RIFF\x10\x00\x00\x00WEBPVP8L".to_vec();
         webp.extend_from_slice(&[0u8; 8]);
         let error = decode_image(&webp).unwrap_err();
-        assert_eq!(error.kind, mln_style::error::ErrorKind::InvalidArgument);
-        assert!(error.message.starts_with("invalid WebP: "), "{error}");
+        assert_eq!(error.kind(), mln_style::error::ErrorKind::InvalidArgument);
+        assert!(error.message().starts_with("invalid WebP: "), "{error}");
     }
 }

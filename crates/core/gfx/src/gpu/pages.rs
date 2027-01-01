@@ -156,7 +156,7 @@ impl<B: Clone> Pages<B> {
         let mut page = Page::new(buffer.clone());
         let offset = page
             .take_tail(self.page_size, size, alignment)
-            .ok_or_else(|| GpuError::Invalid(format!("{size} bytes does not fit in a {}-byte page", self.page_size)))?;
+            .ok_or_else(|| GpuError::invalid(format!("{size} bytes does not fit in a {}-byte page", self.page_size)))?;
         let n = self.pages.iter().position(Option::is_none).unwrap_or(self.pages.len());
         match self.pages.get_mut(n) {
             Some(empty) => *empty = Some(page),

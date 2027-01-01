@@ -173,7 +173,7 @@ pub(crate) unsafe extern "C" fn mln_runtime_release(
         let keep_alive = Arc::clone(&object.keep_alive);
         let reply = completion::reply(Some(pending), move |result| {
             let _keep_alive = keep_alive;
-            (result.map_err(Error::from), Generations::default())
+            (result, Generations::default())
         });
         object.runtime.release(reply)?;
         // Another release can win the race to the table, and then reported
@@ -196,9 +196,7 @@ pub(crate) fn dispose(runtime: mln_runtime) -> Result<(), Error> {
 /// completion (zero-allocating when `pending` is `None`).
 pub(crate) fn command_reply(pending: Option<PendingCompletion>) -> ::mln_runtime::Reply<()> {
     match pending {
-        Some(pending) => {
-            completion::reply(Some(pending), |result| (result.map_err(Error::from), Generations::default()))
-        }
+        Some(pending) => completion::reply(Some(pending), |result| (result, Generations::default())),
         None => completion::discard_reply(),
     }
 }
@@ -262,7 +260,7 @@ pub(crate) unsafe extern "C" fn mln_runtime_set_event_handler(
         } else {
             drop(claim);
         }
-        command.map_err(Error::from)
+        command
     })
 }
 

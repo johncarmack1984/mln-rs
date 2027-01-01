@@ -312,7 +312,7 @@ pub struct D3d12Gpu {
 }
 
 fn invalid(what: &str) -> impl Fn(windows::core::Error) -> GpuError + '_ {
-    move |error| GpuError::Invalid(format!("{what}: {error}"))
+    move |error| GpuError::invalid(format!("{what}: {error}"))
 }
 
 /// A transition of `resource` from `before` to `after`.
@@ -513,7 +513,7 @@ impl D3d12Gpu {
         // SAFETY: a plain query.
         let desc = unsafe { resource.GetDesc() };
         if desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || desc.SampleDesc.Count != 1 {
-            return Err(GpuError::Unsupported("a texture that isn't 2D and single-sampled".to_owned()));
+            return Err(GpuError::unsupported("a texture that isn't 2D and single-sampled"));
         }
         let format = conv::from_texture_format(desc.Format);
         let is_depth = format.is_some_and(TextureFormat::is_depth);
@@ -614,8 +614,8 @@ impl D3d12Gpu {
 
     fn device_removed(&self, what: &str) -> GpuError {
         match self.device.removed_reason() {
-            Some(reason) => GpuError::Invalid(format!("{what}: {reason}")),
-            None => GpuError::Invalid(format!("{what}: the D3D12 device was removed")),
+            Some(reason) => GpuError::invalid(format!("{what}: {reason}")),
+            None => GpuError::invalid(format!("{what}: the D3D12 device was removed")),
         }
     }
 
@@ -632,8 +632,8 @@ impl D3d12Gpu {
     /// if it was.
     fn failed(&self, what: &str, error: &windows::core::Error) -> GpuError {
         match self.device.removed_reason() {
-            Some(reason) => GpuError::Invalid(format!("{what}: {reason}")),
-            None => GpuError::Invalid(format!("{what}: {error}")),
+            Some(reason) => GpuError::invalid(format!("{what}: {reason}")),
+            None => GpuError::invalid(format!("{what}: {error}")),
         }
     }
 
@@ -666,7 +666,7 @@ impl D3d12Gpu {
                 && let Some(format) = depth_format
             {
                 let srv_format = conv::depth_srv_format(format)
-                    .ok_or_else(|| GpuError::Unsupported(format!("sampling a {format:?} texture")))?;
+                    .ok_or_else(|| GpuError::unsupported(format!("sampling a {format:?} texture")))?;
                 let srv_desc = D3D12_SHADER_RESOURCE_VIEW_DESC {
                     Format: srv_format,
                     ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
@@ -762,7 +762,7 @@ impl D3d12Gpu {
     /// level 0, which its writes fill, discarded.
     fn clear_new_target(&mut self, texture: TextureId, depth: bool) -> Result<(), GpuError> {
         let list = self.copy_list()?;
-        let entry = self.textures.get(texture).ok_or(GpuError::UnknownId("texture"))?;
+        let entry = self.textures.get(texture).ok_or_else(|| GpuError::unknown_id("texture"))?;
         let (resource, rest) = (&entry.memory.resource, entry.rest);
         let target = if depth { D3D12_RESOURCE_STATE_DEPTH_WRITE } else { D3D12_RESOURCE_STATE_RENDER_TARGET };
         // SAFETY: no work uses the new texture, its views are its own, and
@@ -1070,7 +1070,7 @@ impl Gpu for D3d12Gpu {
             }
             let window = self.open_window()?;
             let Buffer { memory, windows: Some(windows), .. } = self.buffers.require_mut(buffer)? else {
-                return Err(GpuError::UnknownId("buffer"));
+                return Err(GpuError::unknown_id("buffer"));
             };
             self.windows.write(buffer, windows, window, start, data, |at, bytes| {
                 // SAFETY: the batches that read this window have finished (`D3d12Gpu::open_window`).
@@ -1108,7 +1108,7 @@ impl Gpu for D3d12Gpu {
     fn create_texture(&mut self, desc: &TextureDesc<'_>) -> Result<TextureId, GpuError> {
         let Size { width, height } = desc.size;
         if width == 0 || height == 0 || width > MAX_TEXTURE_SIZE || height > MAX_TEXTURE_SIZE {
-            return Err(GpuError::Invalid(format!("a texture of {width}x{height}")));
+            return Err(GpuError::invalid(format!("a texture of {width}x{height}")));
         }
         let sample_count = validation::check_samples(desc, self.caps.sample_counts)?;
         let mip_levels = validation::check_mips(desc)?;
@@ -1116,7 +1116,7 @@ impl Gpu for D3d12Gpu {
         let depth = desc.format.is_depth();
         let resource_format = if depth && desc.usage.sampled {
             conv::depth_resource_format(desc.format)
-                .ok_or_else(|| GpuError::Unsupported(format!("sampling a {:?} texture", desc.format)))?
+                .ok_or_else(|| GpuError::unsupported(format!("sampling a {:?} texture", desc.format)))?
         } else {
             format
         };
@@ -1173,23 +1173,23 @@ impl Gpu for D3d12Gpu {
         }
         let (src, src_state, ready) = match source {
             CopySource::Texture(id) => {
-                let src = self.textures.get(id).ok_or(GpuError::UnknownId("source texture"))?;
+                let src = self.textures.get(id).ok_or_else(|| GpuError::unknown_id("source texture"))?;
                 if !src.info.usage.copy_src {
-                    return Err(GpuError::Invalid("incompatible D3D12 source".into()));
+                    return Err(GpuError::invalid("incompatible D3D12 source"));
                 }
                 (src.memory.resource.clone(), src.rest, None)
             }
             CopySource::External(image) => {
                 let image = image
                     .downcast_ref::<crate::D3d12Image>()
-                    .ok_or_else(|| GpuError::Unsupported("expected a D3D12 image".into()))?;
+                    .ok_or_else(|| GpuError::unsupported("expected a D3D12 image"))?;
                 (image.resource.clone(), image.state, image.ready.as_ref())
             }
         };
         let src = &src;
-        let entry = self.textures.get(texture).ok_or(GpuError::UnknownId("texture"))?;
+        let entry = self.textures.get(texture).ok_or_else(|| GpuError::unknown_id("texture"))?;
         if entry.memory.is_video_plane() {
-            return Err(GpuError::Invalid("a write to a video frame's plane".to_owned()));
+            return Err(GpuError::invalid("a write to a video frame's plane"));
         }
         let mut owner: Option<ID3D12Device> = None;
         // SAFETY: plain queries of a retained resource.
@@ -1198,7 +1198,7 @@ impl Gpu for D3d12Gpu {
             src.GetDesc()
         };
         let Ok(src_width) = u32::try_from(desc.Width) else {
-            return Err(GpuError::Invalid("incompatible D3D12 image".into()));
+            return Err(GpuError::invalid("incompatible D3D12 image"));
         };
         if owner.as_ref() != Some(self.device.device())
             || desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D
@@ -1208,7 +1208,7 @@ impl Gpu for D3d12Gpu {
             || entry.info.format != Some(TextureFormat::Rgba8Unorm)
             || src == &entry.memory.resource
         {
-            return Err(GpuError::Invalid("incompatible D3D12 image".into()));
+            return Err(GpuError::invalid("incompatible D3D12 image"));
         }
         for copy in regions {
             copy.validate(Size::new(src_width, desc.Height), entry.info.size)?;
@@ -1270,14 +1270,14 @@ impl Gpu for D3d12Gpu {
     }
 
     fn write_texture(&mut self, texture: TextureId, region: TextureRegion, data: &[u8]) -> Result<(), GpuError> {
-        let entry = self.textures.get(texture).ok_or(GpuError::UnknownId("texture"))?;
+        let entry = self.textures.get(texture).ok_or_else(|| GpuError::unknown_id("texture"))?;
         if entry.memory.is_video_plane() {
-            return Err(GpuError::Invalid("a write to a video frame's plane".to_owned()));
+            return Err(GpuError::invalid("a write to a video frame's plane"));
         }
         if !entry.info.usage.sampled {
-            return Err(GpuError::Invalid("a write to a texture that isn't sampled".to_owned()));
+            return Err(GpuError::invalid("a write to a texture that isn't sampled"));
         }
-        let format = entry.info.format.ok_or_else(|| GpuError::Invalid("a texture of no known format".to_owned()))?;
+        let format = entry.info.format.ok_or_else(|| GpuError::invalid("a texture of no known format"))?;
         let bytes_per_row = region.write_bytes_per_row(entry.info.size, format, data)?;
         if data.is_empty() {
             return Ok(());
@@ -1294,7 +1294,7 @@ impl Gpu for D3d12Gpu {
         }
         let (upload, from) = (upload.resource.clone(), upload.offset + from);
         let list = self.copy_list()?;
-        let resource = &self.textures.get(texture).ok_or(GpuError::UnknownId("texture"))?.memory.resource;
+        let resource = &self.textures.get(texture).ok_or_else(|| GpuError::unknown_id("texture"))?.memory.resource;
         let dst = D3D12_TEXTURE_COPY_LOCATION {
             // SAFETY: copies of the pointers without references, which the
             // locations' ManuallyDrop never releases.
@@ -1334,9 +1334,9 @@ impl Gpu for D3d12Gpu {
         if self.pass.is_some() {
             return Err(open_pass("generating mips"));
         }
-        let entry = self.textures.get(texture).ok_or(GpuError::UnknownId("texture"))?;
+        let entry = self.textures.get(texture).ok_or_else(|| GpuError::unknown_id("texture"))?;
         if !entry.mipmapped {
-            return Err(GpuError::Invalid("generating the mips of a texture without them".to_owned()));
+            return Err(GpuError::invalid("generating the mips of a texture without them"));
         }
         if entry.mips.is_empty() {
             return Ok(());
@@ -1345,10 +1345,10 @@ impl Gpu for D3d12Gpu {
             self.mipmapper = Some(Mipmapper::new(self.device.device(), &self.compiler)?);
         }
         let list = self.frame_list()?;
-        let entry = self.textures.get(texture).ok_or(GpuError::UnknownId("texture"))?;
+        let entry = self.textures.get(texture).ok_or_else(|| GpuError::unknown_id("texture"))?;
         let (resource, rest, size) = (&entry.memory.resource, entry.rest, entry.info.size);
         let device = self.device.device();
-        let mipmapper = self.mipmapper.as_mut().ok_or(GpuError::UnknownId("mipmapper"))?;
+        let mipmapper = self.mipmapper.as_mut().ok_or_else(|| GpuError::unknown_id("mipmapper"))?;
         let pipeline = mipmapper.pipeline(device, entry.format)?.clone();
         let mut tables = Vec::with_capacity(entry.mips.len());
         for &(srv, _) in &entry.mips {
@@ -1421,7 +1421,7 @@ impl Gpu for D3d12Gpu {
             let (parameter, view) = layout::buffer_binding(&buffer)
                 .and_then(|(set, binding)| root_signature::buffer_parameter(set.set_index(), binding))
                 .ok_or_else(|| {
-                    GpuError::Invalid(format!("{}: no root parameter for {}", declared.name, buffer.name))
+                    GpuError::invalid(format!("{}: no root parameter for {}", declared.name, buffer.name))
                 })?;
             reads.push(ShaderBinding::Buffer { id: buffer.id, min_size: buffer.min_size() as u64 });
             buffers.push((buffer.id, parameter, view));
@@ -1434,10 +1434,10 @@ impl Gpu for D3d12Gpu {
     }
 
     fn create_pipeline(&mut self, desc: &PipelineDesc<'_>) -> Result<PipelineId, GpuError> {
-        let shader = self.shaders.get(desc.shader).ok_or(GpuError::UnknownId("shader"))?;
+        let shader = self.shaders.get(desc.shader).ok_or_else(|| GpuError::unknown_id("shader"))?;
         let program = &shader.program;
         let (topology_type, topology) = conv::topology(desc.state.primitive)
-            .ok_or_else(|| GpuError::Unsupported(format!("{:?} primitives", desc.state.primitive)))?;
+            .ok_or_else(|| GpuError::unsupported(format!("{:?} primitives", desc.state.primitive)))?;
         let key = (shader.key.clone(), desc.vertex_buffers.to_vec(), desc.state, desc.targets);
         let state = self.device.pipeline(key, || create_pipeline_state(&self.device, program, desc, topology_type))?;
         let layout = self.layout_tags.tag(desc.shader, desc.vertex_buffers);
@@ -1488,7 +1488,7 @@ impl Gpu for D3d12Gpu {
             )?
         };
         let missing =
-            |what: String| GpuError::Invalid(format!("{} reads {what}, which no entry binds", shader.program.name));
+            |what: String| GpuError::invalid(format!("{} reads {what}, which no entry binds", shader.program.name));
         let mut buffers = Vec::new();
         for &(id, parameter, view) in &shader.buffers {
             let BufferRange { buffer, offset, size: _ } =
@@ -1505,8 +1505,7 @@ impl Gpu for D3d12Gpu {
             for &slot in &shader.textures {
                 let (texture, sampler) = desc.texture(slot).ok_or_else(|| missing(format!("texture {slot}")))?;
                 let texture = self.textures.require(texture)?;
-                let srv =
-                    texture.srv.ok_or_else(|| GpuError::Invalid("a texture that shaders can't sample".to_owned()))?;
+                let srv = texture.srv.ok_or_else(|| GpuError::invalid("a texture that shaders can't sample"))?;
                 views[slot.index()] = Some(srv.handle);
                 indices[slot.index()] = self.samplers.require(sampler)?.0;
             }
@@ -1551,7 +1550,7 @@ impl Gpu for D3d12Gpu {
 
     fn import_sampled_planes(&mut self, source: &mln_gfx::gpu::GpuImage) -> Result<ImportedPlanes, GpuError> {
         let Some(frame) = source.downcast_ref::<mln_gfx::video::GpuFrame>() else {
-            return Err(GpuError::Unsupported("importing external planes on D3D12".to_owned()));
+            return Err(GpuError::unsupported("importing external planes on D3D12"));
         };
         self.import_frame(frame, source)
     }
@@ -1619,12 +1618,10 @@ impl Gpu for D3d12Gpu {
         let mut color = None;
         let mut resolve = None;
         if let Some(attachment) = desc.color {
-            let texture = self.textures.get(attachment.texture).ok_or(GpuError::UnknownId("texture"))?;
-            let rtv = texture
-                .rtv
-                .ok_or_else(|| GpuError::Invalid("a color attachment that isn't a render target".to_owned()))?;
+            let texture = self.textures.get(attachment.texture).ok_or_else(|| GpuError::unknown_id("texture"))?;
+            let rtv = texture.rtv.ok_or_else(|| GpuError::invalid("a color attachment that isn't a render target"))?;
             if let Some(resolve_id) = attachment.resolve_target {
-                let target = self.textures.get(resolve_id).ok_or(GpuError::UnknownId("texture"))?;
+                let target = self.textures.get(resolve_id).ok_or_else(|| GpuError::unknown_id("texture"))?;
                 resolve = Some(ResolveTarget { resource: target.memory.resource.clone(), rest: target.rest });
             }
             if texture.rest != D3D12_RESOURCE_STATE_RENDER_TARGET {
@@ -1656,10 +1653,8 @@ impl Gpu for D3d12Gpu {
         }
         let mut depth_stencil = None;
         if let Some(attachment) = desc.depth_stencil {
-            let texture = self.textures.get(attachment.texture).ok_or(GpuError::UnknownId("texture"))?;
-            let dsv = texture
-                .dsv
-                .ok_or_else(|| GpuError::Invalid("a depth attachment that isn't a render target".to_owned()))?;
+            let texture = self.textures.get(attachment.texture).ok_or_else(|| GpuError::unknown_id("texture"))?;
+            let dsv = texture.dsv.ok_or_else(|| GpuError::invalid("a depth attachment that isn't a render target"))?;
             if texture.rest != D3D12_RESOURCE_STATE_DEPTH_WRITE {
                 barriers.push(transition(&texture.memory.resource, texture.rest, D3D12_RESOURCE_STATE_DEPTH_WRITE));
             }
@@ -1838,7 +1833,7 @@ impl Gpu for D3d12Gpu {
                 open.color.as_ref().map(|color| (color.view, color.format, u32::from(color.sample_count)))
             else {
                 self.pass = Some(open);
-                return Err(GpuError::Unsupported("a custom layer's pass without a color attachment".to_owned()));
+                return Err(GpuError::unsupported("a custom layer's pass without a color attachment"));
             };
             let depth_stencil = open.depth_stencil.as_ref().map(|depth| (depth.view, depth.format));
             let list: ID3D12GraphicsCommandList = open.list.cast().map_err(invalid("ID3D12GraphicsCommandList"))?;
@@ -1943,7 +1938,7 @@ impl Gpu for D3d12Gpu {
         }
         let entry = self.textures.get(texture);
         let readback = validation::check_readback(entry.map(|texture| texture.info), region)?;
-        let entry = entry.ok_or(GpuError::UnknownId("texture"))?;
+        let entry = entry.ok_or_else(|| GpuError::unknown_id("texture"))?;
         let (format, rest) = (entry.format, entry.rest);
         let row_pitch = readback.bytes_per_row.next_multiple_of(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT as usize);
         let rows = region.size.height as usize;
@@ -1969,7 +1964,7 @@ impl Gpu for D3d12Gpu {
         };
         let Some(entry) = self.textures.get(texture) else {
             self.spare(buffer);
-            return Err(GpuError::UnknownId("texture"));
+            return Err(GpuError::unknown_id("texture"));
         };
         let resource = &entry.memory.resource;
         let dst = D3D12_TEXTURE_COPY_LOCATION {
@@ -2029,7 +2024,7 @@ impl Gpu for D3d12Gpu {
     }
 
     fn take_readback(&mut self, readback: ReadbackId, wait: Wait) -> Result<Option<Vec<u8>>, GpuError> {
-        let serial = self.readbacks.get(readback).ok_or(GpuError::UnknownId("readback"))?.serial;
+        let serial = self.readbacks.get(readback).ok_or_else(|| GpuError::unknown_id("readback"))?.serial;
         let Some(completed) = self.completed() else {
             if let Some(readback) = self.readbacks.remove(readback) {
                 self.garbage.push((serial, Garbage::Buffer(readback.memory)));
@@ -2048,7 +2043,7 @@ impl Gpu for D3d12Gpu {
             }
         }
         let Readback { memory, row_pitch, bytes_per_row, rows, .. } =
-            self.readbacks.remove(readback).ok_or(GpuError::UnknownId("readback"))?;
+            self.readbacks.remove(readback).ok_or_else(|| GpuError::unknown_id("readback"))?;
         let start = memory.offset as usize;
         let range = D3D12_RANGE { Begin: start, End: start + row_pitch * rows };
         let mut data = std::ptr::null_mut();
@@ -2113,10 +2108,10 @@ fn create_pipeline_state(
         };
         for attribute in &layout.attributes {
             let format = conv::vertex_format(attribute.format)
-                .ok_or_else(|| GpuError::Unsupported(format!("vertex attribute format {:?}", attribute.format)))?;
+                .ok_or_else(|| GpuError::unsupported(format!("vertex attribute format {:?}", attribute.format)))?;
             let location = attribute.location;
             if program.program.attribute_at(location as usize).is_none_or(|(step, _)| step != layout.step) {
-                return Err(GpuError::Invalid(format!(
+                return Err(GpuError::invalid(format!(
                     "{} has no {:?} attribute at {location}",
                     program.name, layout.step
                 )));
@@ -2165,6 +2160,6 @@ fn create_pipeline_state(
     // the call.
     unsafe { device.device().CreateGraphicsPipelineState(&raw const pso_desc) }.map_err(|error| {
         let message = format!("{}: CreateGraphicsPipelineState: {error}", program.name);
-        if error.code() == E_OUTOFMEMORY { GpuError::OutOfMemory(message) } else { GpuError::Invalid(message) }
+        if error.code() == E_OUTOFMEMORY { GpuError::out_of_memory(message) } else { GpuError::invalid(message) }
     })
 }

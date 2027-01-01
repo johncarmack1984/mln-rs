@@ -67,14 +67,14 @@ pub fn backend_from_env() -> Result<Option<(BackendType, DeviceOptions)>, Error>
 /// A graphics backend's `error` as the engine's.
 #[cfg(has_any_backend)]
 pub(crate) fn gfx_error(error: mln_gfx::Error) -> Error {
-    let kind = match error.kind {
+    let kind = match error.kind() {
         mln_gfx::ErrorKind::InvalidArgument => ErrorKind::InvalidArgument,
         mln_gfx::ErrorKind::InvalidState => ErrorKind::InvalidState,
         mln_gfx::ErrorKind::Unsupported => ErrorKind::Unsupported,
         mln_gfx::ErrorKind::Failed => ErrorKind::Failed,
         mln_gfx::ErrorKind::NotFound => ErrorKind::NotFound,
     };
-    Error::new(kind, error.message)
+    Error::new(kind, error.into_message())
 }
 
 /// `size` as the graphics backends take it.

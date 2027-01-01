@@ -337,7 +337,7 @@ pub(crate) fn import_android_hardware_buffer(
     let loader = device
         .shared
         .android_hardware_buffer()
-        .ok_or_else(|| GpuError::Unsupported("the Vulkan device imports no Android hardware buffers".into()))?;
+        .ok_or_else(|| GpuError::unsupported("the Vulkan device imports no Android hardware buffers"))?;
     let vk_device = device.ash_device();
     let size = ahb.size();
     let mut external = vk::ExternalMemoryImageCreateInfo::default()
@@ -357,7 +357,7 @@ pub(crate) fn import_android_hardware_buffer(
     // SAFETY: valid external image create info on a device with the extension.
     let image = device
         .note_loss("creating an AHardwareBuffer image", unsafe { vk_device.create_image(&info, None) })
-        .map_err(|e| GpuError::Invalid(format!("creating AHardwareBuffer VkImage failed: {e}")))?;
+        .map_err(|e| GpuError::invalid(format!("creating AHardwareBuffer VkImage failed: {e}")))?;
 
     let mut props = vk::AndroidHardwareBufferPropertiesANDROID::default();
     let ahb_ptr = ahb.buffer() as *mut std::ffi::c_void;
@@ -367,7 +367,7 @@ pub(crate) fn import_android_hardware_buffer(
     }) {
         // SAFETY: freshly created unused image.
         unsafe { vk_device.destroy_image(image, None) };
-        return Err(GpuError::Invalid(format!("reading AHardwareBuffer properties failed: {e}")));
+        return Err(GpuError::invalid(format!("reading AHardwareBuffer properties failed: {e}")));
     }
     // SAFETY: plain physical device query.
     let types =
@@ -375,7 +375,7 @@ pub(crate) fn import_android_hardware_buffer(
     let Some(mem_type) = exported_target::memory_type(props.memory_type_bits, &types, false) else {
         // SAFETY: freshly created unused image.
         unsafe { vk_device.destroy_image(image, None) };
-        return Err(GpuError::Invalid("no Vulkan memory type supports this AHardwareBuffer".into()));
+        return Err(GpuError::invalid("no Vulkan memory type supports this AHardwareBuffer"));
     };
     let mut import = vk::ImportAndroidHardwareBufferInfoANDROID::default().buffer(ahb_ptr);
     let mut dedicated = vk::MemoryDedicatedAllocateInfo::default().image(image);
@@ -392,7 +392,7 @@ pub(crate) fn import_android_hardware_buffer(
         Err(e) => {
             // SAFETY: freshly created unused image.
             unsafe { vk_device.destroy_image(image, None) };
-            return Err(GpuError::Invalid(format!("importing AHardwareBuffer memory failed: {e}")));
+            return Err(GpuError::invalid(format!("importing AHardwareBuffer memory failed: {e}")));
         }
     };
     // SAFETY: binding freshly imported memory to freshly created image.
@@ -404,7 +404,7 @@ pub(crate) fn import_android_hardware_buffer(
             vk_device.destroy_image(image, None);
             vk_device.free_memory(memory, None);
         }
-        return Err(GpuError::Invalid(format!("binding AHardwareBuffer memory failed: {e}")));
+        return Err(GpuError::invalid(format!("binding AHardwareBuffer memory failed: {e}")));
     }
     Ok((image, memory))
 }

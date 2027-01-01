@@ -106,7 +106,7 @@ impl TileSourceType {
     ) -> Result<Self, Error> {
         let parser: CustomSourceParser = Arc::new(move |id, options| {
             let (options, provider) = create(id, options)?;
-            let instance = Instance::new(options, provider).map_err(|e| e.message)?;
+            let instance = Instance::new(options, provider).map_err(Error::into_message)?;
             Ok(Arc::new(instance))
         });
         Self::register_type(builder, name, kind, Some(parser))

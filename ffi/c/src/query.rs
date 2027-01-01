@@ -418,9 +418,7 @@ pub(crate) unsafe extern "C" fn mln_map_get_cluster_expansion_zoom(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::generated::types::{
-        MLN_STATUS_INVALID_ARGUMENT, mln_rendered_query_geometry_data, mln_screen_box, mln_screen_line_string,
-    };
+    use crate::generated::types::{mln_rendered_query_geometry_data, mln_screen_box, mln_screen_line_string};
 
     fn view(text: &'static str) -> mln_buffer_view {
         mln_buffer_view { data: text.as_ptr().cast(), size: text.len() }
@@ -432,7 +430,7 @@ mod tests {
 
     fn message(result: Result<impl Sized, Error>) -> String {
         let error = result.err().unwrap();
-        assert_eq!(error.status(), MLN_STATUS_INVALID_ARGUMENT);
+        assert_eq!(error.kind(), crate::error::ErrorKind::InvalidArgument);
         error.message().to_owned()
     }
 

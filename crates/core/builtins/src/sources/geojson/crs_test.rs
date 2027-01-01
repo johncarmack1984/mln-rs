@@ -151,7 +151,7 @@ fn clustered_data_with_a_feature_that_is_not_a_point_fails_as_in_mercator() {
         {"type": "Feature", "properties": {}, "geometry": {"type": "LineString", "coordinates": [[0, 0], [1, 1]]}}]}"#;
     let options = Arc::new(GeoJSONOptions { cluster: true, ..GeoJSONOptions::default() });
     let error = |world| create_geojson_data_in(geojson(line), &options, world).unwrap_err();
-    assert_eq!(error(&WorldMapping::default()).message, error(&identity()).message);
+    assert_eq!(error(&WorldMapping::default()).message(), error(&identity()).message());
 }
 
 /// The style of `json`, against the built-ins' registry.

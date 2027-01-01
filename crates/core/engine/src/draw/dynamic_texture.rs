@@ -351,7 +351,7 @@ fn blit_queued(
             let bitmap = &glyph.bitmap;
             let glyph_bpp = if bitmap.is_color() { 4usize } else { 1usize };
             if glyph_bpp != bpp {
-                return Err(mln_gfx::gpu::GpuError::Invalid(
+                return Err(mln_gfx::gpu::GpuError::invalid(
                     "glyph pixel format does not match atlas texture format".to_owned(),
                 ));
             }
@@ -736,7 +736,10 @@ impl DynamicTexture {
                     context.fail(format!("Copying a dynamic image failed: {error}"));
                     // Retain transient failures for retry on the next frame;
                     // permanent invalid/unsupported frames would fail every frame.
-                    if !matches!(error, mln_gfx::gpu::GpuError::Invalid(_) | mln_gfx::gpu::GpuError::Unsupported(_)) {
+                    if !matches!(
+                        error.kind(),
+                        mln_gfx::gpu::GpuErrorKind::Invalid(_) | mln_gfx::gpu::GpuErrorKind::Unsupported(_)
+                    ) {
                         for (id, frame, bin_regions) in entries {
                             self.copies.insert(id, (frame, bin_regions));
                         }
@@ -788,7 +791,7 @@ mod tests {
         page.add_image(vec![42; 64], Size::new(8, 8), None).unwrap();
         page.add_image(vec![24; 64], Size::new(8, 8), None).unwrap();
 
-        let error = Some(GpuError::OutOfMemory("atlas".to_owned()));
+        let error = Some(GpuError::out_of_memory("atlas"));
         if creation {
             gpu.next_texture_creation_error = error;
         } else {
@@ -998,7 +1001,7 @@ mod tests {
         page.queue_upload(right.id(), *right.rectangle(), vec![9; 16 * 16 * 4]);
         let _ = blocker;
 
-        gpu.next_texture_write_error = Some(GpuError::OutOfMemory("first batch".to_owned()));
+        gpu.next_texture_write_error = Some(GpuError::out_of_memory("first batch"));
         page.upload(&mut gpu, &mut context);
         assert!(context.device().take_failure().is_some());
         assert_eq!(page.queued_uploads().len(), 1, "only the failed batch stays queued");
@@ -1154,7 +1157,7 @@ mod tests {
         ));
         page.queue_frame(bin.id(), *bin.rectangle(), &frame, 2, false);
 
-        gpu.next_texture_write_error = Some(GpuError::OutOfMemory("copy".to_owned()));
+        gpu.next_texture_write_error = Some(GpuError::out_of_memory("copy"));
         page.upload(&mut gpu, &mut context);
         assert!(context.device().take_failure().is_some());
         assert!(page.queued_copies(bin.id()).is_some());

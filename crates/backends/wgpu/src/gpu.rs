@@ -110,7 +110,7 @@ impl Pages {
                     mapped_at_creation: false,
                 })
             })
-            .map_err(|error| GpuError::Invalid(format!("{label}: {error}")))
+            .map_err(|error| GpuError::invalid(format!("{label}: {error}")))
         })
     }
 
@@ -425,7 +425,7 @@ impl WebGpu {
     /// Drains any pending asynchronous WebGPU error or device loss.
     fn take_error(&self) -> Result<(), GpuError> {
         if let Some(reason) = self.device.lost() {
-            return Err(GpuError::Invalid(reason.to_owned()));
+            return Err(GpuError::invalid(reason.to_owned()));
         }
         Ok(())
     }
@@ -449,9 +449,9 @@ impl WebGpu {
                 let writes = self.writes.encode(device);
                 queue.submit(writes.into_iter().chain([command_buffer]))
             })
-            .map_err(|error| GpuError::Invalid(format!("submit: {error}")))?
+            .map_err(|error| GpuError::invalid(format!("submit: {error}")))?
         };
-        let submission = submission.ok_or_else(|| GpuError::Invalid("WebGPU submission failed".to_owned()))?;
+        let submission = submission.ok_or_else(|| GpuError::invalid("WebGPU submission failed"))?;
         self.writes.submitted();
         // Later writes on this queue now follow every copy of these images.
         self.image_sources.clear();
@@ -480,7 +480,7 @@ impl WebGpu {
         desc: &PassDesc<'_>,
     ) -> Result<(wgpu::RenderPass<'static>, Option<wgpu::TextureFormat>, Option<wgpu::TextureFormat>, u8), GpuError>
     {
-        let texture = |id| self.textures.get(id).ok_or(GpuError::UnknownId("texture"));
+        let texture = |id| self.textures.get(id).ok_or_else(|| GpuError::unknown_id("texture"));
         let color = desc
             .color
             .map(|attachment| {
@@ -568,7 +568,7 @@ impl WebGpu {
         while matches!(waited, Err(wgpu::PollError::Timeout)) && start.elapsed() < WAIT_AGAIN_LIMIT {
             waited = wait();
         }
-        waited.map(drop).map_err(|error| GpuError::Invalid(format!("waiting for the GPU: {error}")))
+        waited.map(drop).map_err(|error| GpuError::invalid(format!("waiting for the GPU: {error}")))
     }
 
     /// `size` bytes of a page that small uniform buffers share:
@@ -845,7 +845,7 @@ fn encode_draw_run<'a>(
         {
             let (group, offset) = index_table
                 .get(draw.global_index)
-                .ok_or_else(|| GpuError::Invalid(format!("global index {}", draw.global_index)))?;
+                .ok_or_else(|| GpuError::invalid(format!("global index {}", draw.global_index)))?;
             encoder.set_bind_group(slot, group, &[offset]);
             ids.global_index = Some(draw.global_index);
             if let Some(held) = bound.groups.get_mut(slot as usize) {
@@ -1065,7 +1065,7 @@ impl Gpu for WebGpu {
     }
 
     fn write_buffer(&mut self, buffer: BufferId, offset: u64, data: &[u8]) -> Result<(), GpuError> {
-        let entry = self.buffers.get_mut(buffer).ok_or(GpuError::UnknownId("buffer"))?;
+        let entry = self.buffers.get_mut(buffer).ok_or_else(|| GpuError::unknown_id("buffer"))?;
         validation::check_write(offset, data.len(), entry.size)?;
         let end = offset + data.len() as u64;
         // Where the rest of a buffer in a page still holds its zeros, they
@@ -1086,12 +1086,12 @@ impl Gpu for WebGpu {
     fn create_texture(&mut self, desc: &TextureDesc<'_>) -> Result<TextureId, GpuError> {
         let max = self.caps.max_texture_size;
         if desc.size.width == 0 || desc.size.height == 0 || desc.size.width > max || desc.size.height > max {
-            return Err(GpuError::Invalid(format!("{}: a texture of {:?}", desc.label, desc.size)));
+            return Err(GpuError::invalid(format!("{}: a texture of {:?}", desc.label, desc.size)));
         }
         let sample_count = validation::check_samples(desc, self.caps.sample_counts)?;
         let mip_level_count = validation::check_mips(desc)?;
         if desc.usage.sampled && desc.format.has_stencil() {
-            return Err(GpuError::Unsupported(format!("{}: sampling a {:?} texture", desc.label, desc.format)));
+            return Err(GpuError::unsupported(format!("{}: sampling a {:?} texture", desc.label, desc.format)));
         }
         let mut usage = wgpu::TextureUsages::empty();
         if desc.usage.sampled {
@@ -1121,7 +1121,7 @@ impl Gpu for WebGpu {
         }
         let required = format.required_features();
         if !self.device.device().features().contains(required) {
-            return Err(GpuError::Unsupported(format!("{:?} textures need {required:?}", desc.format)));
+            return Err(GpuError::unsupported(format!("{:?} textures need {required:?}", desc.format)));
         }
         let texture = self.validated(desc.label, |device| {
             device.create_texture(&wgpu::TextureDescriptor {
@@ -1167,18 +1167,20 @@ impl Gpu for WebGpu {
             return Err(open_pass("copying an image"));
         }
         let src = match source {
-            CopySource::Texture(id) => &self.textures.get(id).ok_or(GpuError::UnknownId("source texture"))?.texture,
+            CopySource::Texture(id) => {
+                &self.textures.get(id).ok_or_else(|| GpuError::unknown_id("source texture"))?.texture
+            }
             CopySource::External(image) => {
                 let image = image
                     .downcast_ref::<crate::WebGpuImage>()
-                    .ok_or_else(|| GpuError::Unsupported("expected a WebGPU image".into()))?;
+                    .ok_or_else(|| GpuError::unsupported("expected a WebGPU image"))?;
                 if self.device.device() != &image.device {
-                    return Err(GpuError::Invalid("wrong WebGPU device".into()));
+                    return Err(GpuError::invalid("wrong WebGPU device"));
                 }
                 image.texture()
             }
         };
-        let dst = &self.textures.get(texture).ok_or(GpuError::UnknownId("texture"))?.texture;
+        let dst = &self.textures.get(texture).ok_or_else(|| GpuError::unknown_id("texture"))?.texture;
         let device = self.device.device();
         if src == dst
             || src.format() != wgpu::TextureFormat::Rgba8Unorm
@@ -1188,7 +1190,7 @@ impl Gpu for WebGpu {
             || !src.usage().contains(wgpu::TextureUsages::COPY_SRC)
             || !dst.usage().contains(wgpu::TextureUsages::COPY_DST)
         {
-            return Err(GpuError::Invalid("incompatible WebGPU image".into()));
+            return Err(GpuError::invalid("incompatible WebGPU image"));
         }
         for copy in regions {
             copy.validate(Size::new(src.width(), src.height()), Size::new(dst.width(), dst.height()))?;
@@ -1217,12 +1219,12 @@ impl Gpu for WebGpu {
     }
 
     fn write_texture(&mut self, texture: TextureId, region: TextureRegion, data: &[u8]) -> Result<(), GpuError> {
-        let texture = &self.textures.get(texture).ok_or(GpuError::UnknownId("texture"))?.texture;
+        let texture = &self.textures.get(texture).ok_or_else(|| GpuError::unknown_id("texture"))?.texture;
         if !texture.usage().contains(wgpu::TextureUsages::COPY_DST) {
-            return Err(GpuError::Invalid("a write to a texture that isn't sampled".to_owned()));
+            return Err(GpuError::invalid("a write to a texture that isn't sampled"));
         }
         let format = from_wgpu_format(texture.format())
-            .ok_or_else(|| GpuError::Invalid(format!("{:?} textures take no writes", texture.format())))?;
+            .ok_or_else(|| GpuError::invalid(format!("{:?} textures take no writes", texture.format())))?;
         let size = Size::new(texture.width(), texture.height());
         let bytes_per_row = region.write_bytes_per_row(size, format, data)?;
         self.device.queue().write_texture(
@@ -1248,9 +1250,9 @@ impl Gpu for WebGpu {
         if self.pass.is_some() {
             return Err(open_pass("generating mips"));
         }
-        let texture = self.textures.get_mut(texture).ok_or(GpuError::UnknownId("texture"))?;
+        let texture = self.textures.get_mut(texture).ok_or_else(|| GpuError::unknown_id("texture"))?;
         if texture.levels.is_empty() {
-            return Err(GpuError::Invalid("generating the mips of a texture without them".to_owned()));
+            return Err(GpuError::invalid("generating the mips of a texture without them"));
         }
         let device = self.device.device();
         let encoder = self.encoder.get_or_insert_with(|| {
@@ -1313,7 +1315,7 @@ impl Gpu for WebGpu {
     fn create_shader(&mut self, key: &ShaderKey) -> Result<ShaderId, GpuError> {
         let declared = key.program();
         let source =
-            declared.sources.wgsl.ok_or_else(|| GpuError::Unsupported(format!("{} has no WGSL", declared.name)))?;
+            declared.sources.wgsl.ok_or_else(|| GpuError::unsupported(format!("{} has no WGSL", declared.name)))?;
         let program = shader_program::compile(self.device.device(), self.index_table.layout(), key, source)?;
         Ok(self.shaders.insert(program))
     }
@@ -1361,7 +1363,7 @@ impl Gpu for WebGpu {
             let mut entries = Vec::new();
             let mut bound = Vec::with_capacity(reads.len());
             for &read in reads {
-                let missing = || GpuError::Invalid(format!("{} has no entry for {read:?}", shader.name()));
+                let missing = || GpuError::invalid(format!("{} has no entry for {read:?}", shader.name()));
                 match read {
                     ShaderBinding::Buffer { id, .. } => {
                         let BufferRange { buffer, offset, size } = desc.buffer(id).ok_or_else(missing)?;
@@ -1542,7 +1544,7 @@ impl Gpu for WebGpu {
         if let Some(mut open) = self.pass.take() {
             let Some(color_format) = open.color_format else {
                 self.pass = Some(open);
-                return Err(GpuError::Unsupported("a custom layer's pass without a color attachment".to_owned()));
+                return Err(GpuError::unsupported("a custom layer's pass without a color attachment"));
             };
             let depth_stencil_format = open.depth_stencil_format;
             let sample_count = u32::from(open.sample_count);
@@ -1583,7 +1585,7 @@ impl Gpu for WebGpu {
             return Err(open_pass("a flush"));
         }
         if let Some(reason) = self.device.lost() {
-            return Err(GpuError::Invalid(reason.to_owned()));
+            return Err(GpuError::invalid(reason.to_owned()));
         }
         if wait == Wait::No && self.encoder.is_none() && self.writes.is_empty() {
             // The work that read the retired slots is all submitted.
@@ -1607,7 +1609,7 @@ impl Gpu for WebGpu {
         }
         let entry = self.textures.get(texture);
         let readback = validation::check_readback(entry.map(texture_info), region)?;
-        let texture = entry.map(|entry| entry.texture.clone()).ok_or(GpuError::UnknownId("texture"))?;
+        let texture = entry.map(|entry| entry.texture.clone()).ok_or_else(|| GpuError::unknown_id("texture"))?;
         let padded_bytes_per_row = readback.bytes_per_row.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as usize);
         let (width, rows) = (region.size.width, region.size.height);
         let size = (padded_bytes_per_row * rows as usize) as u64;
@@ -1657,7 +1659,7 @@ impl Gpu for WebGpu {
     }
 
     fn take_readback(&mut self, readback: ReadbackId, wait: Wait) -> Result<Option<Vec<u8>>, GpuError> {
-        let entry = self.readbacks.get(readback).ok_or(GpuError::UnknownId("readback"))?;
+        let entry = self.readbacks.get(readback).ok_or_else(|| GpuError::unknown_id("readback"))?;
         let mapped = Arc::clone(&entry.mapped);
         if mapped.get().is_none() {
             if wait == Wait::UntilDone {
@@ -1673,15 +1675,15 @@ impl Gpu for WebGpu {
             return Ok(None);
         };
         let Readback { buffer, padded_bytes_per_row, bytes_per_row, rows, .. } =
-            self.readbacks.remove(readback).ok_or(GpuError::UnknownId("readback"))?;
+            self.readbacks.remove(readback).ok_or_else(|| GpuError::unknown_id("readback"))?;
         if let Err(error) = mapped {
-            return Err(GpuError::Invalid(format!("mapping a readback: {error}")));
+            return Err(GpuError::invalid(format!("mapping a readback: {error}")));
         }
         let texels = {
             let range = match buffer.get_mapped_range(..) {
                 Ok(range) => range,
                 Err(error) => {
-                    return Err(GpuError::Invalid(format!("a readback's range: {error}")));
+                    return Err(GpuError::invalid(format!("a readback's range: {error}")));
                 }
             };
             if padded_bytes_per_row == bytes_per_row {

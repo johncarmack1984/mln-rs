@@ -162,12 +162,12 @@ impl Solid {
 
 /// Whether `result` is the error of a call that breaks a rule.
 fn invalid<T>(result: &Result<T, GpuError>) -> bool {
-    matches!(result, Err(GpuError::Invalid(_)))
+    matches!(result, Err(e) if matches!(e.kind(), mln_gfx::gpu::GpuErrorKind::Invalid(_)))
 }
 
 /// Checks that `gpu` rejects calls that break the rules of
 /// [`validation`](mln_gfx::gpu::validation) and the calls' own, as
-/// [`GpuError::Invalid`], and takes the same calls without the fault.
+/// [`GpuError::invalid`], and takes the same calls without the fault.
 /// Returns the error of a call that should succeed.
 ///
 /// # Panics
@@ -320,7 +320,7 @@ pub fn foreign_ids<G: Gpu>(first: &mut G, second: &mut G) -> Result<(), GpuError
     let theirs = solid(first, TextureFormat::Rgba8Unorm, [1.0, 0.0, 0.0, 1.0])?;
     let ours = solid(second, TextureFormat::Rgba8Unorm, [0.0, 1.0, 0.0, 1.0])?;
 
-    let unknown = |result: Result<(), GpuError>, what| matches!(result, Err(GpuError::UnknownId(kind)) if kind == what);
+    let unknown = |result: Result<(), GpuError>, what| matches!(result, Err(ref e) if matches!(e.kind(), mln_gfx::gpu::GpuErrorKind::UnknownId(kind) if *kind == what));
     assert!(unknown(second.write_buffer(theirs.quad, 0, &[0; 4]), "buffer"), "a write to their buffer");
     let entries = [BindGroupEntry::Buffer {
         id: const { BACKGROUND.buffer_id("props") },
@@ -421,7 +421,7 @@ pub fn max_blend(gpu: &mut impl Gpu) -> Result<(), GpuError> {
 
 /// Checks that a backend draws a triangle strip, a triangle fan and a line
 /// loop as they are, or fails to make the pipeline with
-/// [`GpuError::Unsupported`]: the fan covers the target, as the strip
+/// [`GpuError::unsupported`]: the fan covers the target, as the strip
 /// does, and the loop's last segment closes it. Returns the error of a call
 /// that should succeed.
 ///
@@ -448,7 +448,7 @@ pub fn topologies(gpu: &mut impl Gpu) -> Result<(), GpuError> {
         desc.state.primitive = primitive;
         let pipeline = match gpu.create_pipeline(&desc) {
             Ok(pipeline) => pipeline,
-            Err(GpuError::Unsupported(_)) => continue,
+            Err(error) if matches!(error.kind(), mln_gfx::gpu::GpuErrorKind::Unsupported(_)) => continue,
             Err(error) => return Err(error),
         };
         let geometry = background_geometry(gpu, frame.shader, vertices, in_order)?;
@@ -1421,7 +1421,7 @@ pub fn readbacks(gpu: &mut impl Gpu) -> Result<(), GpuError> {
 
     let take = |gpu: &mut _, readback| -> Result<Vec<u8>, GpuError> {
         Gpu::take_readback(gpu, readback, Wait::UntilDone)?
-            .ok_or_else(|| GpuError::Invalid("a readback that was waited for has no texels".to_owned()))
+            .ok_or_else(|| GpuError::invalid("a readback that was waited for has no texels"))
     };
     let (red, black) = ([255, 0, 0, 255], [0, 0, 0, 255]);
     let pixels = match gpu.take_readback(whole, Wait::No)? {
@@ -1440,7 +1440,10 @@ pub fn readbacks(gpu: &mut impl Gpu) -> Result<(), GpuError> {
     expect_all(take(gpu, cleared_corner)?, black, "the later frame");
     expect_all(take(gpu, red_corner)?, red, "the earlier frame, after the later one's");
     expect_all(take(gpu, black_corner)?, black, "the bottom left");
-    assert!(matches!(gpu.take_readback(whole, Wait::UntilDone), Err(GpuError::UnknownId("readback"))), "taken already");
+    assert!(
+        matches!(gpu.take_readback(whole, Wait::UntilDone), Err(ref e) if matches!(e.kind(), mln_gfx::gpu::GpuErrorKind::UnknownId("readback"))),
+        "taken already"
+    );
 
     // Writes before a readback reach it, and those after it don't. The
     // part written covers both rows, since a backend may read rows back in
@@ -1486,7 +1489,9 @@ pub fn readbacks(gpu: &mut impl Gpu) -> Result<(), GpuError> {
 
     let dropped = gpu.read_texture(written, part)?;
     gpu.destroy(ResourceId::Readback(dropped))?;
-    assert!(matches!(gpu.take_readback(dropped, Wait::UntilDone), Err(GpuError::UnknownId("readback"))));
+    assert!(
+        matches!(gpu.take_readback(dropped, Wait::UntilDone), Err(ref e) if matches!(e.kind(), mln_gfx::gpu::GpuErrorKind::UnknownId("readback")))
+    );
     let depth = gpu.create_texture(&TextureDesc {
         label: "depth",
         size,
@@ -1509,16 +1514,22 @@ pub fn readbacks(gpu: &mut impl Gpu) -> Result<(), GpuError> {
     assert!(invalid(&gpu.write_texture(written, TextureRegion::whole(size), &[0; 4])), "a write of too few bytes");
     gpu.destroy(ResourceId::Texture(written))?;
     let gone = gpu.read_texture(written, part);
-    assert!(matches!(gone, Err(GpuError::UnknownId("texture"))), "a destroyed texture");
+    assert!(
+        matches!(gone, Err(ref e) if matches!(e.kind(), mln_gfx::gpu::GpuErrorKind::UnknownId("texture"))),
+        "a destroyed texture"
+    );
     let gone = gpu.write_texture(written, part, &[0; 4 * 2 * 2]);
-    assert!(matches!(gone, Err(GpuError::UnknownId("texture"))), "a write to a destroyed texture");
+    assert!(
+        matches!(gone, Err(ref e) if matches!(e.kind(), mln_gfx::gpu::GpuErrorKind::UnknownId("texture"))),
+        "a write to a destroyed texture"
+    );
     Ok(())
 }
 
 /// Checks destroying what pipelines, bindings and geometry were made of. In
 /// debug builds, destroying a buffer, texture, sampler or shader that live
 /// pipelines, bindings or geometry were made of fails with
-/// [`GpuError::InUse`] and keeps it, so that it draws as before, until the
+/// [`GpuError::in_use`] and keeps it, so that it draws as before, until the
 /// last of them goes. Then it destroys, calls that name it fail, and the
 /// work recorded before, flushed or not, reads it until done. Returns the
 /// error of a call that should succeed.
@@ -1592,7 +1603,7 @@ pub fn resources_in_use<G: Gpu>(gpu: &mut G) -> Result<(), GpuError> {
 
     let buffers = [paint_buffer, props_buffer, projection_buffer, vertices, indices].map(ResourceId::Buffer);
     let resources: Vec<ResourceId> = buffers.into_iter().chain([image.into(), sampler.into()]).collect();
-    let in_use = |result: Result<(), GpuError>| matches!(result, Err(GpuError::InUse(_)));
+    let in_use = |result: Result<(), GpuError>| matches!(result, Err(ref e) if matches!(e.kind(), mln_gfx::gpu::GpuErrorKind::InUse(_)));
     if cfg!(debug_assertions) {
         gpu.destroy(first.into())?;
         for resource in resources.iter().copied().chain([shader.into()]) {
@@ -1612,15 +1623,23 @@ pub fn resources_in_use<G: Gpu>(gpu: &mut G) -> Result<(), GpuError> {
     for &resource in &resources {
         gpu.destroy(resource)?;
     }
-    assert!(matches!(gpu.write_buffer(props_buffer, 0, props), Err(GpuError::UnknownId("buffer"))));
+    assert!(
+        matches!(gpu.write_buffer(props_buffer, 0, props), Err(ref e) if matches!(e.kind(), mln_gfx::gpu::GpuErrorKind::UnknownId("buffer")))
+    );
     let destroyed = gpu.create_bindings(&BindingsDesc { label: "destroyed", shader, entries: &entries });
-    assert!(matches!(destroyed, Err(GpuError::UnknownId(_))), "bindings of destroyed resources");
+    assert!(
+        matches!(destroyed, Err(ref e) if matches!(e.kind(), mln_gfx::gpu::GpuErrorKind::UnknownId(_))),
+        "bindings of destroyed resources"
+    );
     let destroyed = gpu.create_geometry(&GeometryDesc {
         shader,
         vertex_buffers: &[vertex_buffer(&layouts[0], vertices, 0)],
         index_buffer: indices,
     });
-    assert!(matches!(destroyed, Err(GpuError::UnknownId("buffer"))), "geometry of destroyed buffers");
+    assert!(
+        matches!(destroyed, Err(ref e) if matches!(e.kind(), mln_gfx::gpu::GpuErrorKind::UnknownId("buffer"))),
+        "geometry of destroyed buffers"
+    );
     if cfg!(debug_assertions) {
         assert!(in_use(gpu.destroy(shader.into())), "the shader, which the pipeline was made of");
     }
@@ -1632,7 +1651,10 @@ pub fn resources_in_use<G: Gpu>(gpu: &mut G) -> Result<(), GpuError> {
         state: fixed(ColorMode::unblended(), StencilState::from(&StencilMode::disabled())),
         targets: RGBA8,
     });
-    assert!(matches!(destroyed, Err(GpuError::UnknownId("shader"))), "a pipeline of a destroyed shader");
+    assert!(
+        matches!(destroyed, Err(ref e) if matches!(e.kind(), mln_gfx::gpu::GpuErrorKind::UnknownId("shader"))),
+        "a pipeline of a destroyed shader"
+    );
     red(gpu, flushed, "the frame flushed before the destroys")?;
     red(gpu, recorded, "the frame recorded before the destroys")?;
     gpu.flush(Wait::UntilDone)
@@ -1987,22 +2009,16 @@ pub fn msaa_resolve(gpu: &mut impl Gpu) -> Result<(), GpuError> {
     assert!(has_blended, "expected anti-aliased intermediate gray pixels along the diagonal edge ({samples}x MSAA)");
 
     // 2. Transient attachments reject LoadOp::Load and StoreOp::Store.
-    assert!(matches!(
-        gpu.begin_pass(&PassDesc {
-            label: "invalid transient store",
-            color: Some(ColorAttachment::stored(transient_color, LoadOp::Clear(BLACK))),
-            depth_stencil: None,
-        }),
-        Err(GpuError::Invalid(_))
-    ));
-    assert!(matches!(
-        gpu.begin_pass(&PassDesc {
-            label: "invalid transient load",
-            color: Some(ColorAttachment::resolved(transient_color, LoadOp::Load, resolved)),
-            depth_stencil: None,
-        }),
-        Err(GpuError::Invalid(_))
-    ));
+    assert!(invalid(&gpu.begin_pass(&PassDesc {
+        label: "invalid transient store",
+        color: Some(ColorAttachment::stored(transient_color, LoadOp::Clear(BLACK))),
+        depth_stencil: None,
+    })));
+    assert!(invalid(&gpu.begin_pass(&PassDesc {
+        label: "invalid transient load",
+        color: Some(ColorAttachment::resolved(transient_color, LoadOp::Load, resolved)),
+        depth_stencil: None,
+    })));
 
     // 3. Suspended/resumed non-transient MSAA pass (store in pass 1, load + resolve in pass 2).
     gpu.begin_pass(&PassDesc {

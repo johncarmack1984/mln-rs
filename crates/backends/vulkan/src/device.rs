@@ -359,7 +359,7 @@ impl LibraryInstance {
                     // driver overrides or filters, fall back to loading
                     // MoltenVK directly.
                     Err(error)
-                        if error.kind == mln_gfx::ErrorKind::Unsupported
+                        if error.kind() == mln_gfx::ErrorKind::Unsupported
                             && [
                                 "VK_DRIVER_FILES",
                                 "VK_ICD_FILENAMES",

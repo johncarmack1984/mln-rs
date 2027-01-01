@@ -6,6 +6,8 @@
 //! case by case have their own types instead, such as a style's load error or
 //! a resource request's error.
 
+use std::borrow::Cow;
+
 /// What went wrong, as a caller would react to it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, mln_wire::Wire)]
 pub enum ErrorKind {
@@ -14,6 +16,8 @@ pub enum ErrorKind {
     /// The call doesn't fit the current state, such as adding a layer to a
     /// style that hasn't loaded.
     InvalidState,
+    /// The call ran on a thread other than the one the object belongs to.
+    WrongThread,
     /// The platform, the build or the render target lacks the feature.
     Unsupported,
     /// The library or the platform hit an error, such as a malformed tile or
@@ -31,53 +35,110 @@ pub enum ErrorKind {
     AlreadyExists,
 }
 
-/// A failed call: its [`ErrorKind`] and a message that says what failed.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, thiserror::Error, mln_wire::Wire)]
-#[error("{message}")]
-pub struct Error {
-    pub kind: ErrorKind,
-    pub message: String,
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct ErrorInner {
+    kind: ErrorKind,
+    message: Cow<'static, str>,
 }
 
+/// A failed call: its [`ErrorKind`] and a message that says what failed.
+///
+/// Boxed so `Result<(), Error>` is one pointer wide.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, thiserror::Error)]
+#[error("{}", .0.message)]
+pub struct Error(Box<ErrorInner>);
+
 impl Error {
-    pub fn new(kind: ErrorKind, message: impl Into<String>) -> Self {
-        Error { kind, message: message.into() }
+    #[cold]
+    #[inline(never)]
+    fn boxed(kind: ErrorKind, message: Cow<'static, str>) -> Self {
+        Error(Box::new(ErrorInner { kind, message }))
     }
 
-    pub fn invalid_argument(message: impl Into<String>) -> Self {
+    #[cold]
+    pub fn new(kind: ErrorKind, message: impl Into<Cow<'static, str>>) -> Self {
+        Error::boxed(kind, message.into())
+    }
+
+    #[cold]
+    pub fn invalid_argument(message: impl Into<Cow<'static, str>>) -> Self {
         Error::new(ErrorKind::InvalidArgument, message)
     }
 
-    pub fn invalid_state(message: impl Into<String>) -> Self {
+    #[cold]
+    pub fn invalid_state(message: impl Into<Cow<'static, str>>) -> Self {
         Error::new(ErrorKind::InvalidState, message)
     }
 
-    pub fn unsupported(message: impl Into<String>) -> Self {
+    #[cold]
+    pub fn wrong_thread(message: impl Into<Cow<'static, str>>) -> Self {
+        Error::new(ErrorKind::WrongThread, message)
+    }
+
+    #[cold]
+    pub fn unsupported(message: impl Into<Cow<'static, str>>) -> Self {
         Error::new(ErrorKind::Unsupported, message)
     }
 
-    pub fn failed(message: impl Into<String>) -> Self {
+    #[cold]
+    pub fn failed(message: impl Into<Cow<'static, str>>) -> Self {
         Error::new(ErrorKind::Failed, message)
     }
 
-    pub fn cancelled(message: impl Into<String>) -> Self {
+    #[cold]
+    pub fn cancelled(message: impl Into<Cow<'static, str>>) -> Self {
         Error::new(ErrorKind::Cancelled, message)
     }
 
-    pub fn busy(message: impl Into<String>) -> Self {
+    #[cold]
+    pub fn busy(message: impl Into<Cow<'static, str>>) -> Self {
         Error::new(ErrorKind::Busy, message)
     }
 
-    pub fn target_lost(message: impl Into<String>) -> Self {
+    #[cold]
+    pub fn target_lost(message: impl Into<Cow<'static, str>>) -> Self {
         Error::new(ErrorKind::TargetLost, message)
     }
 
-    pub fn not_found(message: impl Into<String>) -> Self {
+    #[cold]
+    pub fn not_found(message: impl Into<Cow<'static, str>>) -> Self {
         Error::new(ErrorKind::NotFound, message)
     }
 
-    pub fn already_exists(message: impl Into<String>) -> Self {
+    #[cold]
+    pub fn already_exists(message: impl Into<Cow<'static, str>>) -> Self {
         Error::new(ErrorKind::AlreadyExists, message)
+    }
+
+    /// What went wrong.
+    #[must_use]
+    pub fn kind(&self) -> ErrorKind {
+        self.0.kind
+    }
+
+    /// The diagnostic message.
+    #[must_use]
+    pub fn message(&self) -> &str {
+        &self.0.message
+    }
+
+    /// Consumes the error and returns its owned message.
+    #[must_use]
+    pub fn into_message(self) -> String {
+        self.0.message.into_owned()
+    }
+}
+
+impl mln_wire::Wire for Error {
+    fn write(&self, writer: &mut mln_wire::Writer<'_>) {
+        self.0.kind.write(writer);
+        mln_wire::write_str(writer, &self.0.message);
+    }
+
+    fn read(reader: &mut mln_wire::Reader<'_>) -> Option<Self> {
+        let kind = ErrorKind::read(reader)?;
+        let message = String::read(reader)?;
+        Some(Error::new(kind, message))
     }
 }
 

@@ -1054,7 +1054,7 @@ impl LocalTarget {
         let size = gfx_size(size);
         let new_backend = match self.gfx.set_surface(surface, overlay, size) {
             Ok(()) => false,
-            Err(error) if error.kind == mln_style::error::ErrorKind::Unsupported => {
+            Err(error) if error.kind() == mln_style::error::ErrorKind::Unsupported => {
                 let surface = retry.ok_or(error)?;
                 self.gfx = surface_backend(&self.device, surface, None, size)?;
                 true

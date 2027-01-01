@@ -66,7 +66,7 @@ impl Elements {
             return Ok(object);
         }
         let count = self.data.len() / element_size;
-        let unsupported = || GpuError::Unsupported(format!("a GL buffer of {count} elements of {element_size} bytes"));
+        let unsupported = || GpuError::unsupported(format!("a GL buffer of {count} elements of {element_size} bytes"));
         let size = count.max(1).checked_mul(stride).ok_or_else(unsupported)?;
         let gl_size = i32::try_from(size).map_err(|_| unsupported())?;
         let allocate = self.object.is_none() || self.capacity < size;
@@ -84,7 +84,7 @@ impl Elements {
         let object = match self.object {
             Some(object) => object,
             // SAFETY: the context is current.
-            None => unsafe { gl.create_buffer() }.map_err(GpuError::Invalid)?,
+            None => unsafe { gl.create_buffer() }.map_err(GpuError::invalid)?,
         };
         // The written elements, at the aligned stride.
         let (offset, bytes): (usize, &[u8]) = if stride == element_size {

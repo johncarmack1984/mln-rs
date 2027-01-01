@@ -157,7 +157,7 @@ mod tests {
         let mut builder = RegistryBuilder::new();
         builder.add_projection_plugin(PlanarFeetPlugin).unwrap();
         let dup = builder.add_projection_plugin(PlanarFeetPlugin).unwrap_err();
-        assert_eq!(dup.status, Status::AlreadyExists);
+        assert_eq!(dup.status(), Status::AlreadyExists);
 
         let registry = builder.build();
         let world = registry.style().projection("acme:floor-feet").expect("registered").world();
@@ -194,6 +194,6 @@ mod tests {
     fn invalid_projection_plugin_returns_invalid_argument() {
         let mut builder = RegistryBuilder::new();
         let err = builder.add_projection_plugin(BadNamePlugin).unwrap_err();
-        assert_eq!(err.status, Status::InvalidArgument);
+        assert_eq!(err.status(), Status::InvalidArgument);
     }
 }

@@ -48,7 +48,7 @@ impl OfflineDatabase {
             let definition = match decode_offline_region_definition(&definition) {
                 Ok(definition) => definition,
                 Err(e) if skip_malformed => {
-                    tracing::error!(target: log_target::GENERAL, error = %e.message, "Skipping a malformed offline region");
+                    tracing::error!(target: log_target::GENERAL, error = %e.message(), "Skipping a malformed offline region");
                     continue;
                 }
                 Err(e) => return Err(e.into()),

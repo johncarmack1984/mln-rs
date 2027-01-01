@@ -404,7 +404,7 @@ impl Context {
     /// Writes the indexes of `handle` to a buffer, unless they have one.
     pub(crate) fn upload_indexes(&mut self, gpu: &mut dyn Gpu, handle: &IndexBuffer) -> Result<(), GpuError> {
         let Context { device, indexes, .. } = self;
-        indexes.get_mut(handle).ok_or(GpuError::UnknownId("indexes"))?.upload(gpu, device)
+        indexes.get_mut(handle).ok_or_else(|| GpuError::unknown_id("indexes"))?.upload(gpu, device)
     }
 
     /// Keeps `vertices` for the draws that share them, while a clone of the
@@ -510,7 +510,7 @@ impl Context {
         f: impl FnOnce(&mut Texture2D, &mut Device) -> Result<R, GpuError>,
     ) -> Result<R, GpuError> {
         let Context { device, textures, epochs, .. } = self;
-        let texture = textures.get_mut(handle).ok_or(GpuError::UnknownId("texture"))?;
+        let texture = textures.get_mut(handle).ok_or_else(|| GpuError::unknown_id("texture"))?;
         let before = texture.gpu_texture().map(|t| t.id());
         let result = f(texture, device);
         if texture.gpu_texture().map(|t| t.id()) != before {
@@ -557,7 +557,7 @@ impl Context {
     /// which is made mipmapped, from what the work recorded so far leaves in
     /// the first. Fails while a pass is open and for a texture not made.
     pub(crate) fn generate_mipmaps(&mut self, gpu: &mut dyn Gpu, handle: &Texture) -> Result<(), GpuError> {
-        let texture = self.gpu_texture(handle).ok_or(GpuError::UnknownId("texture"))?;
+        let texture = self.gpu_texture(handle).ok_or_else(|| GpuError::unknown_id("texture"))?;
         gpu.generate_mipmaps(texture.id())
     }
 
@@ -762,7 +762,7 @@ impl Context {
 /// Whether a build that failed with `error` fails again on the same device:
 /// any failure but running out of memory, which a later build may not.
 fn refused(error: &GpuError) -> bool {
-    !matches!(error, GpuError::OutOfMemory(_))
+    !matches!(error.kind(), mln_gfx::gpu::GpuErrorKind::OutOfMemory(_))
 }
 
 /// What a draw binds of the texture of `handle` in `textures`, through
@@ -777,7 +777,7 @@ fn bind(
     handle: &Texture,
     state: Option<SamplerState>,
 ) -> Result<(TextureId, SamplerId), GpuError> {
-    let texture = textures.get_mut(handle).ok_or(GpuError::UnknownId("texture"))?;
+    let texture = textures.get_mut(handle).ok_or_else(|| GpuError::unknown_id("texture"))?;
     let id = texture.bind(gpu, device)?;
     let sampler = if let Some(state) = state {
         sampler(samplers, gpu, state)?

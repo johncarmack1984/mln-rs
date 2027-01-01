@@ -122,7 +122,8 @@ mod tests {
 
     #[test]
     fn selectors_check_what_each_use_needs() {
-        let message = |selector: FeatureStateSelector, needs_feature| selector.key(needs_feature).unwrap_err().message;
+        let message =
+            |selector: FeatureStateSelector, needs_feature| selector.key(needs_feature).unwrap_err().into_message();
         let feature = FeatureStateSelector::feature("points", text("a"));
         assert_eq!(
             "feature state source_id must not be empty",

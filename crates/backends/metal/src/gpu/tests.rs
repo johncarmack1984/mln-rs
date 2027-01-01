@@ -130,7 +130,10 @@ fn a_destroyed_buffer_stays_for_the_flushes_before() {
         depth_stencil: None,
     };
     let texel = TextureRegion { x: 0, y: 0, size: Size { width: 1, height: 1 } };
-    assert!(matches!(gpu.write_texture(target, texel, &[0; 4]), Err(GpuError::Invalid(_))), "the target isn't sampled");
+    assert!(
+        matches!(gpu.write_texture(target, texel, &[0; 4]), Err(ref e) if matches!(e.kind(), mln_gfx::gpu::GpuErrorKind::Invalid(_))),
+        "the target isn't sampled"
+    );
     gpu.begin_pass(&pass).unwrap();
     gpu.end_pass().unwrap();
     gpu.flush(Wait::No).unwrap();
@@ -271,7 +274,9 @@ fn a_faulted_command_buffer_fails_flush_and_readback() {
     let readback = gpu.read_texture(target, TextureRegion::whole(Size { width: 4, height: 4 })).unwrap();
     let error = gpu.take_readback(readback, Wait::UntilDone).expect_err("a faulted command buffer fails readback");
     assert!(error.to_string().contains("readback fault"), "{error}");
-    assert!(matches!(gpu.take_readback(readback, Wait::No), Err(GpuError::UnknownId("readback"))));
+    assert!(
+        matches!(gpu.take_readback(readback, Wait::No), Err(ref e) if matches!(e.kind(), mln_gfx::gpu::GpuErrorKind::UnknownId("readback")))
+    );
 }
 
 #[test]
@@ -341,7 +346,7 @@ fn small_buffers_share_pages_and_zero_reused_slots() {
     for usage in [BufferUsage::Uniform, BufferUsage::Storage, BufferUsage::Vertex, BufferUsage::Index] {
         assert!(matches!(
             gpu.create_buffer(&BufferDesc { label: "huge", usage, size: u64::MAX }),
-            Err(GpuError::Invalid(_))
+            Err(ref e) if matches!(e.kind(), mln_gfx::gpu::GpuErrorKind::Invalid(_))
         ));
     }
 }

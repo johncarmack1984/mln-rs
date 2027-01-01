@@ -50,7 +50,7 @@ pub(crate) fn blocks(program: &Program) -> Result<String, GpuError> {
         if let Some(&(_, earlier)) = written.iter().find(|(name, _)| *name == block.name) {
             if earlier != size {
                 let name = program.name;
-                return Err(GpuError::Invalid(format!(
+                return Err(GpuError::invalid(format!(
                     "{name} reads {} with strides {earlier} and {size}",
                     block.name
                 )));

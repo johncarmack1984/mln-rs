@@ -241,7 +241,10 @@ pub fn clip_mask_and_background(gpu: &mut impl Gpu) -> Result<(), GpuError> {
         shader: frame.background_shader,
         entries: &frame.mask_entries,
     });
-    assert!(matches!(unbound, Err(GpuError::Invalid(_))), "bindings without the shader's buffers");
+    assert!(
+        matches!(unbound, Err(ref e) if matches!(e.kind(), mln_gfx::gpu::GpuErrorKind::Invalid(_))),
+        "bindings without the shader's buffers"
+    );
     Ok(())
 }
 
@@ -257,7 +260,7 @@ pub fn clip_mask_and_background(gpu: &mut impl Gpu) -> Result<(), GpuError> {
 pub fn prepared_shaders(gpu: &mut impl Gpu) -> Result<(), GpuError> {
     if let Some(job) = gpu.prepare_shader(&ShaderKey::new(&CLIPPING_MASK)) {
         assert!(gpu.prepares_shaders(), "prepare_shader returned a job while prepares_shaders is false");
-        std::thread::spawn(job).join().map_err(|_| GpuError::Invalid("the mask's job panicked".to_owned()))?;
+        std::thread::spawn(job).join().map_err(|_| GpuError::invalid("the mask's job panicked"))?;
     }
     drop(gpu.prepare_shader(&ShaderKey::new(&BACKGROUND)));
     draw_clipped_with(gpu, Prepare::Pipelines).map(drop)
@@ -280,7 +283,7 @@ fn pipeline(gpu: &mut impl Gpu, desc: &PipelineDesc<'_>, prepare: Prepare, run: 
     {
         assert!(gpu.prepares_pipelines(), "prepare_pipeline returned a job while prepares_pipelines is false");
         if run {
-            std::thread::spawn(job).join().map_err(|_| GpuError::Invalid("a pipeline's job panicked".to_owned()))?;
+            std::thread::spawn(job).join().map_err(|_| GpuError::invalid("a pipeline's job panicked"))?;
         }
     }
     gpu.create_pipeline(desc)
@@ -593,7 +596,10 @@ pub fn imported_textures<G: Gpu>(
     gpu.destroy(ResourceId::Texture(imported_depth_stencil))?;
     gpu.flush(Wait::UntilDone)?;
     let gone = gpu.begin_pass(&frame_pass(imported_color, imported_depth_stencil));
-    assert!(matches!(gone, Err(GpuError::UnknownId("texture"))), "a pass into destroyed imports");
+    assert!(
+        matches!(gone, Err(ref e) if matches!(e.kind(), mln_gfx::gpu::GpuErrorKind::UnknownId("texture"))),
+        "a pass into destroyed imports"
+    );
 
     let (color, depth_stencil) = (import(gpu, color)?, import(gpu, depth_stencil)?);
     check_clipped(&read(gpu, color)?);

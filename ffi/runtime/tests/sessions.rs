@@ -798,13 +798,13 @@ fn resizes_apply_in_order_and_publish_generations() {
 
     assert_eq!(
         ErrorKind::InvalidArgument,
-        session.resize(LogicalExtent::new(Size::new(0, 48), 1.0), Reply::ignore()).unwrap_err().kind
+        session.resize(LogicalExtent::new(Size::new(0, 48), 1.0), Reply::ignore()).unwrap_err().kind()
     );
     demand(&session, DemandMode::Force, 302);
     let size = Size::new(96, 48);
     let applied = wait(|r| session.resize(LogicalExtent::new(size, 1.0), r));
     assert_eq!(old.generation, session.take_one().generation);
-    assert_eq!(ErrorKind::InvalidState, wait_err(|r| session.read_texture(r)).kind);
+    assert_eq!(ErrorKind::InvalidState, wait_err(|r| session.read_texture(r)).kind());
 
     demand(&session, DemandMode::Force, 303);
     let new = session.take_one();
@@ -843,7 +843,7 @@ fn a_resize_changes_the_scale_factor_of_the_map_and_its_next_session() {
     let session = attach(&map);
     render_until_idle(&map, &session);
     let invalid =
-        |scale_factor| session.resize(LogicalExtent::new(SIZE, scale_factor), Reply::ignore()).unwrap_err().kind;
+        |scale_factor| session.resize(LogicalExtent::new(SIZE, scale_factor), Reply::ignore()).unwrap_err().kind();
     assert_eq!(ErrorKind::InvalidArgument, invalid(0.0));
     assert_eq!(ErrorKind::InvalidArgument, invalid(f64::NAN));
     assert_eq!(ErrorKind::InvalidArgument, invalid(1e9));
@@ -936,7 +936,7 @@ fn reply_delivers_on_the_sessions_thread() {
     let callback_ran = Arc::clone(&ran);
     let error =
         session.render_barrier(Reply::callback(move |_| callback_ran.store(true, Ordering::SeqCst))).unwrap_err();
-    assert_eq!(ErrorKind::InvalidState, error.kind);
+    assert_eq!(ErrorKind::InvalidState, error.kind());
     assert!(!ran.load(Ordering::SeqCst));
 }
 
@@ -987,7 +987,7 @@ fn attaching_sizes_the_map_and_holds_it() {
     assert_eq!(SIZE, map.snapshot().unwrap().view.extent.size);
 
     let second = map.attach_target(offscreen(SIZE), AttachOptions::default(), Reply::ignore()).unwrap_err();
-    assert_eq!(ErrorKind::InvalidState, second.kind);
+    assert_eq!(ErrorKind::InvalidState, second.kind());
     let resized = Size::new(32, 48);
     wait(|r| map.resize(LogicalExtent::new(resized, 1.0), r));
     assert_eq!(resized, map.snapshot().unwrap().view.extent.size);
@@ -1004,9 +1004,9 @@ fn disposing_a_map_tears_down_its_target_too() {
     let map = red_map(&runtime);
     let _session = attach(&map);
     let disposed = start(|r| map.dispose(r));
-    assert_eq!(ErrorKind::InvalidState, map.snapshot().unwrap_err().kind);
-    assert_eq!(ErrorKind::InvalidState, map.dispose(Reply::ignore()).unwrap_err().kind);
-    assert_eq!(ErrorKind::InvalidState, map.demand_frame(FrameDemand::new(DemandMode::Force, 1)).unwrap_err().kind);
+    assert_eq!(ErrorKind::InvalidState, map.snapshot().unwrap_err().kind());
+    assert_eq!(ErrorKind::InvalidState, map.dispose(Reply::ignore()).unwrap_err().kind());
+    assert_eq!(ErrorKind::InvalidState, map.demand_frame(FrameDemand::new(DemandMode::Force, 1)).unwrap_err().kind());
     disposed.wait().unwrap();
     wait(|r| runtime.release(r));
 }
@@ -1016,7 +1016,7 @@ fn attach_rejects_an_empty_target() {
     let runtime = runtime();
     let map = red_map(&runtime);
     let empty = map.attach_target(offscreen(Size::new(0, 64)), AttachOptions::default(), Reply::ignore()).unwrap_err();
-    assert_eq!(ErrorKind::InvalidArgument, empty.kind);
+    assert_eq!(ErrorKind::InvalidArgument, empty.kind());
     // It didn't leave the map with a target.
     drop(attach(&map));
 }
@@ -1085,7 +1085,7 @@ fn a_detached_session_frees_its_map_and_refuses_work() {
     wait(|r| session.detach_target(r));
     assert_eq!(RenderSessionState::Detached, session.render_snapshot().unwrap().unwrap().state);
 
-    let refused = |error: mln_runtime::Error| assert_eq!(ErrorKind::InvalidState, error.kind);
+    let refused = |error: mln_runtime::Error| assert_eq!(ErrorKind::InvalidState, error.kind());
     refused(session.demand_frame(FrameDemand::default()).unwrap_err());
     refused(session.render_barrier(Reply::ignore()).unwrap_err());
     refused(session.reduce_memory_use(Reply::ignore()).unwrap_err());
@@ -1115,7 +1115,7 @@ fn a_core_target_can_be_abandoned_while_publishing_its_claim() {
             reply,
         )
     });
-    assert_eq!(ErrorKind::TargetLost, error.kind);
+    assert_eq!(ErrorKind::TargetLost, error.kind());
     let next = attach(&map);
     wait(|r| next.detach_target(r));
 }
@@ -1133,8 +1133,8 @@ fn abandon_ends_pending_work_and_frees_the_map_at_once() {
     assert_eq!(RenderSessionState::Abandoned, session.render_snapshot().unwrap().unwrap().state);
     let result = session.take_one();
     assert_eq!((DemandOrigin::Host(9), FrameDisposition::TargetNotReady), (result.origin, result.disposition));
-    assert_eq!(ErrorKind::InvalidState, session.demand_frame(FrameDemand::default()).unwrap_err().kind);
-    assert_eq!(ErrorKind::InvalidState, session.abandon_target().unwrap_err().kind);
+    assert_eq!(ErrorKind::InvalidState, session.demand_frame(FrameDemand::default()).unwrap_err().kind());
+    assert_eq!(ErrorKind::InvalidState, session.abandon_target().unwrap_err().kind());
 
     let other = attach(&map);
     render_until_idle(&map, &other);
@@ -1151,7 +1151,7 @@ fn an_abandon_from_a_completion_that_the_worker_delivers_is_busy() {
     let abandoned = session.clone();
     session
         .reduce_memory_use(Reply::callback(move |result| {
-            let _ = sender.send((result, abandoned.abandon_target().map_err(|error| error.kind)));
+            let _ = sender.send((result, abandoned.abandon_target().map_err(|error| error.kind())));
         }))
         .unwrap();
     let (result, abandon) = receiver.recv().unwrap();
@@ -1175,7 +1175,7 @@ fn an_abandon_that_keeps_graphics_counts_the_renderer_and_its_backend() {
     assert_eq!(RenderSessionState::Abandoned, session.render_snapshot().unwrap().unwrap().state);
     let result = session.take_one();
     assert_eq!((DemandOrigin::Host(2), FrameDisposition::TargetNotReady), (result.origin, result.disposition));
-    assert_eq!(ErrorKind::InvalidState, session.abandon_target_keeping_graphics().unwrap_err().kind);
+    assert_eq!(ErrorKind::InvalidState, session.abandon_target_keeping_graphics().unwrap_err().kind());
 
     let other = attach(&map);
     render_until_idle(&map, &other);
@@ -1190,8 +1190,8 @@ fn a_map_dispose_that_keeps_graphics_releases_the_map_at_once() {
     session.take_one();
 
     wait(|r| map.dispose_keeping_graphics(r));
-    assert_eq!(ErrorKind::InvalidState, map.render_snapshot().unwrap_err().kind);
-    assert_eq!(ErrorKind::InvalidState, map.dispose_keeping_graphics(Reply::ignore()).unwrap_err().kind);
+    assert_eq!(ErrorKind::InvalidState, map.render_snapshot().unwrap_err().kind());
+    assert_eq!(ErrorKind::InvalidState, map.dispose_keeping_graphics(Reply::ignore()).unwrap_err().kind());
 
     // A map whose target detached already is only released.
     let other_map = red_map(&runtime);
@@ -1217,7 +1217,7 @@ fn work_queued_before_an_abandon_completes_as_target_lost() {
     eventually(|| session.render_snapshot().unwrap().unwrap().state == RenderSessionState::Abandoned);
     drop(open);
     abandoned.join().unwrap();
-    assert_eq!(ErrorKind::TargetLost, resized.wait().unwrap_err().kind);
+    assert_eq!(ErrorKind::TargetLost, resized.wait().unwrap_err().kind());
     assert_eq!(extent, map.snapshot().unwrap().view.extent);
 }
 
@@ -1244,7 +1244,7 @@ fn maintenance_work_runs_in_order_with_frames() {
     let result = session.drain_frame_results().unwrap();
     assert_eq!(1, result.len());
     assert_eq!((DemandOrigin::Host(2), FrameDisposition::Rendered), (result[0].origin, result[0].disposition));
-    assert_eq!(ErrorKind::Unsupported, session.release_target(Reply::ignore()).unwrap_err().kind);
+    assert_eq!(ErrorKind::Unsupported, session.release_target(Reply::ignore()).unwrap_err().kind());
 }
 
 #[test]
@@ -1321,10 +1321,10 @@ fn a_still_image_waits_for_a_session() {
 fn a_still_image_fails_on_a_continuous_map_or_inside_a_command_group() {
     let runtime = runtime();
     let map = red_map(&runtime);
-    assert_eq!(ErrorKind::InvalidState, map.request_still_image(Reply::ignore()).unwrap_err().kind);
+    assert_eq!(ErrorKind::InvalidState, map.request_still_image(Reply::ignore()).unwrap_err().kind());
     let map = map_in_mode(&runtime, MapMode::Static);
     wait(|r| map.begin_command_group(r));
-    assert_eq!(ErrorKind::InvalidState, wait_err(|r| map.request_still_image(r)).kind);
+    assert_eq!(ErrorKind::InvalidState, wait_err(|r| map.request_still_image(r)).kind());
     wait(|r| map.end_command_group(r));
 }
 
@@ -1334,9 +1334,9 @@ fn map_release_cancels_the_pending_still_image() {
     // The image waits for a session.
     let map = solid_map(&runtime, MapMode::Static, "#ff0000");
     let pending = start(|r| map.request_still_image(r));
-    assert_eq!(ErrorKind::InvalidState, wait_err(|r| map.request_still_image(r)).kind);
+    assert_eq!(ErrorKind::InvalidState, wait_err(|r| map.request_still_image(r)).kind());
     wait(|r| map.release(r));
-    assert_eq!(ErrorKind::Cancelled, pending.wait().unwrap_err().kind);
+    assert_eq!(ErrorKind::Cancelled, pending.wait().unwrap_err().kind());
 }
 
 /// One vector source with one tile at zoom 0, which a still image of a
@@ -1496,10 +1496,10 @@ fn a_still_image_that_fails_ends_its_demand() {
     let map = map_in_mode(&runtime, MapMode::Static);
     wait(|r| map.set_style_json(TILED_STYLE, r));
     let session = attach(&map);
-    assert_eq!(ErrorKind::Failed, wait_err(|r| map.request_still_image(r)).kind);
+    assert_eq!(ErrorKind::Failed, wait_err(|r| map.request_still_image(r)).kind());
     let ended = session.take_one();
     assert_eq!((DemandOrigin::StillImage, FrameDisposition::NoUpdate), (ended.origin, ended.disposition));
-    assert_eq!(ErrorKind::InvalidState, wait_err(|r| session.read_texture(r)).kind);
+    assert_eq!(ErrorKind::InvalidState, wait_err(|r| session.read_texture(r)).kind());
 }
 
 // MARK: - The tile cache
@@ -1732,12 +1732,12 @@ fn rendered_queries_find_what_the_last_frame_drew_and_reject_bad_geometry() {
     assert_eq!(wait(|r| session.query_rendered_features(outside, RenderedQueryOptions::default(), r)), Vec::new());
 
     let invalid = |geometry| {
-        session.query_rendered_features(geometry, RenderedQueryOptions::default(), Reply::ignore()).unwrap_err().kind
+        session.query_rendered_features(geometry, RenderedQueryOptions::default(), Reply::ignore()).unwrap_err().kind()
     };
     assert_eq!(ErrorKind::InvalidArgument, invalid(RenderedQueryGeometry::LineString(Vec::new())));
     assert_eq!(ErrorKind::InvalidArgument, invalid(RenderedQueryGeometry::Point(ScreenCoordinate::new(f64::NAN, 0.0))));
     let empty_source = session.query_source_features("", SourceQueryOptions::default(), Reply::ignore()).unwrap_err();
-    assert_eq!(ErrorKind::InvalidArgument, empty_source.kind);
+    assert_eq!(ErrorKind::InvalidArgument, empty_source.kind());
 }
 
 #[test]
@@ -1762,13 +1762,13 @@ fn cluster_queries_read_a_clustered_source_and_fail_with_the_kind_of_their_error
     assert_eq!(3, wait(|r| session.cluster_leaves("clustered", cluster_id, Page { limit: 10, offset: 0 }, r)).len());
     assert!(wait(|r| session.cluster_expansion_zoom("clustered", cluster_id, r)) > 0);
 
-    assert_eq!(ErrorKind::NotFound, wait_err(|r| session.cluster_children("missing", cluster_id, r)).kind);
-    assert_eq!(ErrorKind::InvalidArgument, wait_err(|r| session.cluster_children("points", cluster_id, r)).kind);
-    assert_eq!(ErrorKind::NotFound, wait_err(|r| session.cluster_children("clustered", 0, r)).kind);
+    assert_eq!(ErrorKind::NotFound, wait_err(|r| session.cluster_children("missing", cluster_id, r)).kind());
+    assert_eq!(ErrorKind::InvalidArgument, wait_err(|r| session.cluster_children("points", cluster_id, r)).kind());
+    assert_eq!(ErrorKind::NotFound, wait_err(|r| session.cluster_children("clustered", 0, r)).kind());
     // A limit of 0 still checks the cluster ID.
     assert_eq!(
         ErrorKind::NotFound,
-        wait_err(|r| session.cluster_leaves("clustered", 0, Page { limit: 0, offset: 0 }, r)).kind
+        wait_err(|r| session.cluster_leaves("clustered", 0, Page { limit: 0, offset: 0 }, r)).kind()
     );
 }
 
@@ -1795,8 +1795,8 @@ fn a_panic_on_the_sessions_thread_fails_the_session() {
     let snapshot = session.render_snapshot().unwrap().unwrap();
     assert_eq!(RenderSessionState::Failed, snapshot.state);
     let failure = snapshot.failure.unwrap();
-    assert_eq!(ErrorKind::Failed, failure.kind);
-    assert!(failure.message.contains("a bug in the library"), "{failure:?}");
+    assert_eq!(ErrorKind::Failed, failure.kind());
+    assert!(failure.message().contains("a bug in the library"), "{failure:?}");
     // The target detaches as a failed one does, and the map and runtime go on.
     wait(|r| session.detach_target(r));
     wait(|r| map.request_repaint(r));
@@ -1813,8 +1813,8 @@ fn a_runtime_that_a_panic_stopped_ends_the_work_of_its_sessions() {
     // The map's side of the resize waits behind the panic, which drops it.
     let resized = start(|r| session.resize(LogicalExtent::new(Size::new(64, 64), 1.0), r));
     drop(open);
-    assert_eq!(ErrorKind::Failed, panicked.wait().unwrap_err().kind);
-    assert_eq!(ErrorKind::Cancelled, resized.wait().unwrap_err().kind);
+    assert_eq!(ErrorKind::Failed, panicked.wait().unwrap_err().kind());
+    assert_eq!(ErrorKind::Cancelled, resized.wait().unwrap_err().kind());
     // The session's thread ends once it unbinds from the stopped map.
     session.abandon_target().unwrap();
     drop(session);
@@ -1831,9 +1831,9 @@ fn a_runtime_panic_before_binding_cancels_the_attach_and_queued_work() {
     let barrier = start(|r| map.render_barrier(r));
     drop(open);
 
-    assert_eq!(ErrorKind::Failed, panicked.wait().unwrap_err().kind);
-    assert_eq!(ErrorKind::Cancelled, attached.wait().unwrap_err().kind);
-    assert_eq!(ErrorKind::Cancelled, barrier.wait().unwrap_err().kind);
+    assert_eq!(ErrorKind::Failed, panicked.wait().unwrap_err().kind());
+    assert_eq!(ErrorKind::Cancelled, attached.wait().unwrap_err().kind());
+    assert_eq!(ErrorKind::Cancelled, barrier.wait().unwrap_err().kind());
     wait(|r| map.detach_target(r));
     wait(|r| map.release(r));
     wait(|r| runtime.release(r));

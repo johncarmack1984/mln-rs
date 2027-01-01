@@ -22,11 +22,11 @@ const STYLE: &str = r#"{"version": 8, "sources": {}, "layers": [{"id": "backgrou
 const FRAMES: usize = 3;
 
 fn refused() -> GpuError {
-    GpuError::Invalid("the driver refused it".to_owned())
+    GpuError::invalid("the driver refused it")
 }
 
 fn out_of_memory() -> GpuError {
-    GpuError::OutOfMemory("the device ran out of memory".to_owned())
+    GpuError::out_of_memory("the device ran out of memory")
 }
 
 #[rstest]

@@ -44,7 +44,7 @@ fn create_heap(
     };
     // SAFETY: plain calls.
     unsafe { device.CreateDescriptorHeap(&raw const desc) }
-        .map_err(|error| GpuError::Invalid(format!("CreateDescriptorHeap: {error}")))
+        .map_err(|error| GpuError::invalid(format!("CreateDescriptorHeap: {error}")))
 }
 
 fn offset(handle: D3D12_CPU_DESCRIPTOR_HANDLE, increment: u32, index: u32) -> D3D12_CPU_DESCRIPTOR_HANDLE {
@@ -155,7 +155,7 @@ impl TableHeap {
                 self.next += 1;
                 self.next - 1
             }
-            None => return Err(GpuError::Unsupported(format!("more than {TABLES} bindings with textures"))),
+            None => return Err(GpuError::unsupported(format!("more than {TABLES} bindings with textures"))),
         };
         // SAFETY: the table's descriptors aren't in use: it was never
         // handed out, or its bindings' work finished.
@@ -203,7 +203,7 @@ impl SamplerHeap {
         }
         let slot = self.slots.len() as u32;
         if slot == SAMPLER_HEAP_SIZE {
-            return Err(GpuError::Unsupported(format!("more than {SAMPLER_HEAP_SIZE} sampler states")));
+            return Err(GpuError::unsupported(format!("more than {SAMPLER_HEAP_SIZE} sampler states")));
         }
         let linear = state.filter == TextureFilterType::Linear;
         let anisotropy = state.anisotropy();

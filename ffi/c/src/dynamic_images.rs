@@ -203,7 +203,7 @@ unsafe fn build_metal_texture(
     let texture = unsafe { texture_ptr.as_ref() }.ok_or_else(|| Error::invalid_argument("missing Metal texture"))?;
     let size = mln_gfx::Size::new(texture.width() as u32, texture.height() as u32);
     let ready_event = parse_metal_ready(ready)?;
-    let mut image = mln_mtl::MetalImage::new(texture)?;
+    let mut image = mln_mtl::MetalImage::new(texture).map_err(crate::error::from_gfx)?;
     if let Some((event_ptr, value)) = ready_event {
         // SAFETY: caller's contract on `ready_sync.handle` (`MTLSharedEvent` / `MTLEvent`).
         let event = unsafe { &*event_ptr };
@@ -223,7 +223,7 @@ unsafe fn build_io_surface(
     let surface = unsafe { surface_ptr.cast::<IOSurfaceRef>().as_ref() }
         .ok_or_else(|| Error::invalid_argument("missing IOSurface"))?;
     let ready_event = parse_metal_ready(ready)?;
-    let mut image = mln_mtl::IoSurfaceImage::new(surface)?;
+    let mut image = mln_mtl::IoSurfaceImage::new(surface).map_err(crate::error::from_gfx)?;
     if let Some((event_ptr, value)) = ready_event {
         // SAFETY: caller's contract on `ready_sync.handle` (`MTLSharedEvent` / `MTLEvent`).
         let event = unsafe { &*event_ptr };
@@ -453,7 +453,8 @@ unsafe fn build_gpu_image(
                 #[cfg(all(target_family = "wasm", feature = "webgpu"))]
                 texture::GpuTextureInner::WebGpu { device, image, .. } => {
                     check_queue_order_only(ready)?;
-                    let frame_img = mln_webgpu::WebGpuImage::new(device, &image.texture())?;
+                    let frame_img =
+                        mln_webgpu::WebGpuImage::new(device, &image.texture()).map_err(crate::error::from_gfx)?;
                     let size = image.size();
                     Ok((GpuImage::new(frame_img).with_owner(obj), size))
                 }
@@ -485,7 +486,7 @@ unsafe fn build_gpu_image(
             #[cfg(not(backend_metal))]
             {
                 let _ = ready;
-                Err(mln_gfx::Error::unsupported("Metal dynamic images").into())
+                Err(Error::unsupported("Metal dynamic images"))
             }
         }
         MLN_GPU_IMAGE_FRAME_KIND_VULKAN => {
@@ -534,7 +535,7 @@ unsafe fn build_gpu_image(
             #[cfg(not(backend_vulkan))]
             {
                 let _ = ready;
-                Err(mln_gfx::Error::unsupported("Vulkan dynamic images").into())
+                Err(Error::unsupported("Vulkan dynamic images"))
             }
         }
         MLN_GPU_IMAGE_FRAME_KIND_D3D12 => {
@@ -592,7 +593,7 @@ unsafe fn build_gpu_image(
             #[cfg(not(backend_d3d12))]
             {
                 let _ = ready;
-                Err(mln_gfx::Error::unsupported("D3D12 dynamic images").into())
+                Err(Error::unsupported("D3D12 dynamic images"))
             }
         }
         MLN_GPU_IMAGE_FRAME_KIND_OPEN_GL => {
@@ -618,7 +619,7 @@ unsafe fn build_gpu_image(
             #[cfg(not(backend_gl))]
             {
                 let _ = ready;
-                Err(mln_gfx::Error::unsupported("OpenGL dynamic images").into())
+                Err(Error::unsupported("OpenGL dynamic images"))
             }
         }
         MLN_GPU_IMAGE_FRAME_KIND_WEB_GL => {
@@ -641,7 +642,7 @@ unsafe fn build_gpu_image(
             #[cfg(not(backend_webgl))]
             {
                 let _ = ready;
-                Err(mln_gfx::Error::unsupported("WebGL dynamic images").into())
+                Err(Error::unsupported("WebGL dynamic images"))
             }
         }
         MLN_GPU_IMAGE_FRAME_KIND_WEB_GPU => {
@@ -657,14 +658,14 @@ unsafe fn build_gpu_image(
                     ));
                 };
                 let texture = crate::web::required(web_gpu.texture, "texture")?;
-                let image = mln_webgpu::WebGpuImage::new(&dev, &texture)?;
+                let image = mln_webgpu::WebGpuImage::new(&dev, &texture).map_err(crate::error::from_gfx)?;
                 let size = image.size();
                 Ok((GpuImage::new(image), size))
             }
             #[cfg(not(all(target_family = "wasm", feature = "webgpu")))]
             {
                 let _ = ready;
-                Err(mln_gfx::Error::unsupported("WebGPU dynamic images").into())
+                Err(Error::unsupported("WebGPU dynamic images"))
             }
         }
         MLN_GPU_IMAGE_FRAME_KIND_ANDROID_HARDWARE_BUFFER => {
@@ -694,7 +695,7 @@ unsafe fn build_gpu_image(
             #[cfg(not(target_os = "android"))]
             {
                 let _ = ready;
-                Err(mln_gfx::Error::unsupported("Android hardware buffer dynamic images").into())
+                Err(Error::unsupported("Android hardware buffer dynamic images"))
             }
         }
         MLN_GPU_IMAGE_FRAME_KIND_IO_SURFACE => {
@@ -708,7 +709,7 @@ unsafe fn build_gpu_image(
             #[cfg(not(backend_metal))]
             {
                 let _ = ready;
-                Err(mln_gfx::Error::unsupported("IOSurface dynamic images").into())
+                Err(Error::unsupported("IOSurface dynamic images"))
             }
         }
         _ => Err(Error::invalid_argument("unknown mln_gpu_image_frame.kind")),

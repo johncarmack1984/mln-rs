@@ -459,7 +459,7 @@ fn a_released_session_lets_go_of_its_pacer() {
     let copy = session.clone();
     wait(|r| session.release(r));
     assert!(*display.dropped.lock());
-    assert_eq!(copy.set_frame_pacer(None).unwrap_err().kind, ErrorKind::InvalidState);
+    assert_eq!(copy.set_frame_pacer(None).unwrap_err().kind(), ErrorKind::InvalidState);
 }
 
 #[test]
@@ -469,8 +469,8 @@ fn a_session_with_a_redraw_wake_takes_no_pacer() {
     let options = AttachOptions { redraw_wake: Some(Arc::new(|| {})), ..AttachOptions::default() };
     wait(|r| map.attach_target(offscreen(SIZE), options, r));
     let pacer = Arc::new(FakeDisplay::default()).pacer();
-    assert_eq!(map.set_frame_pacer(Some(pacer)).unwrap_err().kind, ErrorKind::InvalidState);
-    assert_eq!(map.set_frame_pacer(None).unwrap_err().kind, ErrorKind::InvalidState);
+    assert_eq!(map.set_frame_pacer(Some(pacer)).unwrap_err().kind(), ErrorKind::InvalidState);
+    assert_eq!(map.set_frame_pacer(None).unwrap_err().kind(), ErrorKind::InvalidState);
 }
 
 /// The platform's display paces a session, where it has a pacer. On Apple's

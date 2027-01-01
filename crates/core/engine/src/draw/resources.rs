@@ -176,7 +176,7 @@ impl<'a> Resources<'a> {
     /// to the whole of `texture`, first making it of that size.
     pub fn write_texture(&mut self, texture: &Texture, data: &[u8], size: Size) -> Result<(), GpuError> {
         if self.context.texture(texture).is_some_and(|tex| tex.read_only) {
-            return Err(GpuError::Invalid("read-only style image".into()));
+            return Err(GpuError::invalid("read-only style image"));
         }
         self.context.upload_texture_data(self.gpu, texture, data, size)
     }
@@ -192,7 +192,7 @@ impl<'a> Resources<'a> {
         size: Size,
     ) -> Result<(), GpuError> {
         if self.context.texture(texture).is_some_and(|tex| tex.read_only) {
-            return Err(GpuError::Invalid("read-only style image".into()));
+            return Err(GpuError::invalid("read-only style image"));
         }
         self.context.upload_texture_region(self.gpu, texture, data, size, x, y)
     }
@@ -489,7 +489,7 @@ pub(crate) fn attachment_bytes(size: Size, format: TextureFormat) -> u64 {
 /// buffer from there.
 fn write_bytes(gpu: &mut dyn Gpu, buffer: &Buffer, offset: usize, data: &[u8]) -> Result<(), GpuError> {
     if !offset.is_multiple_of(4) || offset.checked_add(data.len()).is_none_or(|end| end > buffer.size()) {
-        return Err(GpuError::Invalid(format!(
+        return Err(GpuError::invalid(format!(
             "a write of {} bytes at {offset} to a buffer of {}",
             data.len(),
             buffer.size()

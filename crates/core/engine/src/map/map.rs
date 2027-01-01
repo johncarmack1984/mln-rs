@@ -676,7 +676,7 @@ impl Map {
                     Repaint::Idle | Repaint::Now | Repaint::At(_) => None,
                 };
                 match error {
-                    Some(error) => self.on_render_failure(*error, still_image),
+                    Some(error) => self.on_render_failure(error, still_image),
                     None => self.render_failing = false,
                 }
                 self.on_render_frame_finished(

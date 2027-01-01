@@ -778,7 +778,7 @@ fn describe_image(data: Option<Data>, describe: DescribeImageJob, respond: Respo
         return;
     };
     decoder::decode(&data, move |result| {
-        respond(result.map_err(|error| Error::failed(error.message)).and_then(describe));
+        respond(result.map_err(|error| Error::failed(error.into_message())).and_then(describe));
     });
 }
 

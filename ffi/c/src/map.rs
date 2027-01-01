@@ -55,7 +55,7 @@ impl MapObject {
         let map = self.map.clone();
         completion::reply(Some(pending), move |result| {
             let generations = generations(&map, result.as_ref().ok());
-            (result.map(drop).map_err(Error::from), generations)
+            (result.map(drop), generations)
         })
     }
 
@@ -104,7 +104,7 @@ pub(crate) fn generations(map: &::mln_runtime::Map, applied: Option<&Applied>) -
 pub(crate) unsafe fn command(
     map: mln_map,
     completion: *const mln_completion,
-    send: impl FnOnce(&::mln_runtime::Map, ::mln_runtime::Reply<Applied>) -> Result<(), mln_style::error::Error>,
+    send: impl FnOnce(&::mln_runtime::Map, ::mln_runtime::Reply<Applied>) -> Result<(), Error>,
 ) -> Result<(), Error> {
     let object = resolve(map)?;
     // SAFETY: the caller's contract.
@@ -122,7 +122,7 @@ pub(crate) unsafe fn command(
 pub(crate) unsafe fn query<T: Send + 'static, V: CompletionValue>(
     map: mln_map,
     completion: *const mln_completion,
-    send: impl FnOnce(&::mln_runtime::Map, ::mln_runtime::Reply<T>) -> Result<(), mln_style::error::Error>,
+    send: impl FnOnce(&::mln_runtime::Map, ::mln_runtime::Reply<T>) -> Result<(), Error>,
     value: impl FnOnce(T) -> V + Send + 'static,
 ) -> Result<(), Error> {
     let object = resolve(map)?;
@@ -131,7 +131,7 @@ pub(crate) unsafe fn query<T: Send + 'static, V: CompletionValue>(
     let map = object.map.clone();
     let reply = completion::reply(Some(pending), move |result| {
         let generations = snapshot_generations(&map);
-        (result.map(value).map_err(Error::from), generations)
+        (result.map(value), generations)
     });
     send(&object.map, reply)?;
     Ok(())
@@ -201,7 +201,10 @@ unsafe fn map_options(options: *const mln_map_create_options) -> Result<MapOptio
         // creation, and on the parse thread, which has the stack for it.
         let parsed = parse_thread::run(move || mln_style::parse_fallback_font_faces(&input))?;
         let faces = parsed.map_err(|error| {
-            Error::invalid_argument(format!("mln_map_create_options.fallback_font_faces is invalid: {}", error.message))
+            Error::invalid_argument(format!(
+                "mln_map_create_options.fallback_font_faces is invalid: {}",
+                error.message()
+            ))
         })?;
         let faces: ::mln_engine::text::glyph::FontFaces =
             faces.iter().map(::mln_engine::text::glyph::FontFace::from).collect();
@@ -280,14 +283,14 @@ pub(crate) unsafe extern "C" fn mln_runtime_create_map(
         let runtime = runtime::resolve(runtime)?;
         // SAFETY: the caller's contract.
         let pending = unsafe { PendingCompletion::new(completion) }?;
-        let reply = completion::reply(Some(pending), |result: Result<Applied, mln_style::error::Error>| {
+        let reply = completion::reply(Some(pending), |result: Result<Applied, Error>| {
             let generations = match &result {
                 Ok(applied) => {
                     Generations { snapshot: applied.generation, render_update: applied.render_update_generation }
                 }
                 Err(_) => Generations::default(),
             };
-            (result.map(drop).map_err(Error::from), generations)
+            (result.map(drop), generations)
         });
         runtime.runtime.create_map_with(options, reply, |map| {
             let id = map.id();
@@ -334,7 +337,7 @@ pub(crate) unsafe extern "C" fn mln_map_release(
             }
             handles.lock().remove(&id);
             drop(keep_alive);
-            pending.accept().complete(result.map_err(Error::from), Generations::default());
+            pending.accept().complete(result, Generations::default());
         });
         object.map.release_with(
             |target_id| {
@@ -946,9 +949,9 @@ pub(crate) mod tests {
         MLN_CAMERA_PROJECTION_KIND_OBLIQUE, MLN_MAP_OPTION_CAMERA_PROJECTION, MLN_MAP_OPTION_DETENTS,
         MLN_MAP_OPTION_MOMENTUM, MLN_MAP_OPTION_NORTH_ORIENTATION, MLN_MAP_OPTION_NOTCHES, MLN_MAP_OPTION_PADDING,
         MLN_MAP_OPTION_PADDING_KEEP, MLN_MAP_OPTION_PREFETCH_ZOOM_DELTA, MLN_MOMENTUM_MODEL_FRICTION,
-        MLN_MOMENTUM_MODEL_NONE, MLN_PADDING_KEEP_PICTURE, MLN_STATUS_INVALID_ARGUMENT, MLN_STATUS_OK,
-        mln_camera_projection, mln_camera_projection_data, mln_edge_insets, mln_json_document_data,
-        mln_momentum_friction, mln_oblique_projection, mln_screen_point,
+        MLN_MOMENTUM_MODEL_NONE, MLN_PADDING_KEEP_PICTURE, MLN_STATUS_OK, mln_camera_projection,
+        mln_camera_projection_data, mln_edge_insets, mln_json_document_data, mln_momentum_friction,
+        mln_oblique_projection, mln_screen_point,
     };
     use crate::runtime::tests::Waiter;
 
@@ -1030,7 +1033,7 @@ pub(crate) mod tests {
         }
         for language in ["en_US.UTF-8", "sr-", "-sr", "sr Latn", "toolongsubtag"] {
             let error = read(language).expect_err(language);
-            assert_eq!(error.status(), MLN_STATUS_INVALID_ARGUMENT, "{language:?}");
+            assert_eq!(error.kind(), crate::error::ErrorKind::InvalidArgument, "{language:?}");
         }
     }
 

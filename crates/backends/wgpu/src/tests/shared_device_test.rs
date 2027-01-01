@@ -117,7 +117,7 @@ fn the_first_named_adapter_renders() {
     let device = match Device::new(Some(0)) {
         Ok(device) => device,
         Err(error)
-            if matches!(error.kind, mln_gfx::ErrorKind::Unsupported | mln_gfx::ErrorKind::NotFound)
+            if matches!(error.kind(), mln_gfx::ErrorKind::Unsupported | mln_gfx::ErrorKind::NotFound)
                 && !super::webgpu_requested() =>
         {
             eprintln!("skipped: {error}");
@@ -132,6 +132,6 @@ fn the_first_named_adapter_renders() {
 #[test]
 fn requesting_a_missing_adapter_fails() {
     let error = Device::new(Some(usize::MAX)).expect_err("no such adapter");
-    assert_eq!(error.kind, mln_gfx::ErrorKind::NotFound, "{error}");
-    assert!(error.message.contains("past the"), "{error}");
+    assert_eq!(error.kind(), mln_gfx::ErrorKind::NotFound, "{error}");
+    assert!(error.message().contains("past the"), "{error}");
 }

@@ -783,8 +783,8 @@ fn nan_screen_coordinates_are_errors_on_the_globe() {
     let mut transform = square_globe(ll(10.0, 10.0), 3.0);
     let nan = sc(f64::NAN, 0.0);
     let error = transform.screen_coordinate_to_lat_lng(&nan, WrapMode::Wrapped).unwrap_err();
-    assert_eq!(error.kind, mln_style::error::ErrorKind::InvalidArgument);
-    assert!(error.message.ends_with("must not be NaN"), "{error}");
+    assert_eq!(error.kind(), mln_style::error::ErrorKind::InvalidArgument);
+    assert!(error.message().ends_with("must not be NaN"), "{error}");
     let center = transform.view().center(WrapMode::Wrapped);
     assert!(transform.move_by(&nan, &AnimationOptions::default()).is_err());
     assert!(transform.move_by(&nan, &AnimationOptions::new(Duration::from_secs(1))).is_err());

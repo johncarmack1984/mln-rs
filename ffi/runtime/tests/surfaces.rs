@@ -39,7 +39,7 @@ fn a_surface_session_without_a_surface_fails_and_frees_its_map() {
     assert!(!capabilities.readback);
     let error = attached.wait().unwrap_err();
     // Without a GPU the session can't get as far as the window.
-    assert!(matches!(error.kind, ErrorKind::Failed | ErrorKind::Unsupported), "{error:?}");
+    assert!(matches!(error.kind(), ErrorKind::Failed | ErrorKind::Unsupported), "{error:?}");
     let snapshot = map.render_snapshot().unwrap().unwrap();
     assert_eq!(RenderSessionState::Failed, snapshot.state);
     assert_eq!(Some(error.clone()), snapshot.failure);
@@ -74,9 +74,9 @@ fn an_offscreen_session_keeps_its_target() {
     let map = map(&runtime);
     wait(|r| map.attach_target(offscreen(SIZE), AttachOptions::default(), r));
     assert!(!map.render_capabilities().unwrap().presentation);
-    assert_eq!(ErrorKind::Unsupported, map.release_target(Reply::ignore()).unwrap_err().kind);
+    assert_eq!(ErrorKind::Unsupported, map.release_target(Reply::ignore()).unwrap_err().kind());
     let replaced = map.set_surface(SIZE, Surface::window(GoneWindow), Reply::ignore()).unwrap_err();
-    assert_eq!(ErrorKind::Unsupported, replaced.kind);
+    assert_eq!(ErrorKind::Unsupported, replaced.kind());
     assert!(map.render_snapshot().unwrap().unwrap().has_target);
     wait(|r| map.release(r));
 }
@@ -88,7 +88,7 @@ fn attach_rejects_an_empty_surface() {
     let target = RenderTarget::Surface { size: Size::new(0, 64), surface: Surface::window(GoneWindow), device: None };
     assert_eq!(
         ErrorKind::InvalidArgument,
-        map.attach_target(target, AttachOptions::default(), Reply::ignore()).unwrap_err().kind
+        map.attach_target(target, AttachOptions::default(), Reply::ignore()).unwrap_err().kind()
     );
 }
 
@@ -100,7 +100,7 @@ fn an_oversized_attachment_leaves_the_map_free() {
     let target = offscreen(Size::new(u32::MAX, 64));
     assert_eq!(
         ErrorKind::InvalidArgument,
-        map.attach_target(target, AttachOptions::default(), Reply::ignore()).unwrap_err().kind
+        map.attach_target(target, AttachOptions::default(), Reply::ignore()).unwrap_err().kind()
     );
     assert!(map.render_snapshot().unwrap().is_none());
 }

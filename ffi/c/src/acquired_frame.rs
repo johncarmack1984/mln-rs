@@ -356,7 +356,7 @@ pub(crate) unsafe extern "C" fn mln_acquired_frame_release(
         // SAFETY: the host hands over a sync file with a release that
         // succeeds, which this is from here on.
         let consumer = unsafe { consumer_sync(consumer) };
-        acquired.release(consumer).map_err(|(_, _, error)| Error::from(error))
+        acquired.release(consumer).map_err(|(_, _, error)| error)
     })
 }
 

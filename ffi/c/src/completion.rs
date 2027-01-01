@@ -142,7 +142,7 @@ fn invoke<V: CompletionValue>(
 ) {
     let (status, diagnostic) = match result {
         Ok(_) => (MLN_STATUS_OK, LentText::default()),
-        Err(error) => (error.status(), LentText::new(error.message())),
+        Err(error) => (crate::error::error_status(error), LentText::new(error.message())),
     };
     let call = |items: &[V::Item]| {
         let value = Strided::new(items);
@@ -236,7 +236,7 @@ impl Completion {
 /// command fails synchronously, the `Reply` drops without accepting `pending`.
 pub(crate) fn reply<T: Send + 'static, V: CompletionValue>(
     pending: Option<PendingCompletion>,
-    finish: impl FnOnce(Result<T, mln_style::error::Error>) -> (Result<V, Error>, Generations) + Send + 'static,
+    finish: impl FnOnce(Result<T, Error>) -> (Result<V, Error>, Generations) + Send + 'static,
 ) -> mln_runtime::Reply<T> {
     mln_runtime::Reply::callback(move |result| {
         let (result, generations) = finish(result);
@@ -247,7 +247,7 @@ pub(crate) fn reply<T: Send + 'static, V: CompletionValue>(
 /// Zero-allocation runtime [`Reply`](mln_runtime::Reply) for fire-and-forget
 /// commands: ignores success and logs non-cancellation failures.
 pub(crate) fn discard_reply<T>() -> mln_runtime::Reply<T> {
-    mln_runtime::Reply::discard(|error| log_discarded(&error.into()))
+    mln_runtime::Reply::discard(|error| log_discarded(&error))
 }
 
 /// Delivers a command's result to `sink`. Without a sink, a failure that
@@ -270,7 +270,7 @@ pub(crate) fn complete_or_log<V: CompletionValue>(
 /// Logs the failure of a command whose caller passed no completion as one
 /// warning, so it isn't lost. A cancellation isn't logged.
 pub(crate) fn log_discarded(error: &Error) {
-    let status = error.status();
+    let status = crate::error::error_status(error);
     if status != MLN_STATUS_CANCELLED {
         tracing::warn!(target: log_target::GENERAL, status, error = error.message(), "discarded command failed");
     }
@@ -431,10 +431,10 @@ pub(crate) mod tests {
     fn a_command_without_a_completion_logs_its_failure_as_a_warning() {
         let warnings = discard_warnings(|| {
             complete_or_log(None, Ok(()), Generations::default());
-            let failed = mln_style::error::Error::new(ErrorKind::InvalidState, "map has no open command group");
-            complete_or_log::<()>(None, Err(Error::from(failed)), Generations::default());
-            let cancelled = mln_style::error::Error::new(ErrorKind::Cancelled, "the map was released");
-            complete_or_log::<()>(None, Err(Error::from(cancelled)), Generations::default());
+            let failed = Error::new(ErrorKind::InvalidState, "map has no open command group");
+            complete_or_log::<()>(None, Err(failed), Generations::default());
+            let cancelled = Error::new(ErrorKind::Cancelled, "the map was released");
+            complete_or_log::<()>(None, Err(cancelled), Generations::default());
         });
         assert_eq!(
             [format!("discarded command failed status={MLN_STATUS_INVALID_STATE} error=map has no open command group")],

@@ -67,9 +67,9 @@ impl From<FromSqlError> for DatabaseError {
 
 impl From<Error> for DatabaseError {
     fn from(e: Error) -> Self {
-        match e.kind {
-            ErrorKind::InvalidArgument => DatabaseError::InvalidArgument(e.message),
-            _ => DatabaseError::Failed(e.message),
+        match e.kind() {
+            ErrorKind::InvalidArgument => DatabaseError::InvalidArgument(e.into_message()),
+            _ => DatabaseError::Failed(e.into_message()),
         }
     }
 }

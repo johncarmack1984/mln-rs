@@ -66,7 +66,7 @@ fn a_command_group_holds_its_updates_until_the_outermost_group_ends() {
     assert_eq!(update.parameters.prefetch_zoom_delta, 1);
 
     let error = map.end_command_group().expect_err("no group is open");
-    assert_eq!(error.kind, ErrorKind::InvalidState);
+    assert_eq!(error.kind(), ErrorKind::InvalidState);
     assert_eq!(map.update_generation(), before + 1);
 }
 
@@ -81,7 +81,7 @@ fn a_hold_keeps_updates_back_apart_from_the_groups() {
     map.hold_updates();
     map.jump_to(&CameraOptions { zoom: Some(2.0), ..Default::default() });
     assert_eq!(map.command_group_depth(), 0);
-    assert_eq!(map.end_command_group().expect_err("the hold is no group").kind, ErrorKind::InvalidState);
+    assert_eq!(map.end_command_group().expect_err("the hold is no group").kind(), ErrorKind::InvalidState);
     map.begin_command_group();
     map.jump_to(&CameraOptions { zoom: Some(3.0), ..Default::default() });
     map.end_command_group().expect("the group ends");
@@ -659,5 +659,5 @@ fn dynamic_image_source_frames_update_without_reloading_source() {
     map.edit_loaded_style(|s| s.apply(ImageSourceType::set_url("overlay", "https://example.com/a.png"))).unwrap();
     assert!(reader.latest().unwrap().parameters.image_source_frames.is_empty());
     let err = map.update_dynamic_frames([(DynamicImageTarget::ImageSource("overlay".into()), px())]).unwrap_err();
-    assert_eq!(err.kind, ErrorKind::InvalidState);
+    assert_eq!(err.kind(), ErrorKind::InvalidState);
 }

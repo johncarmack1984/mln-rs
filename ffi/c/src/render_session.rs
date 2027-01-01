@@ -231,7 +231,7 @@ pub(crate) fn attach(
         Ok(()) => Ok(()),
         Err(error) => {
             drop(claims);
-            Err(error.into())
+            Err(error)
         }
     }
 }
@@ -250,10 +250,10 @@ fn state(state: RenderSessionState) -> u32 {
 }
 
 /// The status that a session's failure reports.
-fn failure_status(failure: Option<&mln_style::error::Error>) -> mln_status {
+fn failure_status(failure: Option<&Error>) -> mln_status {
     match failure {
         None => MLN_STATUS_OK,
-        Some(error) if error.kind == ErrorKind::TargetLost => MLN_STATUS_TARGET_LOST,
+        Some(error) if error.kind() == ErrorKind::TargetLost => MLN_STATUS_TARGET_LOST,
         Some(_) => MLN_STATUS_NATIVE_ERROR,
     }
 }
@@ -365,7 +365,7 @@ pub(crate) unsafe extern "C" fn mln_map_get_render_failure(
     export!(out_diagnostic, {
         let map_obj = map::resolve(map)?;
         let failure = map_obj.map.render_snapshot()?.and_then(|snapshot| snapshot.failure);
-        let message = failure.as_ref().map_or("", |error| error.message.as_str());
+        let message = failure.as_ref().map_or("", Error::message);
         let names = ("out_message", "out_message_length");
         // SAFETY: the caller's contract.
         unsafe { buffer::write_text(message, out_message, message_capacity, out_message_length, names) }
@@ -404,7 +404,7 @@ pub(crate) unsafe extern "C" fn mln_map_demand_frame(
         }
         let map_obj = map::resolve(map)?;
         let wakes = map_obj.wakes()?;
-        wakes.redraw_wake.answer(|| Ok(map_obj.map.demand_frame(FrameDemand::new(mode, demand.token))?))
+        wakes.redraw_wake.answer(|| map_obj.map.demand_frame(FrameDemand::new(mode, demand.token)))
     })
 }
 
@@ -443,14 +443,14 @@ fn frame_pacer(options: &mln_frame_pacing_options) -> Result<Arc<FramePacer>, Er
         None => None,
     };
     let Some(view) = fields.get(MLN_FRAME_PACING_OPTION_VIEW, options.view) else {
-        return Ok(FramePacer::new(limit)?);
+        return FramePacer::new(limit);
     };
     let view = core::ptr::NonNull::new(view)
         .ok_or_else(|| Error::invalid_argument("mln_frame_pacing_options.view must not be null"))?;
     #[cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos"))]
     {
         // SAFETY: the header's contract makes the view an NSView or a UIView.
-        Ok(unsafe { FramePacer::for_view(view, limit) }?)
+        unsafe { FramePacer::for_view(view, limit) }
     }
     #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "tvos")))]
     {
@@ -552,7 +552,7 @@ pub(crate) unsafe extern "C" fn mln_map_drain_frame_results(
         let Some(wakes) = map_obj.wakes.lock().clone() else {
             return Ok(());
         };
-        let results = wakes.frame_wake.answer(|| Ok(map_obj.map.drain_frame_results()?))?;
+        let results = wakes.frame_wake.answer(|| map_obj.map.drain_frame_results())?;
         if results.is_empty() {
             return Ok(());
         }
@@ -729,7 +729,7 @@ fn service_retiring_on_this_thread(map: mln_map, skip: Option<u64>) {
         let Some(Driving { work, wake }) = DRIVERS.with(|drivers| drivers.0.borrow().get(&id).cloned()) else {
             continue;
         };
-        let _ = wake.answer(|| Ok(work.service()?));
+        let _ = wake.answer(|| work.service());
         if work.is_finished() {
             DRIVERS.with(|drivers| drivers.0.borrow_mut().remove(&id));
             SERVICING.lock().remove(&id);
@@ -774,7 +774,7 @@ fn take_driver_work(map_obj: &MapObject, wakes: &TargetWakes) -> Result<Option<D
             wakes.driver_work_ended.store(true, Ordering::Release);
             return Ok(None);
         }
-        Err(err) => return Err(err.into()),
+        Err(err) => return Err(err),
     };
     let driving = Driving { work: Rc::new(work), wake: wakes.driver_work_wake.clone() };
     servicing.insert(attachment_id, std::thread::current().id());
@@ -838,7 +838,7 @@ fn service(map: mln_map) -> Result<ServiceOutcome, Error> {
         };
     // The service may run the host's callbacks, which may service maps on
     // this thread: nothing here is borrowed meanwhile.
-    let serviced = wake.answer(|| Ok(work.service()?));
+    let serviced = wake.answer(|| work.service());
     if work.is_finished() {
         if let Some((_, wakes)) = &live {
             wakes.driver_work_ended.store(true, Ordering::Release);

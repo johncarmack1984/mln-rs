@@ -441,7 +441,7 @@ impl Transform {
             return None;
         }
         self.view().screen_coordinate_to_lat_lng_at(&point, height, WrapMode::Unwrapped).map(|location| AnchorHold { screen: point, location, height }).map_err(|e| {
-            tracing::error!(target: log_target::GENERAL, error = %e.message, "Ignoring an anchor that has no location");
+            tracing::error!(target: log_target::GENERAL, error = %e.message(), "Ignoring an anchor that has no location");
         }).ok()
     }
 
@@ -500,7 +500,7 @@ impl Transform {
             return;
         }
         if let Err(e) = self.state.hold_location(&hold.location, &hold.screen, hold.height, regimes, latch) {
-            tracing::error!(target: log_target::GENERAL, error = %e.message, "Can't hold the anchor at its location");
+            tracing::error!(target: log_target::GENERAL, error = %e.message(), "Can't hold the anchor at its location");
         }
     }
 
@@ -585,11 +585,18 @@ impl Transform {
         };
         let mut before = self.view().center_unwrapped();
         let globe = self.globe_on_screen().then(|| {
-                let loc = self.view().screen_coordinate_to_lat_lng_at(&hold.screen, hold.height, WrapMode::Unwrapped).unwrap_or_else(|e| {
-                    tracing::error!(target: log_target::GENERAL, error = %e.message, "Zooming around the anchor's location at the start, as it has none now");
+            let loc = self
+                .view()
+                .screen_coordinate_to_lat_lng_at(&hold.screen, hold.height, WrapMode::Unwrapped)
+                .unwrap_or_else(|e| {
+                    tracing::error!(
+                        target: log_target::GENERAL,
+                        error = %e.message(),
+                        "Zooming around the anchor's location at the start, as it has none now"
+                    );
                     hold.location
                 });
-                (loc, self.view().apparent_zoom())
+            (loc, self.view().apparent_zoom())
         });
         let shift = self.state.commit_pose(frame.pose, frame.fields, frame.regimes, frame.latch);
         if shift != 0.0 {

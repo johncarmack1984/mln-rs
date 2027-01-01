@@ -41,15 +41,15 @@ fn compile_once(
     key: &ShaderKey,
     compile: impl FnOnce() -> Result<CompiledProgram, String>,
 ) -> Result<Arc<CompiledProgram>, GpuError> {
-    PROGRAMS.get_or_try_init(key, compile).map_err(GpuError::Invalid)
+    PROGRAMS.get_or_try_init(key, compile).map_err(GpuError::invalid)
 }
 
 impl ShaderCompiler {
     /// Loads DXC. Without `dxcompiler.dll` beside the executable or DLL that
     /// holds this crate or on the DLL search path, it fails with
-    /// `GpuError::Unsupported`.
+    /// `GpuError::unsupported`.
     pub fn new() -> Result<ShaderCompiler, GpuError> {
-        let dxc = Dxc::load().map_err(|error| GpuError::Unsupported(format!("DXC: {error}")))?;
+        let dxc = Dxc::load().map_err(|error| GpuError::unsupported(format!("DXC: {error}")))?;
         Ok(ShaderCompiler { dxc, cache: DiskCache::open("d3d12") })
     }
 
@@ -58,7 +58,7 @@ impl ShaderCompiler {
     pub fn compile(&self, key: &ShaderKey) -> Result<Arc<CompiledProgram>, GpuError> {
         let program = key.program();
         let source =
-            program.sources.hlsl.ok_or_else(|| GpuError::Unsupported(format!("{} has no HLSL", program.name)))?;
+            program.sources.hlsl.ok_or_else(|| GpuError::unsupported(format!("{} has no HLSL", program.name)))?;
         compile_once(key, || self.compile_uncached(key, source))
     }
 
@@ -104,7 +104,7 @@ impl ShaderCompiler {
     /// `entry_point`, to DXIL for shader model 6.0: a host's own shaders, such
     /// as an overlay's, which bind through a root signature of the host's.
     pub fn compile_hlsl(&self, stage: Stage, source: &str, entry_point: &str) -> Result<Vec<u8>, GpuError> {
-        self.dxc.compile(stage, source, EntryPoint::Host(entry_point), self.cache.as_ref()).map_err(GpuError::Invalid)
+        self.dxc.compile(stage, source, EntryPoint::Host(entry_point), self.cache.as_ref()).map_err(GpuError::invalid)
     }
 }
 

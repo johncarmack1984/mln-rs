@@ -163,7 +163,7 @@ impl DmaBufImages {
         let mut attrs: Vec<egl::Int> = pairs.into_iter().flatten().collect();
         if modifier != DRM_FORMAT_MOD_INVALID {
             if self.query_modifiers.is_none() {
-                return Err(GpuError::Unsupported(format!("dmabufs with the modifier {modifier:#x}")));
+                return Err(GpuError::unsupported(format!("dmabufs with the modifier {modifier:#x}")));
             }
             attrs.extend([
                 PLANE0_MODIFIER_LO,

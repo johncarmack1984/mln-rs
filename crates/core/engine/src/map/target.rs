@@ -456,7 +456,7 @@ impl Map {
                     return Ok(FrameResult::unrendered(origin, FrameDisposition::TargetNotReady, generation));
                 }
                 Err(FrameBlock::DeviceLost(error)) => {
-                    tracing::error!(target: log_target::RENDER, error = %error.message, "The render target's device was lost");
+                    tracing::error!(target: log_target::RENDER, error = %error.message(), "The render target's device was lost");
                     // The lost device no longer holds any of the target's graphics objects.
                     if let Some(attached) = self.attached.take() {
                         attached.session.abandon(false);
