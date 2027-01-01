@@ -1,3 +1,8 @@
+use std::cell::Cell;
+
+use mln_gfx::gpu::GpuError;
+
+use super::Builds;
 use crate::draw::indexes::DrawIndexes;
 use crate::draw::range::DrawRange;
 use crate::draw::vertices::Vertices;
@@ -547,4 +552,44 @@ fn draw_buffers_caches_many_meshes_and_invalidates_on_texture_or_sampler_change(
         assert_eq!(buffers.bound_meshes(), 12);
         assert_eq!(buffers.bind(gpu, context, &meshes[0]).expect("still cached"), after_resize);
     });
+}
+
+// A build starts once, whether a prepare or a draw asks for it, and draws
+// share what it made until the context takes it back.
+#[test]
+fn a_build_starts_and_makes_once() {
+    let mut builds = Builds::<&str, u32>::default();
+    let started = Cell::new(0);
+    let start = |_: &&str| started.set(started.get() + 1);
+
+    assert_eq!(builds.prepare("a", start), None);
+    assert_eq!(builds.prepare("a", start), None);
+    assert_eq!(started.get(), 1);
+
+    assert_eq!(builds.get_or_make(&"a", || Ok(7)).ok(), Some(7));
+    assert_eq!(builds.get_or_make(&"a", || Ok(8)).ok(), Some(7));
+    assert_eq!(builds.prepare("a", start), Some(7));
+    assert_eq!(started.get(), 1);
+
+    assert_eq!(builds.take_made().collect::<Vec<_>>(), [7]);
+    assert_eq!(builds.prepare("a", start), None);
+    assert_eq!(started.get(), 2);
+}
+
+// A refusal stands until it is forgotten, which keeps what was made.
+// Running out of memory is no refusal: the next use builds again.
+#[test]
+fn a_refused_build_fails_until_forgotten_and_an_out_of_memory_one_retries() {
+    let mut builds = Builds::<&str, u32>::default();
+    assert!(builds.get_or_make(&"made", || Ok(1)).is_ok());
+
+    assert!(builds.get_or_make(&"refused", || Err(GpuError::unsupported("no"))).is_err());
+    assert!(builds.get_or_make(&"refused", || Ok(2)).is_err());
+    assert_eq!(builds.prepare("refused", |_| panic!("a refused build doesn't start again")), None);
+    builds.forget_refused();
+    assert_eq!(builds.get_or_make(&"refused", || Ok(2)).ok(), Some(2));
+    assert_eq!(builds.get_or_make(&"made", || Ok(3)).ok(), Some(1));
+
+    assert!(builds.get_or_make(&"oom", || Err(GpuError::out_of_memory("full"))).is_err());
+    assert_eq!(builds.get_or_make(&"oom", || Ok(4)).ok(), Some(4));
 }
