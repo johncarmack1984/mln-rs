@@ -1,7 +1,6 @@
-//! Style conversion: `Error`, the type-erased `Convertible` view of a
-//! JSON-like value, its front ends over `mln_wire::json::Value`,
-//! `mln_wire::json::BorrowedValue`, and `crate::feature::Value`,
-//! `json_type`, and the converters of value types.
+//! Style conversion: `Error`, the `Convertible` view over
+//! `mln_wire::json::Value`, `mln_wire::json::BorrowedValue`, and
+//! `crate::feature::Value`, `json_type`, and the converters of value types.
 //!
 //! `Converter` is a trait for the converters of constants, which take no
 //! arguments besides the value and the error. A structure that can hold an
@@ -17,7 +16,6 @@ pub(crate) mod coordinate;
 pub(crate) mod geojson;
 pub(crate) mod geojson_options;
 pub(crate) mod image;
-mod json_conversion;
 mod json_type;
 pub(crate) mod position;
 pub(crate) mod rotation;
@@ -27,7 +25,7 @@ pub mod tileset;
 pub(crate) mod to_value;
 mod value;
 
-pub use convertible::{Convertible, Error, to_geojson};
+pub use convertible::{Convertible, Error};
 pub use geojson_options::convert_geojson_options;
 pub use json_type::json_type;
 pub use value::{

@@ -1,111 +1,11 @@
-// A front end of Convertible over the feature `Value` itself, so that
-// what `Layer::serialize()` returns converts back without a detour through
-// JSON text. A tile worker in another wasm instance gets its layers this way
-// (mln_style's wire.rs). It reads a value
-// as the JSON front end reads the JSON that the value stringifies to, except
-// that a non-finite number stays a number (JSON has no form for it).
+// Conversions between `crate::feature::Value`, `mln_wire::json::Value`, and
+// compact JSON text.
 
 use std::fmt::Write as _;
 
 use mln_wire::json::{Object as JsonObject, Value as Json, write_f64_json, write_string};
 
-use super::convertible::{ConversionTraits, Convertible, Error};
 use crate::feature::{Value, ValueObject};
-
-/// What a missing member reads as, as in the JSON front end.
-static NULL: Value = Value::Null;
-
-impl ConversionTraits for Value {
-    fn is_undefined(&self) -> bool {
-        matches!(self, Value::Null)
-    }
-
-    fn is_array(&self) -> bool {
-        matches!(self, Value::Array(_))
-    }
-
-    fn array_length(&self) -> usize {
-        match self {
-            Value::Array(a) => a.len(),
-            _ => 0,
-        }
-    }
-
-    fn array_member(&self, i: usize) -> Convertible<'_> {
-        match self {
-            Value::Array(a) => Convertible::new(a.get(i).unwrap_or(&NULL)),
-            _ => Convertible::new(&NULL),
-        }
-    }
-
-    fn is_object(&self) -> bool {
-        matches!(self, Value::Object(_))
-    }
-
-    fn object_member(&self, name: &str) -> Option<Convertible<'_>> {
-        match self {
-            Value::Object(o) => o.get(name).map(|m| Convertible::new(m)),
-            _ => None,
-        }
-    }
-
-    fn each_member(&self, f: &mut dyn FnMut(&str, &Convertible<'_>) -> Option<Error>) -> Option<Error> {
-        let Value::Object(o) = self else {
-            return None;
-        };
-        for (name, value) in o {
-            let result = f(name, &Convertible::new(value));
-            if result.is_some() {
-                return result;
-            }
-        }
-        None
-    }
-
-    fn to_bool(&self) -> Option<bool> {
-        match self {
-            Value::Bool(b) => Some(*b),
-            _ => None,
-        }
-    }
-
-    fn to_number(&self) -> Option<f32> {
-        self.to_double().map(|d| d as f32)
-    }
-
-    fn to_double(&self) -> Option<f64> {
-        match self {
-            Value::Uint(u) => Some(*u as f64),
-            Value::Int(i) => Some(*i as f64),
-            Value::Double(d) => Some(*d),
-            _ => None,
-        }
-    }
-
-    fn as_str(&self) -> Option<&str> {
-        match self {
-            Value::String(s) => Some(s),
-            _ => None,
-        }
-    }
-
-    fn to_value(&self) -> Option<Value> {
-        match self {
-            Value::Null | Value::Bool(_) | Value::Uint(_) | Value::Int(_) | Value::Double(_) | Value::String(_) => {
-                Some(self.clone())
-            }
-            Value::Array(_) | Value::Object(_) => None,
-        }
-    }
-
-    fn to_owned_value(&self) -> Value {
-        self.clone()
-    }
-
-    fn to_json_value(&self) -> Json {
-        value_to_json(self)
-    }
-}
 
 /// The JSON form of a value. A non-finite double has no JSON form and
 /// becomes `null`.
@@ -228,6 +128,7 @@ pub fn feature_object_to_string(object: &ValueObject) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::conversion::Convertible;
 
     /// A value reads as the JSON it stringifies to.
     #[test]
