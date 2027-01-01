@@ -1498,7 +1498,7 @@ pub(crate) fn finish_layer_draws(
     if occluders.is_empty() {
         draws.finish(gpu, parameters.context, paint_params.as_ref(), draw_tiles);
     } else {
-        let mut clip_tiles: SmallVec<[UnwrappedTileID; 64]> = draw_tiles.chain(occluders.iter().copied()).collect();
+        let mut clip_tiles: Vec<UnwrappedTileID> = draw_tiles.chain(occluders.iter().copied()).collect();
         clip_tiles.sort_unstable();
         clip_tiles.dedup();
         draws.finish(gpu, parameters.context, paint_params.as_ref(), clip_tiles);
@@ -2204,14 +2204,14 @@ impl<L: Layer> RenderLayer for Hosted<L> {
             Some(source) => {
                 let drape_id = drape.tile.to_unwrapped();
                 let tiles = source.overlapping::<L>(self.base.found.clone(), self.id(), drape_id, drape.globe);
-                let occluders: SmallVec<[UnwrappedTileID; 16]> = if source.occluders().is_empty() {
-                    SmallVec::new()
+                let occluders: Vec<UnwrappedTileID> = if source.occluders().is_empty() {
+                    Vec::new()
                 } else {
                     source.overlapping_occluders(drape_id, drape.globe).collect()
                 };
                 (tiles, occluders)
             }
-            None => (FrameTiles::new(), SmallVec::new()),
+            None => (FrameTiles::new(), Vec::new()),
         };
         if tiles.is_empty() {
             draws.clear();

@@ -157,7 +157,7 @@ fn segment_geometry(
 ) -> Result<Owned<GeometryId>, GpuError> {
     let GeometryParts { shader, slots, index_buffer, index_held } = parts;
     // On the stack: the geometry's handles take the allocation.
-    let buffers: SmallVec<[VertexBufferBinding<'_>; MAX_VERTEX_BUFFERS]> = slots
+    let buffers: Vec<VertexBufferBinding<'_>> = slots
         .iter()
         .map(|slot| {
             let skipped = match slot.layout.step {

@@ -824,7 +824,7 @@ impl DynamicTextureAtlas {
         // A page can hold both an icon and a repeating pattern of one name.
         for page in &self.pages {
             let Some(texture) = page.texture.texture() else { continue };
-            let mut bins = smallvec::SmallVec::<[_; 2]>::new();
+            let mut bins = Vec::new();
             for key in keys.iter().filter(|key| key.page == page.id) {
                 let Some(allocation) = self.image_allocations.get_mut(key) else { continue };
                 if !Arc::ptr_eq(&allocation.image, image) || (!changed && allocation.seeded) {

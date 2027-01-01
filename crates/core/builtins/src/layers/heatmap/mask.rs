@@ -14,14 +14,13 @@ use mln_engine::tile::cut::clip_ring;
 use mln_style::constants::EXTENT;
 use mln_style::feature::GeometryCoordinate as Point;
 use mln_style::geometry::Point as TilePoint;
-use smallvec::SmallVec;
 
 use super::bucket::{HeatmapBucket, HeatmapLayoutVertex};
 use super::shape::{Shape, ShapeBucket};
 use crate::layers::clip_lines::clip_to_box;
 use crate::layers::segments::add_point_quads;
 
-pub(super) type Bounds = SmallVec<[[i16; 4]; 4]>;
+pub(super) type Bounds = Vec<[i16; 4]>;
 
 /// Maximum signed distance (before division by W) of a box to each
 /// viewport side. A negative component puts the entire box outside.

@@ -16,7 +16,6 @@ use mln_style::{
     GlobalStateChange, HostTransitionSettings, Layer, LayerList, PropertyEvaluationParameters, PropertyTransition,
     Source, Style, TransitionParameters, layer,
 };
-use smallvec::SmallVec;
 
 use super::{RenderOrchestrator, SourceContents, render_source_in};
 use crate::layer::feature_transform::SourceTransforms;
@@ -163,7 +162,7 @@ impl RenderOrchestrator {
     /// computes their tiles' matrices for the frame. A source that a layer
     /// of the frame draws in [`TileOrder::ByY`] sorts its tiles so.
     pub(super) fn update_render_tiles(&mut self, frame: &mut Frame, changed_buckets: &mut ChangedBuckets) {
-        let mut sorted_by_y: SmallVec<[usize; 4]> = SmallVec::new();
+        let mut sorted_by_y: Vec<usize> = Vec::new();
         for &index in &frame.layers {
             let index = index as usize;
             let layer = &*self.layers[index];
@@ -921,7 +920,7 @@ impl RenderOrchestrator {
         let mut source_needs_rendering = false;
         let mut source_needs_relayout = false;
         let mut source_min_elevation = 0.0_f32;
-        let mut height_shadow_layers: SmallVec<[usize; 2]> = SmallVec::new();
+        let mut height_shadow_layers: Vec<usize> = Vec::new();
         let source_tiles = source_key.and_then(|key| self.tile_store.source(key));
         for &index in indexes {
             let layer = &self.layers[index];

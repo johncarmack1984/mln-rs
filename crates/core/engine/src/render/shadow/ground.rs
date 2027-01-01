@@ -13,7 +13,6 @@ use mln_gfx::types::ColorBlendFactorType;
 use mln_gfx::{AttributeDataType, DepthMaskType, DrawMode};
 use mln_style::constants::EXTENT;
 use mln_style::tile_id::CanonicalTileID;
-use smallvec::SmallVec;
 
 use super::pass::FrameShadow;
 use super::programs::GROUND_SHADOW;
@@ -135,7 +134,7 @@ impl GroundShadowPass {
         // multiplying the accumulated color would also darken the backdrop.
         // It would darken raised lines too, which take their own shadows.
         let mut shared = background_mix.map(darkening);
-        let mut groups = SmallVec::<[&mut Group; 4]>::new();
+        let mut groups = Vec::<&mut Group>::new();
         self.before_layer = volume;
         for (index, layer) in layers.iter_mut().enumerate() {
             let raised = layer.geometry() == SceneGeometry::Raised;

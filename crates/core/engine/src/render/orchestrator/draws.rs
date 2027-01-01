@@ -1,7 +1,6 @@
 // GPU uploads, draw-list construction, shared targets, and render passes.
 
 use mln_gfx::gpu::{CompileJob, Gpu, TargetFormats};
-use smallvec::SmallVec;
 
 use super::{RenderOrchestrator, SourceContents, layer_source, render_source_in};
 use crate::draw::context::Context;
@@ -141,7 +140,7 @@ impl RenderOrchestrator {
             let Run::Shared(target) = self.shared.order()[run_index] else { continue };
             let (groups, target_cutoffs) = shared_target_plan(&self.shared, &self.layers, target);
             let target_depth_range_size = depth_range_size(groups as usize);
-            let writers: SmallVec<[usize; 8]> = self.shared.writers(target).collect();
+            let writers: Vec<usize> = self.shared.writers(target).collect();
             let mut target_layer = groups.wrapping_sub(1);
             for index in writers {
                 let layer = &mut self.layers[index];
@@ -244,7 +243,7 @@ impl RenderOrchestrator {
             DrawOrder::BottomUp if parameters.pass_state.pass == Pass::Translucent => {
                 let mut starts = self.stacks.starts().enumerate().peekable();
                 let shadow = self.stacks.is_empty() && self.ground_shadow_pass.is_active();
-                let mut pending = SmallVec::<[&mut Group; 4]>::new();
+                let mut pending = Vec::<&mut Group>::new();
                 for (index, layer) in self.layers.iter_mut().enumerate() {
                     if let Some((stack, _)) = starts.next_if(|&(_, start)| start as usize == index) {
                         self.terrain.render(stack, gpu, parameters);
@@ -261,9 +260,10 @@ impl RenderOrchestrator {
                         && layer.is_renderable()
                         && !layer.is_routed()
                     {
-                        for depth in pending.drain(..) {
+                        for depth in &mut pending {
                             depth.render(gpu, parameters);
                         }
+                        pending.clear();
                     }
                     layer.render(gpu, parameters, order, false);
                     if layer.base().writes_late_depth
@@ -361,7 +361,7 @@ impl RenderOrchestrator {
         let target_size = pass.size;
         let RenderOrchestrator { shared, layers, .. } = self;
         let (groups, cutoffs) = shared_target_plan(shared, layers, target);
-        let writers: SmallVec<[usize; 8]> = shared.writers(target).collect();
+        let writers: Vec<usize> = shared.writers(target).collect();
         let scissor_rect = parameters.frame_scissor_in(target_size);
         let mut state = crate::render::paint_parameters::PassState::new(
             Pass::Opaque,
@@ -666,7 +666,7 @@ impl RenderOrchestrator {
             self.shared.finish_frame();
         }
         if paint_parameters.shadow.is_some() {
-            let mut casters = SmallVec::new();
+            let mut casters = Vec::new();
             for layer in &self.layers {
                 layer.visit_shadow_group(&mut |group| {
                     if group.draws() {

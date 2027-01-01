@@ -1436,7 +1436,7 @@ fn record_layout_resources(
 
 struct DynamicLayout {
     layer_type: DynamicLayerType,
-    layers: SmallVec<[Arc<DynamicEvaluatedLayer>; 4]>,
+    layers: Vec<Arc<DynamicEvaluatedLayer>>,
     selected_features: Vec<usize>,
 }
 
@@ -1625,7 +1625,7 @@ impl ErasedLayerType for DynamicLayerType {
         if self.style_type().info().source != SourceKind::Geometry || self.config().data_only {
             return Ok(None);
         }
-        let mut layers: SmallVec<[Arc<DynamicEvaluatedLayer>; 4]> = SmallVec::with_capacity(group.len());
+        let mut layers: Vec<Arc<DynamicEvaluatedLayer>> = Vec::with_capacity(group.len());
         for layer in group {
             let recovered = DynamicEvaluatedLayer::recover(layer)
                 .filter(|l| DynamicLayerType::ptr_eq(&l.layer_type, self))
@@ -2151,7 +2151,7 @@ impl RenderLayer for DynamicHosted {
             .placements
             .get_by_layer_type(self.layer_type.style_type().name())
             .and_then(|p| p.downcast_ref::<DynamicPlacement>());
-        let (tiles, occluders): (SmallVec<[DynamicFrameTile<'_>; 64]>, SmallVec<[UnwrappedTileID; 16]>) = match source {
+        let (tiles, occluders): (SmallVec<[DynamicFrameTile<'_>; 64]>, Vec<UnwrappedTileID>) = match source {
             Some(source) => {
                 let drape_id = drape.tile.to_unwrapped();
                 let found = source.found(self.base.found());
@@ -2174,13 +2174,13 @@ impl RenderLayer for DynamicHosted {
                     })
                     .collect();
                 let occluders = if source.occluders().is_empty() {
-                    SmallVec::new()
+                    Vec::new()
                 } else {
                     source.overlapping_occluders(drape_id, drape.globe).collect()
                 };
                 (tiles, occluders)
             }
-            None => (SmallVec::new(), SmallVec::new()),
+            None => (SmallVec::new(), Vec::new()),
         };
         if tiles.is_empty() {
             draws.clear();

@@ -9,7 +9,6 @@ use mln_gfx::gpu::{DepthStencilAttachment, Gpu, Scissor, StoreOp, TargetFormats,
 use mln_gfx::shaders::layer_ubo::ProjectionUBO;
 use mln_gfx::texture2d::SamplerState;
 use mln_gfx::types::{CompareFunction, TextureFilterType, TextureWrapType};
-use smallvec::SmallVec;
 
 use super::fit::{ShadowFit, ShadowFrameReceiver, ShadowParams, ShadowTileReceiver};
 use crate::camera::View;
@@ -157,7 +156,7 @@ impl FrameShadow {
 #[derive(PartialEq)]
 struct Casters {
     terrain: Option<u64>,
-    groups: SmallVec<[SimpleIdentity; 4]>,
+    groups: Vec<SimpleIdentity>,
 }
 
 /// Owns the renderer's shadow map texture across frames and builds the
@@ -256,7 +255,7 @@ impl ShadowPass {
 
     /// Records the terrain and layer caster revisions for this frame and
     /// returns whether anything casts shadows.
-    pub(crate) fn set_casters(&mut self, terrain: Option<u64>, groups: SmallVec<[SimpleIdentity; 4]>) -> bool {
+    pub(crate) fn set_casters(&mut self, terrain: Option<u64>, groups: Vec<SimpleIdentity>) -> bool {
         let has_casters = terrain.is_some() || !groups.is_empty();
         self.requested = Some(Casters { terrain, groups });
         has_casters
@@ -487,7 +486,7 @@ mod tests {
         let light = eval_light(0.6, 1.0);
         let mut draws = |pass: &mut ShadowPass, group, side, terrain| {
             pass.update(&mut context, &view, &light, &proj, Size::new(side, side), None, (0.0, 100.0), true, true);
-            pass.set_casters(terrain, smallvec::smallvec![group]);
+            pass.set_casters(terrain, vec![group]);
             let needed = pass.pass(&mut gpu, &mut context).is_some();
             if needed {
                 pass.finish_pass();
@@ -524,7 +523,7 @@ mod tests {
             pass.update(&mut context, &view_sm, &light, &proj_sm, Size::new(256, 256), None, (0.0, 30.0), true, true)
                 .is_some()
         );
-        pass.set_casters(None, SmallVec::new());
+        pass.set_casters(None, Vec::new());
         assert!(pass.targets().is_none());
         assert!(pass.pass(&mut gpu, &mut context).is_some());
         pass.finish_pass();
@@ -534,7 +533,7 @@ mod tests {
             pass.update(&mut context, &view_sm, &light, &proj_sm, Size::new(256, 256), None, (0.0, 30.0), true, true)
                 .is_some()
         );
-        pass.set_casters(None, SmallVec::new());
+        pass.set_casters(None, Vec::new());
         assert!(pass.pass(&mut gpu, &mut context).is_none());
 
         // Recreating the texture at a new size forces one clear again.
@@ -542,7 +541,7 @@ mod tests {
             pass.update(&mut context, &view_lg, &light, &proj_lg, Size::new(1024, 768), None, (0.0, 30.0), true, true)
                 .is_some()
         );
-        pass.set_casters(None, SmallVec::new());
+        pass.set_casters(None, Vec::new());
         assert!(pass.pass(&mut gpu, &mut context).is_some());
         pass.finish_pass();
 
@@ -550,7 +549,7 @@ mod tests {
             pass.update(&mut context, &view_lg, &light, &proj_lg, Size::new(1024, 768), None, (0.0, 30.0), true, true)
                 .is_some()
         );
-        pass.set_casters(None, SmallVec::new());
+        pass.set_casters(None, Vec::new());
         assert!(pass.pass(&mut gpu, &mut context).is_none());
 
         // Failed submit invalidates the cleared-empty state.
@@ -559,7 +558,7 @@ mod tests {
             pass.update(&mut context, &view_lg, &light, &proj_lg, Size::new(1024, 768), None, (0.0, 30.0), true, true)
                 .is_some()
         );
-        pass.set_casters(None, SmallVec::new());
+        pass.set_casters(None, Vec::new());
         assert!(pass.pass(&mut gpu, &mut context).is_some());
         pass.finish_pass();
 
@@ -568,7 +567,7 @@ mod tests {
             pass.update(&mut context, &view_lg, &light, &proj_lg, Size::new(1024, 768), None, (0.0, 30.0), true, true)
                 .is_some()
         );
-        pass.set_casters(Some(1), SmallVec::new());
+        pass.set_casters(Some(1), Vec::new());
         assert!(pass.targets().is_some());
         assert!(pass.pass(&mut gpu, &mut context).is_some());
         pass.finish_pass();
@@ -577,7 +576,7 @@ mod tests {
             pass.update(&mut context, &view_lg, &light, &proj_lg, Size::new(1024, 768), None, (0.0, 30.0), true, true)
                 .is_some()
         );
-        pass.set_casters(None, SmallVec::new());
+        pass.set_casters(None, Vec::new());
         assert!(pass.pass(&mut gpu, &mut context).is_some());
         pass.finish_pass();
 
@@ -585,7 +584,7 @@ mod tests {
             pass.update(&mut context, &view_lg, &light, &proj_lg, Size::new(1024, 768), None, (0.0, 30.0), true, true)
                 .is_some()
         );
-        pass.set_casters(None, SmallVec::new());
+        pass.set_casters(None, Vec::new());
         assert!(pass.pass(&mut gpu, &mut context).is_none());
 
         context.tear_down(&mut gpu);
