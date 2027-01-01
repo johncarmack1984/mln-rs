@@ -3,7 +3,6 @@ use std::sync::Arc;
 
 use mln_engine::text::glyph::{FontFace, FontFaces, GlyphFont};
 use mln_style::i18n;
-use smallvec::SmallVec;
 
 /// A run of code points that one font face draws.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -136,19 +135,17 @@ impl GlyphTypeTable {
     /// a time, and promoting any `FontPBF` word containing a combining mark
     /// that resolved to a shaped font (when that font covers the base) so the
     /// mark shapes with its base and word instead of splitting off.
-    pub(super) fn assign(&self, chars: &[char], upright: bool) -> SmallVec<[GlyphFont; 32]> {
+    pub(super) fn assign(&self, chars: &[char], upright: bool, types: &mut Vec<GlyphFont>) {
         let mut previous = GlyphFont::FontPBF;
-        let mut types: SmallVec<[GlyphFont; 32]> = chars
-            .iter()
-            .map(|&ch| {
-                let font = match self.get(ch, previous) {
-                    GlyphFont::SYSTEM if upright && i18n::char_in_supported_script(ch) => GlyphFont::FontPBF,
-                    font => font,
-                };
-                previous = font;
-                font
-            })
-            .collect();
+        types.clear();
+        types.extend(chars.iter().map(|&ch| {
+            let font = match self.get(ch, previous) {
+                GlyphFont::SYSTEM if upright && i18n::char_in_supported_script(ch) => GlyphFont::FontPBF,
+                font => font,
+            };
+            previous = font;
+            font
+        }));
         // When a cluster's base resolved to a font face whose declared
         // `unicode-range` lacks one of its combining marks, try a fallback
         // face that covers the whole base+mark cluster together.
@@ -208,7 +205,6 @@ impl GlyphTypeTable {
                 }
             }
         }
-        types
     }
 
     /// Whether `font` covers `c`: always true for `GlyphFont::SYSTEM` (which
@@ -405,7 +401,9 @@ mod tests {
         let table = GlyphTypeTable::new(&["Open Sans".to_owned()], &faces, true);
         let assign = |s: &str| {
             let chars: Vec<char> = s.chars().collect();
-            table.assign(&chars, false)
+            let mut out = Vec::new();
+            table.assign(&chars, false, &mut out);
+            out
         };
 
         // Precomposed Hangul and upright CJK stay on PBFs.
@@ -486,7 +484,9 @@ mod tests {
         let fallback_faces: FontFaces = vec![face("", 1, &[(0x0000, 0xFFFF)])];
         let fallback_table = GlyphTypeTable::new(&["Open Sans".to_owned()], &fallback_faces, true);
         let chars: Vec<char> = "Cafe\u{0301}".chars().collect();
-        assert!(fallback_table.assign(&chars, false).iter().all(|&f| f == fallback));
+        let mut out = Vec::new();
+        fallback_table.assign(&chars, false, &mut out);
+        assert!(out.iter().all(|&f| f == fallback));
     }
 
     #[test]
@@ -500,6 +500,8 @@ mod tests {
         let table = GlyphTypeTable::new(&["Limited".to_owned(), "Full".to_owned()], &faces, false);
         let chars: Vec<char> = "HI\u{0301}H".chars().collect();
         // 'H' stays on Limited, while 'I' + combining acute move together to Full.
-        assert_eq!(table.assign(&chars, false).as_slice(), &[primary, fallback, fallback, primary]);
+        let mut out = Vec::new();
+        table.assign(&chars, false, &mut out);
+        assert_eq!(out.as_slice(), &[primary, fallback, fallback, primary]);
     }
 }

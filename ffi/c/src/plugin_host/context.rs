@@ -432,7 +432,7 @@ pub(crate) fn view_ground_meters_per_world_unit(handle: u64, req: &[u8]) -> Resu
 
 pub(crate) fn view_world_copies(handle: u64) -> Result<HostReply, Error> {
     let v = borrow_view(handle)?;
-    let wraps: Vec<i16> = mln_engine::tile_store::tile_cover::visible_world_copies(v).into_vec();
+    let wraps: Vec<i16> = mln_engine::tile_store::tile_cover::visible_world_copies(v);
     HostReply::wire(&wraps)
 }
 

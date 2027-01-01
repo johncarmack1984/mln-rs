@@ -1,7 +1,5 @@
 //! Roofs that rise radially from each edge of the polygon to a common apex.
 
-use std::f64::consts::FRAC_PI_2;
-
 use glam::DVec2;
 use mln_style::types::FillExtrusionRoofShapeType;
 use smallvec::SmallVec;
@@ -11,9 +9,6 @@ use super::{Footprint, Frame, Surface, Work};
 /// How far inside every edge's line the top has to be, in tile units, for
 /// each edge to have a side of the roof.
 const MIN_MARGIN: f64 = 1e-3;
-
-/// The steps a dome's side rises in, from the eaves to the top.
-const DOME_STEPS: usize = 8;
 
 /// The edges of a ring, each as its start, its end and the unit vector into
 /// the ring from it.
@@ -40,46 +35,54 @@ fn margin(edges: &[(DVec2, DVec2, DVec2)], point: DVec2) -> f64 {
 }
 
 /// Inset from the eaves, height and slope, with the apex one unit in and up.
-pub(super) type Profile = SmallVec<[(f64, f64, f64); DOME_STEPS + 1]>;
+pub(super) type Profile = &'static [(f64, f64, f64)];
+
+/// Quarter-circle meridian in 8 steps, upright at the eaves where the slope
+/// matches half a step up.
+const DOME_PROFILE: &[(f64, f64, f64)] = &[
+    (0.0, 0.0, 10.153_170_387_608_86),
+    (0.019_214_719_596_769_57, 0.195_090_322_016_128_25, 5.027_339_492_125_848),
+    (0.076_120_467_488_713_26, 0.382_683_432_365_089_8, 2.414_213_562_373_095),
+    (0.168_530_387_697_454_76, 0.555_570_233_019_602_2, 1.496_605_762_665_489_2),
+    (0.292_893_218_813_452_4, 0.707_106_781_186_547_5, 1.0),
+    (0.444_429_766_980_397_7, 0.831_469_612_302_545_2, 0.668_178_637_919_299),
+    (0.617_316_567_634_910_2, 0.923_879_532_511_286_7, 0.414_213_562_373_095_15),
+    (0.804_909_677_983_871_7, 0.980_785_280_403_230_4, 0.198_912_367_379_658_06),
+    (1.0, 1.0, 0.0),
+];
+
+/// A clipped onion needs one height at each inset to meet the walls.
+const ONION_CLIPPED_PROFILE: &[(f64, f64, f64)] = &[
+    (0.0, 0.0, 6.0),
+    (0.02, 0.16, 3.4),
+    (0.08, 0.29, 1.5),
+    (0.20, 0.40, 0.66),
+    (0.40, 0.49, 0.34),
+    (0.64, 0.57, 0.40),
+    (0.82, 0.66, 0.75),
+    (0.94, 0.80, 1.9),
+    (1.0, 1.0, 5.0),
+];
+
+/// Halve the radius at each step so interpolating light across a triangle
+/// follows the spokes even near the tip.
+const CONE_PROFILE: &[(f64, f64, f64)] =
+    &[(0.0, 0.0, 1.0), (0.5, 0.5, 1.0), (0.75, 0.75, 1.0), (0.875, 0.875, 1.0), (0.9375, 0.9375, 1.0), (1.0, 1.0, 1.0)];
+
+const LINEAR_PROFILE: &[(f64, f64, f64)] = &[(0.0, 0.0, 1.0), (1.0, 1.0, 1.0)];
 
 pub(super) fn profile(shape: FillExtrusionRoofShapeType) -> Profile {
     use FillExtrusionRoofShapeType::{Cone, Dome, Onion};
-    // How far in toward the top, how far up, and how steep the side is at
-    // each step, in fractions of the roof's height per distance in from
-    // the eaves, with the edge 1 away from the top. A dome's side is a
-    // quarter circle, upright at the eaves, where the slope is that of
-    // half a step up.
     match shape {
-        Dome => (0..=DOME_STEPS)
-            .map(|step| {
-                let angle = FRAC_PI_2 * step as f64 / DOME_STEPS as f64;
-                let slope_at = FRAC_PI_2 * (step as f64).max(0.5) / DOME_STEPS as f64;
-                let slope = if step == DOME_STEPS { 0.0 } else { slope_at.cos() / slope_at.sin() };
-                (1.0 - angle.cos(), angle.sin(), slope)
-            })
-            .collect(),
-        // A clipped onion needs one height at each inset to meet
-        // the walls. Keep its profile inside the frame.
-        Onion => SmallVec::from_slice(&[
-            (0.0, 0.0, 6.0),
-            (0.02, 0.16, 3.4),
-            (0.08, 0.29, 1.5),
-            (0.20, 0.40, 0.66),
-            (0.40, 0.49, 0.34),
-            (0.64, 0.57, 0.40),
-            (0.82, 0.66, 0.75),
-            (0.94, 0.80, 1.9),
-            (1.0, 1.0, 5.0),
-        ]),
-        // Halve the radius at each step so interpolating the light
-        // across a triangle follows the spokes even near the tip.
-        Cone => [0.0, 0.5, 0.75, 0.875, 0.9375, 1.0].into_iter().map(|t| (t, t, 1.0)).collect(),
-        _ => SmallVec::from_slice(&[(0.0, 0.0, 1.0), (1.0, 1.0, 1.0)]),
+        Dome => DOME_PROFILE,
+        Onion => ONION_CLIPPED_PROFILE,
+        Cone => CONE_PROFILE,
+        _ => LINEAR_PROFILE,
     }
 }
 
 /// The height and slope where a footprint clips the profile between rings.
-pub(super) fn sample(steps: &Profile, inset: f64) -> (f64, f64) {
+pub(super) fn sample(steps: Profile, inset: f64) -> (f64, f64) {
     for pair in steps.windows(2) {
         let (start, low, a) = pair[0];
         let (end, high, b) = pair[1];
@@ -143,7 +146,7 @@ pub(super) fn build(
         };
         surface.start_face();
         let mut previous = None;
-        for &(inset, fraction, slope) in &steps {
+        for &(inset, fraction, slope) in steps {
             let mut corner = |from: DVec2, g: DVec2| {
                 let g = if fraction == 1.0 { face } else { g };
                 surface.vertex(from.lerp(top, inset), fraction, g * slope)

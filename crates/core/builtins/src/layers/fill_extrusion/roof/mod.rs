@@ -338,10 +338,13 @@ impl Footprint<'_> {
         if self.ring_ends.len() != 1 || self.outer().len() > skeleton::MAX_VERTICES {
             return None;
         }
-        let outer: SmallVec<[DVec2; 5]> = work.skeleton.corners(self.outer()).take(5).collect();
-        if outer.len() != 4 {
+        let mut corner_iter = work.skeleton.corners(self.outer());
+        let (Some(c0), Some(c1), Some(c2), Some(c3), None) =
+            (corner_iter.next(), corner_iter.next(), corner_iter.next(), corner_iter.next(), corner_iter.next())
+        else {
             return None;
-        }
+        };
+        let outer = [c0, c1, c2, c3];
         let frame = Frame::of(&outer, Direction::Along, &mut work.hull, &mut work.sorted)?;
         // Each corner at a corner of the frame of its own.
         let mut corners = 0u8;

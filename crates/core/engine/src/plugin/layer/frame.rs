@@ -136,7 +136,7 @@ impl ViewBackend for EngineView<'_> {
     fn world_copies(&self) -> PluginResult<Vec<i16>> {
         // The copies the view shows: a plugin adds its own for what it draws
         // past them.
-        Ok(crate::tile_store::tile_cover::visible_world_copies(self.inner).into_vec())
+        Ok(crate::tile_store::tile_cover::visible_world_copies(self.inner))
     }
 
     fn project_tile_point(&self, tile_id: TileId, x: f64, y: f64, elevation_m: f64) -> PluginResult<ProjectedPoint> {

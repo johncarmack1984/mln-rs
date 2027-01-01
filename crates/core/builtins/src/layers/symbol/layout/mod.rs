@@ -416,6 +416,7 @@ impl SymbolLayout {
         let all_pbf = glyph_type_tables.is_all_pbf();
         let mut chars_scratch: Vec<char> = Vec::new();
         let mut sub_string_scratch: Vec<char> = Vec::new();
+        let mut char_types_scratch: Vec<GlyphFont> = Vec::new();
         // A feature that only joins the lines of those in the tile: its own
         // lines don't reach it, so it takes none of its symbols.
         let mut joining = Vec::new();
@@ -549,11 +550,11 @@ impl SymbolLayout {
                         add_sub_string(&chars_scratch, GlyphFont::FontPBF, true, &mut formatted_text);
                     } else {
                         let glyph_types = glyph_type_tables.get(section_font_stack);
-                        let char_types = glyph_types.assign(&chars_scratch, upright);
+                        glyph_types.assign(&chars_scratch, upright, &mut char_types_scratch);
                         sub_string_scratch.clear();
-                        let mut sub_string_type = char_types.first().copied().unwrap_or(GlyphFont::FontPBF);
+                        let mut sub_string_type = char_types_scratch.first().copied().unwrap_or(GlyphFont::FontPBF);
 
-                        for (&ch, ch_type) in chars_scratch.iter().zip(char_types) {
+                        for (&ch, &ch_type) in chars_scratch.iter().zip(&char_types_scratch) {
                             if ch_type != sub_string_type {
                                 add_sub_string(&sub_string_scratch, sub_string_type, false, &mut formatted_text);
                                 sub_string_scratch.clear();

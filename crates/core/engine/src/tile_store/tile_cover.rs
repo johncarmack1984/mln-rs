@@ -1029,28 +1029,28 @@ pub(crate) fn globe_level_cover(
 /// copy. Returns empty when the view is invalid or shows none of the valid
 /// world square.
 #[must_use]
-pub fn visible_world_copies(view: &View) -> SmallVec<[i16; 4]> {
+pub fn visible_world_copies(view: &View) -> Vec<i16> {
     if !view.is_valid() || view.inverse_projection_matrix() == glam::DMat4::ZERO {
-        return SmallVec::new();
+        return Vec::new();
     }
     let state = TileCoverParameters { content_overflows: false, ..TileCoverParameters::new(view) };
     let fov_degrees = view.fov().to_degrees();
     let pitch_degrees = view.upright_pitch_and_roll().0.to_degrees();
     if view.is_globe() {
         let Some((space, _, _)) = globe::GlobeSpace::new(&state, fov_degrees, pitch_degrees, false) else {
-            return SmallVec::new();
+            return Vec::new();
         };
         return root_wraps(&space);
     }
     let Some((space, _, _)) = PlanarSpace::new(&state, 0, fov_degrees, pitch_degrees) else {
-        return SmallVec::new();
+        return Vec::new();
     };
     root_wraps(&space)
 }
 
-fn root_wraps<S: CoverSpace>(space: &S) -> SmallVec<[i16; 4]> {
+fn root_wraps<S: CoverSpace>(space: &S) -> Vec<i16> {
     let mut stack: SmallVec<[Node; 128]> = SmallVec::new();
-    let mut result: SmallVec<[(i16, f64); 7]> = SmallVec::new();
+    let mut result: Vec<(i16, f64)> = Vec::new();
     space.push_roots(&mut stack);
     while let Some(node) = stack.pop() {
         if !space.overlaps_valid(&node) {
