@@ -6,7 +6,7 @@ use crate::expression::locale;
 #[cfg(feature = "locale")]
 use crate::expression::locale::Sensitivity;
 
-/// Compares strings in a locale's order, with the sensitivity to case and
+/// Compares strings by a locale's collation, with the sensitivity to case and
 /// diacritics the expression asks for.
 #[derive(Clone)]
 pub struct Collator {
@@ -90,7 +90,6 @@ mod tests {
         fn locale_and_extensions_select_the_order() {
             assert_eq!(collator("sv-SE", false, false).compare("ä", "z"), Greater);
             assert_eq!(collator("de-DE", false, false).compare("ä", "z"), Less);
-            assert_eq!(collator("de-DE", false, false).compare("ä", "ae"), Less);
             assert_eq!(collator("en-US", false, false).compare("2", "10"), Greater);
             assert_eq!(collator("en-US-u-kn", false, false).compare("2", "10"), Less);
         }
@@ -100,6 +99,18 @@ mod tests {
         #[test]
         fn collation_types_select_the_order() {
             assert_eq!(collator("de-DE-u-co-phonebk", false, false).compare("ä", "ae"), Equal);
+            assert_eq!(collator("es", false, false).compare("ch", "cz"), Less);
+            assert_eq!(collator("es-u-co-trad", false, false).compare("ch", "cz"), Greater);
+        }
+
+        // Foundation and ICU4X's compiled data have no search collations.
+        #[cfg(any(target_family = "wasm", target_os = "android"))]
+        #[test]
+        fn strings_match_as_the_locale_searches() {
+            assert_eq!(collator("hu", false, false).compare("Győr", "Gyor"), Equal);
+            assert_eq!(collator("de", false, false).compare("Köln", "Koeln"), Equal);
+            assert_ne!(collator("de", false, false).compare("Köln", "Koln"), Equal);
+            assert_ne!(collator("hu", false, true).compare("Győr", "Gyor"), Equal);
         }
 
         #[test]

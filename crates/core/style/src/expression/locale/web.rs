@@ -94,8 +94,8 @@ struct CollatorSettings {
 impl CollatorSettings {
     fn construct(&self) -> Result<intl::Collator, String> {
         let options = Object::new();
-        // Never "search": see the collator contract in the parent module.
-        set(&options, "usage", "sort");
+        // `Intl.Collator` ignores the collation type when it searches.
+        set(&options, "usage", if self.keywords.collation.is_some() { "sort" } else { "search" });
         let sensitivity = match (self.sensitivity.diacritics, self.sensitivity.case) {
             (false, false) => "base",
             (false, true) => "case",
@@ -133,12 +133,18 @@ pub(crate) struct Collator {
 
 impl Collator {
     pub(crate) fn new(tag: &str, sensitivity: Sensitivity) -> Result<Self, String> {
-        let settings = CollatorSettings { tag: tag.to_owned(), sensitivity, keywords: CollationKeywords::parse(tag) };
-        let collator = settings.construct()?;
-        let resolved = collator.resolved_options();
+        let mut settings =
+            CollatorSettings { tag: tag.to_owned(), sensitivity, keywords: CollationKeywords::parse(tag) };
+        let mut collator = settings.construct()?;
+        let mut resolved = collator.resolved_options();
+        if settings.keywords.collation.is_some() && resolved.collation() != settings.keywords.collation {
+            settings.keywords.collation = None;
+            collator = settings.construct()?;
+            resolved = collator.resolved_options();
+        }
         let requested = &settings.keywords;
         let honored = CollationKeywords {
-            collation: requested.collation.clone().filter(|collation| resolved.collation().as_ref() == Some(collation)),
+            collation: requested.collation.clone(),
             case_first: requested
                 .case_first
                 .filter(|case_first| resolved.case_first().as_deref() == Some(case_first.as_str())),

@@ -114,10 +114,15 @@ pub fn run(suites: &[PathBuf], filter: Option<&str>, verbose: bool) -> TestStats
 /// rather than the platform's own locale support.
 const ICU4X: bool = !cfg!(any(target_family = "wasm", target_vendor = "apple", target_os = "android"));
 
+/// Whether the target's collators use the locale's sort order, as it has no
+/// search collations.
+const SORT_COLLATION: bool = !cfg!(any(target_family = "wasm", target_os = "android"));
+
 /// The entries of the package's `expected_failures.txt` for this target: a
 /// test's id, or one of its inputs as `<id>#<index>`, the 0-based index into
 /// its `inputs`. An entry that ends in `[icu4x]` fails only on targets that
-/// use ICU4X.
+/// use ICU4X, and one that ends in `[sort-collation]` only on targets without
+/// search collations.
 ///
 /// # Panics
 ///
@@ -130,9 +135,15 @@ pub fn expected_failures() -> BTreeSet<String> {
     text.lines()
         .map(str::trim)
         .filter(|line| !line.is_empty() && !line.starts_with('#'))
-        .filter_map(|line| match line.strip_suffix("[icu4x]") {
-            Some(entry) => ICU4X.then(|| entry.trim_end().to_owned()),
-            None => Some(line.to_owned()),
+        .filter_map(|line| {
+            let (entry, applies) = if let Some(entry) = line.strip_suffix("[icu4x]") {
+                (entry, ICU4X)
+            } else if let Some(entry) = line.strip_suffix("[sort-collation]") {
+                (entry, SORT_COLLATION)
+            } else {
+                (line, true)
+            };
+            applies.then(|| entry.trim_end().to_owned())
         })
         .collect()
 }

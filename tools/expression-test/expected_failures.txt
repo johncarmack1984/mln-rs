@@ -3,7 +3,8 @@
 # and on a listed one that passes. A line names a whole test, or one input of
 # it as `test#index`, the 0-based index into the test's `inputs`. A line that
 # ends in `[icu4x]` applies only where ICU4X formats numbers (not on Apple's
-# platforms, Android or the web).
+# platforms, Android or the web), and one that ends in `[sort-collation]` only
+# where collators have no search collations (not on Android or the web).
 
 # Input geometry is kept as 16-bit tile coordinates, which overflow where it lies outside the test's canonicalID tile.
 distance/basic
@@ -92,10 +93,10 @@ pitch/property-unsupported
 # step doesn't take projection definitions.
 step/projection/step-array
 
-# These expect a search collation, which makes German `ü` equal `ue` and `ä` sort after `a` at base strength. mln-rs's collators use the locale's sort order; `mln_style`'s `expression::locale` says why.
-collator/accent-equals-de
-collator/variable-gt
-collator/variable-lteq
+# These expect a search collation, which makes German `ü` equal `ue` and `ä` sort after `a` at base strength. Foundation and ICU4X's compiled data have none.
+collator/accent-equals-de [sort-collation]
+collator/variable-gt [sort-collation]
+collator/variable-lteq [sort-collation]
 
 # An image expression's output for an invalid image name differs from GL JS's.
 image/invalid-image-name/boolean

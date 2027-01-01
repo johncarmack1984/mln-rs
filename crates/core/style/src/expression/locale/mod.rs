@@ -14,17 +14,21 @@
 //!
 //! - An empty, malformed or unsupported language tag takes the default
 //!   locale: the platform's, unless [`set_default_locale`] replaced it.
-//! - A collator compares in the locale's sort order, at the strength the
-//!   sensitivity selects: base letters only, then diacritics, then case. It
-//!   never uses a search collation (ECMA-402's `usage: "search"`), whose
-//!   tailorings make strings equal that sorting tells apart, such as German
-//!   `ü` and `ue`. That suits matching what a user types, not the ordering
-//!   and filtering a style compares strings for. Foundation and ICU4X's
-//!   default data have no search collations either.
+//! - A collator compares at the strength the sensitivity selects: base letters
+//!   only, then diacritics, then case. Which letters differ only in diacritics
+//!   depends on the locale and the platform.
+//! - In the browser and on Android, a collator uses the locale's search
+//!   collation (ECMA-402's `usage: "search"`), made for the matching that a
+//!   style mostly compares strings for. In many languages it ignores diacritics
+//!   that the sort order counts as letters of their own: without diacritics,
+//!   Hungarian `Győr` equals `Gyor`. Its order for `<` and `>` can differ from
+//!   the sort order. Foundation has no search collations, and ICU4X's compiled
+//!   data leaves them out, so a collator there uses the sort order.
 //! - The `co` (collation type), `kf` (case first) and `kn` (numeric) Unicode
 //!   extensions of the tag select the collator's order where the platform
-//!   supports them. The collator's resolved locale is the language it
-//!   compares in, with the extensions it honors.
+//!   supports them, and a supported `co` replaces the search collation. The
+//!   collator's resolved locale is the language it compares in, with the
+//!   extensions it honors.
 //! - A number formats with the locale's digits, separators and grouping,
 //!   rounded half to even to the fraction limits, which are at most
 //!   [`MAX_FRACTION_DIGITS`]. With a currency, it takes

@@ -212,9 +212,11 @@ impl Collator {
             let resolved = resolve_locale(env, tag)?;
             let base = base_tag(env, &resolved)?;
             let mut keywords = CollationKeywords::parse(tag);
-            let locale = for_language_tag(env, &keywords.append_to(&base))?;
+            let mut locale = for_language_tag(env, &keywords.append_to(&base))?;
             if !has_collation_type(env, &locale)? {
                 keywords.collation = None;
+                let search = CollationKeywords { collation: Some("search".to_owned()), ..keywords };
+                locale = for_language_tag(env, &search.append_to(&base))?;
             }
 
             let collator = env
