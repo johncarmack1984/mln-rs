@@ -63,7 +63,7 @@ fn a_cluster_operator_reduces_the_property_its_key_names() {
     let (_, reduce) = &converted.cluster_properties[r#"a"b"#];
     assert_eq!(
         value_to_json(&reduce.serialize()),
-        serde_json::json!(["+", ["number", ["accumulated"]], ["number", ["get", r#"a"b"#]]])
+        mln_wire::json!(["+", ["number", ["accumulated"]], ["number", ["get", r#"a"b"#]]])
     );
 }
 

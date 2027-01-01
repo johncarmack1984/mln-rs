@@ -35,8 +35,9 @@ impl StyleSourceType for ImageSourceType {
         if let Some(url) = &options.url {
             out.insert("url".to_owned(), url.as_str().into());
         }
-        let corners = options.coordinates.map(|corner| serde_json::json!([corner.longitude(), corner.latitude()]));
-        out.insert("coordinates".to_owned(), corners.as_slice().into());
+        let corners =
+            options.coordinates.map(|corner| mln_wire::json::Value::from([corner.longitude(), corner.latitude()]));
+        out.insert("coordinates".to_owned(), corners.into());
     }
 }
 

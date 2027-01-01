@@ -21,7 +21,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use crate::conversion::{Convertible, Error, value_to_json};
+use crate::conversion::{Convertible, Error};
 use crate::expression::Functions;
 use crate::layer::SourceKind;
 use crate::{constants, log_target};
@@ -88,7 +88,7 @@ pub trait StyleSourceType: Sized + Send + Sync + 'static {
 }
 
 /// A JSON object, as [`Source::serialize`] writes one.
-pub type JsonObject = serde_json::Map<String, serde_json::Value>;
+pub type JsonObject = mln_wire::json::Object;
 
 fn warn_if_overscale_factor_caps_prefetch_delta(overscale: Option<u8>, prefetch: Option<u8>) {
     let prefetch_delta = std::cmp::max(constants::DEFAULT_PREFETCH_ZOOM_DELTA, prefetch.unwrap_or(0));
@@ -204,7 +204,8 @@ impl<T: StyleSourceType> ErasedSource for SourceData<T> {
 }
 
 /// Parses a runtime-defined source's ID and JSON options into a description.
-pub type CustomSourceParser = Arc<dyn Fn(&str, &str) -> Result<ErasedDescription, String> + Send + Sync>;
+pub type CustomSourceParser =
+    Arc<dyn Fn(&str, &mln_wire::json::Value) -> Result<ErasedDescription, String> + Send + Sync>;
 
 /// Why a runtime-defined source type failed validation.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -245,26 +246,26 @@ impl CustomStyleSourceType {
         &self.0.info
     }
 
-    /// Creates a [`Source`] of this type from pre-validated options JSON.
+    /// Creates a [`Source`] of this type from pre-validated options.
     #[must_use]
-    pub fn create_source(&self, id: &str, options_json: impl Into<Arc<str>>) -> Source {
-        Source::from_erased(id, Arc::new(CustomSourceData::new(self.clone(), options_json)))
+    pub fn create_source(&self, id: &str, options: mln_wire::json::Value) -> Source {
+        Source::from_erased(id, Arc::new(CustomSourceData::new(self.clone(), options)))
     }
 }
 
-/// The style data of a runtime-defined custom source: its options JSON and
-/// parsed description.
+/// The style data of a runtime-defined custom source: its structured options
+/// and parsed description.
 #[derive(Clone)]
 pub struct CustomSourceData {
-    options_json: Arc<str>,
+    options: Arc<mln_wire::json::Value>,
     description: Option<ErasedDescription>,
     source_type: CustomStyleSourceType,
 }
 
 impl CustomSourceData {
     #[must_use]
-    pub fn new(source_type: CustomStyleSourceType, options_json: impl Into<Arc<str>>) -> Self {
-        CustomSourceData { options_json: options_json.into(), description: None, source_type }
+    pub fn new(source_type: CustomStyleSourceType, options: mln_wire::json::Value) -> Self {
+        CustomSourceData { options: Arc::new(options), description: None, source_type }
     }
 
     /// Recovers `source`'s data as a [`CustomSourceData`], or `None` for another source type.
@@ -275,8 +276,13 @@ impl CustomSourceData {
     }
 
     #[must_use]
-    pub fn options_json(&self) -> &str {
-        &self.options_json
+    pub fn options(&self) -> &mln_wire::json::Value {
+        &self.options
+    }
+
+    #[must_use]
+    pub fn options_json(&self) -> String {
+        mln_wire::json::to_string(&self.options)
     }
 }
 
@@ -295,17 +301,19 @@ impl ErasedSource for CustomSourceData {
 
     fn with_description(&self, description: Option<ErasedDescription>) -> Arc<dyn ErasedSource> {
         Arc::new(CustomSourceData {
-            options_json: Arc::clone(&self.options_json),
+            options: Arc::clone(&self.options),
             description,
             source_type: self.source_type.clone(),
         })
     }
 
     fn serialize(&self, out: &mut JsonObject) {
-        if let Ok(serde_json::Value::Object(options)) = serde_json::from_str(&self.options_json) {
-            out.extend(options);
+        if let Some(options) = self.options.as_object() {
+            for (key, value) in options {
+                out.insert(key.to_owned(), value.clone());
+            }
         }
-        out.entry("type").or_insert_with(|| self.source_type.info().name().into());
+        out.insert_if_absent("type".to_owned(), self.source_type.info().name().into());
     }
 }
 
@@ -321,10 +329,9 @@ impl ErasedStyleSourceType for CustomStyleSourceType {
         _functions: &Arc<Functions>,
         error: &mut Error,
     ) -> Option<Source> {
-        let json = value_to_json(&value.to_owned_value()).to_string();
-        let mut data = CustomSourceData::new(self.clone(), json);
+        let mut data = CustomSourceData::new(self.clone(), value.to_json_value());
         if let Some(parser) = &self.0.parser {
-            match parser(id, data.options_json()) {
+            match parser(id, data.options()) {
                 Ok(description) => data.description = Some(description),
                 Err(message) => {
                     error.message = message;
@@ -435,7 +442,7 @@ impl Source {
     /// for data that the source holds rather than loads from a URL, such as
     /// a GeoJSON source's GeoJSON or an image.
     #[must_use]
-    pub fn serialize(&self) -> serde_json::Value {
+    pub fn serialize(&self) -> mln_wire::json::Value {
         let mut out = JsonObject::new();
         self.data.serialize(&mut out);
         // The source's own setting, which replaces any `volatile` its data
@@ -443,9 +450,9 @@ impl Source {
         if self.common.volatile {
             out.insert("volatile".to_owned(), true.into());
         } else {
-            out.shift_remove("volatile");
+            out.remove("volatile");
         }
-        serde_json::Value::Object(out)
+        mln_wire::json::Value::Object(out)
     }
 
     /// Whether `a` and `b` are the same source: the same id, instance and

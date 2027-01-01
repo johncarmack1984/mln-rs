@@ -135,7 +135,7 @@ pub fn eval_expr_arg<'a>(expr: &'a Expr, cx: &EvaluationContext<'_>) -> Result<E
 }
 
 fn serialize_arg_json(val: &Value) -> String {
-    serde_json::to_string(&mln_style::conversion::value_to_json(&value::to_feature_value(val))).unwrap_or_default()
+    mln_wire::json::to_string(&mln_style::conversion::value_to_json(&value::to_feature_value(val)))
 }
 
 fn value_to_arg(val: Value) -> EvaluatedExprArg<'static> {
@@ -190,22 +190,22 @@ fn from_camera(camera: CameraContext) -> ExprCamera {
     }
 }
 
-fn json_to_value(json: &serde_json::Value) -> Result<Value, EvaluationError> {
+fn json_to_value(json: &mln_wire::json::Value) -> Result<Value, EvaluationError> {
     match json {
-        serde_json::Value::Null => Ok(Value::Null),
-        serde_json::Value::Bool(b) => Ok(Value::Bool(*b)),
-        serde_json::Value::Number(n) => {
-            n.as_f64().map(Value::Number).ok_or_else(|| EvaluationError::new("JSON number is not representable as f64"))
-        }
-        serde_json::Value::String(s) => Ok(Value::String(s.clone())),
-        serde_json::Value::Array(items) => {
+        mln_wire::json::Value::Null => Ok(Value::Null),
+        mln_wire::json::Value::Bool(b) => Ok(Value::Bool(*b)),
+        mln_wire::json::Value::Uint(u) => Ok(Value::Number(*u as f64)),
+        mln_wire::json::Value::Int(i) => Ok(Value::Number(*i as f64)),
+        mln_wire::json::Value::Double(d) => Ok(Value::Number(*d)),
+        mln_wire::json::Value::String(s) => Ok(Value::String(s.clone())),
+        mln_wire::json::Value::Array(items) => {
             let mut out = Vec::with_capacity(items.len());
             for item in items {
                 out.push(json_to_value(item)?);
             }
             Ok(Value::Array(out))
         }
-        serde_json::Value::Object(map) => {
+        mln_wire::json::Value::Object(map) => {
             let mut out = mln_style::collections::VecMap::new();
             for (k, v) in map {
                 out.insert(k.clone(), json_to_value(v)?);
@@ -215,13 +215,13 @@ fn json_to_value(json: &serde_json::Value) -> Result<Value, EvaluationError> {
     }
 }
 
-fn json_to_color(json: &serde_json::Value) -> Result<Color, EvaluationError> {
+fn json_to_color(json: &mln_wire::json::Value) -> Result<Color, EvaluationError> {
     match json {
-        serde_json::Value::String(s) => {
+        mln_wire::json::Value::String(s) => {
             Color::parse(s).ok_or_else(|| EvaluationError::new(format!("invalid color string in JSON result: '{s}'")))
         }
-        serde_json::Value::Array(items) => match items.as_slice() {
-            [serde_json::Value::String(op), r, g, b, a] if op == "rgba" => {
+        mln_wire::json::Value::Array(items) => match items.as_slice() {
+            [mln_wire::json::Value::String(op), r, g, b, a] if op == "rgba" => {
                 let (Some(r), Some(g), Some(b), Some(a)) = (r.as_f64(), g.as_f64(), b.as_f64(), a.as_f64()) else {
                     return Err(EvaluationError::new("invalid rgba components in JSON color result"));
                 };
@@ -232,19 +232,21 @@ fn json_to_color(json: &serde_json::Value) -> Result<Color, EvaluationError> {
                 }
                 Ok(Color::rgba(rf, gf, bf, af))
             }
-            [serde_json::Value::String(op), serde_json::Value::String(css)] if op == "to-color" => Color::parse(css)
-                .ok_or_else(|| EvaluationError::new(format!("invalid to-color string in JSON result: '{css}'"))),
+            [mln_wire::json::Value::String(op), mln_wire::json::Value::String(css)] if op == "to-color" => {
+                Color::parse(css)
+                    .ok_or_else(|| EvaluationError::new(format!("invalid to-color string in JSON result: '{css}'")))
+            }
             _ => Err(EvaluationError::new("expected CSS color string or serialized color array in JSON result")),
         },
         _ => Err(EvaluationError::new("expected color value in JSON result")),
     }
 }
 
-fn json_to_value_for_type(json: &serde_json::Value, expected: &Type) -> Result<Value, EvaluationError> {
+fn json_to_value_for_type(json: &mln_wire::json::Value, expected: &Type) -> Result<Value, EvaluationError> {
     match expected {
         Type::Color => Ok(Value::Color(json_to_color(json)?)),
         Type::Array(arr) => {
-            let serde_json::Value::Array(items) = json else {
+            let mln_wire::json::Value::Array(items) = json else {
                 return json_to_value(json);
             };
             let mut out = Vec::with_capacity(items.len());
@@ -267,7 +269,7 @@ pub fn convert_expr_result(value: ExprValue, expected: &Type) -> EvaluationResul
         ExprValue::String(s) => Ok(Value::String(s)),
         ExprValue::Color(c) => Ok(Value::Color(to_color(c)?)),
         ExprValue::Json(json) => {
-            let parsed: serde_json::Value = serde_json::from_str(&json)
+            let parsed = mln_wire::json::parse_str(&json)
                 .map_err(|err| EvaluationError::new(format!("invalid JSON expression result: {err}")))?;
             json_to_value_for_type(&parsed, expected)
         }
@@ -434,7 +436,7 @@ mod tests {
         builder.add_expression_plugin(SumPlugin).unwrap();
         let registry = builder.build();
 
-        let json = serde_json::json!(["acme:sum-or-double", 21]);
+        let json = mln_wire::json!(["acme:sum-or-double", 21]);
         let mut ctx = ParsingContext::new(registry.functions());
         let expr = ctx.parse_expression(&Convertible::from(&json), None).unwrap();
         // Constant folding ran once during parse.
@@ -442,12 +444,12 @@ mod tests {
         assert_eq!(expr.evaluate(&EvaluationContext::default()).unwrap(), Value::Number(42.0));
         assert_eq!(calls.load(Ordering::Relaxed), 1);
 
-        let two_arg_json = serde_json::json!(["acme:sum-or-double", 19, 23]);
+        let two_arg_json = mln_wire::json!(["acme:sum-or-double", 19, 23]);
         let mut ctx = ParsingContext::new(registry.functions());
         let expr = ctx.parse_expression(&Convertible::from(&two_arg_json), None).unwrap();
         assert_eq!(expr.evaluate(&EvaluationContext::default()).unwrap(), Value::Number(42.0));
 
-        let varargs_json = serde_json::json!(["acme:sum", 1, 2, 3, 4]);
+        let varargs_json = mln_wire::json!(["acme:sum", 1, 2, 3, 4]);
         let mut ctx = ParsingContext::new(registry.functions());
         let expr = ctx.parse_expression(&Convertible::from(&varargs_json), None).unwrap();
         assert_eq!(expr.evaluate(&EvaluationContext::default()).unwrap(), Value::Number(10.0));
@@ -459,7 +461,7 @@ mod tests {
         builder.add_expression_plugin(ContextPlugin).unwrap();
         let registry = builder.build();
 
-        let json = serde_json::json!(["acme:pitch-plus-z"]);
+        let json = mln_wire::json!(["acme:pitch-plus-z"]);
         let mut ctx = ParsingContext::new(registry.functions());
         let expr = ctx.parse_expression(&Convertible::from(&json), None).unwrap();
 
@@ -476,13 +478,13 @@ mod tests {
         builder.add_expression_plugin(JsonAndColorPlugin).unwrap();
         let registry = builder.build();
 
-        let arr_json = serde_json::json!(["acme:wrap", ["literal", [1, 2, 3]]]);
+        let arr_json = mln_wire::json!(["acme:wrap", ["literal", [1, 2, 3]]]);
         let mut ctx = ParsingContext::new(registry.functions());
         let expr = ctx.parse_expression(&Convertible::from(&arr_json), None).unwrap();
         let out = expr.evaluate(&EvaluationContext::default()).unwrap();
         assert_eq!(mln_style::expression::value::stringify(&out), r#"{"items":[1,2,3]}"#);
 
-        let color_json = serde_json::json!(["acme:wrap", ["rgba", 255, 0, 0, 1], 0.5]);
+        let color_json = mln_wire::json!(["acme:wrap", ["rgba", 255, 0, 0, 1], 0.5]);
         let mut ctx = ParsingContext::new(registry.functions());
         let expr = ctx.parse_expression(&Convertible::from(&color_json), None).unwrap();
         let Value::Color(color) = expr.evaluate(&EvaluationContext::default()).unwrap() else {
@@ -543,18 +545,18 @@ mod tests {
         builder.add_expression_plugin(ColorArrayIdentityPlugin).unwrap();
         let registry = builder.build();
 
-        let nan_json = serde_json::json!(["acme:nan-color"]);
+        let nan_json = mln_wire::json!(["acme:nan-color"]);
         let mut ctx = ParsingContext::new(registry.functions());
         let expr = ctx.parse_expression(&Convertible::from(&nan_json), None).unwrap();
         let err = expr.evaluate(&EvaluationContext::default()).unwrap_err();
         assert!(err.message().contains("non-finite color"), "{}", err.message());
 
-        let arr_json = serde_json::json!(["acme:color-array", ["literal", []]]);
+        let arr_json = mln_wire::json!(["acme:color-array", ["literal", []]]);
         let mut ctx = ParsingContext::new(registry.functions());
         let expr = ctx.parse_expression(&Convertible::from(&arr_json), None).unwrap();
         assert_eq!(expr.evaluate(&EvaluationContext::default()).unwrap(), Value::Array(vec![]));
 
-        let colors_json = serde_json::json!([
+        let colors_json = mln_wire::json!([
             "acme:color-array",
             ["semiliteral", [["rgba", 127.5, 64.25, 0, 0.75], ["to-color", "color(display-p3 1 0 0)"]]]
         ]);
@@ -628,7 +630,7 @@ mod tests {
         builder.add_expression_plugin(CameraZoomPlugin).unwrap();
         let registry = builder.build();
 
-        let json = serde_json::json!(["acme:context-probe", ["acme:cam-zoom"]]);
+        let json = mln_wire::json!(["acme:context-probe", ["acme:cam-zoom"]]);
         let mut ctx = ParsingContext::new(registry.functions());
         let expr = ctx.parse_expression(&Convertible::from(&json), None).unwrap();
 

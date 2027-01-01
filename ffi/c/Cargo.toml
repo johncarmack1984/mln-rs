@@ -116,16 +116,10 @@ layer-symbol = ["mln_builtins/layer-symbol"]
 # Built-in `video` source type and platform video players.
 video = ["mln_builtins/video"]
 # Memory-isolated Plugin ABI host (`mln_registry_builder_load_plugin`).
-plugins = [
-  "dep:libloading",
-  "dep:mln_plugin",
-  "dep:mln_plugin_abi",
-  "dep:mln_wire",
-]
+plugins = ["dep:libloading", "dep:mln_plugin", "dep:mln_plugin_abi"]
 
 [dependencies]
 geo-types.workspace = true
-geojson.workspace = true
 glam.workspace = true
 tracing.workspace = true
 tracing-log.workspace = true
@@ -135,7 +129,7 @@ mln_builtins.workspace = true
 # The memory-isolated Plugin ABI protocol shared with plugin crates.
 mln_plugin = { workspace = true, optional = true }
 mln_plugin_abi = { workspace = true, optional = true }
-mln_wire = { workspace = true, optional = true }
+mln_wire.workspace = true
 # The plugin layer and source types, and the engine types that the C API names.
 mln_engine = { workspace = true, features = ["web-exports"] }
 # The runtime that the C API's maps and render sessions run on.
@@ -144,7 +138,6 @@ mln_style.workspace = true
 parking_lot.workspace = true
 # The windows that window targets name, as the runtime takes them.
 raw-window-handle.workspace = true
-serde_json.workspace = true
 thiserror.workspace = true
 
 # The CAMetalLayers of Metal layer targets, and the command buffers that

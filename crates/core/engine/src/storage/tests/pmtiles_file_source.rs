@@ -37,11 +37,11 @@ fn it_loads_pmtiles_urls() {
 fn an_archive_answers_with_its_tilejson() {
     let res = answer(&pmtiles_file_source(), &Resource::new(Kind::Unknown, fixture_url("geography-class-png.pmtiles")));
     assert_eq!(None, res.error_ref());
-    let tilejson: serde_json::Value = serde_json::from_slice(res.data().expect("data")).expect("JSON");
+    let tilejson: mln_wire::json::Value = mln_wire::json::parse_bytes(res.data().expect("data")).expect("JSON");
     assert!(tilejson["tiles"][0].as_str().expect("tile URL").ends_with("geography-class-png.pmtiles"));
     assert_eq!("xyz", tilejson["scheme"]);
     assert_eq!((0, 1), (tilejson["minzoom"].as_i64().unwrap(), tilejson["maxzoom"].as_i64().unwrap()));
-    assert_eq!(serde_json::json!([-180.0, -85.0511, 180.0, 85.0511]), tilejson["bounds"]);
+    assert_eq!(mln_wire::json!([-180.0, -85.0511, 180.0, 85.0511]), tilejson["bounds"]);
     assert_eq!("TileMill", tilejson["attribution"]);
 }
 

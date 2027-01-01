@@ -50,7 +50,7 @@ fn render() -> Map {
 
 /// The ids of the layers of what a query at the puck finds with `filter`.
 fn found(map: &mut Map, filter: &str) -> Vec<String> {
-    let json: serde_json::Value = serde_json::from_str(filter).expect("filter JSON");
+    let json = mln_wire::json::parse_str(filter).expect("filter JSON");
     let mut error = Error::default();
     let filter = convert_filter(&Convertible::from(&json), &Functions::with_builtins(), &mut error)
         .unwrap_or_else(|| panic!("filter: {}", error.message));

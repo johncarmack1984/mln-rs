@@ -6,10 +6,10 @@ use mln_style::conversion::Convertible;
 use mln_style::expression::functions::register_builtin_functions;
 use mln_style::expression::{EvaluationContext, Expr, Functions, ParsingContext, Value};
 
-fn parse(functions: &Arc<Functions>, json: &serde_json::Value) -> Expr {
+fn parse(functions: &Arc<Functions>, json: &mln_wire::json::Value) -> Expr {
     let mut ctx = ParsingContext::new(functions);
     ctx.parse_expression(&Convertible::from(json), None)
-        .unwrap_or_else(|| panic!("failed to parse {json}: {}", ctx.combined_errors()))
+        .unwrap_or_else(|| panic!("failed to parse {json:?}: {}", ctx.combined_errors()))
 }
 
 #[test]
@@ -22,7 +22,7 @@ fn mix_color_and_contrast_color() {
     let functions = registry.functions();
 
     // mix-color: pure, constant-folds.
-    let mixed = parse(functions, &serde_json::json!([MIX_COLOR_EXPRESSION, "#ff0000", "#0000ff", 0.5]));
+    let mixed = parse(functions, &mln_wire::json!([MIX_COLOR_EXPRESSION, "#ff0000", "#0000ff", 0.5]));
     assert!(mixed.literal_value().is_some(), "pure expression should constant-fold");
     let Value::Color(c) = mixed.evaluate(&EvaluationContext::default()).expect("mix-color") else {
         panic!("expected color");
@@ -31,20 +31,20 @@ fn mix_color_and_contrast_color() {
     assert!((r - 0.5).abs() < 1e-4 && g.abs() < 1e-4 && (b - 0.5).abs() < 1e-4 && (a - 1.0).abs() < 1e-4);
 
     // contrast-color: 1-arg overload picks white on dark, black on light.
-    let on_dark = parse(functions, &serde_json::json!([CONTRAST_COLOR_EXPRESSION, "#101820"]));
+    let on_dark = parse(functions, &mln_wire::json!([CONTRAST_COLOR_EXPRESSION, "#101820"]));
     let Value::Color(c) = on_dark.evaluate(&EvaluationContext::default()).expect("on dark") else {
         panic!("expected color");
     };
     assert_eq!(c.straight_rgba(), [1.0, 1.0, 1.0, 1.0]);
 
-    let on_light = parse(functions, &serde_json::json!([CONTRAST_COLOR_EXPRESSION, "#f8fafc"]));
+    let on_light = parse(functions, &mln_wire::json!([CONTRAST_COLOR_EXPRESSION, "#f8fafc"]));
     let Value::Color(c) = on_light.evaluate(&EvaluationContext::default()).expect("on light") else {
         panic!("expected color");
     };
     assert_eq!(c.straight_rgba(), [0.0, 0.0, 0.0, 1.0]);
 
     // contrast-color: 3-arg overload picks the better candidate.
-    let picked = parse(functions, &serde_json::json!([CONTRAST_COLOR_EXPRESSION, "#202020", "#303030", "#ffee00"]));
+    let picked = parse(functions, &mln_wire::json!([CONTRAST_COLOR_EXPRESSION, "#202020", "#303030", "#ffee00"]));
     let Value::Color(c) = picked.evaluate(&EvaluationContext::default()).expect("picked") else {
         panic!("expected color");
     };
@@ -53,7 +53,7 @@ fn mix_color_and_contrast_color() {
     // Translucent candidate is composited over bg, so near-transparent white loses to opaque 50% gray on black.
     let translucent = parse(
         functions,
-        &serde_json::json!([
+        &mln_wire::json!([
             CONTRAST_COLOR_EXPRESSION,
             ["rgba", 0, 0, 0, 1],
             ["rgba", 255, 255, 255, 0.01],
@@ -67,9 +67,9 @@ fn mix_color_and_contrast_color() {
 
     // Non-opaque background is rejected in both overloads (including near-1.0 alpha).
     for expr_json in [
-        serde_json::json!([CONTRAST_COLOR_EXPRESSION, ["rgba", 0, 0, 0, ["min", 0.1, ["zoom"]]]]),
-        serde_json::json!([CONTRAST_COLOR_EXPRESSION, ["rgba", 0, 0, 0, ["min", 0.999_995, ["zoom"]]]]),
-        serde_json::json!([
+        mln_wire::json!([CONTRAST_COLOR_EXPRESSION, ["rgba", 0, 0, 0, ["min", 0.1, ["zoom"]]]]),
+        mln_wire::json!([CONTRAST_COLOR_EXPRESSION, ["rgba", 0, 0, 0, ["min", 0.999_995, ["zoom"]]]]),
+        mln_wire::json!([
             CONTRAST_COLOR_EXPRESSION,
             ["rgba", 0, 0, 0, ["min", 0.1, ["zoom"]]],
             ["rgba", 255, 255, 255, 1],

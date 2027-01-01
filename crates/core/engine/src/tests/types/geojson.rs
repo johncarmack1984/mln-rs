@@ -11,9 +11,9 @@ use std::sync::Arc;
 use geo_types::{
     Coord, Geometry, GeometryCollection, LineString, MultiLineString, MultiPoint, MultiPolygon, Point, Polygon,
 };
-use geojson::GeoJson;
 use mln_style::crs::{MERCATOR, WorldMapping};
 use mln_style::error::Error;
+use mln_style::feature::geojson::GeoJson;
 use mln_style::geo::{LatLng, WrapMode};
 use mln_style::source::SourceData;
 use mln_style::sources::GeoJsonSourceType;
@@ -48,11 +48,10 @@ pub(crate) struct TestGeoJson {
 impl TestGeoJson {
     /// The features of `geojson`, cut into tiles with the buffer of
     /// `options`.
-    pub(crate) fn new(geojson: GeoJson, options: &GeoJSONOptions) -> Result<Arc<Self>, Error> {
-        let features =
-            mln_style::feature::geojson::features(geojson).map_err(|e| Error::invalid_argument(e.to_string()))?;
+    pub(crate) fn new(geojson: GeoJson, options: &GeoJSONOptions) -> Arc<Self> {
+        let features = geojson.into_features();
         let buffer = f64::from(constants::EXTENT) / constants::TILE_SIZE_D * f64::from(options.buffer);
-        Ok(Arc::new(TestGeoJson { tiles: Box::new(move |id| Arc::new(cut(&features, id, buffer))), cuts: true }))
+        Arc::new(TestGeoJson { tiles: Box::new(move |id| Arc::new(cut(&features, id, buffer))), cuts: true })
     }
 
     /// `features` in every tile.
@@ -68,7 +67,7 @@ impl TestGeoJson {
 
     /// The data of `text`, or `None` for text that isn't GeoJSON this cuts.
     fn of_text(text: &[u8], options: &GeoJSONOptions) -> Option<Arc<Self>> {
-        Self::new(serde_json::from_slice(text).ok()?, options).ok()
+        Some(Self::new(mln_style::feature::geojson::parse_bytes(text).ok()?, options))
     }
 }
 
@@ -151,11 +150,9 @@ impl SourceType for TestGeoJsonSource {
     ) {
         respond(match (data, &options.input) {
             (Some(data), _) => Ok(TestGeoJson::of_text(&data, &options.options)),
-            (None, Some(GeoJsonInput::Inline(inline))) => Ok(inline
-                .as_ref()
-                .as_ref()
-                .ok()
-                .and_then(|geojson| TestGeoJson::new(geojson.clone(), &options.options).ok())),
+            (None, Some(GeoJsonInput::Inline(inline))) => {
+                Ok(inline.as_ref().as_ref().ok().map(|geojson| TestGeoJson::new(geojson.clone(), &options.options)))
+            }
             (None, _) => Err(Error::failed("unexpectedly empty GeoJSON")),
         });
     }

@@ -20,9 +20,9 @@ fn tile(file_name: &str, z: u8) -> Resource {
     Resource::tile(&url, 1.0, 0, 0, z, Scheme::Xyz, TileFormat::Image, LoadingMethod::All)
 }
 
-fn tilejson(res: &Response) -> serde_json::Value {
+fn tilejson(res: &Response) -> mln_wire::json::Value {
     assert_eq!(None, res.error_ref());
-    serde_json::from_slice(res.data().expect("data")).expect("JSON")
+    mln_wire::json::parse_bytes(res.data().expect("data")).expect("JSON")
 }
 
 /// A database at a fresh path, made by `sql`.
@@ -73,8 +73,8 @@ fn an_archive_answers_with_its_tilejson() {
     assert!(tiles.ends_with("geography-class-png.mbtiles?file={x}/{y}/{z}.png"), "{tiles}");
     assert_eq!("xyz", tilejson["scheme"]);
     assert_eq!((0, 1), (tilejson["minzoom"].as_i64().unwrap(), tilejson["maxzoom"].as_i64().unwrap()));
-    assert_eq!(serde_json::json!([-180.0, -85.0511, 180.0, 85.0511]), tilejson["bounds"]);
-    assert_eq!(serde_json::json!([0.0, 20.0, 0]), tilejson["center"]);
+    assert_eq!(mln_wire::json!([-180.0, -85.0511, 180.0, 85.0511]), tilejson["bounds"]);
+    assert_eq!(mln_wire::json!([0.0, 20.0, 0]), tilejson["center"]);
     assert_eq!("TileMill", tilejson["attribution"]);
 }
 

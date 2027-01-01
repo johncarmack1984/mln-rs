@@ -5,8 +5,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use geo_types::Point;
-use geojson::GeoJson;
 use mln_style::Source;
+use mln_style::feature::geojson::GeoJson;
 use mln_style::feature::{Feature, Value};
 use mln_style::geo::LatLng;
 use mln_style::layer::Layer;
@@ -30,7 +30,7 @@ use crate::worker::tile_workers::{PoolWorkers, TileWorkers};
 
 /// The GeoJSON of `text`, cut into tiles.
 fn data(text: &str, options: &GeoJSONOptions) -> Arc<TestGeoJson> {
-    TestGeoJson::new(text.parse::<GeoJson>().unwrap(), options).unwrap()
+    TestGeoJson::new(text.parse::<GeoJson>().unwrap(), options)
 }
 
 /// A point at 1.1, 1.1.

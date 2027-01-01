@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use geojson::GeoJson;
+use mln_rs::geojson::GeoJson;
 use mln_rs::mln_engine::RenderMode;
 use mln_rs::mln_engine::camera::CameraOptions;
 use mln_rs::mln_engine::geo::ScreenCoordinate;
@@ -311,7 +311,7 @@ fn layers_alike_but_for_their_collision_groups_place_apart() {
 
 /// A `FeatureCollection` of points at `coordinates` (longitude, latitude),
 /// with their indexes as their ids.
-fn points(coordinates: &[(f64, f64)]) -> GeoJson {
+fn points_json(coordinates: &[(f64, f64)]) -> serde_json::Value {
     let features: Vec<_> = coordinates
         .iter()
         .enumerate()
@@ -324,7 +324,11 @@ fn points(coordinates: &[(f64, f64)]) -> GeoJson {
             })
         })
         .collect();
-    serde_json::from_value(json!({"type": "FeatureCollection", "features": features})).expect("GeoJSON")
+    json!({"type": "FeatureCollection", "features": features})
+}
+
+fn points(coordinates: &[(f64, f64)]) -> GeoJson {
+    mln_rs::parse_geojson(&points_json(coordinates).to_string()).expect("GeoJSON")
 }
 
 /// A continuous map of icons, from two sources, over circles from a third.
@@ -332,7 +336,7 @@ fn points(coordinates: &[(f64, f64)]) -> GeoJson {
 /// the map drawing.
 fn labels_and_vehicles() -> Display {
     let mut map = Display::new(StillOptions::default());
-    let source = |coordinates: &[(f64, f64)]| json!({"type": "geojson", "data": serde_json::to_value(points(coordinates)).expect("JSON")});
+    let source = |coordinates: &[(f64, f64)]| json!({"type": "geojson", "data": points_json(coordinates)});
     let style = json!({
         "version": 8,
         "transition": {"duration": 0},

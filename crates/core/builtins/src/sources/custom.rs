@@ -2,13 +2,13 @@
 
 use std::sync::Arc;
 
-use geojson::GeoJson;
 use mln_engine::source::{TilePayload, TileReply, TileRequest, TileSourceOptions, TileTimes};
 use mln_engine::tile::TileData;
 use mln_style::constants;
 use mln_style::conversion::Convertible;
 use mln_style::crs::WorldMapping;
 use mln_style::error::Error;
+use mln_style::feature::geojson::GeoJson;
 use mln_style::geo::{LatLng, LatLngBounds};
 use mln_style::layer::SourceKind;
 use mln_style::sources::geojson::features_to_world;
@@ -74,9 +74,13 @@ fn parse_bounds(value: &Convertible<'_>) -> Result<LatLngBounds, String> {
 
 impl Options {
     /// Applies a source's standard style members, leaving custom members to the provider.
-    pub fn resolve(&self, kind: SourceKind, options_json: &str) -> Result<Self, String> {
-        let value: serde_json::Value = serde_json::from_str(options_json).map_err(|e| e.to_string())?;
-        let conv = Convertible::from(&value);
+    pub fn resolve<'a>(
+        &self,
+        kind: SourceKind,
+        input: impl Into<mln_wire::json::JsonSlice<'a>>,
+    ) -> Result<Self, String> {
+        let value = input.into().to_cow().map_err(|e| e.to_string())?;
+        let conv = Convertible::from(value.as_ref());
         if !conv.is_object() {
             return Err("source options must be a JSON object".into());
         }
@@ -172,7 +176,7 @@ pub fn zoom(value: f64, name: &str) -> Result<u8, Error> {
 
 /// A tile as supplied by its provider.
 pub enum Response<'a> {
-    GeoJson(&'a str),
+    GeoJson(mln_wire::json::JsonSlice<'a>),
     Mvt(&'a [u8]),
     Mlt(&'a [u8]),
     Image(&'a [u8]),
@@ -189,8 +193,8 @@ pub fn deliver(
 ) -> Result<(), Error> {
     let reply = match (kind, response) {
         (_, Response::Empty) | (SourceKind::Geometry, Response::Mvt([]) | Response::Mlt([])) => TileReply::Empty,
-        (SourceKind::Geometry, Response::GeoJson(json)) => {
-            let geojson = parse_tile_geojson(json)?;
+        (SourceKind::Geometry, Response::GeoJson(input)) => {
+            let geojson = parse_tile_geojson(input)?;
             let geometry = options.geometry;
             let size = options.grid.tile_size;
             request.build(times, move |req| {
@@ -221,16 +225,10 @@ fn tile_features(
     tile_size: u16,
     world: &WorldMapping,
 ) -> TileFeatures {
-    if !matches!(&geojson, GeoJson::FeatureCollection(c) if !c.features.is_empty()) {
+    let features = geojson.into_features();
+    if features.is_empty() {
         return TileFeatures::new();
     }
-    let features = match mln_style::feature::geojson::features(geojson) {
-        Ok(features) => features,
-        Err(e) => {
-            tracing::error!(target: super::geojson::GENERAL, error = %e, "Invalid plugin source GeoJSON tile data");
-            return TileFeatures::new();
-        }
-    };
     let scale = f64::from(constants::EXTENT / i32::from(tile_size.max(1)));
     let tile_options = tile::TileOptions {
         extent: constants::EXTENT as u16,
@@ -243,20 +241,15 @@ fn tile_features(
     tile::cut_tile(&features, tile_id.z, tile_id.x, tile_id.y, &tile_options, wrap, options.clip)
 }
 
-/// Parses UTF-8 GeoJSON text (`FeatureCollection`, Feature, or Geometry) into a
-/// `FeatureCollection`.
-fn parse_tile_geojson(json: &str) -> Result<GeoJson, Error> {
-    if json.is_empty() {
+/// Parses GeoJSON (`FeatureCollection`, Feature, or Geometry) from UTF-8 text,
+/// `mln_wire` JSON bytes, or a parsed [`mln_wire::json::Value`].
+fn parse_tile_geojson(input: mln_wire::json::JsonSlice<'_>) -> Result<GeoJson, Error> {
+    if input.is_empty() {
         return Err(Error::invalid_argument("GeoJSON data must not be empty"));
     }
-    let geojson: GeoJson = serde_json::from_str(json).map_err(|error| {
+    mln_style::feature::geojson::parse(input).map_err(|error| {
         let what = if error.is_data() { "invalid" } else { "not valid JSON" };
         Error::invalid_argument(format!("GeoJSON data is {what}: {error}"))
-    })?;
-    Ok(match geojson {
-        GeoJson::FeatureCollection(_) => geojson,
-        GeoJson::Feature(feature) => GeoJson::from(vec![feature]),
-        GeoJson::Geometry(geometry) => GeoJson::from(vec![geojson::Feature::from(geometry)]),
     })
 }
 

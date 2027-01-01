@@ -10,7 +10,7 @@ use mln_engine::tile::TileData;
 use mln_style::conversion::Convertible;
 use mln_style::error::Error;
 use mln_style::expression::{EvaluationContext, Expr, Functions, ParsingContext, Type, is_expression};
-use mln_style::feature::{GeometryCollection, GeometryTileFeature, Identifier, PropertyMap, ValueRef};
+use mln_style::feature::{GeometryCollection, GeometryTileFeature, Identifier, PropertyMap, Value, ValueRef};
 use mln_style::geometry::FeatureType;
 
 use super::{DENSE, tile_bytes, tile_data};
@@ -37,11 +37,30 @@ pub(crate) const SCENARIOS: &[Scenario] = &[
 struct Source {
     /// The layer's source layer, empty for one that has none.
     source_layer: String,
-    json: serde_json::Value,
+    json: Value,
     /// The type its property takes.
     expected: Type,
     /// A filter, which parses as a filter rather than a property value.
     filter: bool,
+}
+
+fn serde_to_value(json: &serde_json::Value) -> Value {
+    match json {
+        serde_json::Value::Null => Value::Null,
+        serde_json::Value::Bool(b) => Value::Bool(*b),
+        serde_json::Value::Number(n) => {
+            if let Some(u) = n.as_u64() {
+                Value::Uint(u)
+            } else if let Some(i) = n.as_i64() {
+                Value::Int(i)
+            } else {
+                Value::Double(n.as_f64().unwrap_or(0.0))
+            }
+        }
+        serde_json::Value::String(s) => Value::String(s.clone()),
+        serde_json::Value::Array(a) => Value::Array(a.iter().map(serde_to_value).collect()),
+        serde_json::Value::Object(o) => Value::Object(o.iter().map(|(k, v)| (k.clone(), serde_to_value(v))).collect()),
+    }
 }
 
 /// Every filter and every expression-valued paint and layout property of
@@ -52,14 +71,14 @@ fn sources(fixtures: &Fixtures, functions: &Arc<Functions>) -> Vec<Source> {
     for layer in style["layers"].as_array().expect("a style's layers") {
         let source_layer = layer["source-layer"].as_str().unwrap_or_default().to_owned();
         if let Some(filter) = layer.get("filter") {
-            let json = filter.clone();
+            let json = serde_to_value(filter);
             sources.push(Source { source_layer: source_layer.clone(), json, expected: Type::Boolean, filter: true });
         }
         for scope in ["layout", "paint"] {
             let Some(properties) = layer.get(scope).and_then(serde_json::Value::as_object) else { continue };
             for (name, value) in properties {
-                if is_expression(&Convertible::from(value), functions) {
-                    let json = value.clone();
+                let json = serde_to_value(value);
+                if is_expression(&Convertible::from(&json), functions) {
                     let expected = property_type(name);
                     sources.push(Source { source_layer: source_layer.clone(), json, expected, filter: false });
                 }
@@ -103,7 +122,7 @@ fn parse(bench: &mut Bench) {
     let functions = Functions::with_builtins();
     let sources = sources(&fixtures, &functions);
     for source in &sources {
-        assert!(parse_one(source, &functions).is_some(), "{} parses as {:?}", source.json, source.expected);
+        assert!(parse_one(source, &functions).is_some(), "{:?} parses as {:?}", source.json, source.expected);
     }
     for _ in 0..PARSES {
         let parsed: Vec<Option<Expr>> =

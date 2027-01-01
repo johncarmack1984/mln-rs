@@ -476,7 +476,7 @@ impl StillMap {
 
     /// A filter parsed from JSON against the map's registry.
     pub(crate) fn filter(&self, json: &str) -> mln_style::filter::Filter {
-        let value: serde_json::Value = serde_json::from_str(json).expect("filter JSON");
+        let value = mln_wire::json::parse_str(json).expect("filter JSON");
         let mut error = mln_style::conversion::Error::default();
         mln_style::filter::convert_filter(
             &mln_style::conversion::Convertible::from(&value),

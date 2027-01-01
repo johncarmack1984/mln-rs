@@ -1353,7 +1353,7 @@ fn a_download_fetches_the_files_plugin_layers_name_in_the_style() {
 fn a_download_counts_a_font_file_once(#[case] glyphs: bool) {
     let test = OfflineTest::new();
     let region = test.create_region().unwrap();
-    let mut style = serde_json::json!({
+    let mut style = mln_wire::json!({
         "version": 8,
         "font-faces": {
             "Test": "https://example.com/font.ttf",

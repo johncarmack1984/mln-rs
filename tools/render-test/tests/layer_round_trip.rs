@@ -30,9 +30,8 @@ fn every_style() -> Vec<PathBuf> {
 fn every_layer(registry: &StyleRegistry) -> Vec<(PathBuf, Layer)> {
     let mut layers = Vec::new();
     for path in every_style() {
-        let style: serde_json::Value = match serde_json::from_str(&fs::read_to_string(&path).unwrap()) {
-            Ok(style) => style,
-            Err(_) => continue,
+        let Ok(style) = mln_wire::json::parse_str(&fs::read_to_string(&path).unwrap()) else {
+            continue;
         };
         let Some(style_layers) = style.get("layers").and_then(|layers| layers.as_array()) else { continue };
         for json in style_layers {

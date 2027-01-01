@@ -16,10 +16,10 @@ const MONDAY_21_00: i64 = 1_780_952_400;
 /// 2026-06-14T10:30:00 (Sunday 10:30 local time).
 const SUNDAY_10_30: i64 = 1_781_433_000;
 
-fn parse(functions: &Arc<Functions>, json: &serde_json::Value) -> Expr {
+fn parse(functions: &Arc<Functions>, json: &mln_wire::json::Value) -> Expr {
     let mut ctx = ParsingContext::new(functions);
     ctx.parse_expression(&Convertible::from(json), None)
-        .unwrap_or_else(|| panic!("failed to parse {json}: {}", ctx.combined_errors()))
+        .unwrap_or_else(|| panic!("failed to parse {json:?}: {}", ctx.combined_errors()))
 }
 
 #[test]
@@ -31,7 +31,7 @@ fn is_open_now_tracks_host_clock_and_errors_on_invalid_syntax() {
     let registry = builder.build();
     let functions = registry.functions();
 
-    let open_expr = parse(functions, &serde_json::json!([IS_OPEN_NOW_EXPRESSION, "Mo-Fr 09:00-17:00"]));
+    let open_expr = parse(functions, &mln_wire::json!([IS_OPEN_NOW_EXPRESSION, "Mo-Fr 09:00-17:00"]));
     assert!(open_expr.literal_value().is_none(), "HOST expression must not constant-fold");
     assert_eq!(open_expr.evaluate(&EvaluationContext::default()).expect("mon 10:30"), Value::Bool(true));
 
@@ -41,17 +41,17 @@ fn is_open_now_tracks_host_clock_and_errors_on_invalid_syntax() {
     clock.set_unix_seconds(SUNDAY_10_30);
     assert_eq!(open_expr.evaluate(&EvaluationContext::default()).expect("sun 10:30"), Value::Bool(false));
 
-    let always_open = parse(functions, &serde_json::json!([IS_OPEN_NOW_EXPRESSION, "24/7"]));
+    let always_open = parse(functions, &mln_wire::json!([IS_OPEN_NOW_EXPRESSION, "24/7"]));
     assert_eq!(always_open.evaluate(&EvaluationContext::default()).expect("24/7"), Value::Bool(true));
 
     // Invalid OSM opening_hours syntax returns an evaluation error rather than panicking.
-    let bad_oh = parse(functions, &serde_json::json!([IS_OPEN_NOW_EXPRESSION, "not valid hours ???"]));
+    let bad_oh = parse(functions, &mln_wire::json!([IS_OPEN_NOW_EXPRESSION, "not valid hours ???"]));
     let err = bad_oh.evaluate(&EvaluationContext::default()).unwrap_err();
     assert!(err.message().contains("invalid opening_hours"), "unexpected error: {}", err.message());
 
     // HOST expressions are allowed in paint and layout and record host_function_refs.
     let paint = PropertyInfo::paint("circle-opacity");
-    let host_prop_json = serde_json::json!(["case", [IS_OPEN_NOW_EXPRESSION, "Mo-Fr 09:00-17:00"], 1.0, 0.3]);
+    let host_prop_json = mln_wire::json!(["case", [IS_OPEN_NOW_EXPRESSION, "Mo-Fr 09:00-17:00"], 1.0, 0.3]);
     let host_prop = PropertyValue::<f32>::convert(&Convertible::from(&host_prop_json), &paint, functions).unwrap();
     assert!(host_prop.host_function_refs().is_some_and(|refs| refs.contains(IS_OPEN_NOW_EXPRESSION)));
 }
@@ -68,7 +68,7 @@ fn a_clock_past_the_dates_schedules_cover_is_an_evaluation_error() {
     let mut builder = RegistryBuilder::new();
     builder.add_expression_plugin(IsOpenNowPlugin::new(clock.clone())).expect("is-open-now");
     let registry = builder.build();
-    let always_open = parse(registry.functions(), &serde_json::json!([IS_OPEN_NOW_EXPRESSION, "24/7"]));
+    let always_open = parse(registry.functions(), &mln_wire::json!([IS_OPEN_NOW_EXPRESSION, "24/7"]));
     assert_eq!(always_open.evaluate(&EvaluationContext::default()).expect("the last second"), Value::Bool(true));
 
     for past in [LAST_SECOND + 1, LAST_DATE_TIME, i64::MAX] {

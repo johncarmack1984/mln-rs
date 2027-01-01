@@ -1,12 +1,12 @@
-//! The style's JSON-text entry points: they take and return style-spec JSON
-//! as text, so a caller on another thread hands over text and the style's
-//! own thread parses it.
+//! The style's JSON entry points: they take style-spec JSON as UTF-8 text or
+//! as a [`mln_wire::json::Value`], and return style-spec JSON as text.
 
 use std::sync::Arc;
 use std::time::Duration;
 
+use mln_wire::json::{JsonSlice, Object as JsonObject, Value as Json};
+
 use crate::constants::DEFAULT_TRANSITION_DURATION;
-use crate::conversion::borrowed::{Json, borrowed_json_to_value, member, members};
 use crate::conversion::{Converter, Convertible, value_to_json};
 use crate::error::Error;
 use crate::expression::GlobalStateMap;
@@ -24,24 +24,22 @@ use crate::terrain::convert_terrain;
 
 impl Style {
     /// Adds the [layer](https://maplibre.org/maplibre-style-spec/layers/)
-    /// that `json` describes, below the layer named `before_layer_id`, or
+    /// that `input` describes, below the layer named `before_layer_id`, or
     /// above every layer when it is `None`.
-    ///
-    /// Fails with [`ErrorKind::NotFound`](crate::error::ErrorKind) if the style has no layer named
-    /// `before_layer_id` or no source with the ID that the layer uses, with
-    /// `AlreadyExists` if the style has a layer with the new layer's ID, and
-    /// with `InvalidArgument` if `json` isn't a valid layer or its source
-    /// can't feed a layer of its type.
-    pub fn add_layer_json(&mut self, json: &str, before_layer_id: Option<&str>) -> Result<(), Error> {
+    pub fn add_layer_json<'a>(
+        &mut self,
+        input: impl Into<JsonSlice<'a>>,
+        before_layer_id: Option<&str>,
+    ) -> Result<(), Error> {
         if let Some(before) = before_layer_id
             && self.layer(before).is_none()
         {
             return Err(Error::not_found(format!("before_layer_id {} does not exist", quote(before))));
         }
 
-        let value = parse(json, "style layer")?;
+        let value = parse_slice_cow(input.into(), "style layer")?;
         let mut error = crate::conversion::Error::default();
-        let Some(layer) = convert_layer(self.registry(), &Convertible::from(&value), &mut error) else {
+        let Some(layer) = convert_layer(self.registry(), &Convertible::from(value.as_ref()), &mut error) else {
             return Err(conversion_error("style layer", &error));
         };
 
@@ -115,34 +113,20 @@ impl Style {
         self.layer(id).map(|layer| json_text(&layer.serialize()))
     }
 
-    /// Sets the property `name` of the layer named `layer_id` to the JSON
-    /// value `json`.
-    ///
-    /// `name` is one of the layer's layout or paint
-    /// [properties](https://maplibre.org/maplibre-style-spec/layers/),
-    /// `filter`, `minzoom`, `maxzoom`, `source` or `source-layer`, or an
-    /// extension member (`<namespace>:<name>`). A `null` resets any of these
-    /// but `source` and `source-layer` to its default, and unsets an
-    /// extension member. The value of an extension member that the registry
-    /// lacks is kept as it is, with a warning.
-    ///
-    /// Fails with [`ErrorKind::NotFound`](crate::error::ErrorKind) if the style has no layer named
-    /// `layer_id`, and with `InvalidArgument` if `json` isn't valid JSON,
-    /// the layer has no property `name` or the value doesn't fit it.
-    pub fn set_layer_property_json(&mut self, layer_id: &str, name: &str, json: &str) -> Result<(), Error> {
+    /// Sets the property `name` of the layer named `layer_id` to `input`.
+    pub fn set_layer_property_json<'a>(
+        &mut self,
+        layer_id: &str,
+        name: &str,
+        input: impl Into<JsonSlice<'a>>,
+    ) -> Result<(), Error> {
         let context = format!("property {} of layer {}", quote(name), quote(layer_id));
-        let value = parse_value(json, &context)?;
+        let value = parse_slice(input.into(), &context)?;
         self.apply(Edit::SetLayerProperty { layer: layer_id.to_owned(), name: name.to_owned(), value })
     }
 
     /// The JSON value of the property `name` of the layer named `layer_id`,
-    /// or `None` if the layer doesn't set it. `name` is one of the names
-    /// [`set_layer_property_json`](Self::set_layer_property_json) takes. The
-    /// value can differ in form from the value that was set: a color set as
-    /// `"#ff0000"` reads back as `"rgba(255,0,0,1)"`.
-    ///
-    /// Fails with [`ErrorKind::NotFound`](crate::error::ErrorKind) if the style
-    /// has no layer named `layer_id`.
+    /// or `None` if the layer doesn't set it.
     pub fn layer_property_json(&self, layer_id: &str, name: &str) -> Result<Option<String>, Error> {
         let Some(layer) = self.layer(layer_id) else {
             return Err(layer_not_found(layer_id));
@@ -166,8 +150,6 @@ impl Style {
             }
             "visibility" => layer.visibility_value(),
             _ => {
-                // A name of an extension's is the layer type's property if
-                // it has one of the name, and else a member.
                 let property = layer.property(name);
                 if property.kind() != Kind::Undefined {
                     Some(property.value().clone())
@@ -182,29 +164,14 @@ impl Style {
     }
 
     /// Sets the [root property](https://maplibre.org/maplibre-style-spec/root/)
-    /// `name` to the JSON value `json`, without reloading the style. A `null`
-    /// resets it to its default, as if the style didn't set it.
-    ///
-    /// `light`, `sky`, `terrain`, `projection`, `state`, `transition` and the
-    /// extension members (`<namespace>:<name>`) change. A `state` sets every
-    /// global state property to its new default. A `transition` keeps
-    /// whether placements fade, which the style spec's transition doesn't
-    /// hold. The value of an extension member that the registry lacks is
-    /// kept as it is, with a warning.
-    ///
-    /// Fails with [`ErrorKind::InvalidArgument`](crate::error::ErrorKind) if
-    /// `name` isn't a root property, or is `sources` or `layers`, or if
-    /// `json` isn't a valid value for it; and with `Unsupported` for the root properties that only
-    /// take effect as a style loads (the default camera, the sprite, the
-    /// glyphs and font faces, and the metadata).
-    pub fn set_root_property_json(&mut self, name: &str, json: &str) -> Result<(), Error> {
+    /// `name` to `input`, without reloading the style.
+    pub fn set_root_property_json<'a>(&mut self, name: &str, input: impl Into<JsonSlice<'a>>) -> Result<(), Error> {
         require_root_property(name)?;
         let context = format!("style root property {}", quote(name));
+        let value = parse_slice(input.into(), &context)?;
         if is_extension_member(name) {
-            let value = parse_value(json, &context)?;
             return self.apply(Edit::SetMember { name: name.to_owned(), value });
         }
-        let value = parse(json, &context)?;
         let convertible = Convertible::from(&value);
         let mut error = crate::conversion::Error::default();
         let functions = Arc::clone(self.registry().functions());
@@ -277,19 +244,7 @@ impl Style {
     }
 
     /// The JSON value of the [root property](https://maplibre.org/maplibre-style-spec/root/)
-    /// `name`, or `None` if neither the style nor the map sets it: the map
-    /// gives a style without a `transition` a default duration. The value can
-    /// differ in form from the value that was set, as with
-    /// [`layer_property_json`](Self::layer_property_json). The root
-    /// properties that [`set_root_property_json`](Self::set_root_property_json)
-    /// can't change read as the style loaded them. `terrain` reads as the
-    /// style holds it: with its default exaggeration filled in, and absent if
-    /// the style dropped it as it loaded. A `sky` that sets none of its
-    /// properties reads as `{}`: it turns on the default sky, which no `sky`
-    /// doesn't.
-    ///
-    /// Fails with [`ErrorKind::InvalidArgument`](crate::error::ErrorKind) if
-    /// `name` isn't a root property, or is `sources` or `layers`.
+    /// `name`, or `None` if neither the style nor the map sets it.
     pub fn root_property_json(&self, name: &str) -> Result<Option<String>, Error> {
         require_root_property(name)?;
         if is_extension_member(name) {
@@ -297,9 +252,14 @@ impl Style {
         }
         let value = match name {
             "light" => defined_properties_json(&**self.light()),
-            "sky" => self.sky().map(|sky| defined_properties_json(&**sky).unwrap_or_else(|| serde_json::json!({}))),
+            "sky" => {
+                self.sky().map(|sky| defined_properties_json(&**sky).unwrap_or_else(|| Json::Object(JsonObject::new())))
+            }
             "terrain" => self.terrain().map(|terrain| {
-                serde_json::json!({ "source": terrain.source, "exaggeration": shortest_f64(terrain.exaggeration) })
+                let mut obj = JsonObject::with_capacity(2);
+                obj.insert("source".to_owned(), Json::String(terrain.source.clone()));
+                obj.insert("exaggeration".to_owned(), Json::Double(shortest_f64(terrain.exaggeration)));
+                Json::Object(obj)
             }),
             "projection" => {
                 let projection = self.projection();
@@ -309,35 +269,40 @@ impl Style {
                 let defaults = self.global_state_defaults();
                 (!defaults.is_empty()).then(|| {
                     let definitions = defaults.iter().map(|(name, default)| {
-                        (name.clone(), serde_json::json!({ "default": value_to_json(default) }))
+                        let mut def = JsonObject::with_capacity(1);
+                        def.insert("default".to_owned(), value_to_json(default));
+                        (name.clone(), Json::Object(def))
                     });
-                    serde_json::Value::Object(definitions.collect())
+                    Json::Object(definitions.collect())
                 })
             }
             "transition" => {
                 let transition = self.transition();
-                let members = [("duration", transition.duration), ("delay", transition.delay)]
+                let members: JsonObject = [("duration", transition.duration), ("delay", transition.delay)]
                     .into_iter()
                     .filter_map(|(name, duration)| Some((name.to_owned(), milliseconds_json(duration?))))
-                    .collect::<serde_json::Map<_, _>>();
-                (!members.is_empty()).then_some(serde_json::Value::Object(members))
+                    .collect();
+                (!members.is_empty()).then_some(Json::Object(members))
             }
-            _ => serde_json::from_str::<serde_json::Value>(self.json())
-                .ok()
-                .and_then(|mut document| document.get_mut(name).map(serde_json::Value::take)),
+            _ => self.document().root_member(name),
         };
-        Ok(value.map(|value| value.to_string()))
+        Ok(value.map(|value| mln_wire::json::to_string(&value)))
     }
 
     /// Sets the value `name` that the style's `global-state` expressions
-    /// read to the JSON value `json`. A `null` resets it to the default that
-    /// the style's `state` gives it.
-    ///
-    /// Fails with [`ErrorKind::InvalidArgument`](crate::error::ErrorKind) if `json` isn't valid
-    /// JSON.
-    pub fn set_global_state_property_json(&mut self, name: &str, json: &str) -> Result<(), Error> {
-        let value = parse(json, &format!("global state property {}", quote(name)))?;
-        self.apply(Edit::SetGlobalState { name: name.to_owned(), value: borrowed_json_to_value(&value) })
+    /// read to `input`. A `null` resets it to the default that the style's
+    /// `state` gives it.
+    pub fn set_global_state_property_json<'a>(
+        &mut self,
+        name: &str,
+        input: impl Into<JsonSlice<'a>>,
+    ) -> Result<(), Error> {
+        let context = format!("global state property {}", quote(name));
+        let value = parse_slice_cow(input.into(), &context)?;
+        self.apply(Edit::SetGlobalState {
+            name: name.to_owned(),
+            value: crate::conversion::json_to_value(value.as_ref()),
+        })
     }
 
     /// The values that the style's `global-state` expressions read, as a
@@ -381,33 +346,33 @@ fn require_root_property(name: &str) -> Result<(), Error> {
 
 /// An object of the properties of `owner` that are set, or `None` when none
 /// is.
-fn defined_properties_json<S: Properties>(owner: &S) -> Option<serde_json::Value> {
-    let members = defined_properties(owner)
+fn defined_properties_json<S: Properties>(owner: &S) -> Option<Json> {
+    let members: JsonObject = defined_properties(owner)
         .into_iter()
         .map(|(name, _, property)| (name, value_to_json(property.value())))
-        .collect::<serde_json::Map<_, _>>();
-    (!members.is_empty()).then_some(serde_json::Value::Object(members))
+        .collect();
+    (!members.is_empty()).then_some(Json::Object(members))
 }
 
 /// An object of the properties that are set, or `None` when none is.
-fn properties_json<'a>(names: &[&'a str], property: impl Fn(&'a str) -> StyleProperty) -> Option<serde_json::Value> {
-    let members = names
+fn properties_json<'a>(names: &[&'a str], property: impl Fn(&'a str) -> StyleProperty) -> Option<Json> {
+    let members: JsonObject = names
         .iter()
         .filter_map(|&name| {
             let property = property(name);
             (property.kind() != Kind::Undefined).then(|| (name.to_owned(), value_to_json(property.value())))
         })
-        .collect::<serde_json::Map<_, _>>();
-    (!members.is_empty()).then_some(serde_json::Value::Object(members))
+        .collect();
+    (!members.is_empty()).then_some(Json::Object(members))
 }
 
 /// Whole milliseconds as an integer, and finer durations with their
 /// fraction.
-fn milliseconds_json(duration: Duration) -> serde_json::Value {
+fn milliseconds_json(duration: Duration) -> Json {
     if duration.subsec_nanos().is_multiple_of(1_000_000) {
-        serde_json::Value::from(u64::try_from(duration.as_millis()).unwrap_or(u64::MAX))
+        Json::Uint(u64::try_from(duration.as_millis()).unwrap_or(u64::MAX))
     } else {
-        serde_json::Value::from(duration.as_nanos() as f64 / 1e6)
+        Json::Double(duration.as_nanos() as f64 / 1e6)
     }
 }
 
@@ -419,20 +384,20 @@ fn shortest_f64(value: f32) -> f64 {
 
 /// The defaults of a root `state` object: each member is an object, whose
 /// `default` is the property's default.
-fn state_defaults(value: &Json<'_>, context: &str) -> Result<GlobalStateMap, Error> {
+fn state_defaults(value: &Json, context: &str) -> Result<GlobalStateMap, Error> {
     let Some(object) = value.as_object() else {
         return Err(Error::invalid_argument(format!("{context}: state must be an object")));
     };
     let mut defaults = GlobalStateMap::new();
-    for (name, definition) in members(object) {
+    for (name, definition) in object.iter() {
         let Some(definition) = definition.as_object() else {
             return Err(Error::invalid_argument(format!(
                 "{context}: state property {} must be an object",
                 quote(name)
             )));
         };
-        if let Some(default) = member(definition, "default") {
-            defaults.insert(name.to_owned(), borrowed_json_to_value(default));
+        if let Some(default) = definition.get("default") {
+            defaults.insert(name.to_owned(), crate::conversion::json_to_value(default));
         }
     }
     Ok(defaults)
@@ -442,13 +407,20 @@ fn quote(id: &str) -> String {
     format!("\"{id}\"")
 }
 
-/// `json` as an owned value, for an [`Edit`].
-fn parse_value(json: &str, context: &str) -> Result<serde_json::Value, Error> {
-    serde_json::from_str(json).map_err(|error| Error::invalid_argument(format!("{context} is not valid JSON: {error}")))
+fn parse_slice(input: JsonSlice<'_>, context: &str) -> Result<Json, Error> {
+    let what = match input {
+        JsonSlice::Wire(_) => "is not valid wire JSON",
+        _ => "is not valid JSON",
+    };
+    input.parse().map_err(|error| Error::invalid_argument(format!("{context} {what}: {error}")))
 }
 
-fn parse<'a>(json: &'a str, context: &str) -> Result<Json<'a>, Error> {
-    serde_json::from_str(json).map_err(|error| Error::invalid_argument(format!("{context} is not valid JSON: {error}")))
+fn parse_slice_cow<'a>(input: JsonSlice<'a>, context: &str) -> Result<std::borrow::Cow<'a, Json>, Error> {
+    let what = match input {
+        JsonSlice::Wire(_) => "is not valid wire JSON",
+        _ => "is not valid JSON",
+    };
+    input.to_cow().map_err(|error| Error::invalid_argument(format!("{context} {what}: {error}")))
 }
 
 fn conversion_error(context: &str, error: &crate::conversion::Error) -> Error {
@@ -460,7 +432,7 @@ fn layer_not_found(id: &str) -> Error {
 }
 
 fn json_text(value: &Value) -> String {
-    value_to_json(value).to_string()
+    mln_wire::json::to_string(&value_to_json(value))
 }
 
 #[cfg(test)]

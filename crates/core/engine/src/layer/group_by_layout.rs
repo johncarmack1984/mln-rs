@@ -184,7 +184,7 @@ mod tests {
 
     /// A filter of its own, which shares no expression with another.
     fn filter(json: &str) -> Filter {
-        let json: serde_json::Value = serde_json::from_str(json).unwrap();
+        let json: mln_wire::json::Value = mln_wire::json::parse_str(json).unwrap();
         convert_filter(&Convertible::from(&json), &Functions::with_builtins(), &mut Error::default()).expect("filter")
     }
 

@@ -1,10 +1,9 @@
 use std::sync::Arc;
 
-use geojson::GeoJson;
-
 use super::geojson_options::convert_geojson_options;
 use super::{Converter, Convertible, Error};
 use crate::expression::Functions;
+use crate::feature::geojson::GeoJson;
 use crate::source::SourceData;
 use crate::sources::geojson::{GeoJSONOptions, GeoJsonInput, GeoJsonSourceOptions, GeoJsonSourceType};
 use crate::sources::image::{ImageSourceOptions, ImageSourceType};
@@ -107,18 +106,18 @@ fn convert_corners(value: &Convertible<'_>, kind: &str, error: &mut Error) -> Op
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
-
     use super::*;
 
     #[test]
     fn video_urls_must_be_a_nonempty_list_of_strings() {
-        let rejects = |urls: serde_json::Value| {
-            let source = json!({"urls":urls, "coordinates":[[0,1],[1,1],[1,0],[0,0]]});
+        let rejects = |urls: &str| {
+            let source =
+                mln_wire::json::parse_str(&format!(r#"{{"urls":{urls},"coordinates":[[0,1],[1,1],[1,0],[0,0]]}}"#))
+                    .unwrap();
             convert_video_source(&Convertible::from(&source), &mut Error::default()).is_none()
         };
-        assert!(rejects(json!("clip.webm")));
-        assert!(rejects(json!([])));
-        assert!(rejects(json!(["clip.webm", 42])));
+        assert!(rejects(r#""clip.webm""#));
+        assert!(rejects("[]"));
+        assert!(rejects(r#"["clip.webm", 42]"#));
     }
 }

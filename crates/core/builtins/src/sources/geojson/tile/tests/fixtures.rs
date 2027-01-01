@@ -7,8 +7,8 @@ use std::f64::consts::PI;
 use approx::{assert_abs_diff_eq, assert_ulps_eq};
 use geo_types::{Coord, Geometry, LineString, Polygon};
 use mln_style::feature::{Feature, Identifier, PropertyMap, Value};
+use mln_wire::json::Value as Json;
 use rstest::rstest;
-use serde_json::Value as Json;
 
 use super::mercator::project_features;
 use crate::sources::geojson::tile::{Options, TileIndex, TileOptions, cut_tile};
@@ -21,7 +21,7 @@ fn load_file(name: &str) -> String {
 
 /// The features of the fixture `name`, in the world square.
 fn read(name: &str) -> Vec<Feature<f64>> {
-    project_features(mln_style::feature::geojson::features(load_file(name).parse().unwrap()).unwrap())
+    project_features(mln_style::feature::geojson::parse_str(&load_file(name)).unwrap().into_features())
 }
 
 fn to_double(v: &Value) -> f64 {
@@ -68,11 +68,9 @@ fn parse_tile(tile: &Json) -> Vec<(PropertyMap, Identifier)> {
                 Json::Null => Value::Null,
                 Json::Bool(b) => Value::Bool(*b),
                 Json::String(s) => Value::String(s.clone()),
-                Json::Number(n) => match (n.as_u64(), n.as_i64()) {
-                    (Some(u), _) => Value::Uint(u),
-                    (None, Some(i)) => Value::Int(i),
-                    (None, None) => Value::Double(n.as_f64().unwrap()),
-                },
+                Json::Uint(u) => Value::Uint(*u),
+                Json::Int(i) => Value::Int(*i),
+                Json::Double(d) => Value::Double(*d),
                 _ => panic!("invalid JSON type"),
             };
             properties.insert(key.clone(), value);
@@ -80,7 +78,7 @@ fn parse_tile(tile: &Json) -> Vec<(PropertyMap, Identifier)> {
         let id = match feature.get("id") {
             None => Identifier::Null,
             Some(Json::String(s)) => Identifier::String(s.clone()),
-            Some(Json::Number(n)) => Identifier::Uint(n.as_u64().unwrap()),
+            Some(Json::Uint(u)) => Identifier::Uint(*u),
             Some(id) => panic!("id must be a string or number: {id}"),
         };
         (properties, id)
@@ -105,7 +103,7 @@ fn tiles_have_the_features_of_the_expected_tiles(
     let options =
         Options { tile: TileOptions { line_metrics, ..TileOptions::default() }, max_zoom: 14, ..Options::default() };
     let index = TileIndex::new(&read(input), options);
-    let tiles: Json = serde_json::from_str(&load_file(expected)).unwrap();
+    let tiles: Json = mln_wire::json::parse_str(&load_file(expected)).unwrap();
     for (key, tile) in tiles.as_object().unwrap() {
         let [z, x, y] =
             key.trim_start_matches('z').split('-').map(|n| n.parse::<u32>().unwrap()).collect::<Vec<_>>()[..]
@@ -125,8 +123,8 @@ fn construction_cuts_the_tiles_within_the_index_limits() {
     let index = TileIndex::new(&read("us-states.json"), options);
     let mut cut: Vec<_> = index.tiles.read().keys().map(|id| format!("z{}-{}-{}", id.z, id.x, id.y)).collect();
     cut.sort();
-    let expected: Json = serde_json::from_str(&load_file("us-states-tiles.json")).unwrap();
-    let mut expected: Vec<_> = expected.as_object().unwrap().keys().cloned().collect();
+    let expected: Json = mln_wire::json::parse_str(&load_file("us-states-tiles.json")).unwrap();
+    let mut expected: Vec<_> = expected.as_object().unwrap().keys().map(str::to_owned).collect();
     expected.sort();
     assert_eq!(expected, cut);
 }

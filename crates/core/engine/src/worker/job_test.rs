@@ -8,7 +8,7 @@ use mln_style::collections::VecSet;
 use mln_style::feature::{Feature, Identifier, PropertyMap};
 use mln_style::subdivision_granularity::SubdivisionGranularitySetting;
 use mln_style::tile_id::CanonicalTileID;
-use serde_json::json;
+use mln_wire::json;
 
 use super::{
     DataInput, DataKey, DiscoveryMemo, Job, JobId, JobResult, LayoutJob, Memoized, Run, SourceKey, SourceStyle,

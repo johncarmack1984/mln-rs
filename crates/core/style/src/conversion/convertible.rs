@@ -1,7 +1,7 @@
-// A `Convertible` is a style value from any front end (serde_json values, a
-// borrowed JSON tree, feature values, ...): it borrows a
+// A `Convertible` is a style value from any front end (`mln_wire::json::Value`,
+// `mln_wire::json::BorrowedValue`, `crate::feature::Value`): it borrows a
 // `dyn ConversionTraits`, one impl per front end, and a front end's members
-// are views into their parent, as serde_json's are.
+// are views into their parent.
 
 use crate::feature::Value;
 
@@ -37,7 +37,10 @@ pub(crate) trait ConversionTraits {
     /// A JSON number as `float`.
     fn to_number(&self) -> Option<f32>;
     fn to_double(&self) -> Option<f64>;
-    fn to_string(&self) -> Option<String>;
+    fn as_str(&self) -> Option<&str>;
+    fn to_string(&self) -> Option<String> {
+        self.as_str().map(str::to_owned)
+    }
     /// A null, boolean, number or string as a `Value`; numbers prefer `u64`, then
     /// `i64`, then `f64`.
     fn to_value(&self) -> Option<Value>;
@@ -46,14 +49,9 @@ pub(crate) trait ConversionTraits {
     /// as `Value::Null`.
     fn to_owned_value(&self) -> Value;
 
-    /// Converts the value to GeoJSON. The JSON front end deserializes it
-    /// with the `geojson` crate and reports its error message in `error`. A front
-    /// end without a GeoJSON conversion reports an error (added by `sources`
-    /// for the GeoJSON source).
-    fn to_geojson(&self, error: &mut Error) -> Option<geojson::GeoJson> {
-        error.message = "GeoJSON conversion is not supported by this value type".to_owned();
-        None
-    }
+    /// The whole value, arrays and objects included, as a document-order
+    /// `mln_wire::json::Value`, undefined as `Null`.
+    fn to_json_value(&self) -> mln_wire::json::Value;
 }
 
 /// A type-erased, read-only view of a JSON-like value.
@@ -121,6 +119,11 @@ impl<'a> Convertible<'a> {
     }
 
     #[must_use]
+    pub fn as_str(&self) -> Option<&str> {
+        self.traits().as_str()
+    }
+
+    #[must_use]
     pub fn to_string(&self) -> Option<String> {
         self.traits().to_string()
     }
@@ -137,8 +140,22 @@ impl<'a> Convertible<'a> {
         self.traits().to_owned_value()
     }
 
-    pub fn to_geojson(&self, error: &mut Error) -> Option<geojson::GeoJson> {
-        self.traits().to_geojson(error)
+    /// The whole value, arrays and objects included, as a document-order
+    /// [`mln_wire::json::Value`], undefined as null.
+    #[must_use]
+    pub fn to_json_value(&self) -> mln_wire::json::Value {
+        self.traits().to_json_value()
+    }
+
+    /// Parses this value as GeoJSON, reporting any error message in `error`.
+    pub fn to_geojson(&self, error: &mut Error) -> Option<crate::feature::geojson::GeoJson> {
+        match crate::feature::geojson::from_convertible(self) {
+            Ok(geojson) => Some(geojson),
+            Err(err) => {
+                error.message = err.to_string();
+                None
+            }
+        }
     }
 }
 
@@ -154,6 +171,6 @@ impl<'a, T: ConversionTraits> From<&'a T> for Convertible<'a> {
     }
 }
 
-pub fn to_geojson(v: &Convertible<'_>, error: &mut Error) -> Option<geojson::GeoJson> {
+pub fn to_geojson(v: &Convertible<'_>, error: &mut Error) -> Option<crate::feature::geojson::GeoJson> {
     v.to_geojson(error)
 }

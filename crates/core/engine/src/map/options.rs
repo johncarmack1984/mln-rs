@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use std::time::Duration;
 
 use mln_style::error::Error;
@@ -5,6 +6,45 @@ use mln_style::size::Size;
 
 use crate::camera::{ConstrainMode, NorthOrientation};
 pub use crate::map_mode::MapMode;
+use crate::text::glyph::FontFaces;
+
+/// Fallback font faces configured on [`MapOptions`]: either JSON/wire input
+/// parsed when the map is created, or already-parsed font faces.
+#[derive(Clone, Debug)]
+pub enum FallbackFontFaces {
+    Json(mln_wire::json::JsonInput),
+    Parsed(Arc<FontFaces>),
+}
+
+impl From<String> for FallbackFontFaces {
+    fn from(json: String) -> Self {
+        Self::Json(mln_wire::json::JsonInput::Text(json))
+    }
+}
+
+impl From<&str> for FallbackFontFaces {
+    fn from(json: &str) -> Self {
+        Self::Json(mln_wire::json::JsonInput::Text(json.to_owned()))
+    }
+}
+
+impl From<mln_wire::json::JsonInput> for FallbackFontFaces {
+    fn from(input: mln_wire::json::JsonInput) -> Self {
+        Self::Json(input)
+    }
+}
+
+impl From<FontFaces> for FallbackFontFaces {
+    fn from(faces: FontFaces) -> Self {
+        Self::Parsed(Arc::new(faces))
+    }
+}
+
+impl From<Arc<FontFaces>> for FallbackFontFaces {
+    fn from(faces: Arc<FontFaces>) -> Self {
+        Self::Parsed(faces)
+    }
+}
 
 /// Validates a map or target scale factor (device pixels per logical pixel)
 /// and returns its single-precision `f32` view for renderer and sprite
@@ -40,7 +80,7 @@ pub struct MapOptions {
     /// network and reacts immediately to state changes.
     pub map_mode: MapMode,
     /// Overrides the platform players for video sources.
-    pub video_players: Option<std::sync::Arc<dyn crate::video::VideoPlayers>>,
+    pub video_players: Option<Arc<dyn crate::video::VideoPlayers>>,
     /// Limits how far the map can move off the world. `HeightOnly` by
     /// default.
     pub constrain_mode: ConstrainMode,
@@ -74,9 +114,10 @@ pub struct MapOptions {
     pub center_clamped_to_ground: bool,
     /// How the map draws its terrain, for the map's lifetime.
     pub terrain: TerrainOptions,
-    /// JSON text of fallback font faces for scripts/glyphs the style's fonts do
-    /// not cover. When set, suppresses automatic system font shaping fallback.
-    pub fallback_font_faces: Option<String>,
+    /// Fallback font faces for scripts/glyphs the style's fonts do not cover
+    /// (as JSON/wire input or pre-parsed [`FontFaces`]). When set, suppresses
+    /// automatic system font shaping fallback.
+    pub fallback_font_faces: Option<FallbackFontFaces>,
     /// Whether the map falls back to the platform's system fonts for scripts
     /// and glyphs the style's fonts do not cover. On by default.
     pub system_fonts: bool,

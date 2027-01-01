@@ -6,10 +6,10 @@ use std::sync::Arc;
 
 use approx::assert_abs_diff_eq;
 use geo_types::{Geometry, Point};
-use geojson::GeoJson;
 use mln_engine::source::SourceType;
 use mln_style::Style;
 use mln_style::crs::{Crs, CrsConverter, CrsLatLng, CrsPoint, TileMatrixSet, WorldMapping};
+use mln_style::feature::geojson::GeoJson;
 use mln_style::feature::{Feature, Value};
 use mln_style::source::SourceData;
 use mln_style::sources::geojson::{GeoJSONOptions, GeoJsonSourceType};

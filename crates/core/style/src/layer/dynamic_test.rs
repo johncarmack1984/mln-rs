@@ -372,20 +372,20 @@ fn style_json_parsing_serialization_wire_and_layout_diff_work_for_dynamic_layers
 
     // layout_difference reacts to layout, data-driven paint, and paint_lays_out, not plain paint.
     let mut updated = layer.clone();
-    assert!(updated.set_property("p-bool", &Convertible::from(&serde_json::json!(false)), None).is_none());
+    assert!(updated.set_property("p-bool", &Convertible::from(&mln_wire::json!(false)), None).is_none());
     assert!(!dyn_style.layout_difference(updated.style().as_ref()));
 
-    assert!(updated.set_property("p-layout-paint", &Convertible::from(&serde_json::json!(5.0)), None).is_none());
+    assert!(updated.set_property("p-layout-paint", &Convertible::from(&mln_wire::json!(5.0)), None).is_none());
     assert!(dyn_style.layout_difference(updated.style().as_ref()));
 
     let mut dd_updated = layer.clone();
-    assert!(dd_updated.set_property("p-float", &Convertible::from(&serde_json::json!(["get", "r"])), None).is_none());
+    assert!(dd_updated.set_property("p-float", &Convertible::from(&mln_wire::json!(["get", "r"])), None).is_none());
     assert!(dyn_style.layout_difference(dd_updated.style().as_ref()));
 
     // The source and the source layer are what the tiles lay out.
     for (name, value) in [("source", "other"), ("source-layer", "water")] {
         let mut moved = layer.clone();
-        assert!(moved.set_property(name, &Convertible::from(&serde_json::json!(value)), None).is_none());
+        assert!(moved.set_property(name, &Convertible::from(&mln_wire::json!(value)), None).is_none());
         assert!(dyn_style.layout_difference(moved.style().as_ref()), "{name}");
     }
 
@@ -393,31 +393,29 @@ fn style_json_parsing_serialization_wire_and_layout_diff_work_for_dynamic_layers
     let mut scoped = layer.clone();
     assert!(
         scoped
-            .set_property("p-bool", &Convertible::from(&serde_json::json!(false)), Some(PropertyScope::Layout))
+            .set_property("p-bool", &Convertible::from(&mln_wire::json!(false)), Some(PropertyScope::Layout))
             .is_some()
     );
     assert!(
         scoped
             .set_property(
                 "p-float-transition",
-                &Convertible::from(&serde_json::json!({"duration": 100})),
+                &Convertible::from(&mln_wire::json!({"duration": 100})),
                 Some(PropertyScope::Layout),
             )
             .is_some()
     );
     assert!(
-        scoped
-            .set_property("l-size", &Convertible::from(&serde_json::json!(12.0)), Some(PropertyScope::Paint))
-            .is_some()
+        scoped.set_property("l-size", &Convertible::from(&mln_wire::json!(12.0)), Some(PropertyScope::Paint)).is_some()
     );
     assert!(
         scoped
-            .set_property("p-bool", &Convertible::from(&serde_json::json!(false)), Some(PropertyScope::Paint))
+            .set_property("p-bool", &Convertible::from(&mln_wire::json!(false)), Some(PropertyScope::Paint))
             .is_none()
     );
     assert!(
         scoped
-            .set_property("l-size", &Convertible::from(&serde_json::json!(12.0)), Some(PropertyScope::Layout))
+            .set_property("l-size", &Convertible::from(&mln_wire::json!(12.0)), Some(PropertyScope::Layout))
             .is_none()
     );
 }
@@ -433,12 +431,12 @@ fn a_string_property_says_where_its_url_comes_from() {
         ..prop("model", PropertyScope::Paint, DynamicDefault::String(Cow::Borrowed("")))
     };
     let functions = Arc::new(Functions::with_builtins());
-    let origin = |json: serde_json::Value| {
+    let origin = |json: mln_wire::json::Value| {
         DynamicPropertyValue::convert(&desc, &Convertible::from(&json), &functions).unwrap().url_origin()
     };
-    assert_eq!(origin(serde_json::json!(["get", "url"])), UrlOrigin::TileData);
-    assert_eq!(origin(serde_json::json!("car.glb")), UrlOrigin::Style);
-    assert_eq!(origin(serde_json::json!(["match", ["get", "kind"], "car", "car.glb", "truck.glb"])), UrlOrigin::Style);
+    assert_eq!(origin(mln_wire::json!(["get", "url"])), UrlOrigin::TileData);
+    assert_eq!(origin(mln_wire::json!("car.glb")), UrlOrigin::Style);
+    assert_eq!(origin(mln_wire::json!(["match", ["get", "kind"], "car", "car.glb", "truck.glb"])), UrlOrigin::Style);
 }
 
 #[test]
@@ -753,12 +751,12 @@ fn map_descriptor_rejects_invalid_configurations(
 }
 
 #[rstest]
-#[case::non_object("part-colors", serde_json::json!("#ff0000"), "object")]
-#[case::invalid_entry_value("part-colors", serde_json::json!({"body": 123}), "body")]
-#[case::invalid_enum_variant("part-mode", serde_json::json!({"top": "bogus"}), "bogus")]
+#[case::non_object("part-colors", mln_wire::json!("#ff0000"), "object")]
+#[case::invalid_entry_value("part-colors", mln_wire::json!({"body": 123}), "body")]
+#[case::invalid_enum_variant("part-mode", mln_wire::json!({"top": "bogus"}), "bogus")]
 fn map_property_rejects_invalid_values(
     #[case] prop_name: &str,
-    #[case] value: serde_json::Value,
+    #[case] value: mln_wire::json::Value,
     #[case] expected_substr: &str,
 ) {
     let layer_type = map_layer_type();

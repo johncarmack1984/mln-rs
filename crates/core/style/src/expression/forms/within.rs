@@ -3,17 +3,16 @@
 // have no edges.
 
 use geo_types::{Coord, Geometry, LineString, Polygon};
-use geojson::GeoJson;
 
 use super::spatial::{
-    BBox, BoundaryMode, Scalar, box_within_box, geojson_geometries, point_within_polygon, segment_intersect_segment,
-    update_bbox,
+    BBox, BoundaryMode, Scalar, box_within_box, point_within_polygon, segment_intersect_segment, update_bbox,
 };
 use crate::constants::EXTENT;
 use crate::conversion::{Convertible, Error};
 use crate::crs::WorldMapping;
 use crate::expression::parse::{ParseResult, ParsingContext};
 use crate::expression::{EvaluationContext, Expr, Node};
+use crate::feature::geojson::GeoJson;
 use crate::feature::{Feature, GeometryCoordinates, GeometryTileFeature, Value as FeatureValue};
 use crate::geometry::{FeatureType, Point};
 use crate::log_target;
@@ -283,14 +282,14 @@ fn feature_within_polygons(
 
 const POLYGON_REQUIRED: &str = "'within' expression requires valid geojson source that contains polygon geometry type.";
 
-fn parse_value(value: &Convertible<'_>, ctx: &mut ParsingContext) -> Option<GeoJson> {
+fn parse_value(value: &Convertible<'_>, ctx: &mut ParsingContext) -> Option<(GeoJson, FeatureValue)> {
     if value.is_object() {
         let mut error = Error::default();
         let geojson = value.to_geojson(&mut error);
         if let Some(geojson) = geojson
             && error.message.is_empty()
         {
-            return Some(geojson);
+            return Some((geojson, value.to_owned_value()));
         }
         ctx.error(error.message);
     }
@@ -302,7 +301,7 @@ fn parse_value(value: &Convertible<'_>, ctx: &mut ParsingContext) -> Option<GeoJ
 /// `["within", geojson]`: whether the feature lies inside the polygons.
 #[derive(Clone, PartialEq)]
 pub(crate) struct Within {
-    geojson_source: GeoJson,
+    source: FeatureValue,
     geometries: Geometry<f64>,
 }
 
@@ -310,7 +309,7 @@ pub(crate) struct Within {
 /// polygons again.
 impl mln_wire::Wire for Within {
     fn write(&self, w: &mut mln_wire::Writer<'_>) {
-        self.source_value().write(w);
+        self.source.write(w);
     }
 
     fn read(r: &mut mln_wire::Reader<'_>) -> Option<Self> {
@@ -324,14 +323,14 @@ impl TryFrom<FeatureValue> for Within {
     fn try_from(value: FeatureValue) -> Result<Self, String> {
         let mut ctx = ParsingContext::without_functions();
         parse_value(&Convertible::from(&value), &mut ctx)
-            .and_then(|geojson_source| Within::from_source(geojson_source, &mut ctx))
+            .and_then(|(geojson, source)| Within::from_source(&geojson, source, &mut ctx))
             .ok_or_else(|| ctx.combined_errors())
     }
 }
 
 impl From<Within> for FeatureValue {
     fn from(within: Within) -> Self {
-        within.source_value()
+        within.source
     }
 }
 
@@ -346,33 +345,32 @@ impl Within {
             return None;
         }
 
-        let parsed_value = parse_value(&value.array_member(1), ctx)?;
-        Within::from_source(parsed_value, ctx).map(|within| Expr::new(Node::Within(Box::new(within))))
+        let (geojson, source) = parse_value(&value.array_member(1), ctx)?;
+        Within::from_source(&geojson, source, ctx).map(|within| Expr::new(Node::Within(Box::new(within))))
     }
 
     /// The `within` of a GeoJSON value: of every Polygon and `MultiPolygon` in
     /// it, skipping its other geometries. One without a Polygon or
     /// `MultiPolygon`, or with an invalid geometry, is an error.
-    fn from_source(geojson_source: GeoJson, ctx: &mut ParsingContext) -> Option<Within> {
+    fn from_source(geojson_source: &GeoJson, source: FeatureValue, ctx: &mut ParsingContext) -> Option<Within> {
         let mut polygons = Vec::new();
         let mut found = false;
-        for geometry in geojson_geometries(&geojson_source) {
-            match crate::feature::geojson::geometry(geometry.clone()) {
-                Ok(Geometry::Polygon(polygon)) => polygons.push(polygon),
-                Ok(Geometry::MultiPolygon(multi_polygon)) => polygons.extend(multi_polygon),
-                Ok(_) => continue,
-                Err(e) => {
-                    ctx.error(e.to_string());
-                    return None;
-                }
+        geojson_source.for_each_geometry(|geometry| match geometry {
+            Geometry::Polygon(polygon) => {
+                polygons.push(polygon.clone());
+                found = true;
             }
-            found = true;
-        }
+            Geometry::MultiPolygon(multi_polygon) => {
+                polygons.extend(multi_polygon.iter().cloned());
+                found = true;
+            }
+            _ => {}
+        });
         if !found {
             ctx.error(POLYGON_REQUIRED.to_owned());
             return None;
         }
-        Some(Within { geometries: Geometry::MultiPolygon(polygons.into()), geojson_source })
+        Some(Within { geometries: Geometry::MultiPolygon(polygons.into()), source })
     }
 }
 
@@ -395,12 +393,7 @@ impl Within {
     }
 
     pub(crate) fn serialize(&self) -> FeatureValue {
-        FeatureValue::Array(vec![FeatureValue::String("within".to_owned()), self.source_value()])
-    }
-
-    /// The GeoJSON, as a style value.
-    fn source_value(&self) -> FeatureValue {
-        crate::conversion::json_to_value(&serde_json::to_value(&self.geojson_source).unwrap_or_default())
+        FeatureValue::Array(vec![FeatureValue::String("within".to_owned()), self.source.clone()])
     }
 }
 
@@ -413,9 +406,13 @@ mod tests {
     use crate::expression::Functions;
     use crate::expression::value::Value;
 
+    fn parse_json(s: &str) -> mln_wire::json::Value {
+        mln_wire::json::parse_str(s).expect("test JSON")
+    }
+
     #[test]
     fn empty_feature_collection_is_a_parse_error() {
-        let document = serde_json::json!(["within", {"type": "FeatureCollection", "features": []}]);
+        let document = parse_json(r#"["within", {"type": "FeatureCollection", "features": []}]"#);
         let mut ctx = ParsingContext::new(&Functions::with_builtins());
         assert!(ctx.parse_expression(&Convertible::from(&document), None).is_none());
         assert_eq!(ctx.errors().len(), 1);
@@ -480,7 +477,8 @@ mod tests {
     #[test]
     fn within_a_collection_is_within_any_of_its_polygons() {
         // At z3, tile (4, 3) spans 0° to 45° east and 0° to about 41° north.
-        let document = serde_json::json!(["within", {"type": "FeatureCollection", "features": [
+        let document = parse_json(
+            r#"["within", {"type": "FeatureCollection", "features": [
             {"type": "Feature", "properties": {}, "geometry": {"type": "Polygon", "coordinates": [[[0, 0], [1, 0], [1, 1], [0, 0]]]}},
             {"type": "Feature", "properties": {}, "geometry": {"type": "Point", "coordinates": [10, 10]}},
             {"type": "Feature", "properties": {}, "geometry": null},
@@ -488,7 +486,8 @@ mod tests {
                 [[[2, 2], [3, 2], [3, 3], [2, 2]]],
                 [[[30, 0], [40, 0], [40, 10], [30, 10], [30, 0]]]
             ]}}
-        ]}]);
+        ]}]"#,
+        );
         let mut ctx = ParsingContext::new(&Functions::with_builtins());
         let within = ctx.parse_expression(&Convertible::from(&document), None).expect("parses");
         assert!(ctx.errors().is_empty(), "{:?}", ctx.errors());
@@ -510,8 +509,8 @@ mod tests {
     fn nothing_is_within_polygons_without_a_position() {
         let mut ctx = ParsingContext::new(&Functions::with_builtins());
         for document in [
-            serde_json::json!(["within", {"type": "MultiPolygon", "coordinates": []}]),
-            serde_json::json!(["within", {"type": "Polygon", "coordinates": [[]]}]),
+            parse_json(r#"["within", {"type": "MultiPolygon", "coordinates": []}]"#),
+            parse_json(r#"["within", {"type": "Polygon", "coordinates": [[]]}]"#),
         ] {
             let within = ctx.parse_expression(&Convertible::from(&document), None).expect("parses");
             for (canonical, point) in [
@@ -520,7 +519,11 @@ mod tests {
             ] {
                 let feature = PointFeature(vec![vec![point]].into());
                 let params = EvaluationContext::from_feature(Some(&feature)).with_canonical_tile_id(Some(&canonical));
-                assert_eq!(within.evaluate(&params), Ok(Value::Bool(false)), "{document} at {point:?} of {canonical}");
+                assert_eq!(
+                    within.evaluate(&params),
+                    Ok(Value::Bool(false)),
+                    "{document:?} at {point:?} of {canonical}"
+                );
             }
         }
     }
@@ -530,8 +533,10 @@ mod tests {
     /// reaches 86 N, where the polygon's edge is above the grid.
     #[test]
     fn a_polygon_reaches_past_mercators_latitude_limit() {
-        let document = serde_json::json!(["within", {"type": "Polygon",
-            "coordinates": [[[-10, 80], [10, 80], [10, 86], [-10, 86], [-10, 80]]]}]);
+        let document = parse_json(
+            r#"["within", {"type": "Polygon",
+            "coordinates": [[[-10, 80], [10, 80], [10, 86], [-10, 86], [-10, 80]]]}]"#,
+        );
         let mut ctx = ParsingContext::new(&Functions::with_builtins());
         let within = ctx.parse_expression(&Convertible::from(&document), None).expect("parses");
         let canonical = CanonicalTileID::new(0, 0, 0);
@@ -546,8 +551,10 @@ mod tests {
     /// quarter down, which Web Mercator's formulas would put at 90 E, 66.5 N.
     #[test]
     fn features_are_within_in_the_world_of_their_tile() {
-        let document = serde_json::json!(["within", {"type": "Polygon",
-            "coordinates": [[[44, 44], [46, 44], [46, 46], [44, 46], [44, 44]]]}]);
+        let document = parse_json(
+            r#"["within", {"type": "Polygon",
+            "coordinates": [[[44, 44], [46, 44], [46, 46], [44, 46], [44, 44]]]}]"#,
+        );
         let mut ctx = ParsingContext::new(&Functions::with_builtins());
         let within = ctx.parse_expression(&Convertible::from(&document), None).expect("parses");
         let identity = WorldMapping::new(std::sync::Arc::new(crate::crs::Crs::identity()));
@@ -561,8 +568,10 @@ mod tests {
         // A world that doesn't wrap has no copy to move a point to: one at
         // the identity's left edge, 90 W, stays there, where a world east
         // would put it at 90 E, inside the polygon.
-        let document = serde_json::json!(["within", {"type": "Polygon",
-            "coordinates": [[[80, -10], [100, -10], [100, 10], [80, 10], [80, -10]]]}]);
+        let document = parse_json(
+            r#"["within", {"type": "Polygon",
+            "coordinates": [[[80, -10], [100, -10], [100, 10], [80, 10], [80, -10]]]}]"#,
+        );
         let within = ctx.parse_expression(&Convertible::from(&document), None).expect("parses");
         let at_the_left_edge = PointFeature(vec![vec![Point::new(1, 4096)]].into());
         let params = EvaluationContext::from_feature(Some(&at_the_left_edge))

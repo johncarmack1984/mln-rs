@@ -5,7 +5,7 @@ use crate::geometry::FeatureType;
 use crate::tests::util::{StubGeometryTileFeature, property_map};
 
 fn convert(json: &str) -> Result<Filter, String> {
-    let value: serde_json::Value = serde_json::from_str(json).unwrap_or_else(|e| panic!("{json}: {e}"));
+    let value: mln_wire::json::Value = mln_wire::json::parse_str(json).unwrap_or_else(|e| panic!("{json}: {e}"));
     let mut error = Error::default();
     convert_filter(&Convertible::from(&value), &Functions::with_builtins(), &mut error).ok_or(error.message)
 }
@@ -231,7 +231,7 @@ fn a_filter_that_reads_the_camera_leaves_tiles_what_doesnt() {
             Some(r#"["<",["distance-from-camera"],2]"#),
         ),
     ] {
-        let value: serde_json::Value = serde_json::from_str(json).unwrap();
+        let value: mln_wire::json::Value = mln_wire::json::parse_str(json).unwrap();
         let mut error = Error::default();
         let filter =
             convert_filter_reading_camera(&Convertible::from(&value), &Functions::with_builtins(), true, &mut error)

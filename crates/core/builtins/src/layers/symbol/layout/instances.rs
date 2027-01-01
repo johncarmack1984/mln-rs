@@ -584,19 +584,19 @@ mod tests {
 
     fn style() -> Style {
         let icon = |placement: &str| {
-            serde_json::json!({
+            mln_wire::json!({
                 "icon-image": "marker", "icon-allow-overlap": true, "icon-ignore-placement": true,
                 "text-field": ["get", "name"], "text-font": ["Test"], "text-allow-overlap": true,
                 "text-ignore-placement": true, "symbol-placement": placement, "symbol-spacing": 120,
             })
         };
         let layer = |id: &str, placement: &str, kind: &str| {
-            serde_json::json!({
+            mln_wire::json!({
                 "id": id, "type": "symbol", "source": "source", "layout": icon(placement),
                 "filter": ["==", ["geometry-type"], kind],
             })
         };
-        let style = serde_json::json!({
+        let style = mln_wire::json!({
             "version": 8,
             "glyphs": "local://glyphs/{fontstack}/{range}.pbf",
             "sources": {"source": {"type": "vector", "tiles": ["tiles"], "maxzoom": 14}},
@@ -604,13 +604,13 @@ mod tests {
                 layer("line", "line", "LineString"),
                 layer("line-center", "line-center", "LineString"),
                 layer("polygon", "point", "Polygon"),
-                serde_json::json!({
+                mln_wire::json!({
                     "id": "primary", "type": "symbol", "source": "source", "layout": icon("line"),
                     "filter": ["==", ["get", "class"], "primary"],
                 }),
             ],
         });
-        let mut style = Style::from_json(crate::registry().style(), &style.to_string()).expect("the style");
+        let mut style = Style::from_json(crate::registry().style(), style.to_string()).expect("the style");
         let marker = PremultipliedImage::new(Size::new(16, 16));
         let marker = StyleImage::new("marker".to_owned(), marker, 1.0, false, Vec::new(), Vec::new(), None, None, None);
         style.apply(Edit::AddImage(Arc::new(marker.expect("the marker")))).expect("the marker in the style");

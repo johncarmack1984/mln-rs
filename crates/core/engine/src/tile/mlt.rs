@@ -987,7 +987,7 @@ mod tests {
         fn tile_layout_discovers_heights_only_for_the_source_layer_that_has_them() {
             use mln_style::layer::SourceKind;
             use mln_style::range::Range;
-            use serde_json::json;
+            use mln_wire::json;
 
             use crate::exec::pool::TaskGroup;
             use crate::layer::render_layer::SceneGeometry;

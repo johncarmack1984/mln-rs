@@ -5,16 +5,15 @@ use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 
 use cheap_ruler::{CheapRuler, DistanceUnit};
-use geojson::GeoJson;
 
 use super::spatial::{
-    BBox, BoundaryMode, Scalar, box_within_box, geojson_geometries, point_within_polygon, segment_intersect_segment,
-    update_bbox,
+    BBox, BoundaryMode, Scalar, box_within_box, point_within_polygon, segment_intersect_segment, update_bbox,
 };
 use crate::conversion::{Convertible, Error};
 use crate::crs::WorldMapping;
 use crate::expression::parse::{ParseResult, ParsingContext};
 use crate::expression::{EvalResult, EvaluationContext, EvaluationError, Expr, Node};
+use crate::feature::geojson::GeoJson;
 use crate::feature::{GeometryTileFeature, Value as FeatureValue, convert_geometry};
 use crate::geometry::{FeatureType, Point, to_feature_type};
 use crate::log_target;
@@ -897,7 +896,7 @@ fn geometry_to_geometry_distance(
     }
 }
 
-fn parse_value(value: &Convertible<'_>, ctx: &mut ParsingContext) -> Option<GeoJson> {
+fn parse_value(value: &Convertible<'_>, ctx: &mut ParsingContext) -> Option<(GeoJson, FeatureValue)> {
     if value.is_array() {
         // object value, quoted with ["distance", GeoJSONObj]
         let length = value.array_length();
@@ -914,7 +913,7 @@ fn parse_value(value: &Convertible<'_>, ctx: &mut ParsingContext) -> Option<GeoJ
             if let Some(geojson) = geojson
                 && error.message.is_empty()
             {
-                return Some(geojson);
+                return Some((geojson, argument.to_owned_value()));
             }
             ctx.error(error.message);
         }
@@ -930,7 +929,7 @@ const NO_SUPPORTED_GEOMETRY: &str =
 /// value's geometries.
 #[derive(Clone, PartialEq)]
 pub(crate) struct Distance {
-    geojson_source: GeoJson,
+    source: FeatureValue,
     geometries: Vec<Geometry<f64>>,
 }
 
@@ -951,7 +950,7 @@ impl TryFrom<FeatureValue> for Distance {
     fn try_from(value: FeatureValue) -> Result<Self, String> {
         let mut ctx = ParsingContext::without_functions();
         parse_value(&Convertible::from(&value), &mut ctx)
-            .and_then(|geojson_source| Distance::from_source(geojson_source, &mut ctx))
+            .and_then(|(geojson, source)| Distance::from_source(&geojson, source, &mut ctx))
             .ok_or_else(|| ctx.combined_errors())
     }
 }
@@ -964,37 +963,28 @@ impl From<Distance> for FeatureValue {
 
 impl Distance {
     pub(crate) fn parse(value: &Convertible<'_>, ctx: &mut ParsingContext) -> ParseResult {
-        let parsed_value = parse_value(value, ctx)?;
-        Distance::from_source(parsed_value, ctx).map(|distance| Expr::new(Node::Distance(Box::new(distance))))
+        let (geojson, source) = parse_value(value, ctx)?;
+        Distance::from_source(&geojson, source, ctx).map(|distance| Expr::new(Node::Distance(Box::new(distance))))
     }
 
     /// The `distance` to every Point, `LineString` and Polygon geometry (or a
     /// multi- one) in a GeoJSON value, skipping its other geometries. One
     /// without such a geometry, or with an invalid geometry, is an error.
-    fn from_source(geojson_source: GeoJson, ctx: &mut ParsingContext) -> Option<Distance> {
+    fn from_source(geojson_source: &GeoJson, source: FeatureValue, ctx: &mut ParsingContext) -> Option<Distance> {
         let mut geometries = Vec::new();
-        for geometry in geojson_geometries(&geojson_source) {
-            match crate::feature::geojson::geometry(geometry.clone()) {
-                Ok(geometry)
-                    if matches!(
-                        to_feature_type(Some(&geometry)),
-                        FeatureType::Point | FeatureType::LineString | FeatureType::Polygon
-                    ) =>
-                {
-                    geometries.push(Geometry::from_geo(&geometry));
-                }
-                Ok(_) => {}
-                Err(e) => {
-                    ctx.error(e.to_string());
-                    return None;
-                }
+        geojson_source.for_each_geometry(|geometry| {
+            if matches!(
+                to_feature_type(Some(geometry)),
+                FeatureType::Point | FeatureType::LineString | FeatureType::Polygon
+            ) {
+                geometries.push(Geometry::from_geo(geometry));
             }
-        }
+        });
         if geometries.is_empty() {
             ctx.error(NO_SUPPORTED_GEOMETRY.to_owned());
             return None;
         }
-        Some(Distance { geojson_source, geometries })
+        Some(Distance { source, geometries })
     }
 }
 
@@ -1016,12 +1006,7 @@ impl Distance {
     }
 
     pub(crate) fn serialize(&self) -> FeatureValue {
-        FeatureValue::Array(vec![FeatureValue::String("distance".to_owned()), self.source_value()])
-    }
-
-    /// The GeoJSON, as a style value.
-    fn source_value(&self) -> FeatureValue {
-        crate::conversion::json_to_value(&serde_json::to_value(&self.geojson_source).unwrap_or_default())
+        FeatureValue::Array(vec![FeatureValue::String("distance".to_owned()), self.source.clone()])
     }
 }
 
@@ -1071,7 +1056,7 @@ mod tests {
     }
 
     fn parse_errors(expression: &str) -> Vec<String> {
-        let document: serde_json::Value = serde_json::from_str(expression).expect("test JSON");
+        let document = mln_wire::json::parse_str(expression).expect("test JSON");
         let mut ctx = ParsingContext::new(&Functions::with_builtins());
         let parsed = ctx.parse_expression(&Convertible::from(&document), None);
         assert!(parsed.is_none(), "{expression} parsed");
@@ -1145,7 +1130,7 @@ mod tests {
         let empty_points = r#"["distance", {"type": "MultiPoint", "coordinates": []}]"#;
         let good_point = tile_feature(FeatureType::Point, vec![vec![(10, 10)]]);
         for expression in [short_line, short_ring, no_rings, empty_points] {
-            let document: serde_json::Value = serde_json::from_str(expression).expect("test JSON");
+            let document = mln_wire::json::parse_str(expression).expect("test JSON");
             let mut ctx = ParsingContext::new(&Functions::with_builtins());
             match ctx.parse_expression(&Convertible::from(&document), None) {
                 Some(parsed) => {
@@ -1410,8 +1395,7 @@ mod tests {
             (square, line_in_square, 0.0, 0.01),
             (square, line_across_square, 0.0, 0.01),
         ] {
-            let features =
-                crate::feature::geojson::features(geojson(feature).parse().expect("GeoJSON")).expect("geometry");
+            let features = crate::feature::geojson::parse_str(&geojson(feature)).expect("GeoJSON").into_features();
             let geometry = features[0].geometry.as_ref().expect("a geometry");
             let kind = match geometry {
                 geo_types::Geometry::Point(_) | geo_types::Geometry::MultiPoint(_) => FeatureType::Point,

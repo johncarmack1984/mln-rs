@@ -1,7 +1,7 @@
 // The TileJSON that the MBTiles and PMTiles file sources answer a source
 // request with.
 
-use serde_json::{Map, Value};
+use mln_wire::json::{Object, Value};
 
 /// The TileJSON of an archive: `members`, which the archive's tiles determine, then each member of
 /// `metadata` that no earlier one names. Metadata members of the wrong type are dropped, and so are
@@ -11,7 +11,7 @@ pub(crate) fn archive_tilejson<'a>(
     members: impl IntoIterator<Item = (&'a str, Value)>,
     metadata: impl IntoIterator<Item = (String, Value)>,
 ) -> String {
-    let mut tilejson = Map::new();
+    let mut tilejson = Object::new();
     tilejson.insert("tilejson".to_owned(), "3.0.0".into());
     tilejson.insert("scheme".to_owned(), "xyz".into());
     for (name, value) in members {
@@ -20,12 +20,12 @@ pub(crate) fn archive_tilejson<'a>(
     for (name, value) in metadata {
         let keep = match name.as_str() {
             "tilejson" | "tiles" | "scheme" | "minzoom" | "maxzoom" | "bounds" | "center" => false,
-            "attribution" | "description" | "legend" | "name" | "version" => value.is_string(),
+            "attribution" | "description" | "legend" | "name" | "version" => value.as_str().is_some(),
             "vector_layers" => value.is_array(),
             _ => true,
         };
-        if keep {
-            tilejson.entry(name).or_insert(value);
+        if keep && tilejson.get(&name).is_none() {
+            tilejson.insert(name, value);
         }
     }
     Value::Object(tilejson).to_string()
@@ -33,7 +33,7 @@ pub(crate) fn archive_tilejson<'a>(
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
+    use mln_wire::json;
 
     use super::*;
 
@@ -51,7 +51,7 @@ mod tests {
             unreachable!()
         };
         let members = [("tiles", json!(["pmtiles://a"])), ("minzoom", json!(2)), ("name", json!("archive"))];
-        let tilejson: Value = serde_json::from_str(&archive_tilejson(members, metadata)).unwrap();
+        let tilejson = json::parse_str(&archive_tilejson(members, metadata)).unwrap();
         assert_eq!(
             json!({
                 "tilejson": "3.0.0",

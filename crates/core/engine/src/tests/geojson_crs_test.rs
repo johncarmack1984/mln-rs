@@ -231,7 +231,6 @@ fn losing_a_ring_endpoint_recloses_the_heights_without_shifting_later_geometries
     .unwrap();
     let projected =
         SourceFeatures::new(data, &GeoJSONOptions { height_mode: Some(HeightMode::Absolute), ..Default::default() })
-            .unwrap()
             .into_world(&half_world);
     assert_eq!(projected.heights().unwrap()[0].meters, [1., 2., 3., 1., 4., 5., 6., 4., 7., 8.]);
 }

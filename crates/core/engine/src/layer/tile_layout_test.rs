@@ -13,7 +13,7 @@ use mln_style::layer::dynamic::UrlOrigin;
 use mln_style::size::Size;
 use mln_style::subdivision_granularity::SubdivisionGranularitySetting;
 use mln_style::tile_id::CanonicalTileID;
-use serde_json::json;
+use mln_wire::json;
 
 use super::{Dependencies, LayoutInput, LayoutParams, Resolved, build, discover};
 use crate::image::image_store::ImageType;

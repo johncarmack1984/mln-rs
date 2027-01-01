@@ -96,16 +96,16 @@ impl TileSourceType {
     }
 
     /// Registers a type that a style can instantiate. The factory receives
-    /// each source's ID and its full JSON object once, at parse time.
+    /// each source's ID and its parsed JSON options object once, at parse time.
     /// Reloading an unchanged source keeps its provider and cached tiles.
     pub fn register_json<P: Fn(TileRequest) + Send + Sync + 'static>(
         builder: &mut RegistryBuilder,
         name: &str,
         kind: SourceKind,
-        create: impl Fn(&str, &str) -> Result<(TileSourceOptions, P), String> + Send + Sync + 'static,
+        create: impl Fn(&str, &mln_wire::json::Value) -> Result<(TileSourceOptions, P), String> + Send + Sync + 'static,
     ) -> Result<Self, Error> {
-        let parser: CustomSourceParser = Arc::new(move |id, json| {
-            let (options, provider) = create(id, json)?;
+        let parser: CustomSourceParser = Arc::new(move |id, options| {
+            let (options, provider) = create(id, options)?;
             let instance = Instance::new(options, provider).map_err(|e| e.message)?;
             Ok(Arc::new(instance))
         });
@@ -147,7 +147,10 @@ impl TileSourceType {
     ) -> Result<(Source, TileInvalidator), Error> {
         let instance = Instance::new(options, provider)?;
         let invalidator = instance.invalidator.clone();
-        let source = self.style.create_source(id, "{}").with_description(Some(Arc::new(instance)));
+        let source = self
+            .style
+            .create_source(id, mln_wire::json::Value::Object(mln_wire::json::Object::default()))
+            .with_description(Some(Arc::new(instance)));
         Ok((source, invalidator))
     }
 }
@@ -189,7 +192,7 @@ impl Map {
             let Some(source) = style.source(old.id()) else { continue };
             let Some(next) = CustomSourceData::recover(source) else { continue };
             if old.info() == source.info()
-                && previous.options_json() == next.options_json()
+                && previous.options() == next.options()
                 && let (Some(a), Some(b)) = (instance(old), instance(source))
                 && a.options == b.options
             {

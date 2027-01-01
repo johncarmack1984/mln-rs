@@ -6,8 +6,9 @@
 
 use std::f64::consts::TAU;
 
-use geojson::{GeoJson, Geometry, GeometryValue, Position};
+use geo_types::{Geometry, LineString};
 use mln_builtins::sources::geojson as geojson_source;
+use mln_style::feature::geojson::GeoJson;
 use mln_style::geo::LatLng;
 use mln_style::sources::VideoSourceType;
 use mln_style::sources::geojson::GeoJSONOptions;
@@ -222,14 +223,13 @@ impl AerialVideo {
     fn apply_coordinates(coords: [[f64; 2]; 4], cx: &mut Scene<'_>) {
         if let Some(lat_lngs) = to_lat_lngs(coords) {
             let [tl, tr, br, bl] = coords;
-            let ring = vec![
-                Position::from(tl),
-                Position::from(tr),
-                Position::from(br),
-                Position::from(bl),
-                Position::from(tl),
-            ];
-            let outline = GeoJson::Geometry(Geometry::new(GeometryValue::LineString { coordinates: ring }));
+            let outline = GeoJson::from_geometry(Geometry::LineString(LineString::from(vec![
+                geo_types::Coord { x: tl[0], y: tl[1] },
+                geo_types::Coord { x: tr[0], y: tr[1] },
+                geo_types::Coord { x: br[0], y: br[1] },
+                geo_types::Coord { x: bl[0], y: bl[1] },
+                geo_types::Coord { x: tl[0], y: tl[1] },
+            ])));
             let outline_data = geojson_source::create_geojson_data(outline, &GeoJSONOptions::default_options()).ok();
             cx.edit_style(|style| {
                 style.apply(VideoSourceType::set_coordinates(VIDEO_SOURCE, lat_lngs))?;

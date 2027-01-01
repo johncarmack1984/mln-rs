@@ -13,8 +13,8 @@ use mln_style::size::Size;
 use mln_style::sources::vector_source;
 use mln_style::subdivision_granularity::SubdivisionGranularitySetting;
 use mln_style::tileset::PartialTileset;
+use mln_wire::json;
 use proptest::prelude::*;
-use serde_json::json;
 
 use crate::camera::transform::Transform;
 use crate::camera::{CameraOptions, ConstrainMode};
@@ -37,7 +37,7 @@ enum Outcome {
 }
 
 /// A layer of the given style JSON, as the worker gets it.
-fn layer(json: &serde_json::Value) -> Arc<dyn ErasedEvaluatedLayer> {
+fn layer(json: &json::Value) -> Arc<dyn ErasedEvaluatedLayer> {
     let mut error = ConversionError::default();
     let layer = convert_layer(crate::tests::registry().style(), &Convertible::from(json), &mut error)
         .unwrap_or_else(|| panic!("{}", error.message));
@@ -201,7 +201,7 @@ fn fill_layer() -> Arc<dyn ErasedEvaluatedLayer> {
     layer(&json!({ "id": "fill", "type": "fill", "source": "source", "source-layer": "l" }))
 }
 
-fn line_layer(filter: Option<serde_json::Value>) -> Arc<dyn ErasedEvaluatedLayer> {
+fn line_layer(filter: Option<json::Value>) -> Arc<dyn ErasedEvaluatedLayer> {
     let mut json = json!({ "id": "line", "type": "line", "source": "source", "source-layer": "l" });
     if let Some(filter) = filter {
         json["filter"] = filter;

@@ -52,11 +52,11 @@ impl Map {
     pub fn set_global_state_property(
         &self,
         name: impl Into<String>,
-        json: impl Into<String>,
+        input: impl Into<mln_wire::json::JsonInput>,
         reply: Reply<Applied>,
     ) -> Result<(), Error> {
-        let (name, json) = (name.into(), json.into());
-        self.command(reply, move |map| map.set_global_state_property(&name, &json))
+        let (name, input) = (name.into(), input.into());
+        self.command(reply, move |map| map.set_global_state_property(&name, &input))
     }
 
     /// The style's global state as a JSON object.
@@ -163,10 +163,10 @@ impl Map {
     pub fn set_geojson_source_data(
         &self,
         source_id: impl Into<String>,
-        json: impl Into<String>,
+        input: impl Into<mln_wire::json::JsonInput>,
         reply: Reply<Applied>,
     ) -> Result<(), Error> {
-        let (source_id, json) = (source_id.into(), json.into());
+        let (source_id, input) = (source_id.into(), input.into());
         self.post(reply, move |core, outbox, id, sequence, resolver| {
             if !core.maps.contains_key(&id) {
                 return outbox.resolve(resolver, Err(missing_map()));
@@ -177,7 +177,7 @@ impl Map {
                 id,
                 sequence,
                 outbox,
-                move |entry, outbox| match entry.geojson_updates.submit(&mut entry.map, &source_id, &json, resolver) {
+                move |entry, outbox| match entry.geojson_updates.submit(&mut entry.map, &source_id, &input, resolver) {
                     Ok(GeoJsonSubmission::Installed { callback, cancelled }) => {
                         for superseded in cancelled {
                             outbox.resolve(superseded, Err(Error::cancelled("newer data for the source replaced it")));

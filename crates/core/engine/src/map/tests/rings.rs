@@ -64,7 +64,7 @@ fn exported_ring_renders_resizes_with_held_frames_and_restores() {
     assert!(plan.consumer.contains(SyncKind::CpuComplete));
     assert!(map.acquire_frame().expect("empty acquire").is_none());
 
-    map.set_style_json(&solid_background_style("#ff0000")).expect("load style");
+    map.set_style_json(solid_background_style("#ff0000")).expect("load style");
     let rendered = map.render(DemandMode::IfChanged).expect("render frame 1");
     assert_eq!(rendered.disposition, FrameDisposition::Rendered);
     let held = map.acquire_frame().expect("acquire 1").expect("frame 1");
@@ -244,7 +244,7 @@ mod webgpu_rings {
         assert_eq!(map.resize(LogicalExtent::new(Size::new(64, 64), 1.0)).unwrap_err().kind, ErrorKind::Unsupported);
 
         // Render red into slot 0, sample on the shared wgpu queue without read_pixels().
-        map.set_style_json(&solid_background_style("#ff0000")).expect("load red");
+        map.set_style_json(solid_background_style("#ff0000")).expect("load red");
         let r1 = map.render(DemandMode::IfChanged).expect("render red");
         assert_eq!(r1.disposition, FrameDisposition::Rendered);
         assert_eq!(map.read_pixels().unwrap_err().kind, ErrorKind::Unsupported);
@@ -358,7 +358,7 @@ mod webgpu_rings {
         assert!(map.ring_plan().is_none());
 
         // Release target + set_ring flow on other_map keeps renderer alive and clears quarantine.
-        other_map.set_style_json(&solid_background_style("#ff00ff")).expect("load magenta");
+        other_map.set_style_json(solid_background_style("#ff00ff")).expect("load magenta");
         assert_eq!(
             other_map.render(DemandMode::IfChanged).expect("render other").disposition,
             FrameDisposition::Rendered

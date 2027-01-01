@@ -33,8 +33,9 @@ impl StyleSourceType for VideoSourceType {
     type Options = VideoSourceOptions;
 
     fn serialize(options: &Self::Options, out: &mut crate::source::JsonObject) {
-        out.insert("urls".into(), serde_json::json!(&*options.urls));
-        out.insert("coordinates".into(), serde_json::json!(options.coordinates.map(|p| [p.longitude(), p.latitude()])));
+        out.insert("urls".into(), mln_wire::json::Value::from(&*options.urls));
+        let corners = options.coordinates.map(|p| mln_wire::json::Value::from([p.longitude(), p.latitude()]));
+        out.insert("coordinates".into(), corners.into());
     }
 
     fn from_json(value: &Convertible<'_>, _functions: &Arc<Functions>, error: &mut Error) -> Option<SourceData<Self>> {

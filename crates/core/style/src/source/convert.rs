@@ -49,11 +49,11 @@ pub fn convert_source(
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
+    use mln_wire::json;
 
     use super::*;
 
-    fn convert(registry: &StyleRegistry, value: &serde_json::Value) -> Source {
+    fn convert(registry: &StyleRegistry, value: &json::Value) -> Source {
         let mut error = Error::default();
         convert_source(&Convertible::from(value), &mut error, "source", registry)
             .unwrap_or_else(|| panic!("{value}: {}", error.message))
@@ -136,7 +136,7 @@ mod tests {
     #[test]
     fn geojson_data_that_is_neither_a_url_nor_an_object_fails_the_source() {
         let registry = StyleRegistry::with_builtins();
-        let fails = |data: serde_json::Value| {
+        let fails = |data: json::Value| {
             let value = json!({"type": "geojson", "data": data});
             let mut error = Error::default();
             convert_source(&Convertible::from(&value), &mut error, "source", &registry).is_none()
@@ -145,7 +145,7 @@ mod tests {
         assert!(fails(json!(123)));
         assert!(fails(json!(true)));
         assert!(fails(json!(["https://example.test/points.geojson"])));
-        assert!(fails(serde_json::Value::Null));
+        assert!(fails(json::Value::Null));
         assert_eq!(convert(&registry, &json!({"type": "geojson"})).serialize().get("data"), None);
     }
 

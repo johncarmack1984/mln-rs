@@ -29,7 +29,7 @@ fn spec(params: Params, role: Role) -> OverloadSpec {
 }
 
 fn parse(functions: &Arc<Functions>, json: &str) -> Result<Expr, String> {
-    let document: serde_json::Value = serde_json::from_str(json).unwrap();
+    let document: mln_wire::json::Value = mln_wire::json::parse_str(json).unwrap();
     let mut ctx = ParsingContext::new(functions);
     ctx.parse_expression(&Convertible::from(&document), None).ok_or_else(|| ctx.combined_errors())
 }
@@ -289,10 +289,11 @@ fn dynamic_functions_fold_evaluate_validate_return_type_and_preserve_filter_grou
 #[test]
 fn camera_and_tile_dependencies_enforce_property_and_filter_placement_rules() {
     let functions = functions_with_dynamic_extensions(Arc::new(AtomicU64::new(1.0_f64.to_bits())));
-    let pitch_json: serde_json::Value = serde_json::from_str(r#"["test:pitch"]"#).unwrap();
-    let pitch_data_json: serde_json::Value = serde_json::from_str(r#"["+", ["test:pitch"], ["get", "x"]]"#).unwrap();
-    let host_json: serde_json::Value = serde_json::from_str(r#"["test:host-scale", 2]"#).unwrap();
-    let tile_json: serde_json::Value = serde_json::from_str(r#"["test:tile-z"]"#).unwrap();
+    let pitch_json: mln_wire::json::Value = mln_wire::json::parse_str(r#"["test:pitch"]"#).unwrap();
+    let pitch_data_json: mln_wire::json::Value =
+        mln_wire::json::parse_str(r#"["+", ["test:pitch"], ["get", "x"]]"#).unwrap();
+    let host_json: mln_wire::json::Value = mln_wire::json::parse_str(r#"["test:host-scale", 2]"#).unwrap();
+    let tile_json: mln_wire::json::Value = mln_wire::json::parse_str(r#"["test:tile-z"]"#).unwrap();
 
     let paint = PropertyInfo::paint("fill-opacity");
     let paint_dd = PropertyInfo::paint("circle-radius").data_driven();
@@ -306,14 +307,14 @@ fn camera_and_tile_dependencies_enforce_property_and_filter_placement_rules() {
     assert!(PropertyValue::<f32>::convert(&Convertible::from(&pitch_data_json), &paint_dd, &functions).is_err());
     assert!(PropertyValue::<f32>::convert(&Convertible::from(&pitch_json), &layout, &functions).is_err());
     assert!(PropertyValue::<f32>::convert(&Convertible::from(&pitch_json), &paint_cf, &functions).is_err());
-    let filter_pitch: serde_json::Value = serde_json::from_str(r#"[">", ["test:pitch"], 30]"#).unwrap();
+    let filter_pitch: mln_wire::json::Value = mln_wire::json::parse_str(r#"[">", ["test:pitch"], 30]"#).unwrap();
     let mut err = Error::default();
     assert!(convert_filter(&Convertible::from(&filter_pitch), &functions, &mut err).is_none());
 
     // HOST allowed everywhere (paint, layout, filters).
     assert!(PropertyValue::<f32>::convert(&Convertible::from(&host_json), &paint, &functions).is_ok());
     assert!(PropertyValue::<f32>::convert(&Convertible::from(&host_json), &layout, &functions).is_ok());
-    let filter_host: serde_json::Value = serde_json::from_str(r#"[">", ["test:host-scale", 1], 0]"#).unwrap();
+    let filter_host: mln_wire::json::Value = mln_wire::json::parse_str(r#"[">", ["test:host-scale", 1], 0]"#).unwrap();
     assert!(convert_filter(&Convertible::from(&filter_host), &functions, &mut err).is_some());
 
     // TILE allowed in layout and data-driven paint, rejected in non-data-driven paint.
@@ -336,10 +337,12 @@ fn camera_and_tile_dependencies_enforce_property_and_filter_placement_rules() {
     assert!(PropertyValue::<f32>::convert(&Convertible::from(&tile_json), &paint, &functions).is_err());
 
     // CAMERA combined with deferred dependencies (TILE or ELEVATION) must be rejected.
-    let cam_tile_json: serde_json::Value = serde_json::from_str(r#"["+", ["test:pitch"], ["test:tile-z"]]"#).unwrap();
+    let cam_tile_json: mln_wire::json::Value =
+        mln_wire::json::parse_str(r#"["+", ["test:pitch"], ["test:tile-z"]]"#).unwrap();
     assert!(PropertyValue::<f32>::convert(&Convertible::from(&cam_tile_json), &paint_dd, &functions).is_err());
     let paint_elev = PropertyInfo::paint("fill-extrusion-height").data_driven().elevation();
-    let cam_elev_json: serde_json::Value = serde_json::from_str(r#"["+", ["test:pitch"], ["elevation"]]"#).unwrap();
+    let cam_elev_json: mln_wire::json::Value =
+        mln_wire::json::parse_str(r#"["+", ["test:pitch"], ["elevation"]]"#).unwrap();
     assert!(PropertyValue::<f32>::convert(&Convertible::from(&cam_elev_json), &paint_elev, &functions).is_err());
 }
 
@@ -367,11 +370,11 @@ fn builtin_pitch_and_bearing_read_camera_context_and_respect_camera_placement() 
     // rejected in layout and layer filters.
     let paint = PropertyInfo::paint("fill-opacity");
     let layout = PropertyInfo::layout("text-size");
-    let interp = serde_json::json!(["interpolate", ["linear"], ["pitch"], 0, 1, 60, 0]);
+    let interp = mln_wire::json!(["interpolate", ["linear"], ["pitch"], 0, 1, 60, 0]);
     assert!(PropertyValue::<f32>::convert(&Convertible::from(&interp), &paint, &functions).is_ok());
     assert!(PropertyValue::<f32>::convert(&Convertible::from(&interp), &layout, &functions).is_err());
     let mut err = Error::default();
-    let filter_bearing = serde_json::json!(["<", ["abs", ["bearing"]], 90]);
+    let filter_bearing = mln_wire::json!(["<", ["abs", ["bearing"]], 90]);
     assert!(convert_filter(&Convertible::from(&filter_bearing), &functions, &mut err).is_none());
 }
 
@@ -380,7 +383,7 @@ fn builtin_pitch_and_bearing_read_camera_context_and_respect_camera_placement() 
 #[test]
 fn distance_from_camera_is_refused_outside_symbol_filters() {
     let functions = Functions::with_builtins();
-    let interp = serde_json::json!(["interpolate", ["linear"], ["distance-from-camera"], 1, 1, 4, 0]);
+    let interp = mln_wire::json!(["interpolate", ["linear"], ["distance-from-camera"], 1, 1, 4, 0]);
     let paint = PropertyInfo::paint("fill-opacity");
     assert!(PropertyValue::<f32>::convert(&Convertible::from(&interp), &paint, &functions).is_err());
 }

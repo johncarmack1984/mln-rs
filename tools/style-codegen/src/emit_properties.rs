@@ -160,19 +160,48 @@ fn set(layer_type: &str, name: &str, scope: Scope, properties: &[Property]) -> T
     }
 }
 
+fn json_value_tokens(value: &serde_json::Value) -> TokenStream {
+    match value {
+        serde_json::Value::Null => quote! { mln_wire::json::Value::Null },
+        serde_json::Value::Bool(b) => quote! { mln_wire::json::Value::Bool(#b) },
+        serde_json::Value::Number(n) => {
+            if let Some(u) = n.as_u64() {
+                quote! { mln_wire::json::Value::Uint(#u) }
+            } else if let Some(i) = n.as_i64() {
+                quote! { mln_wire::json::Value::Int(#i) }
+            } else {
+                let d = n.as_f64().expect("finite float");
+                quote! { mln_wire::json::Value::Double(#d) }
+            }
+        }
+        serde_json::Value::String(s) => quote! { mln_wire::json::Value::String(#s.to_owned()) },
+        serde_json::Value::Array(items) => {
+            let items = items.iter().map(json_value_tokens);
+            quote! { mln_wire::json::Value::Array(vec![#(#items),*]) }
+        }
+        serde_json::Value::Object(map) => {
+            let entries = map.iter().map(|(k, v)| {
+                let v = json_value_tokens(v);
+                quote! { (#k.to_owned(), #v) }
+            });
+            quote! { mln_wire::json::Value::Object(mln_wire::json::Object::from_pairs(vec![#(#entries),*])) }
+        }
+    }
+}
+
 /// `heatmap-color`'s default, which the renderer falls back to when the
 /// style leaves the property undefined.
 fn default_heatmap_color(property: &Property) -> TokenStream {
     let default = property.default().expect("heatmap-color has a default");
     assert!(default.is_array(), "heatmap-color's default is not an array");
-    let default = tokens(&serde_json::to_string(default).expect("JSON"));
+    let default = json_value_tokens(default);
     quote! {
         /// The default `heatmap-color`.
         #[must_use]
         #[expect(clippy::expect_used, reason = "the generated style-spec default always converts")]
         pub fn default_heatmap_color() -> ColorRampPropertyValue {
             let mut error = Error::default();
-            let raw_value = serde_json::json!(#default);
+            let raw_value = #default;
             convert_color_ramp_property_value(&Convertible::from(&raw_value), &mut error, &Functions::with_builtins())
                 .expect("the heatmap-color default converts")
         }

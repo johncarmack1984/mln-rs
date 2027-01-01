@@ -116,8 +116,7 @@ impl TilesetSourceOptions {
     /// When `tilejson` isn't a valid TileJSON, or neither it nor the style
     /// lists tiles.
     pub fn tileset_with_tilejson(&self, tilejson: &[u8], tiles: SourceKind) -> Result<Tileset, String> {
-        let text = std::str::from_utf8(tilejson).map_err(|e| e.to_string())?;
-        let document: serde_json::Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+        let document = mln_wire::json::parse_bytes(tilejson).map_err(|e| e.to_string())?;
         let document = convert_tileset(&Convertible::from(&document), tiles)?;
         let tileset = self.tileset.clone().or(document);
         if tileset.tiles.is_none() {
@@ -169,7 +168,7 @@ impl<K: TilesetKind> StyleSourceType for TilesetSourceType<K> {
     }
 
     fn serialize(options: &TilesetSourceOptions, out: &mut JsonObject) {
-        let mut put = |name: &str, value: serde_json::Value| {
+        let mut put = |name: &str, value: mln_wire::json::Value| {
             out.insert(name.to_owned(), value);
         };
         let tileset = &options.tileset;
@@ -231,10 +230,11 @@ impl<K: TilesetKind> StyleSourceType for TilesetSourceType<K> {
         }
         match options.promote_id.as_deref() {
             Some(PromoteId::Property(property)) => put("promoteId", property.as_str().into()),
-            Some(PromoteId::ByLayer(properties)) => put(
-                "promoteId",
-                properties.iter().map(|(layer, property)| (layer.as_str(), property.as_str())).collect(),
-            ),
+            Some(PromoteId::ByLayer(properties)) => {
+                let map: JsonObject =
+                    properties.iter().map(|(layer, property)| (layer.clone(), property.as_str().into())).collect();
+                put("promoteId", map.into());
+            }
             None => {}
         }
     }
@@ -242,8 +242,8 @@ impl<K: TilesetKind> StyleSourceType for TilesetSourceType<K> {
 
 /// `value` as the shortest decimal that reads back as it, rather than as
 /// the `f64` that holds it exactly.
-fn shortest(value: f32) -> serde_json::Value {
-    value.to_string().parse::<f64>().map_or(serde_json::Value::Null, serde_json::Value::from)
+fn shortest(value: f32) -> mln_wire::json::Value {
+    value.to_string().parse::<f64>().map_or(mln_wire::json::Value::Null, mln_wire::json::Value::from)
 }
 
 fn tileset_source<K: TilesetKind>(id: &str, url: Option<String>, tileset: PartialTileset, tile_size: u16) -> Source {

@@ -128,12 +128,12 @@ fn a_roof_beyond_the_index_limit_splits_across_segments() {
 /// A bucket's elevation is its tallest extrusion's roof elevation
 /// (`max(height, base)`), whether driven by feature or zoom.
 #[rstest::rstest]
-#[case::by_feature(serde_json::json!(["get", "height"]), serde_json::json!(0), 30.0)]
-#[case::by_zoom(serde_json::json!(["interpolate", ["linear"], ["zoom"], 0, 12, 10, 112]), serde_json::json!(0), 12.0)]
-#[case::base_above_height(serde_json::json!(0), serde_json::json!(["get", "height"]), 30.0)]
+#[case::by_feature(mln_wire::json!(["get", "height"]), mln_wire::json!(0), 30.0)]
+#[case::by_zoom(mln_wire::json!(["interpolate", ["linear"], ["zoom"], 0, 12, 10, 112]), mln_wire::json!(0), 12.0)]
+#[case::base_above_height(mln_wire::json!(0), mln_wire::json!(["get", "height"]), 30.0)]
 fn a_buckets_elevation_is_its_tallest_extrusions_height(
-    #[case] height: serde_json::Value,
-    #[case] base: serde_json::Value,
+    #[case] height: mln_wire::json::Value,
+    #[case] base: mln_wire::json::Value,
     #[case] expected: f32,
 ) {
     use std::sync::Arc;
@@ -144,7 +144,7 @@ fn a_buckets_elevation_is_its_tallest_extrusions_height(
     use mln_style::Style;
     use mln_style::feature::{Feature, Identifier, PropertyMap, Value};
 
-    let style = serde_json::json!({
+    let style = mln_wire::json!({
         "version": 8,
         "sources": {"source": {"type": "vector", "tiles": ["tiles"]}},
         "layers": [{
@@ -153,7 +153,7 @@ fn a_buckets_elevation_is_its_tallest_extrusions_height(
         }],
     });
     let registry = crate::registry();
-    let style = Style::from_json(registry.style(), &style.to_string()).expect("the style");
+    let style = Style::from_json(registry.style(), style.to_string()).expect("the style");
     let features = [10.0, 30.0, 20.0]
         .into_iter()
         .enumerate()
@@ -187,7 +187,7 @@ fn a_buckets_min_elevation_tracks_negative_data_driven_values_per_layer() {
     use mln_style::Style;
     use mln_style::feature::{Feature, Identifier, PropertyMap, Value};
 
-    let style = serde_json::json!({
+    let style = mln_wire::json!({
         "version": 8,
         "sources": {"source": {"type": "vector", "tiles": ["tiles"]}},
         "layers": [
@@ -205,7 +205,7 @@ fn a_buckets_min_elevation_tracks_negative_data_driven_values_per_layer() {
         ],
     });
     let registry = crate::registry();
-    let style = Style::from_json(registry.style(), &style.to_string()).expect("the style");
+    let style = Style::from_json(registry.style(), style.to_string()).expect("the style");
     let features = [(-10.0, -4.0), (-30.0, -20.0), (0.0, 12.0)]
         .into_iter()
         .enumerate()

@@ -16,7 +16,7 @@ fn fixtures() -> PathBuf {
 fn parse_file(name: &str) -> Result<Expr, String> {
     let path = fixtures().join(name);
     let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-    parse_expression(&serde_json::from_str(&text).unwrap()).map_err(|e| format!("{name}: {e}"))
+    parse_expression(&mln_wire::json::parse_str(&text).unwrap()).map_err(|e| format!("{name}: {e}"))
 }
 
 fn check(name: &str) -> Result<(), String> {

@@ -66,6 +66,17 @@ fn read_json(path: &Path) -> Result<serde_json::Value, String> {
 pub(crate) fn json_to_value(jsvalue: &serde_json::Value) -> Option<Value> {
     match jsvalue {
         serde_json::Value::Null => Some(Value::Null),
+        serde_json::Value::Bool(b) => Some(Value::Bool(*b)),
+        serde_json::Value::Number(n) => {
+            if let Some(u) = n.as_u64() {
+                Some(Value::Uint(u))
+            } else if let Some(i) = n.as_i64() {
+                Some(Value::Int(i))
+            } else {
+                n.as_f64().map(Value::Double)
+            }
+        }
+        serde_json::Value::String(s) => Some(Value::String(s.clone())),
         serde_json::Value::Array(a) => Some(Value::Array(a.iter().filter_map(json_to_value).collect())),
         serde_json::Value::Object(o) => {
             let mut value_map = ValueObject::new();
@@ -76,7 +87,31 @@ pub(crate) fn json_to_value(jsvalue: &serde_json::Value) -> Option<Value> {
             }
             Some(Value::Object(value_map))
         }
-        v => Convertible::from(v).to_value(),
+    }
+}
+
+fn serde_to_wire(jsvalue: &serde_json::Value) -> mln_wire::json::Value {
+    match jsvalue {
+        serde_json::Value::Null => mln_wire::json::Value::Null,
+        serde_json::Value::Bool(b) => mln_wire::json::Value::Bool(*b),
+        serde_json::Value::Number(n) => {
+            if let Some(u) = n.as_u64() {
+                mln_wire::json::Value::Uint(u)
+            } else if let Some(i) = n.as_i64() {
+                mln_wire::json::Value::Int(i)
+            } else {
+                mln_wire::json::Value::Double(n.as_f64().unwrap_or(0.0))
+            }
+        }
+        serde_json::Value::String(s) => mln_wire::json::Value::String(s.clone()),
+        serde_json::Value::Array(a) => mln_wire::json::Value::Array(a.iter().map(serde_to_wire).collect()),
+        serde_json::Value::Object(o) => {
+            let mut obj = mln_wire::json::Object::with_capacity(o.len());
+            for (k, v) in o {
+                obj.insert(k.clone(), serde_to_wire(v));
+            }
+            mln_wire::json::Value::Object(obj)
+        }
     }
 }
 
@@ -266,12 +301,13 @@ fn parse_inputs(inputs_value: &serde_json::Value, data: &mut TestData) -> Result
         if let Some(geometry) = feature_object.get("geometry") {
             feature.geometry = match geometry {
                 serde_json::Value::Null => None,
-                json => Some(
-                    serde_json::from_value::<geojson::Geometry>(json.clone())
-                        .map_err(geojson::Error::from)
-                        .and_then(mln_style::feature::geojson::geometry)
-                        .map_err(|e| e.to_string())?,
-                ),
+                json => {
+                    let wire = serde_to_wire(json);
+                    Some(
+                        mln_style::feature::geojson::parse_geometry(&Convertible::from(&wire))
+                            .map_err(|e| e.to_string())?,
+                    )
+                }
             };
         }
 
@@ -484,7 +520,8 @@ pub(crate) fn parse_expression(
         Some(t) => ParsingContext::with_expected(&functions, t.clone()),
         None => ParsingContext::new(&functions),
     };
-    let convertible = Convertible::from(value);
+    let wire = serde_to_wire(value);
+    let convertible = Convertible::from(&wire);
     let parsed;
     if spec.is_some_and(|spec| spec.ty == "filter") {
         // A layer filter: an expression that may use zoom outside a curve.

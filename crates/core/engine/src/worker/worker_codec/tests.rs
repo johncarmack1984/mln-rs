@@ -47,7 +47,7 @@ fn tile_data() -> TileData {
 }
 
 fn convert(json: &str) -> Layer {
-    let json: serde_json::Value = serde_json::from_str(json).unwrap();
+    let json: mln_wire::json::Value = mln_wire::json::parse_str(json).unwrap();
     let mut error = ConversionError::default();
     convert_layer(crate::tests::registry().style(), &Convertible::from(&json), &mut error)
         .unwrap_or_else(|| panic!("{}", error.message))
@@ -1084,7 +1084,7 @@ fn layout_resources_cross_without_reparsing() {
     builder.add_dynamic_layer_type(layer_type.clone()).unwrap();
     let registry = builder.build();
 
-    let json = serde_json::json!({
+    let json = mln_wire::json!({
         "id": "models",
         "type": "test:wire-layout-resource",
         "source": "s",

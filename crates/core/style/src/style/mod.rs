@@ -1,4 +1,6 @@
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
+
+use mln_wire::json::Value as JsonValue;
 
 use crate::conversion::Convertible;
 use crate::crs::WorldMapping;
@@ -70,6 +72,35 @@ impl StyleLoadError {
 /// The images of a style, sorted by id.
 pub(crate) type ImageList = Vec<Arc<image::StyleImage>>;
 
+/// The loaded style document, kept compactly as its original JSON text,
+/// `mln_wire` bytes, or a parsed [`JsonValue`] (lazily stringified if
+/// [`Style::json`] is read).
+pub(crate) enum StyleDocument {
+    Text(Arc<str>),
+    Wire { bytes: Arc<[u8]>, text: OnceLock<String> },
+    Value { value: Arc<JsonValue>, text: OnceLock<String> },
+}
+
+impl StyleDocument {
+    fn as_str(&self) -> &str {
+        match self {
+            Self::Text(text) => text,
+            Self::Wire { bytes, text } => {
+                text.get_or_init(|| mln_wire::json::parse_wire(bytes).map_or_default(|v| v.to_string()))
+            }
+            Self::Value { value, text } => text.get_or_init(|| mln_wire::json::to_string(value)),
+        }
+    }
+
+    pub(crate) fn root_member(&self, name: &str) -> Option<JsonValue> {
+        match self {
+            Self::Value { value, .. } => value.get(name).cloned(),
+            Self::Wire { bytes, .. } => mln_wire::json::parse_wire(bytes).ok()?.get(name).cloned(),
+            Self::Text(text) => mln_wire::json::parse_str(text).ok()?.get(name).cloned(),
+        }
+    }
+}
+
 /// A version of a map's style: what a style document describes, after the
 /// edits made since.
 ///
@@ -85,7 +116,7 @@ pub(crate) type ImageList = Vec<Arc<image::StyleImage>>;
 pub struct Style {
     registry: Arc<StyleRegistry>,
     /// The document, for the root properties that edits don't change.
-    json: Arc<str>,
+    document: Arc<StyleDocument>,
     name: Arc<str>,
     default_camera: StyleCamera,
     layers: Arc<LayerList>,
@@ -133,7 +164,7 @@ impl Style {
     pub fn new(registry: Arc<StyleRegistry>) -> Self {
         Style {
             registry,
-            json: Arc::from(""),
+            document: Arc::new(StyleDocument::Text(Arc::from(""))),
             name: Arc::from(""),
             default_camera: StyleCamera::default(),
             layers: Arc::default(),
@@ -154,14 +185,37 @@ impl Style {
         }
     }
 
-    /// The style that the style document `json` describes, parsed against
-    /// `registry`. Fails with why `json` isn't a style.
-    pub fn from_json(registry: &Arc<StyleRegistry>, json: &str) -> Result<Style, Error> {
+    /// The style that `input` (UTF-8 JSON text, `mln_wire` JSON bytes, or a
+    /// parsed [`JsonValue`]) describes, parsed against `registry`. Fails with
+    /// why `input` isn't a style.
+    pub fn from_json(
+        registry: &Arc<StyleRegistry>,
+        input: impl Into<mln_wire::json::JsonInput>,
+    ) -> Result<Style, Error> {
         let mut parser = Parser::new(registry);
-        parser.parse(json)?;
+        match input.into() {
+            mln_wire::json::JsonInput::Text(json) => {
+                parser.parse(&json)?;
+                Ok(Self::from_parsed(registry, Arc::new(StyleDocument::Text(Arc::from(json))), parser))
+            }
+            mln_wire::json::JsonInput::Wire(bytes) => {
+                let value = mln_wire::json::parse_wire(&bytes)
+                    .map_err(|error| Error::invalid_argument(format!("style is not valid wire JSON: {error}")))?;
+                parser.parse_convertible(&Convertible::from(&value))?;
+                let document = Arc::new(StyleDocument::Wire { bytes: Arc::from(bytes), text: OnceLock::new() });
+                Ok(Self::from_parsed(registry, document, parser))
+            }
+            mln_wire::json::JsonInput::Value(value) => {
+                parser.parse_convertible(&Convertible::from(&value))?;
+                let document = Arc::new(StyleDocument::Value { value: Arc::new(value), text: OnceLock::new() });
+                Ok(Self::from_parsed(registry, document, parser))
+            }
+        }
+    }
 
+    fn from_parsed(registry: &Arc<StyleRegistry>, document: Arc<StyleDocument>, mut parser: Parser) -> Style {
         let mut style = Style::new(Arc::clone(registry));
-        style.json = Arc::from(json);
+        style.document = document;
         style.transition = parser.transition;
         style.global_state_defaults = Arc::new(std::mem::take(&mut parser.global_state_defaults));
         style.global_state = Arc::clone(&style.global_state_defaults);
@@ -223,7 +277,7 @@ impl Style {
         style.sprites = Arc::from(std::mem::take(&mut parser.sprites));
         style.glyph_url = Arc::from(parser.glyph_url.as_str());
         style.font_faces = parser.font_faces.take();
-        Ok(style)
+        style
     }
 
     #[must_use]
@@ -234,7 +288,11 @@ impl Style {
     /// The style document, without the edits made since it parsed.
     #[must_use]
     pub fn json(&self) -> &str {
-        &self.json
+        self.document.as_str()
+    }
+
+    pub(crate) fn document(&self) -> &StyleDocument {
+        &self.document
     }
 
     /// The document's sprites.
@@ -548,7 +606,7 @@ impl Style {
             && self.host_transition_settings == other.host_transition_settings
             && Arc::ptr_eq(&self.global_state, &other.global_state)
             && Arc::ptr_eq(&self.registry, &other.registry)
-            && Arc::ptr_eq(&self.json, &other.json)
+            && Arc::ptr_eq(&self.document, &other.document)
             && Arc::ptr_eq(&self.name, &other.name)
             && self.default_camera == other.default_camera
             && Arc::ptr_eq(&self.sprites, &other.sprites)
@@ -647,12 +705,7 @@ fn source_not_found(id: &str) -> Error {
 /// extension member, which null unsets. A name of an extension's
 /// (`<namespace>:<name>`) is the layer type's property if it has one of the
 /// name, and else a member.
-fn set_layer_property(
-    registry: &StyleRegistry,
-    layer: &mut Layer,
-    name: &str,
-    value: &serde_json::Value,
-) -> Result<(), Error> {
+fn set_layer_property(registry: &StyleRegistry, layer: &mut Layer, name: &str, value: &JsonValue) -> Result<(), Error> {
     let type_info = layer.info();
     let id = layer.id().to_owned();
     if is_extension_member(name) {

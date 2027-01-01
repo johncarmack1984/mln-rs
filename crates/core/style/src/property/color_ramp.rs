@@ -201,7 +201,7 @@ mod tests {
     /// state its expression needs it's the default color.
     #[test]
     fn evaluates_with_global_state() {
-        let json = serde_json::json!(["to-color", ["global-state", "hotColor"]]);
+        let json = mln_wire::json!(["to-color", ["global-state", "hotColor"]]);
         let mut ctx = ParsingContext::with_expected(&Functions::with_builtins(), Type::Color);
         let ramp =
             ColorRampPropertyValue::new(Some(Arc::new(ctx.parse_expression(&Convertible::from(&json), None).unwrap())));

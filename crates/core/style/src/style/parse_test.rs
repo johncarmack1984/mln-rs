@@ -53,8 +53,8 @@ fn parse_style_fixture(name: &str) -> Result<(), String> {
     let base = fixtures_dir().join(name);
     let log = LogCapture::new();
 
-    let info_doc: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(base.with_extension("info.json")).unwrap()).unwrap();
+    let info_doc: mln_wire::json::Value =
+        mln_wire::json::parse_str(&std::fs::read_to_string(base.with_extension("info.json")).unwrap()).unwrap();
     let style_json = std::fs::read_to_string(base.with_extension("style.json")).unwrap();
 
     let mut parser = Parser::new(&StyleRegistry::with_builtins());
@@ -320,18 +320,18 @@ fn plugin_sprite_collection_options_apply_to_templates_and_merge_into_assets() {
     let SpriteSource::Plugin { template, assets, .. } = parser.sprites[0].source() else {
         unreachable!("expected plugin sprite");
     };
-    let parsed_defaults: serde_json::Value =
-        serde_json::from_str(&template.as_deref().expect("template").options).unwrap();
-    assert_eq!(parsed_defaults, serde_json::json!({"size": 36, "theme": "light"}));
+    let parsed_defaults: mln_wire::json::Value =
+        mln_wire::json::parse_str(&template.as_deref().expect("template").options).unwrap();
+    assert_eq!(parsed_defaults, mln_wire::json!({"size": 36, "theme": "light"}));
 
-    let inherited: serde_json::Value = serde_json::from_str(&assets["inherited"].options).unwrap();
-    assert_eq!(inherited, serde_json::json!({"size": 36, "theme": "light"}));
+    let inherited: mln_wire::json::Value = mln_wire::json::parse_str(&assets["inherited"].options).unwrap();
+    assert_eq!(inherited, mln_wire::json!({"size": 36, "theme": "light"}));
 
-    let overridden: serde_json::Value = serde_json::from_str(&assets["overridden"].options).unwrap();
-    assert_eq!(overridden, serde_json::json!({"inline": "<svg/>", "size": 64, "theme": "light"}));
+    let overridden: mln_wire::json::Value = mln_wire::json::parse_str(&assets["overridden"].options).unwrap();
+    assert_eq!(overridden, mln_wire::json!({"inline": "<svg/>", "size": 64, "theme": "light"}));
 
-    let cleared: serde_json::Value = serde_json::from_str(&assets["cleared"].options).unwrap();
-    assert_eq!(cleared, serde_json::json!({"inline": "<svg/>", "size": null, "theme": "light"}));
+    let cleared: mln_wire::json::Value = mln_wire::json::parse_str(&assets["cleared"].options).unwrap();
+    assert_eq!(cleared, mln_wire::json!({"inline": "<svg/>", "size": null, "theme": "light"}));
 }
 
 fn font_stacks(stacks: &[&[&str]]) -> VecSet<FontStack> {
@@ -479,7 +479,7 @@ fn nesting_past_the_depth_limit_is_refused() {
     };
 
     assert_eq!(parse(127), "style must be an object");
-    assert_eq!(parse(128), "recursion limit exceeded at line 1 column 128");
+    assert!(parse(128).starts_with("recursion limit exceeded"));
     // Deep enough to overflow the stack if the parser recursed through it all.
     assert!(parse(1_000_000).starts_with("recursion limit exceeded"));
 }
@@ -501,7 +501,7 @@ fn deepest_admitted_style_parses_on_a_1_mib_stack() {
                              "filter": {filter}, "paint": {{"circle-radius": {radius}}}}}]}}"#
         )
     };
-    let fits = |depth: usize| serde_json::from_str::<serde_json::Value>(&style(depth)).is_ok();
+    let fits = |depth: usize| mln_wire::json::parse_str(&style(depth)).is_ok();
     let depth = (0..200).take_while(|&depth| fits(depth)).last().unwrap();
     assert!(depth >= 120, "{depth}");
 

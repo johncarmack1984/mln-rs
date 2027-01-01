@@ -156,7 +156,7 @@ fn expression_plugins_round_trip_and_drop_cleanly_over_c_plugin_abi() {
         let functions = engine_registry.functions();
 
         // Pure function constant-folds once during parsing.
-        let json = serde_json::json!(["acme:scale", 14]);
+        let json = mln_wire::json!(["acme:scale", 14]);
         let mut ctx = ParsingContext::new(functions);
         let expr = ctx.parse_expression(&Convertible::from(&json), None).expect("parse scale");
         assert_eq!(calls.load(Ordering::SeqCst), 1);
@@ -164,13 +164,13 @@ fn expression_plugins_round_trip_and_drop_cleanly_over_c_plugin_abi() {
         assert_eq!(calls.load(Ordering::SeqCst), 1);
 
         // Two-arg overload dispatch.
-        let json = serde_json::json!(["acme:scale", 6, 7]);
+        let json = mln_wire::json!(["acme:scale", 6, 7]);
         let mut ctx = ParsingContext::new(functions);
         let expr = ctx.parse_expression(&Convertible::from(&json), None).expect("parse scale 2");
         assert_eq!(expr.evaluate(&EvaluationContext::default()).expect("eval"), Value::Number(42.0));
 
         // Camera + tile + array JSON + color + object JSON result.
-        let json = serde_json::json!(["acme:inspect", ["literal", [1, 2]], ["rgba", 255, 0, 0, 1]]);
+        let json = mln_wire::json!(["acme:inspect", ["literal", [1, 2]], ["rgba", 255, 0, 0, 1]]);
         let mut ctx = ParsingContext::new(functions);
         let expr = ctx.parse_expression(&Convertible::from(&json), None).expect("parse inspect");
         let camera = CameraContext { pitch: 45.0, ..CameraContext::default() };
@@ -181,7 +181,7 @@ fn expression_plugins_round_trip_and_drop_cleanly_over_c_plugin_abi() {
         assert_eq!(mln_style::expression::value::stringify(&out), r#"{"arr":[1,2],"pitch":45,"r":1,"z":9}"#);
 
         // Color return value.
-        let json = serde_json::json!(["acme:tint", ["rgba", 0, 255, 0, 1]]);
+        let json = mln_wire::json!(["acme:tint", ["rgba", 0, 255, 0, 1]]);
         let mut ctx = ParsingContext::new(functions);
         let expr = ctx.parse_expression(&Convertible::from(&json), None).expect("parse tint");
         let Value::Color(c) = expr.evaluate(&EvaluationContext::default()).expect("eval tint") else {
@@ -191,7 +191,7 @@ fn expression_plugins_round_trip_and_drop_cleanly_over_c_plugin_abi() {
         assert!((c.straight_rgba()[3] - 0.25).abs() < 1e-5);
 
         // Panics inside the Rust plugin are caught at the FFI boundary and turned into evaluation errors.
-        let json = serde_json::json!(["acme:panic"]);
+        let json = mln_wire::json!(["acme:panic"]);
         let mut ctx = ParsingContext::new(functions);
         let expr = ctx.parse_expression(&Convertible::from(&json), None).expect("parse panic");
         let err = expr.evaluate(&EvaluationContext::default()).unwrap_err();

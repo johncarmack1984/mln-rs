@@ -174,8 +174,8 @@ mod tests {
     use crate::layers::heatmap::shape::{Shape, ShapeBucket};
     use crate::layers::test_support::{TestFeature, collection};
 
-    fn heatmap_layer(radius_json: &serde_json::Value) -> Arc<EvaluatedLayer<Heatmap>> {
-        let json = serde_json::json!({
+    fn heatmap_layer(radius_json: &mln_wire::json::Value) -> Arc<EvaluatedLayer<Heatmap>> {
+        let json = mln_wire::json!({
             "type": "heatmap",
             "id": "heat",
             "source": "s",
@@ -240,7 +240,7 @@ mod tests {
 
     #[test]
     fn query_radius_uses_the_largest_radius_across_points_and_shapes() {
-        let layer = heatmap_layer(&serde_json::json!(["get", "r"]));
+        let layer = heatmap_layer(&mln_wire::json!(["get", "r"]));
         let mut bucket = HeatmapBucket {
             paint_property_binders: LayerBinders::new(&[Arc::clone(&layer)], 10.0),
             lines: LayerBinders::new(&[Arc::clone(&layer)], 10.0),
@@ -258,7 +258,7 @@ mod tests {
 
     #[test]
     fn min_radius_by_kind_separates_point_line_and_polygon_geometry() {
-        let layer = heatmap_layer(&serde_json::json!(["get", "r"]));
+        let layer = heatmap_layer(&mln_wire::json!(["get", "r"]));
         let mut bucket = HeatmapBucket {
             paint_property_binders: LayerBinders::new(&[Arc::clone(&layer)], 10.0),
             lines: LayerBinders::new(&[Arc::clone(&layer)], 10.0),
@@ -292,7 +292,7 @@ mod tests {
 
     #[test]
     fn min_radius_by_kind_floors_shape_radius_at_one_and_ignores_empty_groups() {
-        let layer = heatmap_layer(&serde_json::json!(["get", "r"]));
+        let layer = heatmap_layer(&mln_wire::json!(["get", "r"]));
         let mut bucket = HeatmapBucket {
             paint_property_binders: LayerBinders::new(&[Arc::clone(&layer)], 10.0),
             lines: LayerBinders::new(&[Arc::clone(&layer)], 10.0),
@@ -317,7 +317,7 @@ mod tests {
 
     #[test]
     fn min_radius_by_kind_is_none_for_constant_binder_without_override_and_tracks_composite_zoom_stops() {
-        let constant_layer = heatmap_layer(&serde_json::json!(12));
+        let constant_layer = heatmap_layer(&mln_wire::json!(12));
         let mut constant_bucket = HeatmapBucket {
             paint_property_binders: LayerBinders::new(&[Arc::clone(&constant_layer)], 10.0),
             ..HeatmapBucket::default()
@@ -327,7 +327,7 @@ mod tests {
         assert_eq!(constant_bucket.min_radius_by_kind(&constant_layer.style.id, None), (None, None));
         assert_eq!(constant_bucket.min_radius_by_kind(&constant_layer.style.id, Some(12.0)), (Some(12.0), None));
 
-        let composite_layer = heatmap_layer(&serde_json::json!([
+        let composite_layer = heatmap_layer(&mln_wire::json!([
             "interpolate",
             ["linear"],
             ["zoom"],
@@ -353,7 +353,7 @@ mod tests {
         use mln_style::Style;
         use mln_style::feature::{Feature, Identifier, PropertyMap};
 
-        let style = serde_json::json!({
+        let style = mln_wire::json!({
             "version": 8,
             "sources": { "source": { "type": "vector", "tiles": ["tiles"] } },
             "layers": [{
@@ -364,7 +364,7 @@ mod tests {
             }]
         });
         let registry = crate::registry();
-        let style = Style::from_json(registry.style(), &style.to_string()).expect("valid style");
+        let style = Style::from_json(registry.style(), style.to_string()).expect("valid style");
         let features = vec![
             // Outside [0, EXTENT) so no point quad is emitted.
             Feature {

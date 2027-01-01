@@ -160,7 +160,7 @@ mod tests {
             (r#"{"sky-color": 5}"#, "value must be a string"),
         ];
         for (json, message) in cases {
-            let json: serde_json::Value = serde_json::from_str(json).expect("JSON");
+            let json: mln_wire::json::Value = mln_wire::json::parse_str(json).expect("JSON");
             let mut error = Error::default();
             assert_eq!(None, convert_sky(&Convertible::from(&json), &Functions::with_builtins(), &mut error), "{json}");
             assert_eq!(message, error.message, "{json}");
@@ -169,7 +169,7 @@ mod tests {
 
     #[test]
     fn a_sky_property_reads_its_transition() {
-        let json = serde_json::json!({
+        let json = mln_wire::json!({
             "sky-color": "#123456",
             "sky-color-transition": {"duration": 1000, "delay": 20},
         });

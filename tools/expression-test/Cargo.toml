@@ -20,8 +20,8 @@ path = "src/main.rs"
 
 [dependencies]
 geo-types.workspace = true
-geojson.workspace = true
 mln_style = { workspace = true, default-features = true }
+mln_wire.workspace = true
 serde_json.workspace = true
 
 # Every expression test of the suites; fails on tests that fail but are not

@@ -163,18 +163,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "175571dd1d178ced59193a6fc02dde1b972eb0bc56c892cde9beeceac5bf0f6b"
 
 [[package]]
-name = "as-slice"
-version = "0.1.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "45403b49e3954a4b8428a0ac21a4b7afadccf92bfd96273f1a58cd4812496ae0"
-dependencies = [
- "generic-array 0.12.4",
- "generic-array 0.13.3",
- "generic-array 0.14.9",
- "stable_deref_trait",
-]
-
-[[package]]
 name = "ash"
 version = "0.38.0+1.3.281"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -191,15 +179,6 @@ checksum = "47e4f2b81832e72834d7518d8487a0396a28cc408186a2e8854c0f98011faf12"
 dependencies = [
  "serde",
  "serde_json",
-]
-
-[[package]]
-name = "atomic-polyfill"
-version = "1.0.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8cf2bce30dfe09ef0bfaef228b9d414faaf7e563035494d7fe092dba54b300f4"
-dependencies = [
- "critical-section",
 ]
 
 [[package]]
@@ -710,12 +689,6 @@ checksum = "fd9ae8fcb3ea71b0b26338b4ffb13006bb175de8fd07921089a906ce7e5e6945"
 dependencies = [
  "cfg-if",
 ]
-
-[[package]]
-name = "critical-section"
-version = "1.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "790eea4361631c5e7d22598ecd5723ff611904e3344ce8720784c93e3d83d40b"
 
 [[package]]
 name = "crossbeam-utils"
@@ -1307,34 +1280,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "generic-array"
-version = "0.12.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ffdf9f34f1447443d37393cc6c2b8313aebddcd96906caf34e54c68d8e57d7bd"
-dependencies = [
- "typenum",
-]
-
-[[package]]
-name = "generic-array"
-version = "0.13.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f797e67af32588215eaaab8327027ee8e71b9dd0b2b26996aedf20c030fce309"
-dependencies = [
- "typenum",
-]
-
-[[package]]
-name = "generic-array"
-version = "0.14.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4bb6743198531e02858aeaea5398fcc883e71851fcbcb5a2f773e2fb6cb1edf2"
-dependencies = [
- "typenum",
- "version_check",
-]
-
-[[package]]
 name = "geo"
 version = "0.34.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1349,7 +1294,7 @@ dependencies = [
  "rand",
  "rand_pcg",
  "robust",
- "rstar 0.14.0",
+ "rstar",
  "sif-itree",
  "thiserror 2.0.24",
 ]
@@ -1385,13 +1330,7 @@ checksum = "c180387602f8ab649c98dd5e9540e42cdb40a62455fc4790f4d80e15d31daac5"
 dependencies = [
  "approx",
  "num-traits",
- "rstar 0.10.0",
- "rstar 0.11.0",
- "rstar 0.12.2",
- "rstar 0.13.1",
- "rstar 0.14.0",
- "rstar 0.8.4",
- "rstar 0.9.3",
+ "rstar",
  "serde",
  "thiserror 2.0.24",
 ]
@@ -1403,20 +1342,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c5a7f08910fd98737a6eda7568e7c5e645093e073328eeef49758cfe8b0489c7"
 dependencies = [
  "libm",
-]
-
-[[package]]
-name = "geojson"
-version = "1.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "510c094bfc76ea34d02eee00833254945b70491d79a9c0b050abed6eaa799ffb"
-dependencies = [
- "geo-types",
- "log",
- "serde",
- "serde_json",
- "thiserror 2.0.24",
- "tinyvec",
 ]
 
 [[package]]
@@ -1573,24 +1498,6 @@ dependencies = [
 
 [[package]]
 name = "hash32"
-version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d4041af86e63ac4298ce40e5cca669066e75b6f1aa3390fe2561ffa5e1d9f4cc"
-dependencies = [
- "byteorder",
-]
-
-[[package]]
-name = "hash32"
-version = "0.2.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b0c35f58762feb77d74ebe43bdbc3210f09be9fe6742234d573bacc26ed92b67"
-dependencies = [
- "byteorder",
-]
-
-[[package]]
-name = "hash32"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47d60b12902ba28e2730cd37e95b8c9223af2808df9e902d4df49588d1470606"
@@ -1639,46 +1546,11 @@ dependencies = [
 
 [[package]]
 name = "heapless"
-version = "0.6.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "634bd4d29cbf24424d0a4bfcbf80c6960129dc24424752a7d1d1390607023422"
-dependencies = [
- "as-slice",
- "generic-array 0.14.9",
- "hash32 0.1.1",
- "stable_deref_trait",
-]
-
-[[package]]
-name = "heapless"
-version = "0.7.17"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cdc6457c0eb62c71aac4bc17216026d8410337c4126773b9c5daba343f17964f"
-dependencies = [
- "atomic-polyfill",
- "hash32 0.2.1",
- "rustc_version",
- "spin",
- "stable_deref_trait",
-]
-
-[[package]]
-name = "heapless"
-version = "0.8.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0bfb9eb618601c89945a70e254898da93b13be0388091d42117462b265bb3fad"
-dependencies = [
- "hash32 0.3.1",
- "stable_deref_trait",
-]
-
-[[package]]
-name = "heapless"
 version = "0.9.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "411fdef4df93751117bd9ef8caa0e7f99c65dafec5bd84313eb8e2fdd75e32f2"
 dependencies = [
- "hash32 0.3.1",
+ "hash32",
  "stable_deref_trait",
 ]
 
@@ -2560,7 +2432,6 @@ version = "0.0.28"
 dependencies = [
  "approx",
  "geo-types",
- "geojson",
  "glam",
  "mln-rs-builtins",
  "mln-rs-d3d12",
@@ -2574,6 +2445,7 @@ dependencies = [
  "mln-rs-vulkan",
  "mln-rs-webgpu",
  "mln-rs-wgpu",
+ "mln-rs-wire",
  "parking_lot",
  "rstest",
  "serde_json",
@@ -2665,7 +2537,6 @@ dependencies = [
  "earcut",
  "geo-index",
  "geo-types",
- "geojson",
  "glam",
  "half",
  "js-sys",
@@ -2688,7 +2559,6 @@ dependencies = [
  "ohos-window-sys",
  "parking_lot",
  "rstest",
- "serde_json",
  "smallvec",
  "thiserror 2.0.24",
  "tracing",
@@ -2705,7 +2575,6 @@ version = "0.0.28"
 dependencies = [
  "approx",
  "geo-types",
- "geojson",
  "glam",
  "js-sys",
  "libc",
@@ -2726,7 +2595,6 @@ dependencies = [
  "objc2 0.6.5",
  "parking_lot",
  "raw-window-handle",
- "serde_json",
  "thiserror 2.0.24",
  "tracing",
  "tracing-log",
@@ -2764,7 +2632,7 @@ dependencies = [
  "mln-rs-engine",
  "mln-rs-plugin",
  "mln-rs-style",
- "serde_json",
+ "mln-rs-wire",
 ]
 
 [[package]]
@@ -2787,7 +2655,7 @@ dependencies = [
  "mln-rs-engine",
  "mln-rs-plugin",
  "mln-rs-style",
- "serde_json",
+ "mln-rs-wire",
 ]
 
 [[package]]
@@ -2813,7 +2681,7 @@ dependencies = [
  "mln-rs-plugin",
  "mln-rs-render-test",
  "mln-rs-style",
- "serde_json",
+ "mln-rs-wire",
 ]
 
 [[package]]
@@ -2864,7 +2732,6 @@ dependencies = [
  "flate2",
  "geo-index",
  "geo-types",
- "geojson",
  "glam",
  "harfrust 0.16.2",
  "hashlink",
@@ -2904,7 +2771,6 @@ dependencies = [
  "rstest",
  "rusqlite",
  "rustls",
- "serde_json",
  "skrifa 0.50.0",
  "smallvec",
  "sys-locale",
@@ -2934,7 +2800,6 @@ name = "mln-rs-example-common"
 version = "0.0.28"
 dependencies = [
  "geo-types",
- "geojson",
  "mln-rs-builtins",
  "mln-rs-camera-scale",
  "mln-rs-clip",
@@ -2974,8 +2839,8 @@ name = "mln-rs-expression-test"
 version = "0.0.28"
 dependencies = [
  "geo-types",
- "geojson",
  "mln-rs-style",
+ "mln-rs-wire",
  "serde_json",
 ]
 
@@ -3090,7 +2955,7 @@ dependencies = [
  "mln-rs-projections",
  "mln-rs-render-test",
  "mln-rs-style",
- "serde_json",
+ "mln-rs-wire",
 ]
 
 [[package]]
@@ -3132,9 +2997,9 @@ dependencies = [
  "mln-rs-engine",
  "mln-rs-plugin",
  "mln-rs-style",
+ "mln-rs-wire",
  "opening-hours",
  "parking_lot",
- "serde_json",
 ]
 
 [[package]]
@@ -3186,7 +3051,6 @@ dependencies = [
  "mln-rs-vector-sprites",
  "mln-rs-wire",
  "parking_lot",
- "serde_json",
  "tempfile",
 ]
 
@@ -3208,9 +3072,9 @@ dependencies = [
  "mln-rs-engine",
  "mln-rs-plugin",
  "mln-rs-style",
+ "mln-rs-wire",
  "parking_lot",
  "regex",
- "serde_json",
 ]
 
 [[package]]
@@ -3218,7 +3082,6 @@ name = "mln-rs-render-test"
 version = "0.0.28"
 dependencies = [
  "approx",
- "geojson",
  "mln-rs-builtins",
  "mln-rs-debug-overlays",
  "mln-rs-engine",
@@ -3243,7 +3106,6 @@ version = "0.0.28"
 dependencies = [
  "approx",
  "geo-types",
- "geojson",
  "glam",
  "glow",
  "httpmock",
@@ -3260,6 +3122,7 @@ dependencies = [
  "mln-rs-style",
  "mln-rs-vulkan",
  "mln-rs-wgpu",
+ "mln-rs-wire",
  "naga",
  "objc2-core-foundation",
  "objc2-core-video",
@@ -3268,7 +3131,6 @@ dependencies = [
  "ohos-window-sys",
  "parking_lot",
  "pollster",
- "serde_json",
  "tracing",
  "wasm-bindgen",
  "wasm-bindgen-futures",
@@ -3320,7 +3182,6 @@ dependencies = [
  "fixed_decimal",
  "foldhash 0.2.0",
  "geo-types",
- "geojson",
  "icu_collator",
  "icu_decimal",
  "icu_experimental",
@@ -3336,9 +3197,6 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "parking_lot",
  "rstest",
- "serde",
- "serde_json",
- "serde_json_borrow",
  "smallvec",
  "thiserror 2.0.24",
  "tracing",
@@ -4282,12 +4140,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "pdqselect"
-version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4ec91767ecc0a0bbe558ce8c9da33c068066c57ecc8bb8477ef8c1ad3ef77c27"
-
-[[package]]
 name = "pem-rfc7468"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4851,87 +4703,13 @@ dependencies = [
 
 [[package]]
 name = "rstar"
-version = "0.8.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3a45c0e8804d37e4d97e55c6f258bc9ad9c5ee7b07437009dd152d764949a27c"
-dependencies = [
- "heapless 0.6.1",
- "num-traits",
- "pdqselect",
- "serde",
- "smallvec",
-]
-
-[[package]]
-name = "rstar"
-version = "0.9.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b40f1bfe5acdab44bc63e6699c28b74f75ec43afb59f3eda01e145aff86a25fa"
-dependencies = [
- "heapless 0.7.17",
- "num-traits",
- "serde",
- "smallvec",
-]
-
-[[package]]
-name = "rstar"
-version = "0.10.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1f39465655a1e3d8ae79c6d9e007f4953bfc5d55297602df9dc38f9ae9f1359a"
-dependencies = [
- "heapless 0.7.17",
- "num-traits",
- "serde",
- "smallvec",
-]
-
-[[package]]
-name = "rstar"
-version = "0.11.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "73111312eb7a2287d229f06c00ff35b51ddee180f017ab6dec1f69d62ac098d6"
-dependencies = [
- "heapless 0.7.17",
- "num-traits",
- "serde",
- "smallvec",
-]
-
-[[package]]
-name = "rstar"
-version = "0.12.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "421400d13ccfd26dfa5858199c30a5d76f9c54e0dba7575273025b43c5175dbb"
-dependencies = [
- "heapless 0.8.0",
- "num-traits",
- "serde",
- "smallvec",
-]
-
-[[package]]
-name = "rstar"
-version = "0.13.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "90e7279515baf3838062fa9c495a408bc2f3abbf9cd2ac8c2d4108b90fa29b89"
-dependencies = [
- "heapless 0.8.0",
- "num-traits",
- "serde",
- "smallvec",
-]
-
-[[package]]
-name = "rstar"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d95c33d01e9acee7be3363f99e9ef88b1a587186e81e03843fbe39d77d9a0c1f"
 dependencies = [
- "heapless 0.9.4",
+ "heapless",
  "num-traits",
  "ordered-float",
- "serde",
  "smallvec",
 ]
 
@@ -5440,15 +5218,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "spin"
-version = "0.9.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3763264f6b73151db08c50ff20d7d8a0b8796e021cdea7ceedad07b80155fa0e"
-dependencies = [
- "lock_api",
-]
-
-[[package]]
 name = "spirv"
 version = "0.4.0+sdk-1.4.341.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5766,9 +5535,6 @@ name = "tinyvec"
 version = "1.13.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
-dependencies = [
- "serde_core",
-]
 
 [[package]]
 name = "tokio"

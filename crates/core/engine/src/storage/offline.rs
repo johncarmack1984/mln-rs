@@ -7,7 +7,7 @@ use mln_style::error::Error;
 use mln_style::geo::LatLng;
 use mln_style::geo::LatLngBounds;
 #[cfg(any(test, has_cache_database))]
-use serde_json::{Map, Value as Json};
+use mln_wire::json::{Object as JsonObject, Value as Json};
 
 use crate::storage::chrono::Timestamp;
 use crate::storage::response::ResourceError;
@@ -178,7 +178,7 @@ impl OfflineRegionDefinition {
 pub(crate) fn decode_offline_region_definition(region: &[u8]) -> Result<OfflineRegionDefinition, Error> {
     let malformed = || Error::failed("Malformed offline region definition");
 
-    let doc: Json = serde_json::from_slice(region).map_err(|_| malformed())?;
+    let doc = mln_wire::json::parse_bytes(region).map_err(|_| malformed())?;
     let doc = doc.as_object().ok_or_else(malformed)?;
     let member = |name: &str| doc.get(name);
     let number = |name: &str| member(name).map(|v| v.as_f64().ok_or_else(malformed)).transpose();
@@ -193,7 +193,7 @@ pub(crate) fn decode_offline_region_definition(region: &[u8]) -> Result<OfflineR
         // A definition with `bounds` is a tile pyramid, whatever its
         // `geometry`.
         let bounds = bounds.as_array().ok_or_else(malformed)?;
-        let [south, west, north, east] = bounds.as_slice() else { return Err(malformed()) };
+        let [south, west, north, east] = bounds else { return Err(malformed()) };
         let coordinate = |v: &Json| v.as_f64().ok_or_else(malformed);
         let (south, west, north, east) = (coordinate(south)?, coordinate(west)?, coordinate(north)?, coordinate(east)?);
         Ok(OfflineTilePyramidRegionDefinition::new(
@@ -207,9 +207,7 @@ pub(crate) fn decode_offline_region_definition(region: &[u8]) -> Result<OfflineR
         .into())
     } else {
         let geometry = member("geometry").filter(|g| g.is_object()).ok_or_else(malformed)?;
-        let geometry = serde_json::from_value::<geojson::Geometry>(geometry.clone())
-            .map_err(geojson::Error::from)
-            .and_then(mln_style::feature::geojson::geometry)
+        let geometry = mln_style::feature::geojson::parse_geometry(&mln_style::conversion::Convertible::from(geometry))
             .map_err(|e| Error::failed(e.to_string()))?;
         Ok(OfflineGeometryRegionDefinition::new(
             style_url,
@@ -226,7 +224,7 @@ pub(crate) fn decode_offline_region_definition(region: &[u8]) -> Result<OfflineR
 #[cfg(any(test, has_cache_database))]
 #[must_use]
 pub(crate) fn encode_offline_region_definition(region: &OfflineRegionDefinition) -> String {
-    let mut json = Map::new();
+    let mut json = JsonObject::new();
 
     // Encode common properties
     json.insert("style_url".into(), region.style_url().into());
@@ -244,8 +242,7 @@ pub(crate) fn encode_offline_region_definition(region: &OfflineRegionDefinition)
             json.insert("bounds".into(), [bounds.south(), bounds.west(), bounds.north(), bounds.east()].into());
         }
         OfflineRegionDefinition::Geometry(region) => {
-            let geometry = geojson::GeometryValue::from(&region.geometry);
-            json.insert("geometry".into(), Json::from(&geometry));
+            json.insert("geometry".into(), mln_style::feature::geojson::geometry_to_json(&region.geometry));
         }
     }
 

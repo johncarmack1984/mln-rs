@@ -150,8 +150,8 @@ pub(crate) fn read_file(relative: &str) -> String {
     std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
 }
 
-pub(crate) fn parse_json(json: &str) -> serde_json::Value {
-    serde_json::from_str(json).expect("test JSON must parse")
+pub(crate) fn parse_json(json: &str) -> mln_wire::json::Value {
+    mln_wire::json::parse_str(json).expect("test JSON must parse")
 }
 
 pub(crate) struct StubGeometryTileFeature {
@@ -231,7 +231,7 @@ impl crate::Style {
     /// Records the source that `json` describes, as the map does when it
     /// adds one.
     pub(crate) fn add_source_json(&mut self, id: &str, json: &str) {
-        let value: serde_json::Value = serde_json::from_str(json).expect("JSON");
+        let value: mln_wire::json::Value = mln_wire::json::parse_str(json).expect("JSON");
         let mut error = crate::conversion::Error::default();
         let registry = Arc::clone(self.registry());
         let source =

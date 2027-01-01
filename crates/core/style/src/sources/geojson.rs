@@ -11,13 +11,13 @@ mod reproject;
 
 use std::sync::{Arc, OnceLock};
 
-use geojson::GeoJson;
 pub use reproject::features_to_world;
 
 use crate::collections::VecMap;
 use crate::conversion::{Convertible, Error as ConversionError};
 use crate::expression::{EvaluationContext, Expr, Functions, with_geojson_feature};
-use crate::feature::{Feature, Heights, Identifier, geojson as convert};
+use crate::feature::geojson::GeoJson;
+use crate::feature::{Feature, Heights, Identifier};
 use crate::filter::Filter;
 use crate::layer::SourceKind;
 use crate::range::Range;
@@ -140,12 +140,13 @@ pub struct SourceFeatures {
 impl SourceFeatures {
     /// Filters in lng/lat, before generating or promoting ids. Missing or
     /// unrepresentable heights count as zero meters.
-    pub fn new(data: GeoJson, options: &GeoJSONOptions) -> Result<Self, geojson::Error> {
+    #[must_use]
+    pub fn new(data: GeoJson, options: &GeoJSONOptions) -> Self {
         let mode = options.height_mode;
-        let count = convert::feature_count(&data);
+        let count = data.feature_count();
         let mut features = Vec::with_capacity(count);
         let mut heights = mode.map(|_| Vec::with_capacity(count));
-        convert::for_each_feature(data, mode.is_some(), |mut feature, meters| {
+        data.for_each_feature(mode.is_some(), |mut feature, meters| {
             if let Some(filter) = &options.filter
                 && !with_geojson_feature(&feature, EvaluationContext::new(0.0), |cx| filter.evaluate(cx))
             {
@@ -160,8 +161,8 @@ impl SourceFeatures {
             if let (Some(heights), Some(mode)) = (&mut heights, mode) {
                 heights.push(Heights { mode, meters });
             }
-        })?;
-        Ok(Self { features, heights })
+        });
+        Self { features, heights }
     }
 
     #[must_use]
@@ -253,7 +254,7 @@ impl StyleSourceType for GeoJsonSourceType {
     /// the API, so that reading a source never copies its GeoJSON; adding
     /// the object back makes an empty source.
     fn serialize(source: &GeoJsonSourceOptions, out: &mut JsonObject) {
-        let mut put = |name: &str, value: serde_json::Value| {
+        let mut put = |name: &str, value: mln_wire::json::Value| {
             out.insert(name.to_owned(), value);
         };
         if let Some(GeoJsonInput::Url(url)) = &source.input {
@@ -273,11 +274,15 @@ impl StyleSourceType for GeoJsonSourceType {
         put("clusterMaxZoom", options.cluster_max_zoom.into());
         put("clusterMinPoints", options.cluster_min_points.into());
         if !options.cluster_properties.is_empty() {
-            let properties = options.cluster_properties.iter().map(|(name, (map, reduce))| {
-                let pair = crate::feature::Value::Array(vec![reduce.serialize(), map.serialize()]);
-                (name.clone(), crate::conversion::value_to_json(&pair))
-            });
-            put("clusterProperties", properties.collect());
+            let properties: JsonObject = options
+                .cluster_properties
+                .iter()
+                .map(|(name, (map, reduce))| {
+                    let pair = crate::feature::Value::Array(vec![reduce.serialize(), map.serialize()]);
+                    (name.clone(), crate::conversion::value_to_json(&pair))
+                })
+                .collect();
+            put("clusterProperties", properties.into());
         }
         put("generateId", options.generate_id.into());
         if let Some(property) = &options.promote_id {

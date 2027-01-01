@@ -212,7 +212,7 @@ mod tests {
         assert_eq!(Some(&Position::new([3.0, 90.0, 90.0])), properties.position.value.as_constant());
 
         let mut light = convert("{}").unwrap();
-        let blue = serde_json::json!("blue");
+        let blue = mln_wire::json!("blue");
         assert!(light.set_property("color", &Convertible::from(&blue), &Functions::with_builtins()).is_none());
         assert_eq!(Some(&Color::blue()), light.properties.color.value.as_constant());
         let error = light.set_property("colour", &Convertible::from(&blue), &Functions::with_builtins());

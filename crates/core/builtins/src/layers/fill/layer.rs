@@ -922,8 +922,8 @@ mod tests {
 
     /// The values at `zoom` of a fill layer with the paint properties
     /// `paint`, as the renderer evaluates them.
-    fn evaluate(paint: &serde_json::Value, zoom: f64) -> Arc<EvaluatedLayer<Fill>> {
-        let json = serde_json::json!({"type": "fill", "id": "fill", "source": "s", "paint": paint});
+    fn evaluate(paint: &mln_wire::json::Value, zoom: f64) -> Arc<EvaluatedLayer<Fill>> {
+        let json = mln_wire::json!({"type": "fill", "id": "fill", "source": "s", "paint": paint});
         let mut error = ConversionError::default();
         let layer = convert_layer(crate::registry().style(), &Convertible::from(&json), &mut error)
             .unwrap_or_else(|| panic!("{}", error.message));
@@ -943,7 +943,7 @@ mod tests {
     // translucent pass.
     #[test]
     fn a_fill_draws_opaque_where_it_covers_what_is_under_it() {
-        use serde_json::json;
+        use mln_wire::json;
         assert_eq!(opaque(&evaluate(&json!({}), 10.0)), (true, true));
         assert_eq!(opaque(&evaluate(&json!({"fill-color": "red"}), 10.0)), (true, true));
         assert_eq!(opaque(&evaluate(&json!({"fill-color": "rgba(255, 0, 0, 0.5)"}), 10.0)), (false, false));
@@ -993,7 +993,7 @@ mod tests {
     // frame's uniform values are opaque.
     #[test]
     fn a_tile_fill_follows_the_layer_across_opaque_and_translucent() {
-        use serde_json::json;
+        use mln_wire::json;
         let fading = json!({"fill-opacity": ["interpolate", ["linear"], ["zoom"], 10, 0.5, 12, 1]});
         let frames = [
             (&fading, 10.0, false),

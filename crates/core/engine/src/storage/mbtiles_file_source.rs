@@ -6,10 +6,11 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use mln_wire::json;
+use mln_wire::json::{Object, Value};
 use parking_lot::Mutex;
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OpenFlags, params};
-use serde_json::{Map, Value, json};
 
 use crate::exec::pool::Pool;
 use crate::lru::Lru;
@@ -134,8 +135,8 @@ impl Databases {
 
         // The metadata table's rows as strings, and the members of its `json`
         // row (such as `vector_layers`) on their own.
-        let mut rows = Map::new();
-        let mut json = Map::new();
+        let mut rows = Object::new();
+        let mut json = Object::new();
         {
             let mut meta = conn.prepare("SELECT name, value FROM metadata").map_err(|e| e.to_string())?;
             let mut query = meta.query([]).map_err(|e| e.to_string())?;
@@ -143,7 +144,7 @@ impl Databases {
                 let name = metadata_text(row.get_ref(0).map_err(|e| e.to_string())?);
                 let value = metadata_text(row.get_ref(1).map_err(|e| e.to_string())?);
                 if name == "json" {
-                    if let Ok(Value::Object(members)) = serde_json::from_str(&value) {
+                    if let Ok(Value::Object(members)) = json::parse_str(&value) {
                         json = members;
                     }
                 } else {

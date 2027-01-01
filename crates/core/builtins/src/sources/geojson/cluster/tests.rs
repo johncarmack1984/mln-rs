@@ -7,7 +7,7 @@ use approx::assert_abs_diff_eq;
 use geo_types::{Geometry, Point};
 use mln_style::crs::{Crs, CrsConverter, CrsLatLng, CrsPoint, TileMatrixSet, WorldMapping};
 use mln_style::feature::{Feature, Identifier, PropertyMap, Value};
-use serde_json::Value as Json;
+use mln_wire::json::Value as Json;
 
 use super::{Aggregate, Clusters, Error, MAX_ZOOM, Options, abbreviate};
 use crate::sources::geojson::{Page, TileFeatures};
@@ -22,7 +22,7 @@ fn mercator(features: Vec<Feature<f64>>, options: Options, aggregate: Option<&dy
 fn places() -> Vec<Feature<f64>> {
     let path = std::path::Path::new(&std::env::var_os("CARGO_MANIFEST_DIR").unwrap())
         .join("testdata/supercluster/places.json");
-    let json: Json = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let json: Json = mln_wire::json::parse_str(&std::fs::read_to_string(path).unwrap()).unwrap();
     json["features"]
         .as_array()
         .unwrap()
@@ -33,8 +33,9 @@ fn places() -> Vec<Feature<f64>> {
             for (key, value) in f["properties"].as_object().unwrap() {
                 let value = match value {
                     Json::String(s) => Value::String(s.clone()),
-                    Json::Number(n) if n.is_u64() => Value::Uint(n.as_u64().unwrap()),
-                    Json::Number(n) => Value::Double(n.as_f64().unwrap()),
+                    Json::Uint(u) => Value::Uint(*u),
+                    Json::Int(i) => Value::Double(*i as f64),
+                    Json::Double(d) => Value::Double(*d),
                     _ => continue,
                 };
                 feature.properties.insert(key.clone(), value);

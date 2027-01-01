@@ -31,7 +31,7 @@ regex = { workspace = true, features = ["std", "perf-cache", "unicode"] }
 [dev-dependencies]
 mln_engine.workspace = true
 mln_style.workspace = true
-serde_json.workspace = true
+mln_wire.workspace = true
 
 [lints]
 workspace = true

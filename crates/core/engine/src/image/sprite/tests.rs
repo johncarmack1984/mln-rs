@@ -110,10 +110,11 @@ fn a_sprite_has_an_image_for_each_entry() {
     let json = read_file("emerald.json");
     let images = parse_sprite("default", &emerald(), &json).unwrap();
 
-    let entries = serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(&json).unwrap();
+    let entries = mln_wire::json::parse_bytes(&json).unwrap();
+    let entries = entries.as_object().unwrap();
     let mut names: Vec<&str> = images.iter().map(|image| image.id.as_str()).collect();
     names.sort_unstable();
-    let mut keys: Vec<&str> = entries.keys().map(String::as_str).collect();
+    let mut keys: Vec<&str> = entries.keys().collect();
     keys.sort_unstable();
     assert_eq!(names, keys);
     let metro = images.iter().find(|image| image.id == "generic-metro").unwrap();

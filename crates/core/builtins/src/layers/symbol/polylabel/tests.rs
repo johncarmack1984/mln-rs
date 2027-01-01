@@ -6,8 +6,22 @@ use super::{Polygon, PolylabelScratch, polylabel};
 fn fixture(name: &str) -> Polygon<f64> {
     let path =
         std::path::Path::new(&std::env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("testdata/polylabel").join(name);
-    let rings: Vec<Vec<[f64; 2]>> = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
-    rings.into_iter().map(|ring| ring.into_iter().map(|[x, y]| Point::new(x, y)).collect()).collect()
+    let value = mln_wire::json::parse_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    value
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|ring| {
+            ring.as_array()
+                .unwrap()
+                .iter()
+                .map(|pt| {
+                    let coords = pt.as_array().unwrap();
+                    Point::new(coords[0].as_f64().unwrap(), coords[1].as_f64().unwrap())
+                })
+                .collect()
+        })
+        .collect()
 }
 
 fn ring(points: &[(f64, f64)]) -> Polygon<f64> {

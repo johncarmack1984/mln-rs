@@ -243,10 +243,17 @@ fn run_expression(bench: &mut Bench, plugin_reg: &PluginRegistry) {
     features.extend(decoded(&data, "transportation_name"));
     assert!(!features.is_empty(), "dense tile has poi/transportation_name features");
 
-    let expr_json = json!([
-        "org.maplibre.mlnrs.plugin.regex-match",
-        ["coalesce", ["get", "name"], ""],
-        "^[A-Z][a-z]+\\s+(St|Ave|Blvd)$"
+    let expr_json = mln_style::feature::Value::Array(vec![
+        mln_style::feature::Value::String("org.maplibre.mlnrs.plugin.regex-match".into()),
+        mln_style::feature::Value::Array(vec![
+            mln_style::feature::Value::String("coalesce".into()),
+            mln_style::feature::Value::Array(vec![
+                mln_style::feature::Value::String("get".into()),
+                mln_style::feature::Value::String("name".into()),
+            ]),
+            mln_style::feature::Value::String(String::new()),
+        ]),
+        mln_style::feature::Value::String("^[A-Z][a-z]+\\s+(St|Ave|Blvd)$".into()),
     ]);
     let mut parser = ParsingContext::new(reg.style().functions());
     let expr = parser.parse_expression(&Convertible::from(&expr_json), None).expect("regex-match expression parses");
@@ -366,7 +373,7 @@ fn run_layout(bench: &mut Bench, plugin_reg: &PluginRegistry) {
     let reg = plugin_reg.registry();
     let mut style_json = fixtures.style_value(Tiles::Street);
     style_json["layers"] = json!([ngon_poi_layer()]);
-    let style = Style::from_json(reg.style(), &style_json.to_string()).expect("ngon style parses");
+    let style = Style::from_json(reg.style(), style_json.to_string()).expect("ngon style parses");
 
     let bytes = tile_bytes(&fixtures, Tiles::Street, DENSE.id);
     let load = |url: &str| Some(fixtures.read(&asset_path(url)));

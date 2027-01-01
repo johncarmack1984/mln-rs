@@ -12,6 +12,8 @@
 mod convert;
 pub mod geojson;
 pub(crate) mod geojson_feature;
+#[cfg(not(target_family = "wasm"))]
+mod geojson_stream;
 mod item;
 mod tile_feature;
 mod value;

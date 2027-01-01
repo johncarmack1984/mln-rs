@@ -126,8 +126,8 @@ mod tests {
     use crate::property::convert::{ParseOptions, convert_property_value};
     use crate::property::value::PropertyValue;
 
-    fn json(text: &str) -> serde_json::Value {
-        serde_json::from_str(text).unwrap_or_else(|e| panic!("{text}: {e}"))
+    fn json(text: &str) -> mln_wire::json::Value {
+        mln_wire::json::parse_str(text).unwrap_or_else(|e| panic!("{text}: {e}"))
     }
 
     fn parse(text: &str) -> Result<VariableAnchorOffsetCollection, String> {

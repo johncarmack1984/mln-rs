@@ -112,7 +112,7 @@ fn map_options_validation() {
     let bad_ratio = MapOptions { scale_factor: 0.0, ..MapOptions::default() };
     assert_eq!(ctx.create_map(bad_ratio).unwrap_err().kind, ErrorKind::InvalidArgument);
 
-    let bad_fonts = MapOptions { fallback_font_faces: Some("not-json".to_owned()), ..MapOptions::default() };
+    let bad_fonts = MapOptions { fallback_font_faces: Some("not-json".into()), ..MapOptions::default() };
     assert_eq!(ctx.create_map(bad_fonts).unwrap_err().kind, ErrorKind::InvalidArgument);
 }
 
@@ -127,7 +127,7 @@ fn headless_map_style_camera_projection_feature_state_and_target_not_ready() {
     assert!(map.set_style_json("{ invalid").is_err());
 
     // Valid style JSON parses synchronously and emits StyleLoaded.
-    map.set_style_json(&solid_background_style("#ff0000")).expect("valid style");
+    map.set_style_json(solid_background_style("#ff0000")).expect("valid style");
     assert_eq!(map.style().layers().count(), 1);
     assert_eq!(map.style_url(), None);
     let events = map.drain_events();
@@ -365,7 +365,7 @@ pub(super) mod gpu_tests {
         let size = Size::new(64, 64);
         let mut map = portable_map(MapMode::Static, size);
         map.set_target(MapTarget::Offscreen { size, device: None }).unwrap();
-        map.set_style_json(&solid_background_style("red")).unwrap();
+        map.set_style_json(solid_background_style("red")).unwrap();
         map.resize(LogicalExtent::new(Size::new(1, 64), 0.25)).unwrap();
         map.request_still_image().unwrap();
         let frame = map.render(DemandMode::IfChanged).unwrap();
@@ -386,7 +386,7 @@ pub(super) mod gpu_tests {
         assert!(!map.has_pending_update());
 
         // Solid red background renders and reads back as red.
-        map.set_style_json(&solid_background_style("#ff0000")).expect("load red style");
+        map.set_style_json(solid_background_style("#ff0000")).expect("load red style");
         assert!(map.has_pending_update());
         let frame = map.render(DemandMode::IfChanged).expect("render red");
         assert_eq!(frame.disposition, FrameDisposition::Rendered);
@@ -457,7 +457,7 @@ pub(super) mod gpu_tests {
     fn offscreen_still_render_and_query_features_on_default_backend() {
         let mut map = portable_map(MapMode::Static, Size::new(64, 64));
         map.set_target(MapTarget::Offscreen { size: Size::new(64, 64), device: None }).expect("attach offscreen");
-        map.set_style_json(&geojson_fill_style("#0000ff")).expect("load geojson style");
+        map.set_style_json(geojson_fill_style("#0000ff")).expect("load geojson style");
 
         let pixels = map.render_still().expect("render still");
         assert_eq!(pixels.size, Size::new(64, 64));
@@ -493,7 +493,7 @@ pub(super) mod gpu_tests {
         let mut map = headless_map(MapMode::Static, Size::new(64, 64));
         map.set_target(MapTarget::Offscreen { size: Size::new(64, 64), device: Some(device) })
             .expect("attach webgpu offscreen");
-        map.set_style_json(&geojson_fill_style("#0000ff")).expect("load geojson fill style");
+        map.set_style_json(geojson_fill_style("#0000ff")).expect("load geojson fill style");
 
         let pixels = map.render_still().expect("render still");
         assert_eq!(pixels.size, Size::new(64, 64));

@@ -1,6 +1,5 @@
-// The index's members come in document order (serde_json's
-// `preserve_order`). Of duplicate keys the last one counts, and invalid UTF-8
-// fails to parse.
+// The index's members come in document order (`mln_wire::json::Object`).
+// Of duplicate keys the last one counts, and invalid UTF-8 fails to parse.
 
 use std::sync::Arc;
 
@@ -10,7 +9,7 @@ use mln_style::geometry::Point;
 use mln_style::image::{ImageContent, ImageStretches, StyleImage, TextFit};
 use mln_style::size::Size;
 use mln_style::string::to_string_double;
-use serde_json::{Map, Value as JSValue};
+use mln_wire::json::{Object as JsonObject, Value as JSValue};
 
 use crate::exec::pool::Respond;
 use crate::image::decoder;
@@ -105,7 +104,7 @@ fn warn(name: &str, message: std::fmt::Arguments<'_>) {
 /// member that `read` rejects is logged as one that `must` hold something
 /// else, and treated as absent.
 fn member<'a, T>(
-    entry: &'a Map<String, JSValue>,
+    entry: &'a JsonObject,
     name: &str,
     property: &str,
     must: &str,
@@ -118,7 +117,7 @@ fn member<'a, T>(
     value
 }
 
-fn integer(entry: &Map<String, JSValue>, name: &str, property: &str) -> u16 {
+fn integer(entry: &JsonObject, name: &str, property: &str) -> u16 {
     member(entry, name, property, "an integer between 0 and 65535", |value| {
         let value = value.as_u64()?;
         u16::try_from(value).ok()
@@ -126,14 +125,14 @@ fn integer(entry: &Map<String, JSValue>, name: &str, property: &str) -> u16 {
     .unwrap_or(0)
 }
 
-fn stretches(entry: &Map<String, JSValue>, name: &str, property: &str) -> ImageStretches {
+fn stretches(entry: &JsonObject, name: &str, property: &str) -> ImageStretches {
     let Some(pairs) = member(entry, name, property, "an array", JSValue::as_array) else {
         return ImageStretches::new();
     };
     pairs
         .iter()
         .filter_map(|pair| {
-            let stretch = match pair.as_array().map(Vec::as_slice) {
+            let stretch = match pair.as_array() {
                 Some([start, end]) => start.as_f64().zip(end.as_f64()),
                 _ => None,
             };
@@ -145,15 +144,15 @@ fn stretches(entry: &Map<String, JSValue>, name: &str, property: &str) -> ImageS
         .collect()
 }
 
-fn content(entry: &Map<String, JSValue>, name: &str, property: &str) -> Option<ImageContent> {
+fn content(entry: &JsonObject, name: &str, property: &str) -> Option<ImageContent> {
     member(entry, name, property, "an array of four numbers", |value| {
-        let [left, top, right, bottom] = value.as_array()?.as_slice() else { return None };
+        let [left, top, right, bottom] = value.as_array()? else { return None };
         let side = |value: &JSValue| value.as_f64().map(|value| value as f32);
         Some(ImageContent { left: side(left)?, top: side(top)?, right: side(right)?, bottom: side(bottom)? })
     })
 }
 
-fn text_fit(entry: &Map<String, JSValue>, name: &str, property: &str) -> Option<TextFit> {
+fn text_fit(entry: &JsonObject, name: &str, property: &str) -> Option<TextFit> {
     let value = member(entry, name, property, "a string", JSValue::as_str)?;
     let text_fit = match value {
         "stretchOrShrink" => Some(TextFit::StretchOrShrink),
@@ -182,8 +181,7 @@ pub fn load_sprite(id: String, image: Data, json: Data, respond: Respond<Result<
 /// wrong type is logged and treated as absent, and an image whose metrics
 /// don't fit the sheet is logged and skipped.
 pub fn parse_sprite(id: &str, image: &PremultipliedImage, json: &[u8]) -> Result<Vec<Arc<StyleImage>>, Error> {
-    let text = std::str::from_utf8(json).map_err(|e| Error::failed(format!("Failed to parse JSON: {e}")))?;
-    let doc: JSValue = serde_json::from_str(text).map_err(|e| Error::failed(format!("Failed to parse JSON: {e}")))?;
+    let doc = mln_wire::json::parse_bytes(json).map_err(|e| Error::failed(format!("Failed to parse JSON: {e}")))?;
     let JSValue::Object(entries) = doc else {
         return Err(Error::failed("Sprite JSON root must be an object"));
     };

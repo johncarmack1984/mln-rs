@@ -101,10 +101,9 @@ mod tests {
 
     #[test]
     fn the_deepest_json_parses() {
-        // serde_json's recursion limit.
-        let depth = 127;
+        let depth = mln_wire::json::MAX_DEPTH;
         let json = format!("{}1{}", "[".repeat(depth), "]".repeat(depth));
-        let parsed = run(move || serde_json::from_str::<serde_json::Value>(&json).is_ok()).unwrap();
+        let parsed = run(move || mln_wire::json::parse_str(&json).is_ok()).unwrap();
         assert!(parsed);
     }
 

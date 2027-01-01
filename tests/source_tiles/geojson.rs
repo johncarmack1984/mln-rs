@@ -40,7 +40,7 @@ fn a_new_style_lays_out_the_tiles_its_source_keeps() {
         host.answer(URL, line());
         host.settle_forced();
         assert_eq!(host.pixel(32, 32), GREEN);
-        host.map.set_style_json(&style("#0000ff")).unwrap();
+        host.map.set_style_json(style("#0000ff")).unwrap();
         if frame_before_data {
             host.frame();
         }

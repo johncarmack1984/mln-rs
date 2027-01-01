@@ -132,7 +132,8 @@ fn restyling_keeps_an_unchanged_sources_fetch_and_invalidation() {
         &crate::tests::pool(),
     )
     .unwrap();
-    let style = r#"{"version":8,"sources":{"source":{"type":"custom"}},"layers":[]}"#;
+    let style = r#"{"version":8,"sources":{"source":{"type":"custom","a":1,"b":2}},"layers":[]}"#;
+    let reordered = r#"{"version":8,"sources":{"source":{"b":2,"type":"custom","a":1}},"layers":[]}"#;
     map.set_style_json(style).unwrap();
     let test = SourceTest::new();
     let mut store = test.store();
@@ -150,7 +151,7 @@ fn restyling_keeps_an_unchanged_sources_fetch_and_invalidation() {
     };
     frame(&map);
     let pending = requests.try_recv().unwrap();
-    map.set_style_json(style).unwrap();
+    map.set_style_json(reordered).unwrap();
     frame(&map);
     assert!(!pending.is_cancelled());
     assert!(requests.try_recv().is_err());

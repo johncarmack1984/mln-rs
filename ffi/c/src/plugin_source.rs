@@ -354,12 +354,13 @@ pub(crate) unsafe extern "C" fn mln_registry_builder_register_source_type(
         let callbacks = Arc::new(unsafe { validate_handler(handler, defaults) }?);
         registry::with_builder_and_keep_alive(builder, |inner, keep_alive| {
             let weak = Arc::downgrade(&callbacks);
-            TileSourceType::register_json(inner, &name, kind, move |id, json| {
+            TileSourceType::register_json(inner, &name, kind, move |id, value| {
                 let callbacks = weak.upgrade().ok_or("the source registration expired")?;
-                let options = callbacks.defaults.resolve(kind, json)?;
+                let options = callbacks.defaults.resolve(kind, value)?;
                 let grid = options.grid.clone();
+                let json = mln_wire::json::to_string(value);
                 let source =
-                    Arc::new(Source { callbacks, id: LentText::new(id), json: LentText::new(json), kind, options });
+                    Arc::new(Source { callbacks, id: LentText::new(id), json: LentText::new(&json), kind, options });
                 Ok((grid, move |tile| source.fetch(tile)))
             })?;
             // Accept ownership of `user_data` only once registration has succeeded.
@@ -395,7 +396,13 @@ pub(crate) unsafe extern "C" fn mln_tile_request_deliver(
             match response.kind {
                 MLN_PLUGIN_TILE_RESPONSE_GEOJSON => {
                     let payload = response.data.geojson;
-                    (Response::GeoJson(buffer::text(payload.json, "response.data.geojson.json")?), payload.times)
+                    (
+                        Response::GeoJson(mln_wire::json::JsonSlice::Text(buffer::text(
+                            payload.json,
+                            "response.data.geojson.json",
+                        )?)),
+                        payload.times,
+                    )
                 }
                 MLN_PLUGIN_TILE_RESPONSE_MVT => {
                     let payload = response.data.mvt;

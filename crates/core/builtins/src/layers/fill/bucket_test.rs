@@ -29,8 +29,8 @@ use crate::layers::test_support::{TestFeature, collection, with_resources};
 
 /// A fill bucket whose `fill-color` is the data-driven expression
 /// `fill_color`, with one triangle of a feature whose `c` is "red".
-fn data_driven_fill_bucket(fill_color: &serde_json::Value) -> FillBucket {
-    let json = serde_json::json!({"type": "fill", "id": "fill", "source": "s", "paint": {"fill-color": fill_color}});
+fn data_driven_fill_bucket(fill_color: &mln_wire::json::Value) -> FillBucket {
+    let json = mln_wire::json!({"type": "fill", "id": "fill", "source": "s", "paint": {"fill-color": fill_color}});
     let mut error = ConversionError::default();
     let layer = convert_layer(crate::registry().style(), &Convertible::from(&json), &mut error)
         .unwrap_or_else(|| panic!("{}", error.message));
@@ -81,7 +81,7 @@ fn upload(bucket: &mut FillBucket, geometry: &mut BucketGeometry, res: &mut Reso
 
 #[test]
 fn a_fill_bucket_frees_its_cpu_geometry_once_uploaded() {
-    let mut bucket = data_driven_fill_bucket(&serde_json::json!(["to-color", ["get", "c"]]));
+    let mut bucket = data_driven_fill_bucket(&mln_wire::json!(["to-color", ["get", "c"]]));
     let vertex_count = bucket.row_vertices.len();
     let index_count = bucket.triangles.len();
     assert!(vertex_count > 0 && index_count > 0);
@@ -122,7 +122,7 @@ fn a_fill_bucket_frees_its_cpu_geometry_once_uploaded() {
 fn a_fill_bucket_frees_its_outlines_and_stores_the_kind_it_draws() {
     use crate::layers::fill::layer::draws_outline_quads;
 
-    let mut bucket = data_driven_fill_bucket(&serde_json::json!(["to-color", ["get", "c"]]));
+    let mut bucket = data_driven_fill_bucket(&mln_wire::json!(["to-color", ["get", "c"]]));
     assert!(!bucket.basic_lines.data().is_empty());
     let segments = bucket.basic_line_segments.len();
     with_resources(|res| {
@@ -151,7 +151,7 @@ fn a_fill_bucket_without_outlines_builds_no_outline_geometry() {
 
 #[test]
 fn a_fill_bucket_keeps_the_paint_data_that_feature_state_rewrites() {
-    let mut bucket = data_driven_fill_bucket(&serde_json::json!([
+    let mut bucket = data_driven_fill_bucket(&mln_wire::json!([
         "to-color",
         ["case", ["boolean", ["feature-state", "hover"], false], "red", "blue"]
     ]));

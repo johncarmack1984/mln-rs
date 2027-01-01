@@ -32,8 +32,8 @@ mln_builtins = { workspace = true, default-features = true }
 mln_engine.workspace = true
 mln_projections.workspace = true
 mln_style.workspace = true
+mln_wire.workspace = true
 render_test.workspace = true
-serde_json.workspace = true
 
 [lints]
 workspace = true

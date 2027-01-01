@@ -32,7 +32,7 @@ fn set_state(style: &mut Style, name: &str, value: Value) {
 }
 
 /// Sets the property `name` of the layer `layer` to `value`.
-fn set_layer_property(style: &mut Style, layer: &str, name: &str, value: serde_json::Value) -> Result<(), Error> {
+fn set_layer_property(style: &mut Style, layer: &str, name: &str, value: mln_wire::json::Value) -> Result<(), Error> {
     style.apply(Edit::SetLayerProperty { layer: layer.to_owned(), name: name.to_owned(), value })
 }
 
@@ -192,10 +192,10 @@ fn a_layer_edit_that_changes_nothing_keeps_the_layers() {
     edit(&mut style, Edit::SetLayer(same));
     assert!(Arc::ptr_eq(&before, style.layer_list()));
 
-    set_layer_property(&mut style, "bg", "background-color", serde_json::json!("white")).unwrap();
+    set_layer_property(&mut style, "bg", "background-color", mln_wire::json!("white")).unwrap();
     assert!(!Arc::ptr_eq(&before, style.layer_list()));
 
-    let error = set_layer_property(&mut style, "absent", "background-color", serde_json::json!("white")).unwrap_err();
+    let error = set_layer_property(&mut style, "absent", "background-color", mln_wire::json!("white")).unwrap_err();
     assert_eq!(ErrorKind::NotFound, error.kind);
 }
 
@@ -362,7 +362,7 @@ fn a_visibility_expression_set_later_reads_the_current_state() {
 
     // A visibility expression set after the style has loaded must be
     // evaluated against the current global state right away.
-    let json = serde_json::json!(["case", ["to-boolean", ["global-state", "showBackground"]], "visible", "none"]);
+    let json = mln_wire::json!(["case", ["to-boolean", ["global-state", "showBackground"]], "visible", "none"]);
     set_layer_property(&mut style, "background", "visibility", json).unwrap();
     assert_eq!(VisibilityType::None, style.layer("background").unwrap().visibility());
 
@@ -370,7 +370,7 @@ fn a_visibility_expression_set_later_reads_the_current_state() {
     set_state(&mut style, "showBackground", Value::Bool(true));
     assert_eq!(VisibilityType::Visible, style.layer("background").unwrap().visibility());
 
-    let json = serde_json::json!(["case", ["to-boolean", ["global-state", "showBackground"]], "none", "visible"]);
+    let json = mln_wire::json!(["case", ["to-boolean", ["global-state", "showBackground"]], "none", "visible"]);
     set_layer_property(&mut style, "background", "visibility", json).unwrap();
     assert_eq!(VisibilityType::None, style.layer("background").unwrap().visibility());
     assert!(log.is_empty(), "{:?}", log.messages());
@@ -404,7 +404,7 @@ fn a_visibility_expression_reads_only_the_global_state() {
     );
 
     // Visibility expressions may only depend on the global state.
-    let json = serde_json::json!(["case", [">", ["zoom"], 10], "visible", "none"]);
+    let json = mln_wire::json!(["case", [">", ["zoom"], 10], "visible", "none"]);
     let error = set_layer_property(&mut style, "background", "visibility", json).unwrap_err();
     assert_eq!(ErrorKind::InvalidArgument, error.kind);
     assert_eq!(VisibilityType::Visible, style.layer("background").unwrap().visibility());
@@ -427,7 +427,7 @@ fn the_sky_loads_and_is_replaced_whole() {
     let mut replacement = Sky::new();
     assert!(
         replacement
-            .set_property("fog-color", &Convertible::from(&serde_json::json!("red")), &Functions::with_builtins())
+            .set_property("fog-color", &Convertible::from(&mln_wire::json!("red")), &Functions::with_builtins())
             .is_none()
     );
     edit(&mut style, Edit::SetSky(Some(Box::new(replacement))));
@@ -639,7 +639,7 @@ fn a_layers_source_property_needs_a_source_it_can_draw() {
     let source = |id: &str| Edit::SetLayerProperty {
         layer: "dots".to_owned(),
         name: "source".to_owned(),
-        value: serde_json::json!(id),
+        value: mln_wire::json!(id),
     };
     assert_incompatible(&mut style, source("dem"));
     edit(&mut style, source("absent"));

@@ -106,7 +106,7 @@ mod tests {
 
     /// Three images, of which a coalesce passes over the first two.
     fn coalesce() -> Expr {
-        let document = serde_json::json!(["coalesce", ["image", "late"], ["image", ""], ["image", "fallback"]]);
+        let document = mln_wire::json!(["coalesce", ["image", "late"], ["image", ""], ["image", "fallback"]]);
         ParsingContext::with_expected(&Functions::with_builtins(), Type::Image)
             .parse_expression(&Convertible::from(&document), None)
             .unwrap()

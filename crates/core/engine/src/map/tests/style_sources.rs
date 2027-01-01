@@ -244,7 +244,7 @@ fn geojson_data_set_during_a_url_build_wins() {
 
     let source = map.source("source").unwrap();
     let options = &SourceData::<GeoJsonSourceType>::recover(source).unwrap().options.options;
-    let data = TestGeoJson::new(serde_json::from_slice(&geojson_points(2)).unwrap(), options).unwrap();
+    let data = TestGeoJson::new(mln_style::feature::geojson::parse_bytes(&geojson_points(2)).unwrap(), options);
     let edit = set_data("source", Some(data));
     map.edit_style(|style| style.apply(edit)).unwrap();
     assert!(map.style_loaded());

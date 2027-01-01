@@ -20,8 +20,8 @@ use mln_style::layer::SourceKind;
 use mln_style::size::Size;
 use mln_style::subdivision_granularity::SubdivisionGranularitySetting;
 use mln_style::tile_id::CanonicalTileID;
+use mln_wire::json;
 use parking_lot::Mutex;
-use serde_json::json;
 
 use crate::draw::dynamic_texture::DynamicTextureBinId;
 use crate::exec::pool::TaskGroup;
@@ -121,7 +121,7 @@ pub(super) fn image(id: &str) -> Arc<StyleImage> {
 }
 
 /// Icons of `icon-image`, at size `size`.
-pub(super) fn icons(icon_image: &serde_json::Value, size: f32) -> Arc<dyn ErasedEvaluatedLayer> {
+pub(super) fn icons(icon_image: &json::Value, size: f32) -> Arc<dyn ErasedEvaluatedLayer> {
     layer(json!({"id": "icons", "type": "symbol", "layout": {"icon-image": icon_image, "icon-size": size}}))
 }
 

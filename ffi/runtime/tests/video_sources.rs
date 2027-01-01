@@ -370,8 +370,8 @@ fn a_player_plays_the_urls_until_its_source_goes() {
         map.map.update_video_source("video", VideoSourceUpdate { coordinates: Some(corners), ..Default::default() }, r)
     });
     let json = wait(|r| map.map.style_source_json("video", r)).unwrap();
-    let source: serde_json::Value = serde_json::from_str(&json).unwrap();
-    assert_eq!(source["coordinates"][0], serde_json::json!([-90.0, 85.0]));
+    let source = mln_wire::json::parse_str(&json).unwrap();
+    assert_eq!(source["coordinates"][0], mln_wire::json!([-90.0, 85.0]));
     map.render();
     assert_eq!(Vec::<Call>::new(), players.calls());
 
@@ -413,8 +413,8 @@ fn a_video_that_doesnt_play_fails_a_still_image() {
     });
     assert_eq!(error.kind, ErrorKind::Failed);
     let json = wait(|r| map.map.style_source_json("video", r)).expect("video source JSON");
-    let source: serde_json::Value = serde_json::from_str(&json).expect("valid source JSON");
-    assert_eq!(source["coordinates"][0], serde_json::json!([-180.0, 85.0]));
+    let source = mln_wire::json::parse_str(&json).expect("valid source JSON");
+    assert_eq!(source["coordinates"][0], mln_wire::json!([-180.0, 85.0]));
     wait(|r| {
         map.map.update_video_source("video", VideoSourceUpdate { coordinates: Some(moved), ..Default::default() }, r)
     });
@@ -444,8 +444,8 @@ fn a_failed_player_rejects_the_entire_update() {
     });
     assert_eq!(error.kind, ErrorKind::Failed);
     let json = wait(|r| map.map.style_source_json("video", r)).expect("video source JSON");
-    let source: serde_json::Value = serde_json::from_str(&json).expect("valid source JSON");
-    assert_eq!(source["coordinates"][0], serde_json::json!([-180.0, 85.0]));
+    let source = mln_wire::json::parse_str(&json).expect("valid source JSON");
+    assert_eq!(source["coordinates"][0], mln_wire::json!([-180.0, 85.0]));
 }
 
 #[test]
@@ -476,8 +476,8 @@ fn a_failure_during_seek_does_not_split_an_accepted_update() {
     };
     wait(|r| map.map.update_video_source("video", update, r));
     let json = wait(|r| map.map.style_source_json("video", r)).unwrap();
-    let source: serde_json::Value = serde_json::from_str(&json).unwrap();
-    assert_eq!(source["coordinates"][0], serde_json::json!([-90.0, 85.0]));
+    let source = mln_wire::json::parse_str(&json).unwrap();
+    assert_eq!(source["coordinates"][0], mln_wire::json!([-90.0, 85.0]));
     assert_eq!(wait_err(|r| map.map.update_video_source("video", update, r)).kind, ErrorKind::Failed);
     assert!(map.try_render().unwrap_err().message.contains("decode failed"));
 }

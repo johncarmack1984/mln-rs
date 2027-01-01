@@ -118,7 +118,7 @@ fn line_draws_build_from_the_counts_of_freed_indexes() {
 
 /// The values of a line layer whose `line-offset` is its features' `offset`.
 fn layer_offset_by_feature() -> Arc<EvaluatedLayer<Line>> {
-    let json = serde_json::json!({
+    let json = mln_wire::json!({
         "type": "line", "id": "line", "source": "s", "paint": {"line-offset": ["get", "offset"]},
     });
     let mut error = ConversionError::default();

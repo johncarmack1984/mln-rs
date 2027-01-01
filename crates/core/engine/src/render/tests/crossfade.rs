@@ -90,7 +90,7 @@ fn removing_a_pattern_with_a_transition_preserves_crossfade() {
         .apply(mln_style::Edit::SetLayerProperty {
             layer: "background".to_owned(),
             name: "background-pattern".to_owned(),
-            value: serde_json::Value::Null,
+            value: mln_wire::json::Value::Null,
         })
         .unwrap();
     let cleared = Arc::new(cleared);

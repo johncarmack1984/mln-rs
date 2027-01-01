@@ -126,12 +126,12 @@ fn library_path_loads_dynamic_test_plugin_with_config_and_default() {
         let engine_reg = extracted.registry();
         let functions = engine_reg.functions();
 
-        let double_json = serde_json::json!(["test.double", 21]);
+        let double_json = mln_wire::json!(["test.double", 21]);
         let mut ctx = ParsingContext::new(functions);
         let expr = ctx.parse_expression(&Convertible::from(&double_json), None).expect("parse test.double");
         assert_eq!(expr.evaluate(&EvaluationContext::default()).expect("eval test.double"), Value::Number(42.0));
 
-        let tag_json = serde_json::json!(["test.config-tag"]);
+        let tag_json = mln_wire::json!(["test.config-tag"]);
         let mut ctx = ParsingContext::new(functions);
         let expr = ctx.parse_expression(&Convertible::from(&tag_json), None).expect("parse test.config-tag");
         assert_eq!(
@@ -166,7 +166,7 @@ fn library_path_loads_dynamic_test_plugin_with_config_and_default() {
     assert!(g > 200 && r < 40 && b < 40 && a > 200, "expected green center pixel, got [{r}, {g}, {b}, {a}]");
 
     let extracted = maplibre_native_c::extract_registry(registry.raw()).expect("extract");
-    let tag_json = serde_json::json!(["test.config-tag"]);
+    let tag_json = mln_wire::json!(["test.config-tag"]);
     let mut ctx = ParsingContext::new(extracted.registry().functions());
     let expr = ctx.parse_expression(&Convertible::from(&tag_json), None).expect("parse default tag");
     assert_eq!(

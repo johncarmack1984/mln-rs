@@ -95,13 +95,10 @@ struct SourceProbe {
 }
 
 fn register_stub_geometry_source(builder: &mut RegistryBuilder, name: &str, probe: Option<Arc<Mutex<SourceProbe>>>) {
-    TileSourceType::register_json(builder, name, SourceKind::Geometry, move |_id, json| {
-        let radius = serde_json::from_str::<serde_json::Value>(json)
-            .ok()
-            .and_then(|v| v.get("radius").and_then(serde_json::Value::as_f64))
-            .unwrap_or(10.0);
+    TileSourceType::register_json(builder, name, SourceKind::Geometry, move |_id, value| {
+        let radius = value.get("radius").and_then(mln_wire::json::Value::as_f64).unwrap_or(10.0);
         if let Some(probe) = &probe {
-            probe.lock().options_seen.push(json.to_owned());
+            probe.lock().options_seen.push(mln_wire::json::to_string(value));
         }
         let probe = probe.clone();
         let options =
@@ -841,7 +838,7 @@ fn paint_resources_load_switch_hide_and_retry_on_new_still() {
         Arc::new(
             Style::from_json(
                 registry.style(),
-                &format!(
+                format!(
                     r#"{{
                         "version": 8,
                         "sources": {{}},
@@ -1509,7 +1506,7 @@ fn dynamic_placement_collides_by_sort_key_overlap_and_cross_tile_key() {
         Arc::new(
             Style::from_json(
                 registry.style(),
-                &format!(
+                format!(
                     r#"{{
                         "version": 8,
                         "sources": {{ "s": {{ "type": "test:place-src" }} }},
@@ -1814,7 +1811,7 @@ fn dynamic_placement_continuous_fade_and_opacity_change() {
         .apply(mln_style::Edit::SetLayerProperty {
             layer: "blocker".to_owned(),
             name: "block".to_owned(),
-            value: serde_json::json!(true),
+            value: mln_wire::json!(true),
         })
         .unwrap();
     style = Arc::new(next_style);

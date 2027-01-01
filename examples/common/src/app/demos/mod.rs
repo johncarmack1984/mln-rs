@@ -121,32 +121,32 @@ mod tests {
         let style_reg = reg.style();
 
         let mut effects = image_effects::ImageEffects::default();
-        Style::from_json(style_reg, &effects.build_style_json()).expect("image-effects neon style parses");
+        Style::from_json(style_reg, effects.build_style_json()).expect("image-effects neon style parses");
         effects.look = "watercolor";
-        Style::from_json(style_reg, &effects.build_style_json()).expect("image-effects watercolor style parses");
+        Style::from_json(style_reg, effects.build_style_json()).expect("image-effects watercolor style parses");
 
         let sky = starfield::Starfield::default();
-        Style::from_json(style_reg, &sky.build_style_json()).expect("night sky style parses");
+        Style::from_json(style_reg, sky.build_style_json()).expect("night sky style parses");
 
         let gallery = roof_gallery::RoofGallery::default();
-        Style::from_json(style_reg, &gallery.build_style_json()).expect("roof-gallery style parses");
+        Style::from_json(style_reg, gallery.build_style_json()).expect("roof-gallery style parses");
 
-        Style::from_json(style_reg, &forecast::Forecast::build_style_json()).expect("forecast style parses");
+        Style::from_json(style_reg, forecast::Forecast::build_style_json()).expect("forecast style parses");
 
         let data_driven = data_driven::DataDriven::default();
-        Style::from_json(style_reg, &data_driven.build_style_json()).expect("data-driven style parses");
+        Style::from_json(style_reg, data_driven.build_style_json()).expect("data-driven style parses");
 
         let true_width = true_width::TrueWidth::default();
-        Style::from_json(style_reg, &true_width.build_style_json()).expect("true-width style parses");
+        Style::from_json(style_reg, true_width.build_style_json()).expect("true-width style parses");
 
         let street_names = street_names::StreetNames::default();
-        Style::from_json(style_reg, &street_names.build_style_json()).expect("street-names style parses");
+        Style::from_json(style_reg, street_names.build_style_json()).expect("street-names style parses");
 
         let heat = heat_spread::HeatSpread::default();
-        Style::from_json(style_reg, &heat.build_style_json()).expect("heat-spread style parses");
+        Style::from_json(style_reg, heat.build_style_json()).expect("heat-spread style parses");
 
         let flags = world_flags::WorldFlags::default();
-        Style::from_json(style_reg, &flags.build_style_json()).expect("world-flags style parses");
+        Style::from_json(style_reg, flags.build_style_json()).expect("world-flags style parses");
     }
 
     #[test]

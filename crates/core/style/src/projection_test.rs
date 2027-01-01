@@ -159,7 +159,7 @@ fn a_registered_projection_is_its_name() {
 #[test]
 fn set_property_takes_only_the_type() {
     let mut projection = Projection::new();
-    let globe = serde_json::json!("globe");
+    let globe = mln_wire::json!("globe");
     assert!(projection.set_property("type", &Convertible::from(&globe), &Functions::with_builtins()).is_none());
     assert_eq!(Some(&definition("globe")), projection.kind().as_constant());
     assert!(projection.set_property("bogus", &Convertible::from(&globe), &Functions::with_builtins()).is_some());

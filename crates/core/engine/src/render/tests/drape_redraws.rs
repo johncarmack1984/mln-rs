@@ -436,7 +436,7 @@ fn a_paint_change_in_a_stack_draws_only_its_drapes_again() {
     map.edit(Edit::SetLayerProperty {
         layer: "raster".to_owned(),
         name: "raster-opacity".to_owned(),
-        value: serde_json::json!(0.7),
+        value: mln_wire::json!(0.7),
     });
     let second: BTreeSet<_> = drapes.iter().map(|&(tile, _)| (tile, 1)).collect();
     assert_eq!(second, map.frame().1);
@@ -448,7 +448,7 @@ fn a_paint_change_in_a_stack_draws_only_its_drapes_again() {
 #[test]
 fn new_data_draws_the_drapes_whose_tiles_changed_again() {
     let (mut map, _) = settled(Tiles::default());
-    let geojson: geojson::GeoJson = r#"{
+    let geojson: mln_style::feature::geojson::GeoJson = r#"{
         "type": "Feature",
         "id": 1,
         "properties": {},
@@ -456,7 +456,7 @@ fn new_data_draws_the_drapes_whose_tiles_changed_again() {
     }"#
     .parse()
     .unwrap();
-    let data = crate::tests::types::geojson::TestGeoJson::new(geojson, &GeoJSONOptions::default_options()).unwrap();
+    let data = crate::tests::types::geojson::TestGeoJson::new(geojson, &GeoJSONOptions::default_options());
     map.edit(crate::tests::types::geojson::set_data("shapes", Some(data)));
     // The source indexes its new data in the background before its tiles
     // lay out again.
@@ -630,7 +630,7 @@ fn the_rendering_stats_count_the_drapes() {
     map.edit(Edit::SetLayerProperty {
         layer: "line".to_owned(),
         name: "line-color".to_owned(),
-        value: serde_json::json!("green"),
+        value: mln_wire::json!("green"),
     });
     map.frame();
     let terrain = map.renderer.renderer.rendering_stats().terrain;
@@ -711,7 +711,7 @@ fn a_zoom_change_draws_again_only_the_stacks_that_draw_by_zoom() {
     map.edit(Edit::SetLayerProperty {
         layer: "raster".to_owned(),
         name: "raster-opacity".to_owned(),
-        value: serde_json::json!(["interpolate", ["linear"], ["zoom"], 0, 0.2, 10, 0.8]),
+        value: mln_wire::json!(["interpolate", ["linear"], ["zoom"], 0, 0.2, 10, 0.8]),
     });
     assert_eq!(in_stack(0), map.frame().1);
     map.transform.jump_to(&CameraOptions { zoom: Some(2.2), ..Default::default() });
@@ -789,7 +789,7 @@ fn continuous_zoom_defers_drape_redraws_until_step_or_settle() {
     map.edit(Edit::SetLayerProperty {
         layer: "line".to_owned(),
         name: "line-color".to_owned(),
-        value: serde_json::json!("green"),
+        value: mln_wire::json!("green"),
     });
     let (_, repaint, drawn) = map.frame_status();
     assert_eq!(drapes, drawn, "style edit redraws immediately even while zooming");
@@ -835,7 +835,7 @@ fn a_hillshade_lighting_mode_switch_redraws_while_zooming() {
     map.edit(Edit::SetLayerProperty {
         layer: "hillshade".to_owned(),
         name: "hillshade-illumination-anchor".to_owned(),
-        value: serde_json::json!(["step", ["zoom"], "viewport", 2.15, "map"]),
+        value: mln_wire::json!(["step", ["zoom"], "viewport", 2.15, "map"]),
     });
     map.settle();
     let hillshade: BTreeSet<_> = drapes.iter().map(|&(tile, _)| (tile, 1)).collect();
@@ -870,7 +870,7 @@ fn a_hillshade_lighting_mode_switch_draws_at_an_unchanged_side() {
         map.edit(Edit::SetLayerProperty {
             layer: "hillshade".to_owned(),
             name: "hillshade-illumination-anchor".to_owned(),
-            value: serde_json::json!(anchor),
+            value: mln_wire::json!(anchor),
         });
         assert_eq!(hillshade, map.settle(), "the drapes drawn for a light anchored to the {anchor}");
         assert_eq!(sides, map.texture_sides());
@@ -894,7 +894,7 @@ fn a_finishing_paint_transition_redraws_even_while_zooming() {
     map.edit(Edit::SetLayerProperty {
         layer: "line".to_owned(),
         name: "line-opacity".to_owned(),
-        value: serde_json::json!(0.2),
+        value: mln_wire::json!(0.2),
     });
     let (_, repaint, drawn) = map.frame_status();
     assert_eq!(drapes, drawn);

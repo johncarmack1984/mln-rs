@@ -175,14 +175,16 @@ unsafe fn map_options(options: *const mln_map_create_options) -> Result<MapOptio
     let fallback_font_faces = if faces.is_empty() {
         None
     } else {
-        // Checked here, so that the call fails rather than the map's
+        // Parsed once here, so that the call fails rather than the map's
         // creation, and on the parse thread, which has the stack for it.
         let json = faces.to_owned();
-        let parsed = parse_thread::run(move || mln_style::parse_fallback_font_faces(&json).map(drop))?;
-        parsed.map_err(|error| {
+        let parsed = parse_thread::run(move || mln_style::parse_fallback_font_faces(&json))?;
+        let faces = parsed.map_err(|error| {
             Error::invalid_argument(format!("mln_map_create_options.fallback_font_faces is invalid: {}", error.message))
         })?;
-        Some(faces.to_owned())
+        let faces: ::mln_engine::text::glyph::FontFaces =
+            faces.iter().map(::mln_engine::text::glyph::FontFace::from).collect();
+        Some(::mln_engine::map::FallbackFontFaces::Parsed(Arc::new(faces)))
     };
     // SAFETY: the caller's contract.
     let language = unsafe { buffer::text(options.text_language, "mln_map_create_options.text_language") }?;
@@ -770,10 +772,10 @@ fn feature_state(json: &str) -> Result<FeatureState, Error> {
         return Err(Error::invalid_argument("feature state must not be empty"));
     }
     let json = json.to_owned();
-    parse_thread::run(move || match serde_json::from_str(&json) {
-        Ok(serde_json::Value::Object(members)) => Ok(members
+    parse_thread::run(move || match mln_wire::json::parse_str(&json) {
+        Ok(mln_wire::json::Value::Object(members)) => Ok(members
             .iter()
-            .map(|(key, member)| (key.clone(), mln_style::conversion::json_to_value(member)))
+            .map(|(key, member)| (key.to_owned(), mln_style::conversion::json_to_value(member)))
             .collect()),
         Ok(_) => Err(Error::invalid_argument("feature state must be a JSON object")),
         Err(error) => Err(Error::invalid_argument(format!("feature state isn't valid JSON: {error}"))),

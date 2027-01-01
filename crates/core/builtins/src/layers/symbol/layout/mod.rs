@@ -765,7 +765,7 @@ mod tests {
         use mln_style::Style;
         use mln_style::feature::Value;
 
-        let style_json = serde_json::json!({
+        let style_json = mln_wire::json!({
             "version": 8,
             "glyphs": "local://{fontstack}/{range}.pbf",
             "sources": { "source": { "type": "vector", "tiles": ["tiles"] } },
@@ -782,7 +782,7 @@ mod tests {
             }]
         });
         let registry = crate::registry();
-        let style = Style::from_json(registry.style(), &style_json.to_string()).unwrap();
+        let style = Style::from_json(registry.style(), style_json.to_string()).unwrap();
         let features = vec![
             Feature {
                 geometry: Some(Geometry::Point(Point::new(100, 100))),
@@ -824,7 +824,7 @@ mod tests {
         use mln_style::Style;
         use mln_style::feature::Value;
 
-        let style_json = serde_json::json!({
+        let style_json = mln_wire::json!({
             "version": 8,
             "glyphs": "local://{fontstack}/{range}.pbf",
             "sources": { "source": { "type": "vector", "tiles": ["tiles"] } },
@@ -840,7 +840,7 @@ mod tests {
             }]
         });
         let registry = crate::registry();
-        let style = Style::from_json(registry.style(), &style_json.to_string()).unwrap();
+        let style = Style::from_json(registry.style(), style_json.to_string()).unwrap();
         let data = TileData::Features(Arc::new(vec![Feature {
             geometry: Some(Geometry::Point(Point::new(100, 100))),
             properties: Arc::new(PropertyMap::from_iter([("label".to_owned(), Value::String("A".to_owned()))])),

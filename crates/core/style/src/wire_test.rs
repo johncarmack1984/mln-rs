@@ -12,7 +12,7 @@ use crate::layer::{Layer, convert_layer};
 use crate::layers::FillExtrusion;
 use crate::tests::util::{parse_json, style_of};
 
-fn convert(json: &serde_json::Value) -> Layer {
+fn convert(json: &mln_wire::json::Value) -> Layer {
     let mut error = Error::default();
     convert_layer(&StyleRegistry::with_builtins(), &Convertible::from(json), &mut error)
         .unwrap_or_else(|| panic!("{json}: {}", error.message))
@@ -45,7 +45,7 @@ fn layer(kind: &str, section: &str, properties: &str) -> Layer {
     )))
 }
 
-fn property(serialized: &Value, section: &str, name: &str) -> serde_json::Value {
+fn property(serialized: &Value, section: &str, name: &str) -> mln_wire::json::Value {
     let Value::Object(layer) = serialized else { panic!("not an object") };
     let Some(Value::Object(properties)) = layer.get(section) else { panic!("no {section}") };
     value_to_json(properties.get(name).unwrap_or_else(|| panic!("no {name}")))
@@ -133,7 +133,7 @@ fn the_style_parser_fixtures_layers_cross() {
         if !path.to_string_lossy().ends_with(".style.json") {
             continue;
         }
-        let Ok(style) = serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(&path).unwrap()) else {
+        let Ok(style) = mln_wire::json::parse_str(&std::fs::read_to_string(&path).unwrap()) else {
             continue;
         };
         for json in style.get("layers").and_then(|layers| layers.as_array()).into_iter().flatten() {
@@ -173,7 +173,7 @@ fn expressions_cross_as_their_nodes() {
         format!(r#"["distance", {polygon}]"#),
     ];
     for json in expressions {
-        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let value: mln_wire::json::Value = mln_wire::json::parse_str(&json).unwrap();
         let mut context = ParsingContext::new(&Functions::with_builtins());
         let expression = context
             .parse_expression(&Convertible::from(&value), None)

@@ -163,8 +163,6 @@ geo-types = { version = "0.7.21" }
 # The spatial index used by GeoJSON clustering (mln_builtins) and feature
 # queries (mln_engine).
 geo-index = { version = "0.4.0", default-features = false }
-# GeoJSON: the sources, the C API and the expressions take its types.
-geojson = { version = "1.0.0" }
 # The half floats of color relief's height textures (mln_builtins). naga
 # already depends on it. `std` converts with the CPU's half-float instructions
 # where it has them.
@@ -699,7 +697,6 @@ memory-cache = ["mln_engine/memory-cache"]
 
 [dependencies]
 geo-types.workspace = true
-geojson.workspace = true
 glam.workspace = true
 mln_builtins = { workspace = true, default-features = true }
 mln_d3d12 = { workspace = true, optional = true }
@@ -728,6 +725,7 @@ mln_webgpu = { workspace = true, optional = true }
 [dev-dependencies]
 approx.workspace = true
 image_diff.workspace = true
+mln_wire.workspace = true
 parking_lot.workspace = true
 rstest.workspace = true
 serde_json.workspace = true

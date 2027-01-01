@@ -23,7 +23,7 @@ pub fn json_type(value: &Convertible<'_>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
+    use mln_wire::json;
 
     use super::*;
 

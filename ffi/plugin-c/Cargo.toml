@@ -58,7 +58,6 @@ mln_space = { workspace = true, default-features = true }
 mln_style.workspace = true
 parking_lot.workspace = true
 render_test.workspace = true
-serde_json.workspace = true
 tempfile.workspace = true
 
 [lints]

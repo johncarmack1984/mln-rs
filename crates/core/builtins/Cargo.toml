@@ -80,7 +80,6 @@ bytemuck = { workspace = true, features = ["extern_crate_alloc"] }
 earcut = { workspace = true, optional = true }
 geo-index.workspace = true
 geo-types.workspace = true
-geojson.workspace = true
 glam.workspace = true
 half = { workspace = true, optional = true }
 tracing.workspace = true
@@ -89,7 +88,6 @@ mln_gfx.workspace = true
 mln_style = { package = "mln-rs-style", path = "../style", version = "=0.0.28", default-features = false }
 mln_wire = { workspace = true, features = ["geo-types", "glam", "parking_lot"] }
 parking_lot.workspace = true
-serde_json.workspace = true
 smallvec.workspace = true
 thiserror.workspace = true
 

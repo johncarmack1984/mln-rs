@@ -58,7 +58,7 @@ fn style_with(source: Source) -> Style {
 
 /// The source the style JSON `json` converts to.
 fn converted_source(json: &str) -> Result<Source, String> {
-    let value: serde_json::Value = serde_json::from_str(json).expect("JSON");
+    let value: mln_wire::json::Value = mln_wire::json::parse_str(json).expect("JSON");
     let mut error = Error::default();
     convert_source(&Convertible::from(&value), &mut error, "source", registry().style()).ok_or(error.message)
 }
@@ -72,7 +72,7 @@ fn a_corrupt_tilejson_fails_the_vector_source() {
     let Load::Fetch(fetch) = VectorSource::load(data) else { panic!("a TileJSON to fetch") };
     assert_eq!(Fetch::Source("url".to_owned()), fetch);
     let error = describe::<VectorSource>(&data.options, Some(b"CORRUPTED")).expect_err("an error");
-    assert_eq!("expected value at line 1 column 1", error.to_string());
+    assert_eq!("expected value at byte 0", error.to_string());
 }
 
 // A vector source's TileJSON gives it its tileset, which changes its metadata.
@@ -326,7 +326,7 @@ fn a_cluster_id_above_u32_is_an_unknown_cluster() {
 )]
 fn a_source_serializes_as_its_style_json(#[case] json: &str, #[case] expected: &str) {
     let source = converted_source(json).unwrap();
-    let expected: serde_json::Value = serde_json::from_str(expected).unwrap();
+    let expected: mln_wire::json::Value = mln_wire::json::parse_str(expected).unwrap();
     assert_eq!(source.serialize(), expected);
     assert_eq!(converted_source(&expected.to_string()).unwrap().serialize(), expected);
 }

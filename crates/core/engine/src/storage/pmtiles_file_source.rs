@@ -12,9 +12,10 @@ use std::fmt::Write as _;
 use std::sync::Arc;
 
 use bytes::Bytes;
+use mln_wire::json;
+use mln_wire::json::{Object as JsonObject, Value as Json};
 use parking_lot::Mutex;
 use pmtiles::{Compression, Directory, Header, PmtError, TileCoord, TileId, TileType};
-use serde_json::{Value as Json, json};
 
 use crate::exec::pool::Pool;
 use crate::lru::Lru;
@@ -462,13 +463,9 @@ impl Runner {
         ];
         let encoding = (header.tile_type == TileType::Mlt).then(|| ("encoding", json!("mlt")));
         let metadata = if data.is_empty() {
-            serde_json::Map::new()
+            JsonObject::new()
         } else {
-            let text = match std::str::from_utf8(data) {
-                Ok(text) => text,
-                Err(e) => return Next::Finish(err_response(format!("Error parsing PMTiles metadata: {e}"))),
-            };
-            match serde_json::from_str(text) {
+            match json::parse_bytes(data) {
                 Ok(Json::Object(metadata)) => metadata,
                 Ok(_) => return Next::Finish(err_response("Error parsing PMTiles metadata: not a JSON object")),
                 Err(e) => return Next::Finish(err_response(format!("Error parsing PMTiles metadata: {e}"))),

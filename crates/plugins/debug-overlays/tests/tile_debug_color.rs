@@ -17,7 +17,7 @@ fn tile_debug_color_hashes_canonical_tiles_and_enforces_placement_rules() {
     let registry = builder.build();
     let functions = registry.functions();
 
-    let json = serde_json::json!([TILE_DEBUG_COLOR_EXPRESSION, 0.75]);
+    let json = mln_wire::json!([TILE_DEBUG_COLOR_EXPRESSION, 0.75]);
     let mut ctx = ParsingContext::new(functions);
     let expr = ctx.parse_expression(&Convertible::from(&json), None).expect("parse");
     assert!(expr.literal_value().is_none(), "TILE expression must not constant-fold");

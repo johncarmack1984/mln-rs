@@ -42,7 +42,7 @@ pub enum Edit {
     SetLayerProperty {
         layer: String,
         name: String,
-        value: serde_json::Value,
+        value: mln_wire::json::Value,
     },
     SetLayerFilter {
         layer: String,
@@ -70,7 +70,7 @@ pub enum Edit {
     /// that the registry's member of the name doesn't take.
     SetMember {
         name: String,
-        value: serde_json::Value,
+        value: mln_wire::json::Value,
     },
     /// Sets the style's default transition, its root `transition`.
     SetTransition(PropertyTransition),

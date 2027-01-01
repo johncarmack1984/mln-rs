@@ -11,7 +11,7 @@ use crate::sources::geojson::tile::{Error, Options, TileIndex, TileOptions, cut_
 
 /// The features of GeoJSON text, in the world square.
 fn read(geojson: &str) -> Vec<Feature<f64>> {
-    project_features(mln_style::feature::geojson::features(geojson.parse().unwrap()).unwrap())
+    project_features(mln_style::feature::geojson::parse_str(geojson).unwrap().into_features())
 }
 
 #[test]
@@ -285,7 +285,6 @@ fn raised_index(data: &str, tile: TileOptions) -> TileIndex {
         data.parse().unwrap(),
         &GeoJSONOptions { height_mode: Some(HeightMode::Absolute), ..Default::default() },
     )
-    .unwrap()
     .into_world(&MERCATOR);
     TileIndex::from_source(features, &MERCATOR, Options { tile, ..Options::default() })
 }

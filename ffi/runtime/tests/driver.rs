@@ -173,7 +173,7 @@ fn a_demand_made_while_attaching_fails_when_the_map_cant_bind_the_session() {
     let options = MapOptions {
         map: mln_engine::map::MapOptions {
             size: Size::new(256, 256),
-            fallback_font_faces: Some("not font faces".to_owned()),
+            fallback_font_faces: Some("not font faces".into()),
             ..Default::default()
         },
         ..Default::default()

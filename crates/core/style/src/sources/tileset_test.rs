@@ -141,7 +141,7 @@ fn the_styles_members_win_over_the_tilejsons() {
 fn a_tilejson_that_isnt_one_gives_no_tileset() {
     let options = options(r#"{"type": "vector", "url": "u"}"#).unwrap();
     for (tilejson, error) in [
-        (&b"CORRUPTED"[..], "expected value at line 1 column 1"),
+        (&b"CORRUPTED"[..], "expected value at byte 0"),
         (br#"{"minzoom": 4}"#, "source must have tiles"),
         (br#"{"tiles": "tiles"}"#, "invalid tiles"),
     ] {
@@ -152,7 +152,7 @@ fn a_tilejson_that_isnt_one_gives_no_tileset() {
 #[test]
 fn only_vector_sources_serialize_sparse() {
     let tileset = PartialTileset { tiles: Some(vec!["t".to_owned()]), sparse: Some(true), ..PartialTileset::default() };
-    assert_eq!(vector_source("v", None, tileset.clone()).serialize().get("sparse"), Some(&serde_json::json!(true)));
+    assert_eq!(vector_source("v", None, tileset.clone()).serialize().get("sparse"), Some(&mln_wire::json!(true)));
     assert_eq!(raster_source("r", None, tileset.clone(), 256).serialize().get("sparse"), None);
     assert_eq!(raster_dem_source("d", None, tileset, 256).serialize().get("sparse"), None);
 }

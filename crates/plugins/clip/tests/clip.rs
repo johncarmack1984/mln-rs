@@ -113,7 +113,7 @@ fn exclude_clips_merged_multipolygon_buildings_and_updates_queries() {
 
     let size = Size::new(256, 256);
     let mut map = create_map(size);
-    map.set_style_json(&merged_buildings_style(clip_geojson, "exclude", "visible", "")).unwrap();
+    map.set_style_json(merged_buildings_style(clip_geojson, "exclude", "visible", "")).unwrap();
     let img = map.render_still().unwrap();
 
     // At zoom 14 on a 256x256 canvas centered at (0,0), 0.005 deg is ~58px from center (128).
@@ -185,7 +185,7 @@ fn include_mode_keeps_only_geometry_inside_clip_shape_and_drops_on_empty_clip() 
 
     let size = Size::new(256, 256);
     let mut map = create_map(size);
-    map.set_style_json(&merged_buildings_style(clip_west_only, "include", "visible", "")).unwrap();
+    map.set_style_json(merged_buildings_style(clip_west_only, "include", "visible", "")).unwrap();
     let img = map.render_still().unwrap();
 
     let west_rgb = pixel_rgb(&img, 70, 128);
@@ -205,7 +205,7 @@ fn dynamic_geojson_clip_source_updates_trigger_relayout() {
     let empty_fc = r#"{"type": "FeatureCollection", "features": []}"#;
     let size = Size::new(256, 256);
     let mut map = create_map(size);
-    map.set_style_json(&merged_buildings_style(empty_fc, "exclude", "visible", "")).unwrap();
+    map.set_style_json(merged_buildings_style(empty_fc, "exclude", "visible", "")).unwrap();
 
     // Initially empty clip source -> both buildings visible.
     let before = map.render_still().unwrap();
@@ -267,7 +267,7 @@ fn clip_layer_visibility_and_filter_control_clipping() {
     let mut map = create_map(size);
 
     // Filter only matches the west clip polygon (`active == true`).
-    map.set_style_json(&merged_buildings_style(
+    map.set_style_json(merged_buildings_style(
         clip_two,
         "exclude",
         "visible",
@@ -279,7 +279,7 @@ fn clip_layer_visibility_and_filter_control_clipping() {
     assert!(pixel_rgb(&filtered, 186, 128)[0] > 140, "filtered-out clip polygon must not clip east building");
 
     // Turning clip layer visibility to "none" disables clipping completely.
-    map.set_style_json(&merged_buildings_style(clip_two, "exclude", "none", "")).unwrap();
+    map.set_style_json(merged_buildings_style(clip_two, "exclude", "none", "")).unwrap();
     let hidden = map.render_still().unwrap();
     assert!(pixel_rgb(&hidden, 70, 128)[0] > 140, "hidden clip layer must not clip west building");
     assert!(pixel_rgb(&hidden, 186, 128)[0] > 140, "hidden clip layer must not clip east building");
@@ -589,7 +589,7 @@ fn clip_layer_zoom_range_gates_clipping() {
 
     // Exclude mode across fractional minzoom 13.5.
     let mut map = create_map(Size::new(128, 128));
-    map.set_style_json(&style_for(
+    map.set_style_json(style_for(
         "exclude",
         "[[-0.006, -0.006], [0.006, -0.006], [0.006, 0.006], [-0.006, 0.006], [-0.006, -0.006]]",
     ))
@@ -604,7 +604,7 @@ fn clip_layer_zoom_range_gates_clipping() {
     // Include mode with a mask disjoint from the building: below minzoom the
     // inactive include clip must NOT erase the building; above minzoom it must.
     map.jump_to(&CameraOptions { zoom: Some(13.4), ..Default::default() });
-    map.set_style_json(&style_for("include", "[[0.02, 0.02], [0.03, 0.02], [0.03, 0.03], [0.02, 0.03], [0.02, 0.02]]"))
+    map.set_style_json(style_for("include", "[[0.02, 0.02], [0.03, 0.02], [0.03, 0.03], [0.02, 0.03], [0.02, 0.02]]"))
         .unwrap();
     let inc_below = map.render_still().unwrap();
     assert!(

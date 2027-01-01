@@ -135,7 +135,6 @@ fast-mvt = { workspace = true, optional = true }
 flate2.workspace = true
 geo-types.workspace = true
 geo-index.workspace = true
-geojson.workspace = true
 glam.workspace = true
 hashlink.workspace = true
 httpdate.workspace = true
@@ -156,7 +155,6 @@ parking_lot.workspace = true
 percent-encoding.workspace = true
 pmtiles = { workspace = true, optional = true }
 png = { workspace = true, optional = true }
-serde_json.workspace = true
 skrifa = { workspace = true, optional = true }
 smallvec.workspace = true
 thiserror.workspace = true

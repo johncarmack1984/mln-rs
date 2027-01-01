@@ -977,7 +977,7 @@ mod tests {
 
     #[test]
     fn a_buckets_elevation_is_its_highest_symbols_height_offset() {
-        let style = serde_json::json!({
+        let style = mln_wire::json!({
             "version": 8,
             "sources": {"source": {"type": "vector", "tiles": ["tiles"]}},
             "layers": [{
@@ -986,7 +986,7 @@ mod tests {
             }],
         });
         let registry = crate::registry();
-        let mut style = Style::from_json(registry.style(), &style.to_string()).expect("the style");
+        let mut style = Style::from_json(registry.style(), style.to_string()).expect("the style");
         let marker = PremultipliedImage::new(Size::new(16, 16));
         let marker = StyleImage::new("marker".to_owned(), marker, 1.0, false, Vec::new(), Vec::new(), None, None, None);
         style.apply(Edit::AddImage(Arc::new(marker.expect("the marker")))).expect("the marker in the style");
@@ -1038,7 +1038,7 @@ mod tests {
             )
             .unwrap();
         let registry = builder.build();
-        let style = serde_json::json!({
+        let style = mln_wire::json!({
             "version": 8,
             "sources": {"source": {"type": "vector", "tiles": ["tiles"]}},
             "layers": [
@@ -1065,7 +1065,7 @@ mod tests {
                 }
             ],
         });
-        let mut style = Style::from_json(registry.style(), &style.to_string()).expect("the style");
+        let mut style = Style::from_json(registry.style(), style.to_string()).expect("the style");
         let marker = PremultipliedImage::new(Size::new(16, 16));
         let marker = StyleImage::new("marker".to_owned(), marker, 1.0, false, Vec::new(), Vec::new(), None, None, None);
         style.apply(Edit::AddImage(Arc::new(marker.expect("the marker")))).expect("the marker in the style");

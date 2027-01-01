@@ -182,7 +182,14 @@ pub fn convert_geojson_options(
                 };
                 // Reformulate reduce expression to [operator,
                 // ['accumulated'], ['get', key]].
-                let reduce = serde_json::json!([reduce_op, ["accumulated"], ["get", k]]);
+                let reduce = crate::feature::Value::Array(vec![
+                    crate::feature::Value::String(reduce_op),
+                    crate::feature::Value::Array(vec![crate::feature::Value::String("accumulated".to_owned())]),
+                    crate::feature::Value::Array(vec![
+                        crate::feature::Value::String("get".to_owned()),
+                        crate::feature::Value::String(k.to_owned()),
+                    ]),
+                ]);
                 create_expression(&Convertible::from(&reduce), functions)
             };
             let Some(reduce) = reduce else {

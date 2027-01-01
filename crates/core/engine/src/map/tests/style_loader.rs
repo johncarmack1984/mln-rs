@@ -326,7 +326,7 @@ fn default_sprite_path() -> String {
 }
 
 fn sprite_style(sprite_path: &str) -> String {
-    serde_json::json!({"version": 8, "sprite": sprite_path, "sources": {}, "layers": []}).to_string()
+    mln_wire::json!({"version": 8, "sprite": sprite_path, "sources": {}, "layers": []}).to_string()
 }
 
 fn successful_response(
@@ -421,7 +421,7 @@ fn a_sprite_that_fails_to_load_or_parse_reports_why() {
     let corrupt = |_: &Resource| Some(corrupt_sprite_response());
     assert_eq!("Failed by the test case", sprite_error(image(), failed));
     assert_eq!("Failed by the test case", sprite_error(failed, json()));
-    // serde_json's message, after the parser's prefix.
+    // The JSON parser's message, after the sprite parser's prefix.
     let error = sprite_error(image(), corrupt);
     assert!(error.starts_with("Failed to parse JSON: "), "{error}");
     // The image decoder's message depends on the platform.

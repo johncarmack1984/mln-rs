@@ -4,8 +4,6 @@
 
 use std::ops::{Mul, Sub};
 
-use geojson::GeoJson;
-
 use crate::geometry::Point;
 
 /// A bounding box: `[min_x, min_y, max_x, max_y]`.
@@ -156,16 +154,4 @@ pub(super) fn point_within_polygon<T: Scalar>(
         }
     }
     within
-}
-
-/// The geometry of each feature of `geojson` that has one; a bare geometry
-/// is one.
-pub(super) fn geojson_geometries(geojson: &GeoJson) -> Vec<&geojson::Geometry> {
-    match geojson {
-        GeoJson::Geometry(geometry) => vec![geometry],
-        GeoJson::Feature(feature) => feature.geometry.iter().collect(),
-        GeoJson::FeatureCollection(collection) => {
-            collection.features.iter().filter_map(|f| f.geometry.as_ref()).collect()
-        }
-    }
 }

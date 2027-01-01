@@ -28,8 +28,8 @@ mln_plugin.workspace = true
 [dev-dependencies]
 mln_engine.workspace = true
 mln_style.workspace = true
+mln_wire.workspace = true
 render_test.workspace = true
-serde_json.workspace = true
 
 [lints]
 workspace = true

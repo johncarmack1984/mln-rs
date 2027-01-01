@@ -1,6 +1,6 @@
 use std::hash::{Hash, Hasher};
 
-use serde::Serialize;
+use mln_wire::json::{Object as JsonObject, Value as Json};
 
 use crate::color::Color;
 use crate::conversion::value_to_json;
@@ -256,12 +256,11 @@ pub(crate) fn to_string(value: &Value) -> String {
 
 /// A JSON number, or `null` for NaN and infinities, as `JSON.stringify`
 /// writes them.
-fn json_number(n: f64) -> serde_json::Value {
-    serde_json::Number::from_f64(n).map_or(serde_json::Value::Null, serde_json::Value::Number)
+fn json_number(n: f64) -> Json {
+    if n.is_finite() { Json::Double(n) } else { Json::Null }
 }
 
-fn to_json(value: &Value) -> serde_json::Value {
-    use serde_json::Value as Json;
+fn to_json(value: &Value) -> Json {
     match value {
         Value::Null => Json::Null,
         Value::Bool(b) => Json::Bool(*b),
@@ -285,16 +284,7 @@ fn to_json(value: &Value) -> serde_json::Value {
         // constant expression that would generate them.
         Value::Formatted(_) | Value::Image(_) => value_to_json(&to_feature_value(value)),
         Value::Array(arr) => Json::Array(arr.iter().map(to_json).collect()),
-        Value::Object(obj) => Json::Object(obj.iter().map(|(k, v)| (k.clone(), to_json(v))).collect()),
-    }
-}
-
-/// Writes numbers as JavaScript does (see [`to_string_double`]).
-struct JsNumbers;
-
-impl serde_json::ser::Formatter for JsNumbers {
-    fn write_f64<W: ?Sized + std::io::Write>(&mut self, writer: &mut W, value: f64) -> std::io::Result<()> {
-        writer.write_all(to_string_double(value).as_bytes())
+        Value::Object(obj) => Json::Object(JsonObject::from_iter(obj.iter().map(|(k, v)| (k.clone(), to_json(v))))),
     }
 }
 
@@ -303,10 +293,7 @@ impl serde_json::ser::Formatter for JsNumbers {
 /// and `null` for NaN and infinities.
 #[must_use]
 pub fn stringify(value: &Value) -> String {
-    let mut json = Vec::new();
-    // Writing to a Vec doesn't fail, and serde_json writes UTF-8.
-    let _ = to_json(value).serialize(&mut serde_json::Serializer::with_formatter(&mut json, JsNumbers));
-    String::from_utf8(json).unwrap_or_default()
+    mln_wire::json::to_js_string(&to_json(value))
 }
 
 #[must_use]

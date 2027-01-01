@@ -22,7 +22,6 @@ name = "render-test"
 path = "src/main.rs"
 
 [dependencies]
-geojson.workspace = true
 image_diff.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
@@ -47,6 +46,7 @@ mln_engine = { workspace = true, features = [
   "testing",
 ] }
 mln_style.workspace = true
+mln_wire.workspace = true
 parking_lot.workspace = true
 percent-encoding.workspace = true
 regex = { workspace = true, features = ["std", "perf", "unicode"] }
@@ -56,7 +56,6 @@ thiserror.workspace = true
 
 [dev-dependencies]
 approx.workspace = true
-mln_wire.workspace = true
 tempfile.workspace = true
 
 # Every integration test, in one binary (tests/main.rs). Each test's report and

@@ -78,18 +78,40 @@ pub(crate) fn compare_image(
     closest.ok_or_else(|| "The test has no expected image".to_owned())
 }
 
+fn serde_to_value(json: &serde_json::Value) -> Value {
+    match json {
+        serde_json::Value::Null => Value::Null,
+        serde_json::Value::Bool(b) => Value::Bool(*b),
+        serde_json::Value::Number(n) => {
+            if let Some(u) = n.as_u64() {
+                Value::Uint(u)
+            } else if let Some(i) = n.as_i64() {
+                Value::Int(i)
+            } else {
+                Value::Double(n.as_f64().unwrap_or(0.0))
+            }
+        }
+        serde_json::Value::String(s) => Value::String(s.clone()),
+        serde_json::Value::Array(a) => Value::Array(a.iter().map(serde_to_value).collect()),
+        serde_json::Value::Object(o) => Value::Object(o.iter().map(|(k, v)| (k.clone(), serde_to_value(v))).collect()),
+    }
+}
+
 /// The JSON of query results, as `expected.json` holds them: each feature's
 /// GeoJSON with its `source`, its `sourceLayer` if it has one, and its
 /// `state`.
 #[must_use]
 pub(crate) fn features_json(features: &[Feature]) -> serde_json::Value {
     let features = features.iter().map(|feature| {
-        let mut json = serde_json::Map::from(&geojson::Feature::from(&feature.to_geojson_feature()));
+        let mut json: serde_json::Map<String, serde_json::Value> =
+            serde_json::from_str(&mln_style::feature::geojson::feature_to_string(&feature.to_geojson_feature()))
+                .expect("feature JSON");
         json.insert("source".to_owned(), feature.source.clone().into());
         if !feature.source_layer.is_empty() {
             json.insert("sourceLayer".to_owned(), feature.source_layer.clone().into());
         }
-        json.insert("state".to_owned(), serde_json::Value::from(&Value::Object(feature.state.clone())));
+        let state_str = mln_style::conversion::value_to_json(&Value::Object(feature.state.clone())).to_string();
+        json.insert("state".to_owned(), serde_json::from_str(&state_str).expect("state JSON"));
         serde_json::Value::Object(json)
     });
     serde_json::Value::Array(features.collect())
@@ -100,7 +122,7 @@ pub(crate) fn features_json(features: &[Feature]) -> serde_json::Value {
 /// JS's harness compares them.
 #[must_use]
 pub(crate) fn json_equal(actual: &serde_json::Value, expected: &serde_json::Value) -> bool {
-    deep_equal(&Value::from(actual.clone()), &Value::from(expected.clone()))
+    deep_equal(&serde_to_value(actual), &serde_to_value(expected))
 }
 
 /// A line diff of `actual`'s and `expected`'s pretty JSON, as HTML.

@@ -11,7 +11,7 @@ fn is_supported_script_accepts_scripts_that_font_faces_cover() {
     // The text comes from the global state, as it would from a feature: a
     // literal argument folds at parse time, without font faces.
     let expression =
-        parse_expression(&serde_json::json!(["is-supported-script", ["to-string", ["global-state", "text"]]])).unwrap();
+        parse_expression(&mln_wire::json!(["is-supported-script", ["to-string", ["global-state", "text"]]])).unwrap();
     let evaluate = |text: &str, font_faces: Option<&FontFaces>| {
         let state: GlobalStateMap = [("text".to_owned(), FeatureValue::String(text.to_owned()))].into_iter().collect();
         let context = EvaluationContext::default().with_font_faces(font_faces).with_global_state(Some(&state));
@@ -42,7 +42,7 @@ fn evaluate_feature_with_context_uses_every_input() {
         .with_global_state(Some(&global_state))
         .with_elevation(10.0);
 
-    let all = parse_expression(&serde_json::json!([
+    let all = parse_expression(&mln_wire::json!([
         "all",
         ["==", ["get", "name"], "a"],
         ["==", ["feature-state", "hover"], true],
@@ -56,11 +56,11 @@ fn evaluate_feature_with_context_uses_every_input() {
     #[cfg(feature = "spatial-expressions")]
     {
         let canonical = CanonicalTileID::new(0, 0, 0);
-        let polygon = serde_json::json!({
+        let polygon = mln_wire::json!({
             "type": "Polygon",
             "coordinates": [[[0, 0], [5, 0], [5, 5], [0, 5], [0, 0]]],
         });
-        let within = parse_expression(&serde_json::json!(["within", polygon])).unwrap();
+        let within = parse_expression(&mln_wire::json!(["within", polygon])).unwrap();
         assert_eq!(
             evaluate_feature_with_context(&within, &feature, params.with_canonical_tile_id(Some(&canonical))),
             Ok(Value::Bool(true))
@@ -84,7 +84,7 @@ fn upcase_and_downcase_use_full_case_mapping() {
         ("downcase", "ὈΔΥΣΣΕΎΣ", "ὀδυσσεύς"),
         ("downcase", "Σ", "σ"),
     ] {
-        let expression = parse_expression(&serde_json::json!([operator, text])).unwrap();
+        let expression = parse_expression(&mln_wire::json!([operator, text])).unwrap();
         assert_eq!(
             expression.evaluate(&EvaluationContext::default()),
             Ok(Value::String(expected.to_owned())),
@@ -115,26 +115,26 @@ fn typed_fast_paths_match_value_evaluation_across_feature_and_state() {
         EvaluationContext::new(14.0).with_feature_state(Some(&feature_state)).with_global_state(Some(&global_state));
 
     let cases = [
-        (serde_json::json!(["in", ["get", "class"], ["literal", ["motorway", "trunk"]]]), Value::Bool(true)),
-        (serde_json::json!(["in", ["get", "missing"], ["literal", ["motorway", null]]]), Value::Bool(true)),
-        (serde_json::json!(["in", ["get", "missing"], "motorway"]), Value::Bool(false)),
-        (serde_json::json!(["in", ["get", "class"], "my motorway"]), Value::Bool(true)),
-        (serde_json::json!(["in", ["feature-state", "hover"], ["literal", [true, false]]]), Value::Bool(true)),
-        (serde_json::json!(["typeof", ["get", "rank"]]), Value::String("number".to_owned())),
-        (serde_json::json!(["typeof", ["feature-state", "hover"]]), Value::String("boolean".to_owned())),
-        (serde_json::json!(["typeof", ["get", "missing"]]), Value::String("null".to_owned())),
+        (mln_wire::json!(["in", ["get", "class"], ["literal", ["motorway", "trunk"]]]), Value::Bool(true)),
+        (mln_wire::json!(["in", ["get", "missing"], ["literal", ["motorway", null]]]), Value::Bool(true)),
+        (mln_wire::json!(["in", ["get", "missing"], "motorway"]), Value::Bool(false)),
+        (mln_wire::json!(["in", ["get", "class"], "my motorway"]), Value::Bool(true)),
+        (mln_wire::json!(["in", ["feature-state", "hover"], ["literal", [true, false]]]), Value::Bool(true)),
+        (mln_wire::json!(["typeof", ["get", "rank"]]), Value::String("number".to_owned())),
+        (mln_wire::json!(["typeof", ["feature-state", "hover"]]), Value::String("boolean".to_owned())),
+        (mln_wire::json!(["typeof", ["get", "missing"]]), Value::String("null".to_owned())),
         (
-            serde_json::json!(["concat", ["global-state", "prefix"], ["get", "class"], "-", ["get", "rank"]]),
+            mln_wire::json!(["concat", ["global-state", "prefix"], ["get", "class"], "-", ["get", "rank"]]),
             Value::String("road:motorway-2".to_owned()),
         ),
-        (serde_json::json!(["coalesce", ["get", "missing"], ["feature-state", "weight"], 0]), Value::Number(3.5)),
-        (serde_json::json!(["to-number", ["get", "bad_num"], ["feature-state", "weight"], 0]), Value::Number(3.5)),
+        (mln_wire::json!(["coalesce", ["get", "missing"], ["feature-state", "weight"], 0]), Value::Number(3.5)),
+        (mln_wire::json!(["to-number", ["get", "bad_num"], ["feature-state", "weight"], 0]), Value::Number(3.5)),
         (
-            serde_json::json!(["to-color", ["get", "bad_num"], ["feature-state", "tint"], "#000000"]),
+            mln_wire::json!(["to-color", ["get", "bad_num"], ["feature-state", "tint"], "#000000"]),
             Value::Color(crate::color::Color::parse("#ff0000").unwrap()),
         ),
-        (serde_json::json!(["match", ["get", "rank"], 1, "one", 2, "two", "other"]), Value::String("two".to_owned())),
-        (serde_json::json!(["number", ["get", "bad_num"], ["get", "rank"]]), Value::Number(2.0)),
+        (mln_wire::json!(["match", ["get", "rank"], 1, "one", 2, "two", "other"]), Value::String("two".to_owned())),
+        (mln_wire::json!(["number", ["get", "bad_num"], ["get", "rank"]]), Value::Number(2.0)),
     ];
 
     for (json, expected) in cases {
@@ -151,9 +151,9 @@ fn typed_fast_paths_match_value_evaluation_across_feature_and_state() {
 #[test]
 fn an_error_typed_input_parses_and_evaluates_to_its_error() {
     for json in [
-        serde_json::json!(["step", ["error", "x"], 0, 1, 1]),
-        serde_json::json!(["interpolate", ["linear"], ["error", "x"], 0, 0, 1, 1]),
-        serde_json::json!(["at", 0, ["error", "x"]]),
+        mln_wire::json!(["step", ["error", "x"], 0, 1, 1]),
+        mln_wire::json!(["interpolate", ["linear"], ["error", "x"], 0, 0, 1, 1]),
+        mln_wire::json!(["at", 0, ["error", "x"]]),
     ] {
         let expression = parse_expression(&json).unwrap();
         assert_eq!(expression.evaluate(&EvaluationContext::default()), Err(EvaluationError::new("x")), "{json}");

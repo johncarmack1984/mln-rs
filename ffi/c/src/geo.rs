@@ -3,8 +3,8 @@
 //! converted to the core's types.
 
 use geo_types::Geometry;
-use geojson::GeoJson;
 use mln_engine::geo::{EdgeInsets, Focus, ScreenCoordinate};
+use mln_style::feature::geojson::GeoJson;
 use mln_style::geo::{LatLng, LatLngBounds};
 use mln_style::tile_id::CanonicalTileID;
 
@@ -70,15 +70,14 @@ pub(crate) fn geometry(json: &str, name: &'static str) -> Result<Geometry<f64>, 
     }
     let json = json.to_owned();
     parse_thread::run(move || {
-        let geojson: GeoJson = serde_json::from_str(&json).map_err(|error| {
+        let geojson = mln_style::feature::geojson::parse_str(&json).map_err(|error| {
             let what = if error.is_data() { "is invalid" } else { "is not valid JSON" };
             Error::invalid_argument(format!("{name} {what}: {error}"))
         })?;
-        let GeoJson::Geometry(geometry) = geojson else {
+        let GeoJson::Geometry { geometry, .. } = geojson else {
             return Err(Error::invalid_argument(format!("{name} must contain one GeoJSON Geometry")));
         };
-        mln_style::feature::geojson::geometry(geometry)
-            .map_err(|error| Error::invalid_argument(format!("{name} is invalid: {error}")))
+        Ok(geometry)
     })?
 }
 

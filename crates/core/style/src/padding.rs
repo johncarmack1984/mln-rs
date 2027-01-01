@@ -93,7 +93,7 @@ mod tests {
     /// Padding interpolates side by side, after a number or a shorter array
     /// expands to four sides.
     fn expression(json: &str) -> PropertyExpression<Padding> {
-        let value: serde_json::Value = serde_json::from_str(json).unwrap();
+        let value: mln_wire::json::Value = mln_wire::json::parse_str(json).unwrap();
         let mut error = Error::default();
         let converted = convert_property_value::<Padding>(
             &Convertible::from(&value),
@@ -152,7 +152,7 @@ mod tests {
 
         let convert = |json: &str| {
             let mut error = Error::default();
-            let value: serde_json::Value = serde_json::from_str(json).unwrap();
+            let value: mln_wire::json::Value = mln_wire::json::parse_str(json).unwrap();
             <Padding as Converter>::convert(&Convertible::from(&value), &mut error).ok_or(error.message)
         };
         for (json, expected) in [

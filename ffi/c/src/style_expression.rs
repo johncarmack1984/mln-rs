@@ -62,8 +62,9 @@ unsafe fn optional_text(view: mln_buffer_view, name: &str) -> Result<Option<Stri
     unsafe { owned_text(view, name) }.map(Some)
 }
 
-fn parse_json(text: &str, name: &str) -> Result<serde_json::Value, Error> {
-    serde_json::from_str(text).map_err(|error| Error::invalid_argument(format!("{name} is not valid JSON: {error}")))
+fn parse_json(text: &str, name: &str) -> Result<mln_wire::json::Value, Error> {
+    mln_wire::json::parse_str(text)
+        .map_err(|error| Error::invalid_argument(format!("{name} is not valid JSON: {error}")))
 }
 
 fn type_kind(kind: mln_style_expression_type_kind) -> Option<Type> {
@@ -319,9 +320,11 @@ unsafe fn read_inputs(inputs: *const mln_style_expression_inputs) -> Result<Inpu
 }
 
 fn parse_feature(text: &str) -> Result<Feature<f64>, Error> {
-    let invalid = |error: geojson::Error| Error::invalid_argument(format!("feature is invalid: {error}"));
-    match serde_json::from_value(parse_json(text, "feature")?).map_err(geojson::Error::from).map_err(invalid)? {
-        geojson::GeoJson::Feature(feature) => Feature::try_from(feature).map_err(invalid),
+    let document = parse_json(text, "feature")?;
+    let parsed = mln_style::feature::geojson::from_convertible(&Convertible::from(&document))
+        .map_err(|error| Error::invalid_argument(format!("feature is invalid: {error}")))?;
+    match parsed {
+        mln_style::feature::geojson::GeoJson::Feature { feature, .. } => Ok(feature),
         _ => Err(Error::invalid_argument("feature must contain one GeoJSON Feature")),
     }
 }
@@ -332,7 +335,7 @@ fn parse_object(text: Option<&str>, name: &str) -> Result<Option<ValueObject>, E
     if !document.is_object() {
         return Err(Error::invalid_argument(format!("{name} must contain a JSON object")));
     }
-    match JsonValue::from(document) {
+    match mln_style::conversion::json_to_value(&document) {
         JsonValue::Object(object) => Ok(Some(object)),
         _ => Err(Error::invalid_argument(format!("{name} must contain a JSON object"))),
     }

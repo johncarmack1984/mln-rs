@@ -28,7 +28,7 @@ fn falls_back_to_the_given_default_where_evaluation_fails() {
 #[test]
 fn captured_global_state_serves_where_the_evaluation_carries_none() {
     let functions = Functions::with_builtins();
-    let json = serde_json::json!(["to-number", ["global-state", "width"]]);
+    let json = mln_wire::json!(["to-number", ["global-state", "width"]]);
     let mut ctx = ParsingContext::with_expected(&functions, Type::Number);
     let mut expression =
         PropertyExpression::<f32>::from_expr(ctx.parse_expression(&Convertible::from(&json), None).unwrap());
@@ -57,17 +57,17 @@ fn zoom_interpolation_factor_survives_wire_round_trip() {
     let expected_bezier = bezier.solve(0.5) as f32;
 
     for (json, expected) in [
-        (serde_json::json!(["interpolate", ["linear"], ["zoom"], 0, 0, 2, 10]), 0.5_f32),
-        (serde_json::json!(["interpolate", ["exponential", 2], ["zoom"], 0, 0, 2, 10]), (1.0_f64 / 3.0) as f32),
+        (mln_wire::json!(["interpolate", ["linear"], ["zoom"], 0, 0, 2, 10]), 0.5_f32),
+        (mln_wire::json!(["interpolate", ["exponential", 2], ["zoom"], 0, 0, 2, 10]), (1.0_f64 / 3.0) as f32),
         (
-            serde_json::json!(["interpolate", ["cubic-bezier", 0.25, 0.1, 0.25, 1.0], ["zoom"], 0, 0, 2, 10]),
+            mln_wire::json!(["interpolate", ["cubic-bezier", 0.25, 0.1, 0.25, 1.0], ["zoom"], 0, 0, 2, 10]),
             expected_bezier,
         ),
         (
-            serde_json::json!(["let", "s", 2, ["interpolate", ["exponential", 2], ["zoom"], 0, 0, 2, ["var", "s"]]]),
+            mln_wire::json!(["let", "s", 2, ["interpolate", ["exponential", 2], ["zoom"], 0, 0, 2, ["var", "s"]]]),
             (1.0_f64 / 3.0) as f32,
         ),
-        (serde_json::json!(["step", ["zoom"], 0, 1, 10]), 0.0_f32),
+        (mln_wire::json!(["step", ["zoom"], 0, 1, 10]), 0.0_f32),
     ] {
         let mut ctx = ParsingContext::with_expected(&functions, Type::Number);
         let parsed = ctx.parse_layer_property_expression(&Convertible::from(&json)).unwrap();

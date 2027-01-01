@@ -243,7 +243,7 @@ fn parse_operation(operation: &Json) -> Result<Operation, String> {
             let Json::Object(state) = args.value(1)? else {
                 return Err(format!("setFeatureState's state is an object, not {}", args.value(1)?));
             };
-            let state = state.iter().map(|(key, value)| (key.clone(), Value::from(value.clone()))).collect();
+            let state = state.iter().map(|(key, value)| (key.clone(), json_to_value(value))).collect();
             Ok(Operation::SetFeatureState { feature: args.feature(0)?, state })
         }
         "getFeatureState" => Ok(Operation::GetFeatureState(args.feature(0)?)),
@@ -346,5 +346,24 @@ impl<'a> Args<'a> {
         };
         let source = string("source")?.ok_or_else(|| format!("{} needs a source", self.name))?;
         Ok(FeatureSelector { source, source_layer: string("sourceLayer")?, id })
+    }
+}
+
+fn json_to_value(json: &Json) -> Value {
+    match json {
+        Json::Null => Value::Null,
+        Json::Bool(b) => Value::Bool(*b),
+        Json::Number(n) => {
+            if let Some(u) = n.as_u64() {
+                Value::Uint(u)
+            } else if let Some(i) = n.as_i64() {
+                Value::Int(i)
+            } else {
+                Value::Double(n.as_f64().unwrap_or(0.0))
+            }
+        }
+        Json::String(s) => Value::String(s.clone()),
+        Json::Array(a) => Value::Array(a.iter().map(json_to_value).collect()),
+        Json::Object(o) => Value::Object(o.iter().map(|(k, v)| (k.clone(), json_to_value(v))).collect()),
     }
 }

@@ -174,7 +174,7 @@ mod tests {
             mln_engine::map::Map::new(mln_engine::map::MapOptions::default(), crate::registry(), &pool).unwrap();
         let declared =
             style_projection.map_or_else(String::new, |name| format!(r#","projection":{{"type":"{name}"}}"#));
-        map.set_style_json(&format!(r#"{{"version":8,"sources":{{}},"layers":[]{declared}}}"#)).unwrap();
+        map.set_style_json(format!(r#"{{"version":8,"sources":{{}},"layers":[]{declared}}}"#)).unwrap();
         let geographic = style_projection_is_geographic(&map);
         set_projection(&mut map, Some(projection)).unwrap();
         (map.style().projection().plain_name().unwrap_or_default().to_owned(), geographic)

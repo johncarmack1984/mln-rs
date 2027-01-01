@@ -33,7 +33,7 @@ const COLR_MVG: &[u8] = include_bytes!("../crates/core/engine/tests/fixtures/col
 fn a_maps_fallback_font_face_shapes_its_text() {
     let mut map = StillMap::new(StillOptions {
         map: MapOptions {
-            fallback_font_faces: Some(r#"[{"url": "fonts/khmer.ttf", "unicode-range": ["U+1780-17FF"]}]"#.to_owned()),
+            fallback_font_faces: Some(r#"[{"url": "fonts/khmer.ttf", "unicode-range": ["U+1780-17FF"]}]"#.into()),
             system_fonts: false,
             local_ideographs: false,
             ..MapOptions::default()
@@ -74,7 +74,7 @@ fn a_map_draws_its_text_languages_forms() {
     let render = |text_language: Option<&str>| {
         let mut map = StillMap::new(StillOptions {
             map: MapOptions {
-                fallback_font_faces: Some(r#"[{"url": "fonts/serbian.ttf"}]"#.to_owned()),
+                fallback_font_faces: Some(r#"[{"url": "fonts/serbian.ttf"}]"#.into()),
                 system_fonts: false,
                 local_ideographs: false,
                 text_language: text_language.map(str::to_owned),

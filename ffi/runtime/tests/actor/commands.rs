@@ -171,7 +171,7 @@ fn commands_sent_before_the_map_is_built_wait_for_it() {
 fn a_map_that_fails_to_build_fails_its_commands() {
     let runtime = runtime();
     let mut opts = map_options();
-    opts.map.fallback_font_faces = Some("not JSON".to_owned());
+    opts.map.fallback_font_faces = Some("not JSON".into());
     let (map, created) = create_map(&runtime, opts);
     let repaint = start(|r| map.request_repaint(r));
     assert_eq!(ErrorKind::InvalidArgument, created.wait().unwrap_err().kind);

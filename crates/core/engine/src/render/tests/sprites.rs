@@ -80,7 +80,7 @@ fn signal_style(fail: bool, asset: &str) -> (Arc<crate::Registry>, Arc<Style>) {
     let mut style = Arc::new(
         Style::from_json(
             registry.style(),
-            &r#"{
+            r#"{
                 "version": 8,
                 "sprite": [{
                     "id": "status",
@@ -661,5 +661,5 @@ fn template_sprite_requests_receive_collection_options() {
         }
     }
     let options = seen.lock().clone().expect("plugin prepared template sprite");
-    assert_eq!(serde_json::from_str::<serde_json::Value>(&options).unwrap(), serde_json::json!({"size": 36}));
+    assert_eq!(mln_wire::json::parse_str(&options).unwrap(), mln_wire::json!({"size": 36}));
 }

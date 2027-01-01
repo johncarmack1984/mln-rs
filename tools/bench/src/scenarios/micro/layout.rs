@@ -215,7 +215,7 @@ fn liberty_with_points(fixtures: &Fixtures) -> Style {
     for (id, kind) in [("poi-circles", "circle"), ("poi-heatmap", "heatmap")] {
         layers.push(json!({ "id": id, "type": kind, "source": "openmaptiles", "source-layer": "poi" }));
     }
-    with_sprite(fixtures, Style::from_json(&registry(), &style.to_string()).expect("the style parses"))
+    with_sprite(fixtures, Style::from_json(&registry(), style.to_string()).expect("the style parses"))
 }
 
 /// The street tiles' sources with one fill layer of buildings whose corners
@@ -226,7 +226,7 @@ fn rounded_buildings(fixtures: &Fixtures) -> Style {
         "id": "buildings", "type": "fill", "source": "openmaptiles", "source-layer": "building",
         "paint": { "fill-color": "#d6c8bc", "fill-rounded-corner-distance": 3 },
     }]);
-    Style::from_json(&registry(), &style.to_string()).expect("the style parses")
+    Style::from_json(&registry(), style.to_string()).expect("the style parses")
 }
 
 /// Liberty's sources and sprite with two layers over every point of
@@ -250,7 +250,7 @@ fn ranked_pois(fixtures: &Fixtures) -> Style {
             "layout": { "circle-sort-key": sort_key },
         },
     ]);
-    with_sprite(fixtures, Style::from_json(&registry(), &style.to_string()).expect("the style parses"))
+    with_sprite(fixtures, Style::from_json(&registry(), style.to_string()).expect("the style parses"))
 }
 
 /// Liberty's sources with one layer, its buildings extruded as Liberty
@@ -273,7 +273,7 @@ fn roofed_buildings(fixtures: &Fixtures) -> Style {
             "fill-extrusion-color": "#d6c8bc",
         },
     }]);
-    Style::from_json(&registry(), &style.to_string()).expect("the style parses")
+    Style::from_json(&registry(), style.to_string()).expect("the style parses")
 }
 
 fn lay_out(bench: &mut Bench, layer_type: &str, tile: StreetTile) {

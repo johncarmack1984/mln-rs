@@ -481,8 +481,10 @@ pub(crate) fn style(
 
 /// A layer from its style JSON on source `s`, evaluated at zoom 0 as the
 /// `RenderOrchestrator` evaluates it.
-pub(crate) fn layer(mut json: serde_json::Value) -> std::sync::Arc<dyn crate::layer::layer_type::ErasedEvaluatedLayer> {
-    json["source"] = serde_json::json!("s");
+pub(crate) fn layer(
+    mut json: mln_wire::json::Value,
+) -> std::sync::Arc<dyn crate::layer::layer_type::ErasedEvaluatedLayer> {
+    json["source"] = mln_wire::json!("s");
     let mut error = mln_style::conversion::Error::default();
     let layer = mln_style::layer::convert_layer(
         registry().style(),

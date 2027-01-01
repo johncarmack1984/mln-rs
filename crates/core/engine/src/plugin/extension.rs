@@ -51,8 +51,8 @@ pub fn compile_property_value<T>(json: &str, functions: &Arc<Functions>) -> Plug
 where
     T: mln_style::conversion::Converter + ValueConverter + Clone,
 {
-    let value: serde_json::Value =
-        serde_json::from_str(json).map_err(|err| PluginError::invalid_argument(format!("invalid JSON: {err}")))?;
+    let value =
+        mln_wire::json::parse_str(json).map_err(|err| PluginError::invalid_argument(format!("invalid JSON: {err}")))?;
     let convertible = Convertible::from(&value);
     let mut error = ConversionError::default();
     let Some(prop) = convert_property_value::<T>(

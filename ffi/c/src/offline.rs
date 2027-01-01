@@ -59,7 +59,7 @@ impl LentRegion {
                 northeast: geo::from_lat_lng(pyramid.bounds.northeast()),
             }),
             OfflineRegionDefinition::Geometry(shaped) => {
-                Shape::Geometry(LentText::new(&geojson::Geometry::new((&shaped.geometry).into()).to_string()))
+                Shape::Geometry(LentText::new(&mln_style::feature::geojson::geometry_to_string(&shaped.geometry)))
             }
         };
         LentRegion {

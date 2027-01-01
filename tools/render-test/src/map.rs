@@ -486,9 +486,9 @@ impl TestMap for EngineMap {
     }
 
     fn default_camera(&mut self) -> Result<Camera, MapError> {
-        let root = |name: &str| -> Result<Option<serde_json::Value>, MapError> {
+        let root = |name: &str| -> Result<Option<mln_wire::json::Value>, MapError> {
             let json = self.map.style_root_property(name).map_err(map_error)?;
-            Ok(json.and_then(|json| serde_json::from_str(&json).ok()))
+            Ok(json.and_then(|json| mln_wire::json::parse_str(&json).ok()))
         };
         // A missing or invalid member is its default, as the style parser
         // reads it.
@@ -499,7 +499,7 @@ impl TestMap for EngineMap {
             })
             .unwrap_or_default();
         let number = |name: &str| -> Result<f64, MapError> {
-            Ok(root(name)?.as_ref().and_then(serde_json::Value::as_f64).unwrap_or_default())
+            Ok(root(name)?.as_ref().and_then(mln_wire::json::Value::as_f64).unwrap_or_default())
         };
         Ok(Camera {
             center: Some(center),
@@ -690,9 +690,11 @@ impl TestMap for EngineMap {
     fn query(&mut self, query: &Query) -> Result<Vec<Feature>, MapError> {
         let filter = match &query.filter {
             Some(json) => {
+                let wire =
+                    mln_wire::json::parse_str(&json.to_string()).map_err(|e| MapError::Invalid(e.to_string()))?;
                 let mut error = mln_style::conversion::Error::default();
                 let functions = self.map.registry().functions();
-                let filter = mln_style::filter::convert_filter(&Convertible::from(json), functions, &mut error);
+                let filter = mln_style::filter::convert_filter(&Convertible::from(&wire), functions, &mut error);
                 Some(filter.ok_or(MapError::Invalid(error.message))?)
             }
             None => None,

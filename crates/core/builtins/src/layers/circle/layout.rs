@@ -130,7 +130,7 @@ mod tests {
     use mln_engine::tile::TileData;
     use mln_style::Style;
     use mln_style::feature::{Feature, Identifier, PropertyMap, Value};
-    use serde_json::json;
+    use mln_wire::json;
 
     use super::*;
 
@@ -153,7 +153,7 @@ mod tests {
             ]
         });
         let registry = crate::registry();
-        let style = Style::from_json(registry.style(), &style.to_string()).unwrap();
+        let style = Style::from_json(registry.style(), style.to_string()).unwrap();
         let feature = Feature {
             geometry: Some(Geometry::MultiPoint(geo_types::MultiPoint::from(vec![(100, 100), (200, 200)]))),
             properties: Arc::new(PropertyMap::from_iter([
@@ -177,7 +177,7 @@ mod tests {
 
     /// The order a circle layer with `circle-sort-key` set to `sort_key`
     /// draws three points ranked 2, 0 and 1, by their index.
-    fn order(sort_key: Option<serde_json::Value>) -> Vec<usize> {
+    fn order(sort_key: Option<json::Value>) -> Vec<usize> {
         let mut layer = json!({ "id": "circle", "type": "circle", "source": "source" });
         if let Some(sort_key) = sort_key {
             layer["layout"]["circle-sort-key"] = sort_key;
@@ -188,7 +188,7 @@ mod tests {
             "layers": [layer],
         });
         let registry = crate::registry();
-        let style = Style::from_json(registry.style(), &style.to_string()).expect("the style");
+        let style = Style::from_json(registry.style(), style.to_string()).expect("the style");
         let features = [2.0, 0.0, 1.0]
             .into_iter()
             .enumerate()
@@ -258,7 +258,7 @@ mod tests {
                 "layout": {"circle-sort-key": ["*", ["get", "rank"], ["test:tile-sign"]]}
             }],
         });
-        let style = Style::from_json(registry.style(), &style.to_string()).expect("the style");
+        let style = Style::from_json(registry.style(), style.to_string()).expect("the style");
         let features: Vec<_> = [2.0, 0.0, 1.0]
             .into_iter()
             .enumerate()

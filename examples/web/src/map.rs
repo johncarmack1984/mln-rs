@@ -254,7 +254,7 @@ impl WebMap {
             size,
             scale_factor: pixel_ratio,
             terrain: mln_engine::map::TerrainOptions { drape_memory_limit, ..Default::default() },
-            fallback_font_faces,
+            fallback_font_faces: fallback_font_faces.map(Into::into),
             local_ideographs,
             ..Default::default()
         };

@@ -355,19 +355,19 @@ mod tests {
     /// evaluate, whatever the backend.
     #[test]
     fn fraction_digit_limits_out_of_range_fail_to_evaluate() {
-        let evaluate = |options: serde_json::Value| {
+        let evaluate = |options: mln_wire::json::Value| {
             // A number from the feature, so that parsing doesn't evaluate it.
-            let document = serde_json::json!(["number-format", ["to-number", ["get", "n"], 1.5], options]);
+            let document = mln_wire::json!(["number-format", ["to-number", ["get", "n"], 1.5], options]);
             let mut ctx = ParsingContext::new(&Functions::with_builtins());
             let expression = ctx.parse_expression(&Convertible::from(&document), None).expect("parses");
             let feature = StubGeometryTileFeature::new(PropertyMap::default());
             expression.evaluate(&EvaluationContext::from_feature(Some(&feature)))
         };
-        assert!(evaluate(serde_json::json!({"min-fraction-digits": 100})).is_ok());
-        assert!(evaluate(serde_json::json!({"min-fraction-digits": -1})).is_err());
-        assert!(evaluate(serde_json::json!({"max-fraction-digits": 101})).is_err());
-        assert!(evaluate(serde_json::json!({"min-fraction-digits": ["/", 0, 0]})).is_err());
-        assert!(evaluate(serde_json::json!({"min-fraction-digits": 2, "max-fraction-digits": 2})).is_ok());
-        assert!(evaluate(serde_json::json!({"min-fraction-digits": 4, "max-fraction-digits": 2})).is_err());
+        assert!(evaluate(mln_wire::json!({"min-fraction-digits": 100})).is_ok());
+        assert!(evaluate(mln_wire::json!({"min-fraction-digits": -1})).is_err());
+        assert!(evaluate(mln_wire::json!({"max-fraction-digits": 101})).is_err());
+        assert!(evaluate(mln_wire::json!({"min-fraction-digits": ["/", 0, 0]})).is_err());
+        assert!(evaluate(mln_wire::json!({"min-fraction-digits": 2, "max-fraction-digits": 2})).is_ok());
+        assert!(evaluate(mln_wire::json!({"min-fraction-digits": 4, "max-fraction-digits": 2})).is_err());
     }
 }

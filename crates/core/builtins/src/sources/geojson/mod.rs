@@ -18,7 +18,6 @@ pub mod tile;
 
 use std::sync::{Arc, Weak};
 
-use geojson::GeoJson;
 use mln_engine::MapMode;
 use mln_engine::exec::pool::TaskGroup;
 use mln_engine::query::FeatureExtensionValue;
@@ -31,6 +30,7 @@ use mln_engine::tile::{FeatureParts, TileData};
 use mln_style::crs::WorldMapping;
 use mln_style::error::Error;
 use mln_style::expression::{Expr, evaluate_accumulated, from_expression_value};
+use mln_style::feature::geojson::GeoJson;
 use mln_style::feature::{Feature, PropertyMap, Value};
 use mln_style::range::Range;
 use mln_style::source::SourceData;
@@ -364,18 +364,15 @@ pub fn create_geojson_data_in(
     options: &Arc<GeoJSONOptions>,
     world: &WorldMapping,
 ) -> Result<Arc<dyn GeoJSONData>, Error> {
-    let collection = matches!(geojson, GeoJson::FeatureCollection(_));
-    let features = SourceFeatures::new(geojson, options).map_err(|e| Error::invalid_argument(e.to_string()))?;
+    let collection = geojson.is_feature_collection();
+    let features = SourceFeatures::new(geojson, options);
     create(features, collection, options, world)
 }
 
 /// The data of GeoJSON text `data`, built with `options`. Text that isn't
 /// GeoJSON, or GeoJSON that can't be built, is logged and builds nothing.
 fn build_geojson(data: &[u8], options: &GeoJsonSourceOptions, world: &WorldMapping) -> Option<Arc<dyn GeoJSONData>> {
-    let parsed = std::str::from_utf8(data)
-        .map_err(|e| e.to_string())
-        .and_then(|text| serde_json::from_str(text).map_err(|e| e.to_string()));
-    match parsed {
+    match mln_style::feature::geojson::parse_bytes(data) {
         Ok(geojson) => build_logged(geojson, options, world),
         Err(e) => {
             tracing::error!(target: PARSE_STYLE, error = %e, "Failed to parse GeoJSON data");

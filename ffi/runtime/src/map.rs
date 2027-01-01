@@ -638,13 +638,18 @@ impl Map {
         self.load_style(StyleLoad::Url(url), reply)
     }
 
-    /// Loads the map's style from JSON text.
-    pub fn set_style_json(&self, json: impl Into<String>, reply: Reply<Applied>) -> Result<(), Error> {
-        let json = json.into();
-        if json.is_empty() {
+    /// Loads the map's style from JSON text, `mln_wire` JSON bytes, or a
+    /// parsed [`mln_wire::json::Value`].
+    pub fn set_style_json(
+        &self,
+        input: impl Into<mln_wire::json::JsonInput>,
+        reply: Reply<Applied>,
+    ) -> Result<(), Error> {
+        let input = input.into();
+        if input.is_empty() {
             return Err(Error::invalid_argument("style JSON must not be empty"));
         }
-        self.load_style(StyleLoad::Json(json), reply)
+        self.load_style(StyleLoad::Inline(input), reply)
     }
 
     fn load_style(&self, load: StyleLoad, reply: Reply<Applied>) -> Result<(), Error> {
@@ -664,16 +669,17 @@ impl Map {
         self.query(reply, |map| Ok(map.style_url().filter(|url| !url.is_empty()).map(str::to_owned)))
     }
 
-    /// Adds a source to the style from its JSON. See
+    /// Adds a source to the style from its JSON (UTF-8 text, `mln_wire` bytes,
+    /// or parsed [`mln_wire::json::Value`]). See
     /// `mln_engine::map::Map::add_source_json` for the errors.
     pub fn add_style_source_json(
         &self,
         source_id: impl Into<String>,
-        json: impl Into<String>,
+        input: impl Into<mln_wire::json::JsonInput>,
         reply: Reply<Applied>,
     ) -> Result<(), Error> {
-        let (source_id, json) = (source_id.into(), json.into());
-        self.command(reply, move |map| map.add_style_source_json(&source_id, &json))
+        let (source_id, input) = (source_id.into(), input.into());
+        self.command(reply, move |map| map.add_style_source_json(&source_id, &input))
     }
 
     /// Removes a source from the style.
@@ -686,12 +692,12 @@ impl Map {
     /// above every layer.
     pub fn add_style_layer_json(
         &self,
-        json: impl Into<String>,
+        input: impl Into<mln_wire::json::JsonInput>,
         before_layer_id: Option<String>,
         reply: Reply<Applied>,
     ) -> Result<(), Error> {
-        let json = json.into();
-        self.command(reply, move |map| map.add_style_layer_json(&json, before_layer_id.as_deref()))
+        let input = input.into();
+        self.command(reply, move |map| map.add_style_layer_json(&input, before_layer_id.as_deref()))
     }
 
     /// Adds `layer` to the style, below `before_layer_id` or above every
@@ -723,11 +729,11 @@ impl Map {
         &self,
         layer_id: impl Into<String>,
         name: impl Into<String>,
-        json: impl Into<String>,
+        input: impl Into<mln_wire::json::JsonInput>,
         reply: Reply<Applied>,
     ) -> Result<(), Error> {
-        let (layer_id, name, json) = (layer_id.into(), name.into(), json.into());
-        self.command(reply, move |map| map.set_style_layer_property(&layer_id, &name, &json))
+        let (layer_id, name, input) = (layer_id.into(), name.into(), input.into());
+        self.command(reply, move |map| map.set_style_layer_property(&layer_id, &name, &input))
     }
 
     /// A property of a layer as JSON, or `None` when the layer doesn't set it.
@@ -745,11 +751,11 @@ impl Map {
     pub fn set_style_root_property(
         &self,
         name: impl Into<String>,
-        json: impl Into<String>,
+        input: impl Into<mln_wire::json::JsonInput>,
         reply: Reply<Applied>,
     ) -> Result<(), Error> {
-        let (name, json) = (name.into(), json.into());
-        self.command(reply, move |map| map.set_style_root_property(&name, &json))
+        let (name, input) = (name.into(), input.into());
+        self.command(reply, move |map| map.set_style_root_property(&name, &input))
     }
 
     /// A root property of the style as JSON, or `None` when neither the

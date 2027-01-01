@@ -13,7 +13,7 @@ use mln_style::layer::SourceKind;
 use mln_style::source::SourceData;
 use mln_style::sources::tileset::{TilesetSourceOptions, VectorSourceType};
 use mln_style::tileset::{PartialTileset, Tileset};
-use serde_json::json;
+use mln_wire::json;
 
 use super::layer;
 use super::tile_jobs_test::{Manual, icons, points};

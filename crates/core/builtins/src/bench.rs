@@ -237,20 +237,20 @@ mod tests {
         // Offset along the line; and drawn here at a size, from the
         // feature, that the zoom that spaces the anchors shrinks to nothing.
         for layout in [
-            serde_json::json!({"text-offset": [12, 0]}),
-            serde_json::json!({"text-size": ["interpolate", ["linear"], ["zoom"], 0, ["*", 8, ["length", ["get", "name"]]], 18, 0]}),
+            mln_wire::json!({"text-offset": [12, 0]}),
+            mln_wire::json!({"text-size": ["interpolate", ["linear"], ["zoom"], 0, ["*", 8, ["length", ["get", "name"]]], 18, 0]}),
         ] {
             let mut layout = layout;
-            layout["text-field"] = serde_json::json!(["get", "name"]);
-            layout["text-font"] = serde_json::json!(["Test"]);
-            layout["symbol-placement"] = serde_json::json!("line");
-            let style = serde_json::json!({
+            layout["text-field"] = mln_wire::json!(["get", "name"]);
+            layout["text-font"] = mln_wire::json!(["Test"]);
+            layout["symbol-placement"] = mln_wire::json!("line");
+            let style = mln_wire::json!({
                 "version": 8,
                 "glyphs": "local://glyphs/{fontstack}/{range}.pbf",
                 "sources": {"s": {"type": "vector", "tiles": ["local://tiles/{z}-{x}-{y}.mvt"], "maxzoom": 0}},
-                "layers": [{"id": "names", "type": "symbol", "source": "s", "source-layer": "l", "layout": layout}],
+                "layers": [{"id": "names", "type": "symbol", "source": "s", "source-layer": "l", "layout": layout.clone()}],
             });
-            let style = Style::from_json(crate::registry().style(), &style.to_string()).unwrap();
+            let style = Style::from_json(crate::registry().style(), style.to_string()).unwrap();
             let data = TileData::Features(Arc::new(vec![feature(
                 1,
                 Geometry::LineString(LineString::from(vec![(200, 1000), (8000, 1000)])),

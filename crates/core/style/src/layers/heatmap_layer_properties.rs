@@ -41,9 +41,23 @@ pub struct HeatmapPaintProperties<S: Stage = Transitionable> {
 )]
 pub fn default_heatmap_color() -> ColorRampPropertyValue {
     let mut error = Error::default();
-    let raw_value = serde_json::json!(
-        ["interpolate", ["linear"], ["heatmap-density"], 0, "rgba(0, 0, 255, 0)", 0.1,
-        "royalblue", 0.3, "cyan", 0.5, "lime", 0.7, "yellow", 1, "red"]
+    let raw_value = mln_wire::json::Value::Array(
+        vec![
+            mln_wire::json::Value::String("interpolate".to_owned()),
+            mln_wire::json::Value::Array(vec![mln_wire::json::Value::String("linear"
+            .to_owned())]),
+            mln_wire::json::Value::Array(vec![mln_wire::json::Value::String("heatmap-density"
+            .to_owned())]), mln_wire::json::Value::Uint(0u64),
+            mln_wire::json::Value::String("rgba(0, 0, 255, 0)".to_owned()),
+            mln_wire::json::Value::Double(0.1f64),
+            mln_wire::json::Value::String("royalblue".to_owned()),
+            mln_wire::json::Value::Double(0.3f64), mln_wire::json::Value::String("cyan"
+            .to_owned()), mln_wire::json::Value::Double(0.5f64),
+            mln_wire::json::Value::String("lime".to_owned()),
+            mln_wire::json::Value::Double(0.7f64), mln_wire::json::Value::String("yellow"
+            .to_owned()), mln_wire::json::Value::Uint(1u64),
+            mln_wire::json::Value::String("red".to_owned())
+        ],
     );
     convert_color_ramp_property_value(
             &Convertible::from(&raw_value),

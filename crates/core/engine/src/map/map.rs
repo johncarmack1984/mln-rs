@@ -37,7 +37,7 @@ use crate::exec::pool::Pool;
 use crate::geo::ScreenCoordinate;
 use crate::map::events::{MapEvent, RenderFrameStatus};
 use crate::map::feature_state::FeatureStateStore;
-use crate::map::options::{MapOptions, UnusedStyleImagePolicy};
+use crate::map::options::{FallbackFontFaces, MapOptions, UnusedStyleImagePolicy};
 use crate::map::snapshot::{CameraSettings, FreeCamera, MapSnapshot, TileSettings};
 use crate::map::style_loader::{LoadEvent, StyleLoader};
 use crate::map::target::AttachedTarget;
@@ -218,8 +218,11 @@ impl Map {
         let registry = Arc::clone(context.registry());
         let pool = context.pool().clone();
         let mut map = Self::build(file_source, options, registry, &pool, Some(context))?;
-        if let Some(json) = &options.fallback_font_faces {
-            map.set_fallback_font_faces(json)?;
+        if let Some(fallback) = &options.fallback_font_faces {
+            match fallback {
+                FallbackFontFaces::Json(input) => map.set_fallback_font_faces(input)?,
+                FallbackFontFaces::Parsed(faces) => map.loader.set_fallback_font_faces(Some(Arc::clone(faces))),
+            }
         } else if options.system_fonts {
             #[cfg(feature = "system-fonts")]
             map.set_fallback_font_face_list(crate::text::system_fonts::font_face().into_iter().collect());
@@ -1240,24 +1243,35 @@ impl Map {
     }
 
     /// Adds the [source](https://maplibre.org/maplibre-style-spec/sources/)
-    /// that `json` describes, with the ID `id`.
+    /// that `input` (UTF-8 JSON text, `mln_wire` JSON bytes, or a parsed
+    /// [`mln_wire::json::Value`]) describes, with the ID `id`.
     ///
     /// Fails with [`ErrorKind::InvalidState`](mln_style::error::ErrorKind) while the
     /// style isn't loaded, with `AlreadyExists` if the style has a source
-    /// named `id`, and with `InvalidArgument` if `json` isn't a valid source
+    /// named `id`, and with `InvalidArgument` if `input` isn't a valid source
     /// or a layer that names `id` can't draw it.
-    pub fn add_source_json(&mut self, id: &str, json: &str) -> Result<(), Error> {
+    pub fn add_source_json<'a>(
+        &mut self,
+        id: &str,
+        input: impl Into<mln_wire::json::JsonSlice<'a>>,
+    ) -> Result<(), Error> {
         if !self.loader.document_loaded() {
             return Err(Error::invalid_state("style is not loaded"));
         }
         if self.style.source(id).is_some() {
             return Err(Error::already_exists(format!("source \"{id}\" already exists")));
         }
-        let value: serde_json::Value = serde_json::from_str(json)
-            .map_err(|error| Error::invalid_argument(format!("style source \"{id}\" is not valid JSON: {error}")))?;
+        let input = input.into();
+        let what = match input {
+            mln_wire::json::JsonSlice::Wire(_) => "is not valid wire JSON",
+            _ => "is not valid JSON",
+        };
+        let value = input
+            .to_cow()
+            .map_err(|error| Error::invalid_argument(format!("style source \"{id}\" {what}: {error}")))?;
         let mut error = mln_style::conversion::Error::default();
         let registry = Arc::clone(self.style.registry());
-        let Some(source) = convert_source(&Convertible::from(&value), &mut error, id, &registry) else {
+        let Some(source) = convert_source(&Convertible::from(value.as_ref()), &mut error, id, &registry) else {
             return Err(Error::invalid_argument(format!("style source \"{id}\": {}", error.message)));
         };
         self.add_source(source)
@@ -1288,12 +1302,12 @@ impl Map {
         self.style.sources().iter()
     }
 
-    /// Parses and loads the style document `json` synchronously, replacing the
+    /// Parses and loads the style document `input` synchronously, replacing the
     /// style and cancelling any URL load. Returns the parse error if the
     /// document failed to parse (leaving the previous style in place and
     /// reporting [`MapEvent::LoadingFailed`]).
-    pub fn set_style_json(&mut self, json: &str) -> Result<(), StyleLoadError> {
-        let events = self.loader.load_json(self.style.registry(), json);
+    pub fn set_style_json(&mut self, input: impl Into<mln_wire::json::JsonInput>) -> Result<(), StyleLoadError> {
+        let events = self.loader.load_json(self.style.registry(), input.into());
         let failure = events.iter().find_map(|event| match event {
             LoadEvent::Failed(error) => Some(error.clone()),
             _ => None,
@@ -1325,8 +1339,13 @@ impl Map {
     }
 
     /// Adds a style layer from JSON below `before_layer_id` or on top.
-    pub fn add_style_layer_json(&mut self, json: &str, before_layer_id: Option<&str>) -> Result<(), Error> {
-        self.edit_loaded_style(|style| style.add_layer_json(json, before_layer_id))
+    pub fn add_style_layer_json<'a>(
+        &mut self,
+        input: impl Into<mln_wire::json::JsonSlice<'a>>,
+        before_layer_id: Option<&str>,
+    ) -> Result<(), Error> {
+        let input = input.into();
+        self.edit_loaded_style(|style| style.add_layer_json(input, before_layer_id))
     }
 
     /// Adds a typed style [`Layer`] below `before_layer_id` or on top.
@@ -1340,13 +1359,23 @@ impl Map {
     }
 
     /// Sets a paint or layout property of a layer from JSON.
-    pub fn set_style_layer_property(&mut self, layer_id: &str, name: &str, json: &str) -> Result<(), Error> {
-        self.edit_loaded_style(|style| style.set_layer_property_json(layer_id, name, json))
+    pub fn set_style_layer_property<'a>(
+        &mut self,
+        layer_id: &str,
+        name: &str,
+        input: impl Into<mln_wire::json::JsonSlice<'a>>,
+    ) -> Result<(), Error> {
+        let input = input.into();
+        self.edit_loaded_style(|style| style.set_layer_property_json(layer_id, name, input))
     }
 
     /// Adds a style source from JSON.
-    pub fn add_style_source_json(&mut self, source_id: &str, json: &str) -> Result<(), Error> {
-        self.add_source_json(source_id, json)
+    pub fn add_style_source_json<'a>(
+        &mut self,
+        source_id: &str,
+        input: impl Into<mln_wire::json::JsonSlice<'a>>,
+    ) -> Result<(), Error> {
+        self.add_source_json(source_id, input)
     }
 
     /// Removes a source from the loaded style and clears all feature state for
@@ -1528,8 +1557,13 @@ impl Map {
     }
 
     /// Sets a root property of the loaded style from JSON.
-    pub fn set_style_root_property(&mut self, name: &str, json: &str) -> Result<(), Error> {
-        self.edit_loaded_style(|style| style.set_root_property_json(name, json))
+    pub fn set_style_root_property<'a>(
+        &mut self,
+        name: &str,
+        input: impl Into<mln_wire::json::JsonSlice<'a>>,
+    ) -> Result<(), Error> {
+        let input = input.into();
+        self.edit_loaded_style(|style| style.set_root_property_json(name, input))
     }
 
     /// Reads a root property of the style as JSON, or `None` when unset.
@@ -1538,8 +1572,13 @@ impl Map {
     }
 
     /// Sets a `global-state` property on the loaded style from JSON.
-    pub fn set_global_state_property(&mut self, name: &str, json: &str) -> Result<(), Error> {
-        self.edit_loaded_style(|style| style.set_global_state_property_json(name, json))
+    pub fn set_global_state_property<'a>(
+        &mut self,
+        name: &str,
+        input: impl Into<mln_wire::json::JsonSlice<'a>>,
+    ) -> Result<(), Error> {
+        let input = input.into();
+        self.edit_loaded_style(|style| style.set_global_state_property_json(name, input))
     }
 
     /// The URL of the style document, or `None` for a style loaded from
@@ -1555,13 +1594,16 @@ impl Map {
     /// PBFs, and draw the glyphs that come from local fonts (`LocalGlyphs`)
     /// before the device's fonts do.
     ///
-    /// `json` is an array of font files, each an object with a `url` and an
+    /// `input` is an array of font files, each an object with a `url` and an
     /// optional `unicode-range`, as in a font face of a style's `font-faces`.
     /// It fails with [`ErrorKind::InvalidArgument`](mln_style::error::ErrorKind) if
-    /// `json` isn't such an array. Without a font-face shaper, the map ignores
+    /// `input` isn't such an array. Without a font-face shaper, the map ignores
     /// them, as it ignores a style's `font-faces`.
-    pub fn set_fallback_font_faces(&mut self, json: &str) -> Result<(), Error> {
-        let faces = mln_style::parse_fallback_font_faces(json)?;
+    pub fn set_fallback_font_faces<'a>(
+        &mut self,
+        input: impl Into<mln_wire::json::JsonSlice<'a>>,
+    ) -> Result<(), Error> {
+        let faces = mln_style::parse_fallback_font_faces(input)?;
         self.set_fallback_font_face_list(faces.iter().map(FontFace::from).collect());
         Ok(())
     }
@@ -2449,13 +2491,13 @@ impl Map {
     pub fn sources_json(&self) -> String {
         let sources =
             self.sources().map(|source| (source.id().to_owned(), serialize_source_json(&self.registry, source)));
-        serde_json::Value::Object(sources.collect()).to_string()
+        mln_wire::json::Value::Object(sources.collect()).to_string()
     }
 }
 
-fn serialize_source_json(registry: &Registry, source: &Source) -> serde_json::Value {
+fn serialize_source_json(registry: &Registry, source: &Source) -> mln_wire::json::Value {
     let mut json = source.serialize();
-    if let (Some(attribution), serde_json::Value::Object(members)) =
+    if let (Some(attribution), mln_wire::json::Value::Object(members)) =
         (registry.source_attribution(source).filter(|attribution| !attribution.is_empty()), &mut json)
     {
         members.insert("attribution".to_owned(), attribution.into());

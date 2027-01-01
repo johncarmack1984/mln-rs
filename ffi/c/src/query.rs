@@ -104,7 +104,7 @@ unsafe fn filter(view: mln_buffer_view, functions: &Arc<Functions>) -> Result<Op
     }
     let (json, functions) = (json.to_owned(), Arc::clone(functions));
     parse_thread::run(move || {
-        let document: serde_json::Value = serde_json::from_str(&json)
+        let document = mln_wire::json::parse_str(&json)
             .map_err(|error| Error::invalid_argument(format!("query filter is not valid JSON: {error}")))?;
         let mut error = mln_style::conversion::Error::default();
         mln_style::filter::convert_filter(&mln_style::conversion::Convertible::from(&document), &functions, &mut error)
@@ -188,7 +188,7 @@ unsafe fn source_id(view: mln_buffer_view) -> Result<String, Error> {
 }
 
 fn feature_json(feature: &mln_engine::tile::feature::Feature) -> LentText {
-    LentText::new(&geojson::Feature::from(&feature.to_geojson_feature()).to_string())
+    LentText::new(&mln_style::feature::geojson::feature_to_string(&feature.to_geojson_feature()))
 }
 
 /// The texts of rendered features, which their result lends.
@@ -258,13 +258,7 @@ impl CompletionValue for SourceFeatures {
 }
 
 fn feature_collection(features: &[mln_style::feature::Feature<f64>]) -> LentText {
-    // Not `collect()`: geojson's `FromIterator` gives an empty collection the
-    // bounding box `[]`, which isn't valid GeoJSON.
-    let collection = geojson::FeatureCollection {
-        features: features.iter().map(geojson::Feature::from).collect(),
-        ..geojson::FeatureCollection::default()
-    };
-    LentText::new(&collection.to_string())
+    LentText::new(&mln_style::feature::geojson::feature_collection_to_string(features))
 }
 
 /// `mln_map_query_rendered_features()`.

@@ -64,8 +64,8 @@
 //! In the browser, the tile workers' Web Workers build theirs with the same
 //! calls.
 //!
-//! GeoJSON is the `geojson` crate's and feature geometry is `geo_types`'.
-//! Both crates are re-exported.
+//! GeoJSON is [`geojson`] (`mln_style::feature::geojson`) and feature geometry is `geo_types`'.
+//! Both are re-exported.
 //!
 //! The `default-backends` feature enables and re-exports each target's native
 //! backends: `mln_mtl` (`metal`) on Apple platforms, `mln_d3d12` (`d3d12`),
@@ -117,10 +117,10 @@
 #![cfg_attr(not(test), warn(clippy::unreachable, clippy::print_stdout, clippy::print_stderr))]
 
 pub use geo_types;
-pub use geojson;
 pub use glam;
 pub mod layer;
 pub use mln_builtins::{self, BuiltinSourcesExt, Features, GeoJsonSourceOptions, Page, parse_geojson, registry};
+pub use mln_style::feature::geojson;
 /// Creates a shared [`Context`] populated with the built-in [`registry`].
 pub fn context(options: &ContextOptions) -> Result<Context, Error> {
     Context::with_registry(options, registry())

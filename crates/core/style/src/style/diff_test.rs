@@ -206,7 +206,7 @@ fn images_differ_by_id_and_value() {
 #[test]
 fn global_state_that_a_visibility_reads_relays_its_layer() {
     let mut stateful = style();
-    let visibility = serde_json::json!(["case", ["to-boolean", ["global-state", "show"]], "visible", "none"]);
+    let visibility = mln_wire::json!(["case", ["to-boolean", ["global-state", "show"]], "visible", "none"]);
     stateful
         .apply(Edit::SetLayerProperty { layer: "dots".to_owned(), name: "visibility".to_owned(), value: visibility })
         .unwrap();

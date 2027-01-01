@@ -74,13 +74,13 @@ mod tests {
     #[test]
     fn invalid_elements_are_parse_errors() {
         for json in [r#"["semiliteral", [[1, 2]]]"#, r#"["semiliteral", [{}]]"#] {
-            let document: serde_json::Value = serde_json::from_str(json).unwrap();
+            let document: mln_wire::json::Value = mln_wire::json::parse_str(json).unwrap();
             let mut ctx = ParsingContext::new(&Functions::with_builtins());
             assert!(ctx.parse_expression(&Convertible::from(&document), None).is_none(), "{json}");
             assert!(ctx.has_errors(), "{json}");
         }
         for json in [r#"["semiliteral", [1]]"#, r#"["semiliteral", [["zoom"], 1]]"#] {
-            let document: serde_json::Value = serde_json::from_str(json).unwrap();
+            let document: mln_wire::json::Value = mln_wire::json::parse_str(json).unwrap();
             let mut ctx = ParsingContext::with_expected(&Functions::with_builtins(), Type::array_n(Type::Number, 2));
             assert!(ctx.parse_layer_property_expression(&Convertible::from(&document)).is_none(), "{json}");
         }
@@ -88,7 +88,7 @@ mod tests {
 
     #[test]
     fn evaluation_fails_with_the_first_failing_element() {
-        let document = serde_json::json!(["semiliteral", [["number", ["get", "x"]], ["error", "second"]]]);
+        let document = mln_wire::json!(["semiliteral", [["number", ["get", "x"]], ["error", "second"]]]);
         let expression = ParsingContext::new(&Functions::with_builtins())
             .parse_expression(&Convertible::from(&document), None)
             .unwrap();

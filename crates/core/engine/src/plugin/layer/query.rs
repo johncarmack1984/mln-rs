@@ -3,7 +3,6 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
-use geojson::GeoJson;
 use glam::Vec2 as GlamVec2;
 use mln_plugin::backend::{FrameQueryCxMutBackend, FrameQueryCxReadBackend, HitCxBackend};
 use mln_plugin::{
@@ -409,16 +408,12 @@ pub(super) struct EngineFrameQueryCxRw<'a> {
 
 /// Parses a GeoJSON Feature object and appends it to `hits`.
 pub fn push_geojson_feature(hits: &mut Vec<Feature>, geojson_feature: &str) -> PluginResult<()> {
-    let parsed: GeoJson = serde_json::from_str(geojson_feature)
+    let parsed = mln_style::feature::geojson::parse_str(geojson_feature)
         .map_err(|e| PluginError::invalid_argument(format!("invalid GeoJSON: {e}")))?;
-    let GeoJson::Feature(feat) = parsed else {
+    let mln_style::feature::geojson::GeoJson::Feature { feature, .. } = parsed else {
         return Err(PluginError::invalid_argument("geojson_feature must be a GeoJSON Feature object"));
     };
-    let mut features = mln_style::feature::geojson::features(GeoJson::Feature(feat))
-        .map_err(|e| PluginError::invalid_argument(format!("invalid GeoJSON feature: {e}")))?;
-    if let Some(converted) = features.pop() {
-        hits.push(Feature::from(converted));
-    }
+    hits.push(Feature::from(feature));
     Ok(())
 }
 

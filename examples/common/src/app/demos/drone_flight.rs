@@ -2,9 +2,10 @@
 
 use std::sync::Arc;
 
-use geojson::{GeoJson, Geometry, GeometryValue, Position};
+use geo_types::{Geometry, LineString};
 use mln_builtins::sources::geojson as geojson_source;
 use mln_engine::camera::{CameraOptions, CameraUpdate, CameraUpdateMode};
+use mln_style::feature::geojson::GeoJson;
 use mln_style::geo::LatLng;
 use mln_style::sources::geojson::GeoJSONOptions;
 use mln_style::types::HeightMode;
@@ -51,12 +52,27 @@ impl Default for DroneFlight {
 }
 
 impl DroneFlight {
-    fn route(&self) -> GeoJson {
+    fn route_json(&self) -> serde_json::Value {
         let mut coordinates = Vec::with_capacity(PATH.len() + 2);
-        coordinates.push(Position::from(PATH[0]));
-        coordinates.extend(PATH.map(|[x, y]| Position::from([x, y, self.clearance])));
-        coordinates.push(Position::from(PATH[PATH.len() - 1]));
-        GeoJson::Geometry(Geometry::new(GeometryValue::LineString { coordinates }))
+        coordinates.push(json!(PATH[0]));
+        coordinates.extend(PATH.map(|[x, y]| json!([x, y, self.clearance])));
+        coordinates.push(json!(PATH[PATH.len() - 1]));
+        json!({ "type": "LineString", "coordinates": coordinates })
+    }
+
+    fn route(&self) -> GeoJson {
+        let mut coords = Vec::with_capacity(PATH.len() + 2);
+        let mut heights = Vec::with_capacity(PATH.len() + 2);
+        coords.push(geo_types::Coord { x: PATH[0][0], y: PATH[0][1] });
+        heights.push(0.0_f32);
+        for [x, y] in PATH {
+            coords.push(geo_types::Coord { x, y });
+            heights.push(self.clearance as f32);
+        }
+        let last = PATH[PATH.len() - 1];
+        coords.push(geo_types::Coord { x: last[0], y: last[1] });
+        heights.push(0.0_f32);
+        GeoJson::Geometry { geometry: Geometry::LineString(LineString::new(coords)), heights: Some(heights) }
     }
 
     fn attach(&self, cx: &mut Scene<'_>) {
@@ -82,7 +98,7 @@ impl DroneFlight {
         cx.add_source_json(
             FLIGHT,
             &json!({
-                "type": "geojson", "heightMode": "ground", "lineMetrics": true, "data": self.route()
+                "type": "geojson", "heightMode": "ground", "lineMetrics": true, "data": self.route_json()
             })
             .to_string(),
         );

@@ -12,7 +12,8 @@ use mln_runtime::{ErrorKind, ImageSourceContent, Map, Reply, ResourceRequest, So
 use mln_style::bitmap::PremultipliedImage;
 use mln_style::geo::LatLng;
 use mln_style::size::Size;
-use serde_json::{Value, json};
+use mln_wire::json;
+use mln_wire::json::Value;
 
 use crate::support::{EMPTY_STYLE, TestRuntime, map, runtime, start, wait, wait_err};
 
@@ -44,7 +45,7 @@ fn styled_map() -> (TestRuntime, Map) {
 
 /// A source of the style as the style JSON that the runtime reports.
 fn source_json(map: &Map, id: &str) -> Option<Value> {
-    wait(|r| map.style_source_json(id, r)).map(|json| serde_json::from_str(&json).unwrap())
+    wait(|r| map.style_source_json(id, r)).map(|json| json::parse_str(&json).unwrap())
 }
 
 /// The runtime reports each source as its style JSON with the attribution
@@ -63,11 +64,11 @@ fn the_style_reports_each_source_as_its_json() {
     assert_eq!(source_json(&map, "geojson").unwrap()["data"], "fixture://second.geojson");
     assert_eq!(source_json(&map, "missing"), None);
 
-    let listed: Value = serde_json::from_str(&wait(|r| map.style_sources_json(r))).unwrap();
-    let ids: Vec<_> = listed.as_object().unwrap().keys().cloned().collect();
+    let listed: Value = json::parse_str(&wait(|r| map.style_sources_json(r))).unwrap();
+    let ids: Vec<_> = listed.as_object().unwrap().keys().map(str::to_owned).collect();
     assert_eq!(ids, ["remote", "inline", "geojson"]);
     for id in ids {
-        assert_eq!(Some(&listed[&id]), source_json(&map, &id).as_ref(), "{id}");
+        assert_eq!(Some(&listed[id.as_str()]), source_json(&map, &id).as_ref(), "{id}");
     }
 }
 
