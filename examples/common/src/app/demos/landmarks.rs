@@ -278,8 +278,8 @@ impl Default for Landmarks {
 }
 
 impl Landmarks {
-    fn light_json(&self) -> serde_json::Value {
-        serde_json::json!({
+    fn light_json(&self) -> mln_wire::json::Value {
+        mln_wire::json!({
             "anchor": "map",
             "color": "#ffffff",
             "intensity": 0.5,
@@ -657,59 +657,70 @@ fn parse_assets_channel(body: &str, catalogue_attribution: &str) -> Result<Loade
         catalogue_attribution.to_owned()
     };
 
-    let features: Vec<serde_json::Value> = assets
+    let features: Vec<mln_wire::json::Value> = assets
         .iter()
         .enumerate()
         .map(|(idx, a)| {
-            serde_json::json!({
+            mln_wire::json!({
                 "type": "Feature",
                 "id": idx + 1,
                 "geometry": { "type": "Point", "coordinates": [a.lon, a.lat] },
                 "properties": {
-                    "id": a.id,
-                    "name": a.name,
+                    "id": a.id.as_str(),
+                    "name": a.name.as_str(),
                     "city": a.city,
                     "tier": asset_tier(a.min_zoom),
                     "min_zoom": a.min_zoom,
                     "detail_zoom": a.detail_zoom,
                     "height_m": a.height_m,
                     "approved": a.approved,
-                    "low_url": a.low_url,
-                    "detail_url": a.detail_url,
-                    "attribution": a.attribution,
+                    "low_url": a.low_url.as_str(),
+                    "detail_url": a.detail_url.as_str(),
+                    "attribution": a.attribution.as_str(),
                 }
             })
         })
         .collect();
 
-    let source_json = serde_json::json!({
+    let source_json = mln_wire::json!({
         "type": "geojson",
-        "attribution": attribution,
+        "attribution": attribution.as_str(),
         "data": { "type": "FeatureCollection", "features": features }
     })
     .to_string();
 
-    let clip_features: Vec<serde_json::Value> = assets
+    let clip_features: Vec<mln_wire::json::Value> = assets
         .iter()
         .filter(|a| !a.footprints.is_empty())
         .map(|a| {
-            let geometry = if a.footprints.len() == 1 {
-                serde_json::json!({ "type": "Polygon", "coordinates": &a.footprints[0] })
-            } else {
-                serde_json::json!({ "type": "MultiPolygon", "coordinates": &a.footprints })
+            let polygon_val = |rings: &[Vec<[f64; 2]>]| -> mln_wire::json::Value {
+                mln_wire::json::Value::Array(
+                    rings
+                        .iter()
+                        .map(|ring| {
+                            mln_wire::json::Value::Array(ring.iter().map(|&[x, y]| mln_wire::json!([x, y])).collect())
+                        })
+                        .collect(),
+                )
             };
-            serde_json::json!({
+            let geometry = if a.footprints.len() == 1 {
+                mln_wire::json!({ "type": "Polygon", "coordinates": polygon_val(&a.footprints[0]) })
+            } else {
+                let multi = mln_wire::json::Value::Array(a.footprints.iter().map(|p| polygon_val(p)).collect());
+                mln_wire::json!({ "type": "MultiPolygon", "coordinates": multi })
+            };
+            mln_wire::json!({
                 "type": "Feature",
                 "geometry": geometry,
                 "properties": {
-                    "id": a.id,
+                    "id": a.id.as_str(),
                     "tier": asset_tier(a.min_zoom),
                 }
             })
         })
         .collect();
 
-    let clip_source_json = serde_json::json!({
+    let clip_source_json = mln_wire::json!({
         "type": "geojson",
         "tolerance": 0,
         "data": { "type": "FeatureCollection", "features": clip_features }
@@ -850,47 +861,50 @@ fn clip_layer_specs(detail_mode: &str, target_layers: &[&str]) -> Vec<String> {
 }
 
 fn clip_layer_json(id: &str, target_layers: &[&str], minzoom: f64, tier: Option<&str>) -> String {
-    let mut obj = serde_json::Map::new();
-    obj.insert("id".to_owned(), serde_json::json!(id));
-    obj.insert("type".to_owned(), serde_json::json!(CLIP_LAYER_TYPE));
-    obj.insert("source".to_owned(), serde_json::json!(CLIP_SOURCE_ID));
-    obj.insert("minzoom".to_owned(), serde_json::json!(minzoom));
+    let mut obj = mln_wire::json::Object::new();
+    obj.insert("id".to_owned(), mln_wire::json!(id));
+    obj.insert("type".to_owned(), mln_wire::json!(CLIP_LAYER_TYPE));
+    obj.insert("source".to_owned(), mln_wire::json!(CLIP_SOURCE_ID));
+    obj.insert("minzoom".to_owned(), mln_wire::json!(minzoom));
     if let Some(tier) = tier {
-        obj.insert("filter".to_owned(), serde_json::json!(["==", ["get", "tier"], tier]));
+        obj.insert("filter".to_owned(), mln_wire::json!(["==", ["get", "tier"], tier]));
     }
-    obj.insert(CLIP_LAYERS_MEMBER.to_owned(), serde_json::json!(target_layers));
-    obj.insert(CLIP_MODE_MEMBER.to_owned(), serde_json::json!("exclude"));
-    serde_json::Value::Object(obj).to_string()
+    obj.insert(
+        CLIP_LAYERS_MEMBER.to_owned(),
+        mln_wire::json::Value::Array(target_layers.iter().copied().map(mln_wire::json::Value::from).collect()),
+    );
+    obj.insert(CLIP_MODE_MEMBER.to_owned(), mln_wire::json!("exclude"));
+    mln_wire::json::Value::Object(obj).to_string()
 }
 
 fn gltf_layer_json(id: &str, url_prop: &str, minzoom: f64, maxzoom: Option<f64>, tier: Option<&str>) -> String {
-    let mut obj = serde_json::Map::new();
-    obj.insert("id".to_owned(), serde_json::json!(id));
-    obj.insert("type".to_owned(), serde_json::json!(GLTF_LAYER_TYPE));
-    obj.insert("source".to_owned(), serde_json::json!(SOURCE_ID));
-    obj.insert("minzoom".to_owned(), serde_json::json!(minzoom));
+    let mut obj = mln_wire::json::Object::new();
+    obj.insert("id".to_owned(), mln_wire::json!(id));
+    obj.insert("type".to_owned(), mln_wire::json!(GLTF_LAYER_TYPE));
+    obj.insert("source".to_owned(), mln_wire::json!(SOURCE_ID));
+    obj.insert("minzoom".to_owned(), mln_wire::json!(minzoom));
     if let Some(maxzoom) = maxzoom {
-        obj.insert("maxzoom".to_owned(), serde_json::json!(maxzoom));
+        obj.insert("maxzoom".to_owned(), mln_wire::json!(maxzoom));
     }
     if let Some(tier) = tier {
-        obj.insert("filter".to_owned(), serde_json::json!(["==", ["get", "tier"], tier]));
+        obj.insert("filter".to_owned(), mln_wire::json!(["==", ["get", "tier"], tier]));
     }
     obj.insert(
         "layout".to_owned(),
-        serde_json::json!({
+        mln_wire::json!({
             "model-url": ["get", url_prop],
         }),
     );
     obj.insert(
         "paint".to_owned(),
-        serde_json::json!({
+        mln_wire::json!({
             "model-heading": OPEN_LANDMARKS_HEADING_DEG,
             "model-scale": 1.0,
             "model-scale-mode": "meters",
             "model-occlusion": true,
         }),
     );
-    serde_json::Value::Object(obj).to_string()
+    mln_wire::json::Value::Object(obj).to_string()
 }
 
 #[cfg(test)]
@@ -967,12 +981,12 @@ mod tests {
         assert_eq!(loaded.assets[1].footprints.len(), 2);
 
         let reg = crate::registry();
-        let source: serde_json::Value = serde_json::from_str(&loaded.source_json).expect("source json");
-        let clip_source: serde_json::Value = serde_json::from_str(&loaded.clip_source_json).expect("clip source json");
+        let source = mln_wire::json::parse_str(&loaded.source_json).expect("source json");
+        let clip_source = mln_wire::json::parse_str(&loaded.clip_source_json).expect("clip source json");
         assert_eq!(clip_source["tolerance"], 0);
         assert_eq!(clip_source["data"]["features"].as_array().unwrap().len(), 2);
 
-        let base = serde_json::json!({
+        let base = mln_wire::json!({
             "version": 8,
             "sources": {
                 "openmaptiles": { "type": "vector", "tiles": ["https://example.com/{z}/{x}/{y}.mvt"] },

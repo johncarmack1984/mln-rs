@@ -68,7 +68,7 @@ pub fn apply_tool_overlays(map: &mut Map, tools: ToolState) {
         Ok(())
     });
     if tools.tile_colors {
-        let world = serde_json::json!({
+        let world = mln_wire::json!({
             "type": "geojson",
             "data": {
                 "type": "Feature",
@@ -84,7 +84,7 @@ pub fn apply_tool_overlays(map: &mut Map, tools: ToolState) {
     }
     let _ = core.edit_loaded_style(|style| {
         if tools.tile_colors {
-            let tint = serde_json::json!({
+            let tint = mln_wire::json!({
                 "id": TOOL_TILE_TINT_LAYER,
                 "type": "fill",
                 "source": TOOL_TILE_TINT_SOURCE,
@@ -96,7 +96,7 @@ pub fn apply_tool_overlays(map: &mut Map, tools: ToolState) {
         if tools.tile_borders {
             for (index, source_id) in sources.iter().enumerate() {
                 let layer_id = format!("{TOOL_TILE_BOUNDARIES_PREFIX}{index}");
-                let json = serde_json::json!({
+                let json = mln_wire::json!({
                     "id": layer_id,
                     "type": TILE_BOUNDARIES_LAYER_TYPE,
                     "source": source_id,
@@ -110,7 +110,7 @@ pub fn apply_tool_overlays(map: &mut Map, tools: ToolState) {
             }
         }
         if tools.label_boxes {
-            let json = serde_json::json!({
+            let json = mln_wire::json!({
                 "id": TOOL_COLLISION_BOXES_ID,
                 "type": COLLISION_BOXES_LAYER_TYPE,
             })

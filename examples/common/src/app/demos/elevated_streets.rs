@@ -3,7 +3,8 @@
 use mln_engine::camera::{CameraOptions, CameraUpdate, CameraUpdateMode};
 use mln_engine::map::CameraChange;
 use mln_style::geo::LatLng;
-use serde_json::{Value, json};
+use mln_wire::json;
+use mln_wire::json::Value;
 
 use crate::app::{Base, Demo, DemoInfo, Scene, Ui, log_err};
 use crate::catalog::{StyleSource, style_for};
@@ -90,21 +91,29 @@ impl ElevatedStreets {
     }
 
     fn style(&self, mut style: Value) -> Option<Value> {
-        let mut roads: Value = serde_json::from_str(self.city.roads()).ok()?;
+        let mut roads = json::parse_str(self.city.roads()).ok()?;
         let data = roads.as_object_mut()?;
         let ids = data.remove("replaces")?;
-        let points = serde_json::from_value(data.remove("piers")?).ok()?;
+        let points: Vec<[f64; 3]> = data
+            .remove("piers")?
+            .as_array()?
+            .iter()
+            .map(|p| {
+                let [x, y, h] = p.as_array()? else { return None };
+                Some([x.as_f64()?, y.as_f64()?, h.as_f64()?])
+            })
+            .collect::<Option<Vec<_>>>()?;
         let sources = style.get_mut("sources")?.as_object_mut()?;
         sources.insert("piers".into(), piers(points));
         sources.insert(
             "decks".into(),
             json!({
-                "type": "geojson", "heightMode": "absolute", "tolerance": 0, "data": roads
+                "type": "geojson", "heightMode": "absolute", "tolerance": 0, "data": &roads
             }),
         );
         if self.city == City::Seattle {
             let terrain = style_for("liberty-3d").terrain?;
-            sources.insert("terrain".into(), serde_json::from_str(&terrain.source).ok()?);
+            sources.insert("terrain".into(), json::parse_str(&terrain.source).ok()?);
             // The absolute deck elevations and the ground must share a vertical scale.
             style["terrain"] = json!({"source": "terrain", "exaggeration": 1});
         }
@@ -114,11 +123,11 @@ impl ElevatedStreets {
         let layers = style.get_mut("layers")?.as_array_mut()?;
         let mut decks = vec![json!({
             "id": "piers", "type": "fill-extrusion", "source": "piers", "minzoom": 14,
-            "filter": ["all", enabled, ["==", ["global-state", "piers"], true]],
+            "filter": ["all", &enabled, ["==", ["global-state", "piers"], true]],
             "paint": {"fill-extrusion-color": "hsl(35,8%,75%)", "fill-extrusion-height": ["get", "height"]}
         })];
         // At lower zooms Liberty uses generalized roads with different feature IDs.
-        let replaced = json!(["all", enabled, [">=", ["zoom"], 14], ["in", ["id"], ["literal", ids]]]);
+        let replaced = json!(["all", &enabled, [">=", ["zoom"], 14], ["in", ["id"], ["literal", ids]]]);
         for layer in layers.iter_mut() {
             self.adapt_layer(layer, &replaced)?;
         }
@@ -131,7 +140,7 @@ impl ElevatedStreets {
                 let paint = layers.iter().find(|l| l["id"] == base)?.get("paint")?;
                 decks.push(json!({
                     "id": format!("deck-{level}{suffix}"), "type": "line", "source": "decks", "minzoom": 14,
-                    "filter": ["all", enabled, ["==", ["get", "level"], level]],
+                    "filter": ["all", &enabled, ["==", ["get", "level"], level]],
                     "layout": {"line-join": "round", "org.maplibre.mlnrs:line-pitch-alignment": "map"},
                     "paint": paint
                 }));
@@ -154,11 +163,11 @@ impl ElevatedStreets {
             }
             // Dozens of adjacent art installations are mapped under I-5.
             _ if seattle && id.starts_with("poi_") => {
-                layer["filter"] = json!(["all", layer["filter"], ["!=", ["get", "subclass"], "artwork"]]);
+                layer["filter"] = json!(["all", &layer["filter"], ["!=", ["get", "subclass"], "artwork"]]);
             }
             // A road label follows the terrain underneath the viaduct.
             "highway-name-major" if seattle => {
-                layer["filter"] = json!(["all", layer["filter"], ["!=", ["get", "name"], "Lakeview Boulevard East"]]);
+                layer["filter"] = json!(["all", &layer["filter"], ["!=", ["get", "name"], "Lakeview Boulevard East"]]);
             }
             _ if layer["source-layer"] == "transportation" => {
                 if id.contains("motorway") || id.contains("secondary_tertiary") {
@@ -188,7 +197,7 @@ impl ElevatedStreets {
                             || id.starts_with("bridge_secondary_tertiary")
                             || id.starts_with("bridge_path_pedestrian")))
                 {
-                    layer["filter"] = json!(["all", layer["filter"], ["!", replaced]]);
+                    layer["filter"] = json!(["all", &layer["filter"], ["!", replaced]]);
                 }
             }
             _ => {}
@@ -263,7 +272,7 @@ impl Demo for ElevatedStreets {
             return false;
         }
         self.request = None;
-        self.liberty = result.ok().and_then(|s| serde_json::from_str(&s).ok());
+        self.liberty = result.ok().and_then(|s| json::parse_str(&s).ok());
         self.load(cx);
         true
     }
@@ -326,15 +335,15 @@ mod tests {
             app.set_control(key, ControlValue::Bool(false), &mut map);
         }
         let state = json!({"raised": false, "piers": false});
-        assert_eq!(serde_json::from_str::<Value>(&map.style().global_state_json()).unwrap(), state);
+        assert_eq!(json::parse_str(&map.style().global_state_json()).unwrap(), state);
         let effects = app.set_control("city", ControlValue::String("seattle".into()), &mut map);
         let [HostRequest::LoadStyle(StyleLoad::Demo { json, .. }), ..] = effects.as_slice() else {
             panic!("missing city style")
         };
         map.set_style_json(json).unwrap();
         assert!(map.style().terrain().is_some());
-        assert_eq!(serde_json::from_str::<Value>(&map.style().global_state_json()).unwrap(), state);
-        assert_eq!(serde_json::from_str::<Value>(json).unwrap()["light"]["shadow-intensity"], 0.0);
+        assert_eq!(json::parse_str(&map.style().global_state_json()).unwrap(), state);
+        assert_eq!(json::parse_str(json).unwrap()["light"]["shadow-intensity"], 0.0);
     }
 
     #[test]

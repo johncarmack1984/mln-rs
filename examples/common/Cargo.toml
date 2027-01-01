@@ -60,9 +60,9 @@ mln_projections.workspace = true
 mln_regex.workspace = true
 mln_style.workspace = true
 mln_vector_sprites.workspace = true
+mln_wire.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-serde_json_borrow.workspace = true
 tracing.workspace = true
 
 [target.'cfg(target_family = "wasm")'.dependencies]

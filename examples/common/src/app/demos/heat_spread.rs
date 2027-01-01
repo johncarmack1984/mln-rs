@@ -4,7 +4,8 @@
 //! their vertices, spread along lines, or spread over areas. Every scene
 //! has a natural mode, and switching modes shows what the others draw.
 
-use serde_json::{Value, json};
+use mln_wire::json;
+use mln_wire::json::{Object, Value};
 
 use crate::app::{Base, Demo, DemoInfo, PlaceItem, Scene, Ui};
 
@@ -189,7 +190,7 @@ impl HeatSpread {
     }
 
     pub(crate) fn build_style_json(&self) -> String {
-        let mut sources = serde_json::Map::new();
+        let mut sources = Object::new();
         sources.insert(
             "openmaptiles".to_owned(),
             json!({ "type": "vector", "url": "https://tiles.openfreemap.org/planet" }),

@@ -35,33 +35,31 @@ pub struct Hillshade {
 impl Terrain {
     /// Parses a catalog entry's `terrain` JSON object.
     pub fn parse(json: &str) -> Result<Terrain, String> {
-        // Uses the style parser's borrowed JSON tree so the wasm build doesn't
-        // pull in `serde_json::Value`.
-        let value: serde_json_borrow::Value<'_> = serde_json::from_str(json).map_err(|e| format!("terrain: {e}"))?;
-        let serialize = |value: &serde_json_borrow::Value<'_>| serde_json::to_string(value).unwrap_or_default();
-        let source = value.get("source");
-        if !source.is_object() {
+        let value = mln_wire::json::parse_str(json).map_err(|e| format!("terrain: {e}"))?;
+        let obj = value.as_object().ok_or_else(|| "terrain: expected object".to_owned())?;
+        let Some(source) = obj.get("source").filter(|v| v.is_object()) else {
             return Err("terrain: no source".to_owned());
-        }
-        let hillshade = value.get("hillshade");
-        let hillshade = if hillshade.is_null() {
-            None
-        } else {
-            let paint = hillshade.get("paint");
-            let before = hillshade.get("before");
-            let before = if before.is_null() {
-                None
-            } else {
-                Some(before.as_str().ok_or("terrain: hillshade.before must be a string")?.to_owned())
-            };
-            Some(Hillshade { paint: if paint.is_object() { serialize(paint) } else { "{}".to_owned() }, before })
         };
-        let sky = value.get("sky");
+        let hillshade = match obj.get("hillshade") {
+            None | Some(mln_wire::json::Value::Null) => None,
+            Some(hillshade) => {
+                let paint = hillshade.get("paint").filter(|v| v.is_object());
+                let before = match hillshade.get("before") {
+                    None | Some(mln_wire::json::Value::Null) => None,
+                    Some(v) => Some(v.as_str().ok_or("terrain: hillshade.before must be a string")?.to_owned()),
+                };
+                Some(Hillshade { paint: paint.map_or_else(|| "{}".to_owned(), mln_wire::json::to_string), before })
+            }
+        };
+        let sky = obj.get("sky").filter(|v| v.is_object()).map(mln_wire::json::to_string);
         Ok(Terrain {
-            source: serialize(source),
-            exaggeration: value.get("exaggeration").as_f64().ok_or("terrain: no exaggeration")?,
+            source: mln_wire::json::to_string(source),
+            exaggeration: obj
+                .get("exaggeration")
+                .and_then(mln_wire::json::Value::as_f64)
+                .ok_or("terrain: no exaggeration")?,
             hillshade,
-            sky: sky.is_object().then(|| serialize(sky)),
+            sky,
         })
     }
 }
@@ -105,11 +103,9 @@ pub fn set_projection(map: &mut mln_engine::map::Map, projection: Option<&str>) 
     let json = match projection {
         Some(kind @ ("mercator" | "vertical-perspective" | "globe")) => format!(r#"{{"type":"{kind}"}}"#),
         Some(kind) => return Err(Error::invalid_argument(format!("no projection type {kind:?}"))),
-        // Uses the style parser's borrowed JSON tree so the wasm build doesn't
-        // pull in `serde_json::Value`.
-        None => serde_json::from_str::<serde_json_borrow::Value<'_>>(map.style().json())
+        None => mln_wire::json::parse_str(map.style().json())
             .ok()
-            .and_then(|document| serde_json::to_string(document.get("projection")).ok())
+            .and_then(|document| document.get("projection").map(mln_wire::json::to_string))
             .unwrap_or_else(|| "null".to_owned()),
     };
     map.edit_loaded_style(|style| style.set_root_property_json("projection", &json))

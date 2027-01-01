@@ -127,11 +127,11 @@ impl OpenNow {
     }
 
     fn source_json() -> String {
-        let features: Vec<serde_json::Value> = VENUES
+        let features: Vec<mln_wire::json::Value> = VENUES
             .iter()
             .enumerate()
             .map(|(idx, v)| {
-                serde_json::json!({
+                mln_wire::json!({
                     "type": "Feature",
                     "id": idx + 1,
                     "geometry": { "type": "Point", "coordinates": [v.lon, v.lat] },
@@ -143,7 +143,7 @@ impl OpenNow {
                 })
             })
             .collect();
-        serde_json::json!({
+        mln_wire::json!({
             "type": "geojson",
             "data": { "type": "FeatureCollection", "features": features }
         })
@@ -157,37 +157,37 @@ impl OpenNow {
 
         cx.add_source_json(SOURCE_ID, &Self::source_json());
 
-        let is_open = serde_json::json!([IS_OPEN_NOW_EXPRESSION, ["get", "opening_hours"]]);
-        let circles = serde_json::json!({
+        let is_open = mln_wire::json!([IS_OPEN_NOW_EXPRESSION, ["get", "opening_hours"]]);
+        let circles = mln_wire::json!({
             "id": CIRCLE_LAYER,
             "type": "circle",
             "source": SOURCE_ID,
             "paint": {
-                "circle-radius": ["case", is_open, 8.5, 5.5],
-                "circle-color": ["case", is_open, "#10b981", "#64748b"],
-                "circle-opacity": ["case", is_open, 0.95, 0.45],
-                "circle-stroke-width": ["case", is_open, 2.2, 1.2],
+                "circle-radius": ["case", &is_open, 8.5, 5.5],
+                "circle-color": ["case", &is_open, "#10b981", "#64748b"],
+                "circle-opacity": ["case", &is_open, 0.95, 0.45],
+                "circle-stroke-width": ["case", &is_open, 2.2, 1.2],
                 "circle-stroke-color": "#ffffff"
             }
         })
         .to_string();
         cx.add_layer_json(&circles, None);
 
-        let labels = serde_json::json!({
+        let labels = mln_wire::json!({
             "id": LABEL_LAYER,
             "type": "symbol",
             "source": SOURCE_ID,
             "layout": {
                 "text-field": ["get", "name"],
                 "text-font": ["Noto Sans Regular"],
-                "text-size": ["case", is_open, 12, 10.5],
+                "text-size": ["case", &is_open, 12, 10.5],
                 "text-offset": [0, 1.35],
                 "text-anchor": "top",
                 "text-optional": true
             },
             "paint": {
-                "text-color": ["case", is_open, "#065f46", "#64748b"],
-                "text-opacity": ["case", is_open, 1.0, 0.55],
+                "text-color": ["case", &is_open, "#065f46", "#64748b"],
+                "text-opacity": ["case", &is_open, 1.0, 0.55],
                 "text-halo-color": "#ffffff",
                 "text-halo-width": 1.6
             }

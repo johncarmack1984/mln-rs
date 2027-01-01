@@ -2,7 +2,7 @@
 
 use mln_engine::camera::{CameraOptions, CameraUpdate, CameraUpdateMode};
 use mln_style::geo::LatLng;
-use serde_json::json;
+use mln_wire::json;
 
 use crate::app::{Base, Demo, DemoInfo, HostRequest, Scene, Ui};
 
@@ -55,7 +55,7 @@ impl Default for Starfield {
 
 /// Sample a circle inclined to the equator, starting at the antimeridian
 /// so consecutive points stay in the same copy of the world.
-fn orbit(tilt: f64, height: f64, color: &str) -> serde_json::Value {
+fn orbit(tilt: f64, height: f64, color: &str) -> json::Value {
     let (sin_tilt, cos_tilt) = tilt.to_radians().sin_cos();
     let positions: Vec<_> = (-180..=180)
         .step_by(3)

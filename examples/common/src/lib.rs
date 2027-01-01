@@ -120,7 +120,7 @@ mod tests {
 
     #[test]
     fn the_arctic_style_draws_in_epsg_3413() {
-        let catalog: serde_json::Value = serde_json::from_str(include_str!("../../styles.json")).unwrap();
+        let catalog = mln_wire::json::parse_str(include_str!("../../styles.json")).unwrap();
         let styles = catalog["styles"].as_array().unwrap();
         let arctic = styles.iter().find(|style| style["key"] == "arctic").unwrap();
         assert_eq!(arctic["json"]["projection"]["type"], EPSG_3413_NAME);

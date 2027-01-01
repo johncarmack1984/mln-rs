@@ -7,7 +7,8 @@
 
 use mln_engine::camera::{CameraOptions, CameraUpdate, CameraUpdateMode};
 use mln_style::geo::LatLng;
-use serde_json::{Value, json};
+use mln_wire::json;
+use mln_wire::json::Value;
 
 use crate::app::{Base, Demo, DemoInfo, PlaceItem, Scene, Ui};
 
@@ -322,7 +323,7 @@ mod tests {
 
         let prop = |map: &mln_engine::Map, name: &str| {
             let raw = map.style().layer_property_json(FLAGS_LAYER, name).unwrap().expect("property is set");
-            serde_json::from_str::<Value>(&raw).unwrap()
+            json::parse_str(&raw).unwrap()
         };
 
         let initial_offset = prop(&map, "text-radial-offset");

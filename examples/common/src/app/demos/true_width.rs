@@ -69,41 +69,41 @@ fn mercator_meters_per_pixel(latitude: f64, zoom: f64) -> f64 {
 }
 
 impl TrueWidth {
-    fn width_expr(&self, road: &RoadClass) -> serde_json::Value {
+    fn width_expr(&self, road: &RoadClass) -> mln_wire::json::Value {
         let meters = road.width_m * self.scale_factor;
         if self.mode == "zoom" {
             // Best-effort standard MapLibre expression without camera-scale:
             // exact at 45° N across zooms 10..20, distorted at other latitudes.
             let px_z10 = meters / mercator_meters_per_pixel(CALIBRATION_LAT_DEG, 10.0);
             let px_z20 = meters / mercator_meters_per_pixel(CALIBRATION_LAT_DEG, 20.0);
-            serde_json::json!(["interpolate", ["exponential", 2], ["zoom"], 10, px_z10, 20, px_z20])
+            mln_wire::json!(["interpolate", ["exponential", 2], ["zoom"], 10, px_z10, 20, px_z20])
         } else {
-            serde_json::json!(["/", meters, [CAMERA_SCALE_EXPRESSION]])
+            mln_wire::json!(["/", meters, [CAMERA_SCALE_EXPRESSION]])
         }
     }
 
     pub(crate) fn build_style_json(&self) -> String {
         let mut layers = vec![
-            serde_json::json!({
+            mln_wire::json!({
                 "id": "bg",
                 "type": "background",
                 "paint": { "background-color": "#f4f5f7" }
             }),
-            serde_json::json!({
+            mln_wire::json!({
                 "id": "parks",
                 "type": "fill",
                 "source": "openmaptiles",
                 "source-layer": "park",
                 "paint": { "fill-color": "#dcecd8" }
             }),
-            serde_json::json!({
+            mln_wire::json!({
                 "id": "water",
                 "type": "fill",
                 "source": "openmaptiles",
                 "source-layer": "water",
                 "paint": { "fill-color": "#cfe2f3" }
             }),
-            serde_json::json!({
+            mln_wire::json!({
                 "id": "buildings-fill",
                 "type": "fill",
                 "source": "openmaptiles",
@@ -114,7 +114,7 @@ impl TrueWidth {
 
         // Opaque road fills avoid alpha-blending dark dots at vector segment joints.
         for road in ROAD_CLASSES {
-            layers.push(serde_json::json!({
+            layers.push(mln_wire::json!({
                 "id": road.layer_id,
                 "type": "line",
                 "source": "openmaptiles",
@@ -130,7 +130,7 @@ impl TrueWidth {
 
         // Draw crisp building outlines above roads so oversized zoom-only roads
         // visibly spill past building footprints near the Equator.
-        layers.push(serde_json::json!({
+        layers.push(mln_wire::json!({
             "id": "buildings-outline",
             "type": "line",
             "source": "openmaptiles",
@@ -138,7 +138,7 @@ impl TrueWidth {
             "paint": { "line-color": "#64748b", "line-width": 0.9, "line-opacity": 0.7 }
         }));
 
-        layers.push(serde_json::json!({
+        layers.push(mln_wire::json!({
             "id": "street-labels",
             "type": "symbol",
             "source": "openmaptiles",
@@ -157,7 +157,7 @@ impl TrueWidth {
             }
         }));
 
-        serde_json::json!({
+        mln_wire::json!({
             "version": 8,
             "name": "OpenFreeMap · True-width",
             "glyphs": "https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf",

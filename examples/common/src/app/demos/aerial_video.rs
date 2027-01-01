@@ -12,7 +12,7 @@ use mln_style::feature::geojson::GeoJson;
 use mln_style::geo::LatLng;
 use mln_style::sources::VideoSourceType;
 use mln_style::sources::geojson::GeoJSONOptions;
-use serde_json::json;
+use mln_wire::json;
 
 use super::playback::Playback;
 use crate::app::{Base, Demo, DemoInfo, Scene, Ui};
@@ -151,7 +151,7 @@ impl AerialVideo {
         .to_string()
     }
 
-    fn outline_geojson(coords: [[f64; 2]; 4]) -> serde_json::Value {
+    fn outline_geojson(coords: [[f64; 2]; 4]) -> json::Value {
         let [tl, tr, br, bl] = coords;
         json!({
             "type": "FeatureCollection",

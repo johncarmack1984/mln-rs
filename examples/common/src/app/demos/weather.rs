@@ -19,7 +19,7 @@ use mln_particles::LAYER_TYPE;
 use mln_style::bitmap::PremultipliedImage;
 use mln_style::image::StyleImage;
 use mln_style::size::Size;
-use serde_json::json;
+use mln_wire::json;
 
 use crate::app::{Base, Demo, DemoInfo, Scene, Ui};
 

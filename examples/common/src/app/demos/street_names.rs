@@ -28,10 +28,10 @@ impl StreetNames {
         if trimmed.is_empty() { "^$".to_owned() } else { format!("(?i){trimmed}") }
     }
 
-    fn label_expr(&self) -> serde_json::Value {
-        let base = serde_json::json!(["coalesce", ["get", "name"], ""]);
+    fn label_expr(&self) -> mln_wire::json::Value {
+        let base = mln_wire::json!(["coalesce", ["get", "name"], ""]);
         if self.naming == "short" {
-            serde_json::json!([
+            mln_wire::json!([
                 REGEX_REPLACE_EXPRESSION,
                 [
                     REGEX_REPLACE_EXPRESSION,
@@ -57,28 +57,28 @@ impl StreetNames {
         }
     }
 
-    fn match_expr(&self) -> serde_json::Value {
-        serde_json::json!([REGEX_MATCH_EXPRESSION, ["coalesce", ["get", "name"], ""], self.active_pattern()])
+    fn match_expr(&self) -> mln_wire::json::Value {
+        mln_wire::json!([REGEX_MATCH_EXPRESSION, ["coalesce", ["get", "name"], ""], self.active_pattern()])
     }
 
-    fn line_color_expr(&self) -> serde_json::Value {
-        serde_json::json!(["case", self.match_expr(), "#0F5C99", "rgba(100, 116, 139, 0.0)"])
+    fn line_color_expr(&self) -> mln_wire::json::Value {
+        mln_wire::json!(["case", self.match_expr(), "#0F5C99", "rgba(100, 116, 139, 0.0)"])
     }
 
-    fn line_width_expr(&self) -> serde_json::Value {
-        serde_json::json!(["case", self.match_expr(), 5.5, 0.0])
+    fn line_width_expr(&self) -> mln_wire::json::Value {
+        mln_wire::json!(["case", self.match_expr(), 5.5, 0.0])
     }
 
-    fn text_color_expr(&self) -> serde_json::Value {
-        serde_json::json!(["case", self.match_expr(), "#0F5C99", "#526071"])
+    fn text_color_expr(&self) -> mln_wire::json::Value {
+        mln_wire::json!(["case", self.match_expr(), "#0F5C99", "#526071"])
     }
 
-    fn text_size_expr(&self) -> serde_json::Value {
-        serde_json::json!(["case", self.match_expr(), 13.0, 11.0])
+    fn text_size_expr(&self) -> mln_wire::json::Value {
+        mln_wire::json!(["case", self.match_expr(), 13.0, 11.0])
     }
 
     pub(crate) fn build_style_json(&self) -> String {
-        serde_json::json!({
+        mln_wire::json!({
             "version": 8,
             "name": "OpenFreeMap · Streets",
             "glyphs": "https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf",

@@ -41,8 +41,8 @@ pub struct StyleCamera {
 }
 
 impl StyleCamera {
-    fn parse(entry: &serde_json::Value) -> Option<Self> {
-        let [longitude, latitude] = entry.get("center")?.as_array()?.as_slice() else {
+    fn parse(entry: &mln_wire::json::Value) -> Option<Self> {
+        let [longitude, latitude] = entry.get("center")?.as_array()? else {
             return None;
         };
         Some(Self {
@@ -59,25 +59,25 @@ impl StyleCamera {
 }
 
 fn parse_catalog() -> (String, Vec<StyleEntry>) {
-    let Ok(root) = serde_json::from_str::<serde_json::Value>(STYLES_JSON) else {
+    let Ok(root) = mln_wire::json::parse_str(STYLES_JSON) else {
         return (String::new(), Vec::new());
     };
-    let default = root.get("default").and_then(serde_json::Value::as_str).unwrap_or_default().to_owned();
+    let default = root.get("default").and_then(mln_wire::json::Value::as_str).unwrap_or_default().to_owned();
     let styles = root
         .get("styles")
-        .and_then(serde_json::Value::as_array)
+        .and_then(mln_wire::json::Value::as_array)
         .into_iter()
         .flatten()
         .filter_map(|entry| {
             let key = entry.get("key")?.as_str()?.to_owned();
             let name = entry.get("name")?.as_str()?.to_owned();
             let provider = entry.get("provider")?.as_str()?.to_owned();
-            let source = if let Some(url) = entry.get("url").and_then(serde_json::Value::as_str) {
+            let source = if let Some(url) = entry.get("url").and_then(mln_wire::json::Value::as_str) {
                 StyleSource::Url(url.to_owned())
             } else {
                 StyleSource::Json(entry.get("json")?.to_string())
             };
-            let dark = entry.get("dark").and_then(serde_json::Value::as_bool).unwrap_or(false);
+            let dark = entry.get("dark").and_then(mln_wire::json::Value::as_bool).unwrap_or(false);
             let terrain = match entry.get("terrain") {
                 Some(terrain) => Some(Terrain::parse(&terrain.to_string()).ok()?),
                 None => None,
@@ -220,8 +220,8 @@ mod tests {
             match &style.source {
                 StyleSource::Url(url) => assert!(url.starts_with("https://"), "style {key} url: {url}"),
                 StyleSource::Json(json) => {
-                    let parsed: serde_json::Value =
-                        serde_json::from_str(json).unwrap_or_else(|e| panic!("style {key} has invalid JSON: {e}"));
+                    let parsed =
+                        mln_wire::json::parse_str(json).unwrap_or_else(|e| panic!("style {key} has invalid JSON: {e}"));
                     assert_eq!(parsed["version"], 8, "style {key} must be style spec v8");
                 }
             }
@@ -247,7 +247,7 @@ mod tests {
         // lower zoom's tiles stand in for the ones it leaves out.
         for key in ["satellite-3d", "liberty-3d"] {
             let terrain = style_for(key).terrain.expect("a 3D style's terrain");
-            let source: serde_json::Value = serde_json::from_str(&terrain.source).unwrap();
+            let source = mln_wire::json::parse_str(&terrain.source).unwrap();
             assert_eq!(source["sparse"], true, "style {key} terrain source: {source}");
         }
 
@@ -258,7 +258,7 @@ mod tests {
 
     #[test]
     fn camera_takes_a_center_and_a_zoom() {
-        let parse = |json: &str| StyleCamera::parse(&serde_json::from_str(json).unwrap());
+        let parse = |json: &str| StyleCamera::parse(&mln_wire::json::parse_str(json).unwrap());
         let camera = parse(r#"{"center":[-40,78],"zoom":1.2}"#).unwrap();
         assert_eq!(camera, StyleCamera { center: LatLng::new(78.0, -40.0).unwrap(), zoom: 1.2 });
         assert_eq!(camera.options().center, Some(camera.center));

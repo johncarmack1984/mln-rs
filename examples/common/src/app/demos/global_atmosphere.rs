@@ -5,7 +5,7 @@
 //! The `Clouds + Rain` preset plays two video sources concurrently and scrubs
 //! them together.
 
-use serde_json::json;
+use mln_wire::json;
 
 use super::playback::Playback;
 use crate::app::{Base, Demo, DemoInfo, HostRequest, Scene, Ui};

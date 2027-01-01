@@ -524,7 +524,7 @@ mod tests {
         }
         let read = |id, name| {
             let json = map.style().layer_property_json(id, name).unwrap().unwrap();
-            serde_json::from_str::<serde_json::Value>(&json).unwrap()
+            mln_wire::json::parse_str(&json).unwrap()
         };
         assert_eq!(read("dd-roads", "line-color")[1][1], "surface");
         assert_eq!(read("dd-roads", "line-width")[0], "interpolate");

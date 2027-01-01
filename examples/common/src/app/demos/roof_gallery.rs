@@ -13,7 +13,8 @@ use mln_engine::camera::{CameraOptions, CameraUpdate, CameraUpdateMode};
 use mln_plugin::{CrsPoint, LatLng as PluginLatLng, ProjectionPlugin as _};
 use mln_projections::{PLANAR_NAME, PlanarPlugin};
 use mln_style::geo::LatLng;
-use serde_json::{Value, json};
+use mln_wire::json;
+use mln_wire::json::{Object, Value};
 
 use crate::app::{Base, Demo, DemoInfo, HostRequest, MapPopup, QueryHit, Scene, TapEvent, Ui};
 use crate::{PLANAR_HEIGHT_METERS, PLANAR_WIDTH_METERS};
@@ -447,7 +448,7 @@ impl RoofGallery {
         for &s in SPECIMENS {
             for set in FootprintSet::ALL {
                 let (rings, footprint_desc) = self.specimen_rings(s, set);
-                let mut props = serde_json::Map::new();
+                let mut props = Object::new();
                 props.insert("label".to_owned(), json!(s.label));
                 props.insert("shape".to_owned(), json!(s.shape));
                 props.insert("footprint".to_owned(), json!(set.key()));
@@ -528,12 +529,12 @@ impl RoofGallery {
             (6.0, PLANAR_HEIGHT_METERS - 6.0),
         ]);
 
-        let mut layout = serde_json::Map::new();
+        let mut layout = Object::new();
         layout.insert("fill-extrusion-roof-shape".to_owned(), json!(["get", "shape"]));
         layout.insert(ROOF_ORIENTATION_PROP.to_owned(), self.roof_orientation_json());
         layout.insert("fill-extrusion-roof-direction".to_owned(), self.roof_direction_json());
 
-        let mut paint = serde_json::Map::new();
+        let mut paint = Object::new();
         paint.insert("fill-extrusion-height".to_owned(), self.total_height_json());
         if !self.use_default_pitch {
             paint.insert("fill-extrusion-roof-height".to_owned(), self.roof_height_json());
@@ -838,7 +839,7 @@ mod tests {
             map.style()
                 .layer_property_json(BUILDINGS_LAYER, name)
                 .unwrap()
-                .map(|raw| serde_json::from_str::<serde_json::Value>(&raw).unwrap())
+                .map(|raw| mln_wire::json::parse_str(&raw).unwrap())
         };
 
         // Switching footprint updates the layer filter in place.
@@ -848,7 +849,7 @@ mod tests {
 
         // Dragging the bearing slider switches orientation to bearing and applies a numeric direction.
         let _ = app.set_control("bearing", ControlValue::Number(135.0), &mut map);
-        assert_eq!(prop(&map, "fill-extrusion-roof-direction"), Some(serde_json::json!(135.0)));
+        assert_eq!(prop(&map, "fill-extrusion-roof-direction"), Some(mln_wire::json!(135.0)));
         let orientation = app
             .snapshot()
             .active
@@ -864,7 +865,7 @@ mod tests {
 
         // Dragging the bearing slider to 360° preserves 360° without wrapping to 0°.
         let _ = app.set_control("bearing", ControlValue::Number(360.0), &mut map);
-        assert_eq!(prop(&map, "fill-extrusion-roof-direction"), Some(serde_json::json!(360.0)));
+        assert_eq!(prop(&map, "fill-extrusion-roof-direction"), Some(mln_wire::json!(360.0)));
         let bearing = app
             .snapshot()
             .active
@@ -880,14 +881,14 @@ mod tests {
 
         // Returning to `across` restores the orientation property and per-feature side-hip bearing.
         let _ = app.set_control("orientation", ControlValue::String("across".to_owned()), &mut map);
-        assert_eq!(prop(&map, ROOF_ORIENTATION_PROP), Some(serde_json::json!("across")));
+        assert_eq!(prop(&map, ROOF_ORIENTATION_PROP), Some(mln_wire::json!("across")));
         assert!(prop(&map, "fill-extrusion-roof-direction").unwrap().to_string().contains("side_dir_across"));
 
         // Dragging roof height disables default pitch, and re-enabling default pitch omits roof height.
         assert_eq!(prop(&map, "fill-extrusion-roof-height"), None);
         let _ = app.set_control("roof_height", ControlValue::Number(6.5), &mut map);
-        assert_eq!(prop(&map, "fill-extrusion-roof-height"), Some(serde_json::json!(6.5)));
-        assert_eq!(prop(&map, "fill-extrusion-height"), Some(serde_json::json!(13.5)));
+        assert_eq!(prop(&map, "fill-extrusion-roof-height"), Some(mln_wire::json!(6.5)));
+        assert_eq!(prop(&map, "fill-extrusion-height"), Some(mln_wire::json!(13.5)));
         let _ = app.set_control("default_pitch", ControlValue::Bool(true), &mut map);
         assert_eq!(prop(&map, "fill-extrusion-roof-height"), None);
     }

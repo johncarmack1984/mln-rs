@@ -80,7 +80,7 @@ impl LiveLocation {
     }
 
     fn route_json() -> String {
-        serde_json::json!({
+        mln_wire::json!({
             "type": "geojson",
             "data": {
                 "type": "Feature",
@@ -92,7 +92,7 @@ impl LiveLocation {
     }
 
     pub(crate) fn puck_layer_json(&self) -> String {
-        serde_json::json!({
+        mln_wire::json!({
             "id": PUCK_LAYER,
             "type": LAYER_TYPE,
             "paint": {
@@ -121,7 +121,7 @@ impl LiveLocation {
 
         if self.place == "brooklyn" {
             cx.add_source_json(ROUTE_SOURCE, &Self::route_json());
-            let route = serde_json::json!({
+            let route = mln_wire::json!({
                 "id": ROUTE_LAYER,
                 "type": "line",
                 "source": ROUTE_SOURCE,
@@ -141,7 +141,7 @@ impl LiveLocation {
     }
 
     fn sync_puck_layer(&self, cx: &mut Scene<'_>) {
-        cx.set_layer_property(PUCK_LAYER, "puck-position", &serde_json::json!(self.position).to_string());
+        cx.set_layer_property(PUCK_LAYER, "puck-position", &mln_wire::json!(self.position).to_string());
         cx.set_layer_property(PUCK_LAYER, "puck-bearing", &format!("{:.2}", self.bearing));
     }
 

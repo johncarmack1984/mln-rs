@@ -18,7 +18,8 @@ use std::time::Duration;
 use mln_engine::camera::{AnimationOptions, CameraOptions, CameraUpdate, CameraUpdateMode, GesturePhase};
 use mln_image_process::LAYER_TYPE;
 use mln_style::geo::LatLng;
-use serde_json::{Value, json};
+use mln_wire::json;
+use mln_wire::json::{Object, Value};
 
 use crate::app::{Base, Demo, DemoInfo, Scene, Ui};
 
@@ -73,7 +74,7 @@ impl ImageEffects {
                           dest: Option<&str>,
                           opacity: Option<f64>|
          -> Value {
-            let mut paint = serde_json::Map::new();
+            let mut paint = Object::new();
             paint.insert("line-color".to_owned(), json!(color));
             paint.insert(
                 "line-width".to_owned(),
@@ -82,7 +83,7 @@ impl ImageEffects {
             if let Some(op) = opacity {
                 paint.insert("line-opacity".to_owned(), json!(op));
             }
-            let mut layer = serde_json::Map::new();
+            let mut layer = Object::new();
             layer.insert("id".to_owned(), json!(id));
             layer.insert("type".to_owned(), json!("line"));
             layer.insert("source".to_owned(), json!("openmaptiles"));

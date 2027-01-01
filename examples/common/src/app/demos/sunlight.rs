@@ -2,7 +2,7 @@
 //! cast shadows, building ambient occlusion, per-layer lighting mix, and
 //! time-of-day sky/fog over hilly cities with rich OSM 3D buildings).
 
-use serde_json::json;
+use mln_wire::json;
 
 use crate::app::{Base, Demo, DemoInfo, PlaceItem, Scene, Ui};
 use crate::style::TERRAIN_HILLSHADE;
@@ -333,19 +333,19 @@ impl Sunlight {
         json!({
             "anchor": anchor,
             "position": position,
-            "position-transition": tr,
+            "position-transition": &tr,
             "color": rgb_hex(s.sun_rgb),
-            "color-transition": tr,
+            "color-transition": &tr,
             "intensity": s.sun_intensity,
-            "intensity-transition": tr,
+            "intensity-transition": &tr,
             "ambient-color": rgb_hex(s.ambient_rgb),
-            "ambient-color-transition": tr,
+            "ambient-color-transition": &tr,
             "ambient-intensity": s.ambient_intensity,
-            "ambient-intensity-transition": tr,
+            "ambient-intensity-transition": &tr,
             "shadow-intensity": self.shadow_intensity,
-            "shadow-intensity-transition": tr,
+            "shadow-intensity-transition": &tr,
             GROUND_LIGHTING_MIX: self.ground_mix,
-            format!("{GROUND_LIGHTING_MIX}-transition"): tr,
+            format!("{GROUND_LIGHTING_MIX}-transition"): &tr,
         })
         .to_string()
     }
@@ -354,11 +354,11 @@ impl Sunlight {
         let tr = json!({ "duration": transition_ms, "delay": 0 });
         json!({
             "sky-color": rgb_hex(s.sky_rgb),
-            "sky-color-transition": tr,
+            "sky-color-transition": &tr,
             "horizon-color": rgb_hex(s.horizon_rgb),
-            "horizon-color-transition": tr,
+            "horizon-color-transition": &tr,
             "fog-color": rgb_hex(s.fog_rgb),
-            "fog-color-transition": tr,
+            "fog-color-transition": &tr,
             "sky-horizon-blend": 0.65,
             "horizon-fog-blend": 0.75,
             "fog-ground-blend": 0.6,
@@ -683,12 +683,12 @@ mod tests {
         }
     }
 
-    fn light(map: &mln_engine::Map) -> serde_json::Value {
-        serde_json::from_str(&map.style().root_property_json("light").unwrap().unwrap()).unwrap()
+    fn light(map: &mln_engine::Map) -> json::Value {
+        json::parse_str(&map.style().root_property_json("light").unwrap().unwrap()).unwrap()
     }
 
-    fn paint(map: &mln_engine::Map, layer: &str, property: &str) -> serde_json::Value {
-        serde_json::from_str(&map.style().layer_property_json(layer, property).unwrap().unwrap()).unwrap()
+    fn paint(map: &mln_engine::Map, layer: &str, property: &str) -> json::Value {
+        json::parse_str(&map.style().layer_property_json(layer, property).unwrap().unwrap()).unwrap()
     }
 
     #[test]
@@ -762,8 +762,7 @@ mod tests {
         let _ = app.select_demo(None, &mut map);
         assert!(!app.needs_tick());
         assert_eq!(map.style().layer_property_json(TERRAIN_HILLSHADE, "visibility").unwrap(), None);
-        let sky: serde_json::Value =
-            serde_json::from_str(&map.style().root_property_json("sky").unwrap().unwrap()).unwrap();
+        let sky = json::parse_str(&map.style().root_property_json("sky").unwrap().unwrap()).unwrap();
         assert_eq!(sky["sky-color"], "rgba(136,198,252,1)");
         assert_eq!(light(&map), original_light);
         assert_eq!(paint(&map, BUILDING_3D_LAYER, "fill-extrusion-color"), original_color);

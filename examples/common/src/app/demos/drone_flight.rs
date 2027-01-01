@@ -9,7 +9,7 @@ use mln_style::feature::geojson::GeoJson;
 use mln_style::geo::LatLng;
 use mln_style::sources::geojson::GeoJSONOptions;
 use mln_style::types::HeightMode;
-use serde_json::json;
+use mln_wire::json;
 
 use crate::app::{Base, Demo, DemoInfo, Scene, Ui};
 
@@ -52,7 +52,7 @@ impl Default for DroneFlight {
 }
 
 impl DroneFlight {
-    fn route_json(&self) -> serde_json::Value {
+    fn route_json(&self) -> json::Value {
         let mut coordinates = Vec::with_capacity(PATH.len() + 2);
         coordinates.push(json!(PATH[0]));
         coordinates.extend(PATH.map(|[x, y]| json!([x, y, self.clearance])));

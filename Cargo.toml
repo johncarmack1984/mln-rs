@@ -230,10 +230,6 @@ serde_json = { version = "1.0.157", features = [
   "float_roundtrip",
   "preserve_order",
 ] }
-# A JSON tree that borrows its strings from the text and keeps an object's
-# members in a Vec, in document order: what the style parser reads a style
-# into.
-serde_json_borrow = { version = "0.9.0" }
 # Checksums of the benchmark fixtures and Vulkan shader sources.
 sha2 = { version = "0.11.3" }
 skrifa = { version = "0.50.0", default-features = false, features = ["std"] }

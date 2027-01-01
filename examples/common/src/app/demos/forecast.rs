@@ -6,8 +6,9 @@
 //! on demand across every GPU backend. Cities (Natural Earth) and forecast data
 //! (Open-Meteo) are fetched at runtime when the showcase opens.
 
+use mln_wire::json;
+use mln_wire::json::{Object as JsonMap, Value};
 use serde::Deserialize;
-use serde_json::{Map as JsonMap, Value, json};
 
 use crate::app::{Base, Demo, DemoInfo, HostRequest, Scene, Ui};
 
@@ -67,7 +68,7 @@ fn icon(code: u8, day: bool) -> &'static str {
 }
 
 fn sprite_collection_json() -> Value {
-    let assets: JsonMap<String, Value> =
+    let assets: JsonMap =
         ICONS.iter().copied().chain([WATER_PATTERN_LOCAL]).map(|name| (name.to_owned(), json!({}))).collect();
     json!({
         "id": SPRITE_COLLECTION,
@@ -237,7 +238,7 @@ impl Forecast {
                 let degrees: Vec<_> = h.temperature_2m.iter().map(|t| t.unwrap_or(0.0).round() as i32).collect();
                 json!({
                     "type": "Feature",
-                    "geometry": { "type": "Point", "coordinates": [longitude, latitude] },
+                    "geometry": { "type": "Point", "coordinates": [*longitude, *latitude] },
                     "properties": { "name": name, "rank": rank, "icons": icons, "degrees": degrees }
                 })
             })

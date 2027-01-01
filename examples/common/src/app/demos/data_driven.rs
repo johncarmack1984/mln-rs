@@ -5,7 +5,8 @@
 //! jumping, colors and widths alike. Picking another option before a fade
 //! ends starts the next fade from what shows.
 
-use serde_json::{Value, json};
+use mln_wire::json;
+use mln_wire::json::Value;
 
 use crate::app::{Base, Demo, DemoInfo, Scene, Ui};
 
@@ -119,9 +120,9 @@ impl DataDriven {
                     "layout": { "line-cap": "round", "line-join": "round" },
                     "paint": {
                         "line-width": self.road_width(),
-                        "line-width-transition": transition,
+                        "line-width-transition": &transition,
                         "line-color": self.road_color(),
-                        "line-color-transition": transition,
+                        "line-color-transition": &transition,
                     }
                 },
                 {
@@ -129,7 +130,7 @@ impl DataDriven {
                     "minzoom": 14,
                     "paint": {
                         "fill-extrusion-color": self.building_color(),
-                        "fill-extrusion-color-transition": transition,
+                        "fill-extrusion-color-transition": &transition,
                         "fill-extrusion-height": ["coalesce", ["get", "render_height"], 0],
                         "fill-extrusion-base": ["coalesce", ["get", "render_min_height"], 0],
                         "fill-extrusion-opacity": 0.9

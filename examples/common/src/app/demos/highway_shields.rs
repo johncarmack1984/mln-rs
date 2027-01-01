@@ -7,7 +7,8 @@
 
 use mln_engine::camera::{CameraOptions, CameraUpdate, CameraUpdateMode};
 use mln_style::geo::LatLng;
-use serde_json::{Value, json};
+use mln_wire::json;
+use mln_wire::json::{Object, Value};
 
 use crate::app::{Base, Demo, DemoInfo, PlaceItem, Scene, Ui};
 use crate::catalog::{StyleSource, style_for};
@@ -142,8 +143,10 @@ impl HighwayShields {
             return Some(style);
         }
         let root = style.as_object_mut()?;
-        let font_faces =
-            root.entry("font-faces").or_insert_with(|| Value::Object(serde_json::Map::new())).as_object_mut()?;
+        if !root.contains_key("font-faces") {
+            root.insert("font-faces".to_owned(), Value::Object(Object::new()));
+        }
+        let font_faces = root.get_mut("font-faces")?.as_object_mut()?;
         font_faces.insert(FONT_NAME.to_owned(), json!(font_url));
 
         let font_sprite = json!({
@@ -258,7 +261,7 @@ impl Demo for HighwayShields {
             return false;
         }
         self.request = None;
-        self.americana = result.ok().and_then(|s| serde_json::from_str(&s).ok());
+        self.americana = result.ok().and_then(|s| json::parse_str(&s).ok());
         self.load(cx, true);
         true
     }
@@ -405,7 +408,7 @@ mod tests {
             })
             .expect("loads patched Americana style");
 
-        let parsed: Value = serde_json::from_str(style_json).unwrap();
+        let parsed = json::parse_str(style_json).unwrap();
         assert_eq!(parsed["font-faces"][FONT_NAME], json!("asset://highway-shields/americana-shields.woff2"));
         assert_eq!(
             parsed["sprite"],
@@ -492,7 +495,7 @@ mod tests {
                 _ => None,
             })
             .expect("reloads unpatched Americana");
-        let off_parsed: Value = serde_json::from_str(off_json).unwrap();
+        let off_parsed = json::parse_str(off_json).unwrap();
         assert!(off_parsed.get("font-faces").is_none());
         assert_eq!(off_parsed["sprite"], json!("https://americanamap.org/sprites/sprite"));
         assert!(off_parsed["layers"][1]["layout"]["text-field"].to_string().contains("\"image\""));
