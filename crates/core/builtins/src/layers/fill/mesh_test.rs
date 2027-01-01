@@ -229,6 +229,7 @@ fn globe_outline_segments_from_a_shared_vertex() {
 }
 
 /// Twice the area the triangles cover, counting overlaps twice.
+#[cfg(not(target_arch = "x86"))]
 fn covered_area(triangles: &[Triangle]) -> i64 {
     triangles
         .iter()
@@ -249,6 +250,7 @@ fn drawn(buffers: &Buffers) -> (Vec<Triangle>, Vec<Line>) {
 
 /// A tile with one layer, `polygons`, of these geometries, which mlt-core
 /// stores with their triangles.
+#[cfg(not(target_arch = "x86"))]
 fn tessellated_mlt(geometries: &[geo_types::Geometry<i32>]) -> Vec<u8> {
     use mlt_core::encoder::{EncoderConfig, Network, Profile, Tessellation};
 
@@ -264,6 +266,7 @@ fn tessellated_mlt(geometries: &[geo_types::Geometry<i32>]) -> Vec<u8> {
 
 /// The triangles of each polygon feature of `tile`'s only layer, as
 /// mlt-core reads them from the tile.
+#[cfg(not(target_arch = "x86"))]
 fn carried_triangles(tile: &[u8]) -> Vec<Vec<Triangle>> {
     let mut layers = mlt_core::Parser::default().parse_layers(tile).expect("parse");
     let mlt_core::ParsedLayer::Tag01(layer) =
@@ -299,6 +302,7 @@ fn carried_triangles(tile: &[u8]) -> Vec<Vec<Triangle>> {
 // them, and draws the area and outlines the earcut path draws. Rings with
 // holes and multi-polygons check that the indices skip the closing vertex
 // each decoded ring gets.
+#[cfg(not(target_arch = "x86"))]
 #[test]
 fn mlt_polygons_fill_with_the_triangles_the_tile_carries() {
     use geo_types::{Geometry, LineString, MultiPolygon, Polygon};

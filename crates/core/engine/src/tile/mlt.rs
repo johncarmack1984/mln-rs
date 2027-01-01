@@ -870,6 +870,7 @@ fn rebase_triangles(corners: &[u32], rings: &[Range<usize>]) -> Option<Arc<[u32]
 }
 
 #[cfg(test)]
+#[cfg(not(target_arch = "x86"))]
 mod tests {
     use std::path::Path;
 

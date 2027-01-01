@@ -25,8 +25,6 @@ members = [
   "tools/style-codegen",
   "tools/unicode-tables",
 ]
-# Patched copies of crates.io packages ([patch.crates-io] below), not ours.
-exclude = ["patches/*"]
 
 [workspace.package]
 # Every package is published at this version. The release pull request
@@ -726,10 +724,6 @@ tracing-subscriber.workspace = true
 
 [lints]
 workspace = true
-
-# Dependencies with a fix not yet released (patches/README.md).
-[patch.crates-io]
-fsst-rs = { path = "patches/fsst-rs" }
 
 # Debug builds, the tests' among them, keep line tables only: backtraces keep
 # their files and lines, but a debugger shows no variables

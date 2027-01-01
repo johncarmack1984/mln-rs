@@ -486,15 +486,15 @@ mod tests {
     use mln_style::feature::Value;
     use mln_style::filter::convert_filter;
     use mln_style::tile_id::CanonicalTileID;
-    #[cfg(feature = "mlt")]
+    #[cfg(all(feature = "mlt", not(target_arch = "x86")))]
     use mlt_core::encoder::{EncoderConfig, Network, Profile};
-    #[cfg(feature = "mlt")]
+    #[cfg(all(feature = "mlt", not(target_arch = "x86")))]
     use mlt_core::geo_types::Coord;
-    #[cfg(feature = "mlt")]
+    #[cfg(all(feature = "mlt", not(target_arch = "x86")))]
     use mlt_core::{GeometryType, LayerWriter, PropKind};
 
     use super::*;
-    #[cfg(feature = "mlt")]
+    #[cfg(all(feature = "mlt", not(target_arch = "x86")))]
     use crate::tile::MltTile;
     use crate::tile::vector_tile_test::{bytes_field, varint, varint_field};
     use crate::tile::{MvtTile, TileData};
@@ -763,7 +763,7 @@ mod tests {
     /// A road network as one MLT layer "roads", a column per key and type:
     /// few distinct values over many features, keys some features lack, a
     /// key unique to each feature, and every v1 geometry type.
-    #[cfg(feature = "mlt")]
+    #[cfg(all(feature = "mlt", not(target_arch = "x86")))]
     fn roads_mlt() -> Vec<u8> {
         let classes = ["motorway", "primary", "minor", "path"];
         let names: Vec<String> = (0..400).map(|i| format!("road {i}")).collect();
@@ -825,7 +825,7 @@ mod tests {
 
     /// Filters select the same features of an MLT layer in groups as one by
     /// one; those that read more of a feature evaluate each feature.
-    #[cfg(feature = "mlt")]
+    #[cfg(all(feature = "mlt", not(target_arch = "x86")))]
     #[test]
     fn grouped_mlt_selection_matches_each_feature() {
         let data = TileData::Mlt(MltTile::new(Arc::new(roads_mlt())));

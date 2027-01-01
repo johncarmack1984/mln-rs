@@ -222,6 +222,7 @@ impl GlslSection {
     }
 
     /// The raw Vulkan GLSL text, or `""` when the `glsl` feature is off.
+    #[cfg_attr(not(feature = "glsl"), expect(clippy::unused_self, reason = "the text is left out"))]
     #[must_use]
     pub const fn glsl(self) -> &'static str {
         #[cfg(feature = "glsl")]
@@ -235,6 +236,7 @@ impl GlslSection {
     }
 
     /// The GLSL ES text, or `""` when the `glsl-es` feature is off.
+    #[cfg_attr(not(feature = "glsl-es"), expect(clippy::unused_self, reason = "the text is left out"))]
     #[must_use]
     pub const fn glsl_es(self) -> &'static str {
         #[cfg(feature = "glsl-es")]

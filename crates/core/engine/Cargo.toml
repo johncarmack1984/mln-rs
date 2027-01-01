@@ -303,11 +303,17 @@ glam = { workspace = true, features = ["approx-05"] }
 # Serves the styles of the DatabaseFileSource region tests, and the
 # responses of the network tests.
 httpmock.workspace = true
-mlt-core = { workspace = true, features = ["full-encoding"] }
 proptest.workspace = true
 rstest.workspace = true
 tempfile.workspace = true
 tracing-subscriber.workspace = true
+
+# mlt-core's encoder needs fsst-rs, which doesn't build for 32-bit x86.
+# TODO: a plain dev-dependency again, without the tests' `target_arch = "x86"`
+# gates, once a release of fsst-rs after 0.7.0 has
+# https://github.com/spiraldb/fsst/pull/297.
+[target.'cfg(not(target_arch = "x86"))'.dev-dependencies]
+mlt-core = { workspace = true, features = ["full-encoding"] }
 
 # A layer type that another crate declares on the public layer contract.
 [[test]]

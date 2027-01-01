@@ -182,9 +182,15 @@ mln_gfx = { workspace = true, features = [
   "glsl-es",
   "minify-shaders",
 ] }
-mlt-core = { workspace = true, features = ["full-encoding"] }
 rstest.workspace = true
 tracing-subscriber.workspace = true
+
+# mlt-core's encoder needs fsst-rs, which doesn't build for 32-bit x86.
+# TODO: a plain dev-dependency again, without the tests' `target_arch = "x86"`
+# gates, once a release of fsst-rs after 0.7.0 has
+# https://github.com/spiraldb/fsst/pull/297.
+[target.'cfg(not(target_arch = "x86"))'.dev-dependencies]
+mlt-core = { workspace = true, features = ["full-encoding"] }
 
 # The AVFoundation player's tests run on threads while the main thread runs
 # its run loop, which AVFoundation steps players on.
