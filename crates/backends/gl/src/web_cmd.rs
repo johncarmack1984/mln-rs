@@ -15,7 +15,6 @@ pub(crate) mod op {
     pub(crate) const USE_PROGRAM: u32 = 0;
     pub(crate) const BIND_VAO: u32 = 1;
     pub(crate) const BIND_BUFFER: u32 = 2;
-    pub(crate) const BIND_BUFFER_RANGE: u32 = 3;
     pub(crate) const UNIFORM_1I: u32 = 4;
     pub(crate) const ACTIVE_TEXTURE: u32 = 5;
     pub(crate) const BIND_TEXTURE: u32 = 6;
@@ -128,8 +127,6 @@ impl CmdBuf {
         use_program(slot: u32) => [op::USE_PROGRAM, slot];
         bind_vertex_array(slot: u32) => [op::BIND_VAO, slot];
         bind_buffer(target: u32, slot: u32) => [op::BIND_BUFFER, target, slot];
-        bind_buffer_range(target: u32, index: u32, slot: u32, offset: i32, size: i32) =>
-            [op::BIND_BUFFER_RANGE, target, index, slot, offset as u32, size as u32];
         uniform_1_i32(slot: u32, value: i32) => [op::UNIFORM_1I, slot, value as u32];
         uniform_1_u32(slot: u32, value: u32) => [op::UNIFORM_1UI, slot, value];
         uniform_1_f32(slot: u32, x: f32) => [op::UNIFORM_1F, slot, x.to_bits()];

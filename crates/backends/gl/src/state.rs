@@ -7,6 +7,7 @@ use mln_gfx::Rgba;
 use mln_gfx::color_mode::{ColorMode, Mask};
 use mln_gfx::cull_face_mode::CullFaceMode;
 use mln_gfx::depth_mode::DepthMode;
+#[cfg(not(target_family = "wasm"))]
 use mln_gfx::shaders::bindings::{BlockBinding, PerBlock};
 use mln_gfx::stencil_mode::{StencilMode, Test};
 use mln_gfx::texture2d::MAX_ACTIVE_TEXTURE_UNITS;
@@ -18,9 +19,12 @@ use mln_gfx::types::{
 use crate::enums;
 #[cfg(target_arch = "wasm32")]
 use crate::glow;
-use crate::types::{BufferID, FramebufferID, Gl, ProgramID, SamplerID, TextureID, VertexArrayID};
+#[cfg(not(target_family = "wasm"))]
+use crate::types::BufferID;
+use crate::types::{FramebufferID, Gl, ProgramID, SamplerID, TextureID, VertexArrayID};
 
 /// `GL_TEXTURE_EXTERNAL_OES` (`GL_OES_EGL_image_external`).
+#[cfg(any(not(target_family = "wasm"), test))]
 pub(crate) const TEXTURE_EXTERNAL_OES: u32 = 0x8D65;
 
 /// A scissor box or a viewport: x, y, width, height, from the bottom left.
@@ -52,9 +56,11 @@ pub(crate) struct State {
     framebuffer: Cached<Option<FramebufferID>>,
     active_texture_unit: Cached<u32>,
     textures: [Cached<Option<TextureID>>; MAX_ACTIVE_TEXTURE_UNITS as usize],
+    #[cfg(not(target_family = "wasm"))]
     external_textures: [Cached<Option<TextureID>>; MAX_ACTIVE_TEXTURE_UNITS as usize],
     samplers: [Cached<Option<SamplerID>>; MAX_ACTIVE_TEXTURE_UNITS as usize],
     /// The buffer range bound to each uniform buffer binding point.
+    #[cfg(not(target_family = "wasm"))]
     uniform_buffers: PerBlock<Cached<(BufferID, i32, i32)>>,
 
     depth_test: Cached<bool>,
@@ -156,6 +162,7 @@ impl State {
     /// Binds `texture`, a `GL_TEXTURE_EXTERNAL_OES` texture, to `unit`'s
     /// external target, which only `samplerExternalOES` samples, so the
     /// unit's cached 2D texture stays bound.
+    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn bind_external_texture(&mut self, gl: &Gl, unit: u32, texture: Option<TextureID>) {
         let Some(&cached) = self.external_textures.get(unit as usize) else {
             debug_assert!(false, "texture unit out of range");
@@ -235,6 +242,7 @@ impl State {
 
     /// Binds `size` bytes at `offset` of `buffer` to the uniform buffer
     /// binding point `index`.
+    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn bind_uniform_buffer_range(
         &mut self,
         gl: &Gl,
@@ -251,6 +259,7 @@ impl State {
     }
 
     /// Forgets `buffer`, which is being deleted or has new storage.
+    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn forget_uniform_buffer(&mut self, buffer: BufferID) {
         for (_, cached) in self.uniform_buffers.iter_mut() {
             if matches!(*cached, Cached::Known((bound, _, _)) if bound == buffer) {
@@ -481,7 +490,13 @@ impl State {
     }
 
     pub(crate) fn forget_texture(&mut self, texture: TextureID) {
-        for cached in self.textures.iter_mut().chain(&mut self.external_textures) {
+        for cached in &mut self.textures {
+            if *cached == Cached::Known(Some(texture)) {
+                *cached = Cached::Dirty;
+            }
+        }
+        #[cfg(not(target_family = "wasm"))]
+        for cached in &mut self.external_textures {
             if *cached == Cached::Known(Some(texture)) {
                 *cached = Cached::Dirty;
             }

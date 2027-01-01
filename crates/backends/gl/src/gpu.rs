@@ -37,11 +37,13 @@ use mln_gfx::video::YuvColor;
 use mln_gfx::video::{GpuFrame, ImportedPlanes, PlaneLayout};
 
 use self::elements::{Buffer, BufferObject, Elements, ElementsId};
+#[cfg(not(target_family = "wasm"))]
+pub(crate) use self::helpers::mesa_version;
+pub(crate) use self::helpers::read_pixels;
 use self::helpers::{
     attribute_pointers, buffer_target, build_error, delete_buffer, delete_program, delete_vertex_arrays,
     discarded_attachments, set_state, take_errors, texture_format,
 };
-pub(crate) use self::helpers::{mesa_version, read_pixels};
 use crate::bytes::Bytes;
 use crate::custom_layer::{CustomLayerEncoder, CustomLayerPass, lend_context};
 use crate::enums::{self, AttributeFormat};
@@ -50,7 +52,9 @@ use crate::glow;
 use crate::renderer_backend::GlContext;
 use crate::shaders::declarations::{self, Stage, default_flat_uniform};
 use crate::shaders::precision;
-use crate::shaders::shader_source::{StorageWindows, compose, uniform_block};
+#[cfg(not(target_family = "wasm"))]
+use crate::shaders::shader_source::uniform_block;
+use crate::shaders::shader_source::{StorageWindows, compose};
 use crate::state::State;
 #[cfg(not(target_family = "wasm"))]
 use crate::types::FenceID;
@@ -122,6 +126,7 @@ impl Object {
     }
 
     /// Whether it is a `GL_TEXTURE_EXTERNAL_OES` texture.
+    #[cfg(not(target_family = "wasm"))]
     fn external(&self) -> bool {
         match *self {
             #[cfg(all(unix, not(target_vendor = "apple")))]
@@ -157,6 +162,7 @@ pub(crate) struct Block {
     pub(crate) id: BlockBinding,
     /// `GL_UNIFORM_BLOCK_DATA_SIZE` (or the declared block byte size when
     /// lowered to default-block uniforms).
+    #[cfg(not(target_family = "wasm"))]
     pub(crate) size: usize,
     /// How this block receives data at draw time.
     backing: BlockBacking,
@@ -167,6 +173,7 @@ impl Block {
     /// buffer, or `None` when it reads a uniform buffer.
     fn element_size(&self) -> Option<usize> {
         match &self.backing {
+            #[cfg(not(target_family = "wasm"))]
             BlockBacking::Ubo { elements } => elements.as_ref().map(|e| e.size),
             BlockBacking::Uniforms { element_size, .. } => *element_size,
         }
@@ -176,6 +183,7 @@ impl Block {
 /// How a [`Block`] is bound or uploaded to GL.
 enum BlockBacking {
     /// Backed by a `GL_UNIFORM_BUFFER` binding point.
+    #[cfg(not(target_family = "wasm"))]
     Ubo {
         /// Where the block holds a window of a storage buffer's elements, its
         /// elements; `None` where it reads a uniform buffer.
@@ -223,6 +231,7 @@ fn member_word_len(ty: MemberType) -> usize {
 }
 
 /// The elements of a storage buffer bound one aligned element at a time.
+#[cfg(not(target_family = "wasm"))]
 struct BlockElements {
     /// The size of an element.
     size: usize,
@@ -285,7 +294,14 @@ struct Pipeline {
 enum BlockRange {
     /// `size` bytes from `offset` of a uniform buffer (`gl_buffer` is `None`
     /// when the backend uploads uniform blocks as default-block uniforms).
-    Uniform { buffer: BufferId, gl_buffer: Option<BufferID>, offset: u64, size: u64 },
+    Uniform {
+        buffer: BufferId,
+        #[cfg(not(target_family = "wasm"))]
+        gl_buffer: Option<BufferID>,
+        offset: u64,
+        #[cfg(not(target_family = "wasm"))]
+        size: u64,
+    },
     /// The element at the draw's global index of a storage buffer's
     /// elements, from element `first`, in the window that holds it.
     Element { elements: ElementsId, first: u64 },
@@ -293,9 +309,11 @@ enum BlockRange {
 
 struct BoundBlock {
     /// The block's binding point.
+    #[cfg(not(target_family = "wasm"))]
     id: BlockBinding,
     range: BlockRange,
     /// The size of the block.
+    #[cfg(not(target_family = "wasm"))]
     size: usize,
 }
 
@@ -305,6 +323,7 @@ struct TextureBinding {
     /// The GL texture, `None` for a framebuffer's attachment.
     texture: Option<TextureID>,
     /// Whether the texture is a `GL_TEXTURE_EXTERNAL_OES` one.
+    #[cfg(not(target_family = "wasm"))]
     external: bool,
     sampler: SamplerID,
 }
@@ -335,16 +354,20 @@ impl Bindings {
         global_index: u32,
         rebind: bool,
     ) -> Result<(), GpuError> {
+        #[cfg(target_family = "wasm")]
+        let _ = (uploads, spaced);
         state.use_program(gl, Some(program.object));
         for (block, of) in self.blocks.iter().zip(&mut program.blocks) {
             match (&block.range, &mut of.backing) {
                 (BlockRange::Uniform { .. }, _) if !rebind => {}
+                #[cfg(not(target_family = "wasm"))]
                 (BlockRange::Uniform { buffer, gl_buffer: Some(object), offset, size }, BlockBacking::Ubo { .. }) => {
                     let entry = buffers.get_mut(*buffer).ok_or_else(|| GpuError::unknown_id("buffer"))?;
                     // SAFETY: the context is current; `bind_uniform_buffer_range` follows.
                     unsafe { entry.ensure_allocated(gl, state) };
                     state.bind_uniform_buffer_range(gl, block.id, *object, *offset as i32, *size as i32);
                 }
+                #[cfg(not(target_family = "wasm"))]
                 (BlockRange::Element { elements: key, first }, BlockBacking::Ubo { elements: Some(of) }) => {
                     let elements = elements.get_mut(*key).ok_or_else(|| GpuError::unknown_id("buffer"))?;
                     let object = elements.upload((gl, state, uploads), spaced, of.size, of.stride)?;
@@ -388,10 +411,13 @@ impl Bindings {
         }
         if rebind {
             for binding in &self.textures {
+                #[cfg(not(target_family = "wasm"))]
                 match binding.texture {
                     Some(texture) if binding.external => state.bind_external_texture(gl, binding.unit, Some(texture)),
                     texture => state.bind_texture(gl, binding.unit, texture),
                 }
+                #[cfg(target_family = "wasm")]
+                state.bind_texture(gl, binding.unit, binding.texture);
                 state.bind_sampler(gl, binding.unit, Some(binding.sampler));
             }
         }
@@ -791,13 +817,22 @@ struct GlQuirks {
 
 impl GlQuirks {
     fn from_driver(renderer: &str, vendor_info: &str) -> Self {
+        #[cfg(not(target_family = "wasm"))]
         let coarse_anisotropy =
             renderer.contains("llvmpipe") && mesa_version(vendor_info).is_some_and(|version| version < (25, 1));
+        #[cfg(target_family = "wasm")]
+        let coarse_anisotropy = false;
         let flushes_after_link = is_adreno_3xx(renderer);
         let finish_before_readback =
             cfg!(target_os = "macos") && (renderer.contains("ANGLE") || renderer.contains("Paravirt"));
         let keeps_loaded_depth_stencil = renderer.starts_with("Adreno");
+        #[cfg(not(target_family = "wasm"))]
         let builds_inside_calls = mesa_version(vendor_info).is_some();
+        #[cfg(target_family = "wasm")]
+        let builds_inside_calls = {
+            let _ = vendor_info;
+            false
+        };
         Self {
             coarse_anisotropy,
             flushes_after_link,
@@ -829,6 +864,7 @@ pub struct GlGpu {
     context: GlContext,
     /// `GL_RENDERER`: the name of the GL implementation.
     renderer: String,
+    #[cfg(not(target_family = "wasm"))]
     desktop: bool,
     /// Whether the context has `glInvalidateFramebuffer`, which passes
     /// discard their depth and stencil with: OpenGL ES 3.0 and WebGL2 do,
@@ -1183,10 +1219,14 @@ impl GlGpu {
     pub(crate) fn on(mut context: GlContext) -> GlGpu {
         context.make_current();
         let gl = context.gl();
+        #[cfg(not(target_family = "wasm"))]
         let desktop = !gl.version().is_embedded;
+        #[cfg(target_family = "wasm")]
+        let desktop = false;
         // SAFETY: the context is current, and the parameters and the
         // capability are GL ES 3.0's or desktop OpenGL 3.0's.
         let (caps, max_anisotropy, line_widths, renderer, invalidates, quirks, builds_ahead) = unsafe {
+            #[cfg(not(target_family = "wasm"))]
             if desktop {
                 // OpenGL ES encodes what it writes to an sRGB framebuffer as
                 // sRGB; desktop OpenGL only with this.
@@ -1196,12 +1236,21 @@ impl GlGpu {
             let max_texture_size = gl.get_parameter_i32(glow::MAX_TEXTURE_SIZE);
             let extensions = gl.supported_extensions();
             let has = |name: &str| extensions.contains(name) || extensions.contains(&format!("GL_{name}"));
-            let version = gl.version();
-            let invalidates = !desktop || (version.major, version.minor) >= (4, 3) || has("ARB_invalidate_subdata");
+            #[cfg(not(target_family = "wasm"))]
+            let (invalidates, has_internalformat_query, vendor_info) = {
+                let version = gl.version();
+                (
+                    !desktop || (version.major, version.minor) >= (4, 3) || has("ARB_invalidate_subdata"),
+                    (version.major, version.minor) >= (4, 2) || has("ARB_internalformat_query"),
+                    version.vendor_info.as_str(),
+                )
+            };
+            #[cfg(target_family = "wasm")]
+            let (invalidates, has_internalformat_query, vendor_info) = (true, false, "");
             // Mesa's software rasterizers, also under zink, whose renderer
             // names the Vulkan device it runs on.
             let renderer = renderer_string(&context);
-            let quirks = GlQuirks::from_driver(&renderer, &gl.version().vendor_info);
+            let quirks = GlQuirks::from_driver(&renderer, vendor_info);
             let max_anisotropy = if has("EXT_texture_filter_anisotropic") && !quirks.coarse_anisotropy {
                 gl.get_parameter_f32(MAX_TEXTURE_MAX_ANISOTROPY).max(1.0)
             } else {
@@ -1221,11 +1270,13 @@ impl GlGpu {
             // A forward-compatible desktop context (and browser WebGL2, which
             // uses quad outlines to preserve shader tile clipping) draws no
             // wide lines.
+            #[cfg(not(target_family = "wasm"))]
             let forward_compatible = desktop
                 && gl.get_parameter_i32(glow::CONTEXT_FLAGS) as u32 & glow::CONTEXT_FLAG_FORWARD_COMPATIBLE_BIT != 0;
+            #[cfg(target_family = "wasm")]
+            let forward_compatible = false;
             let max_line_width =
                 if forward_compatible || cfg!(target_family = "wasm") { 1.0 } else { line_widths[1].max(1.0) };
-            let has_internalformat_query = (version.major, version.minor) >= (4, 2) || has("ARB_internalformat_query");
             let sample_counts = supported_sample_counts(&context, desktop, has_internalformat_query);
             let caps = Caps {
                 buffer_offset_alignment: alignment.max(1) as u32,
@@ -1270,11 +1321,14 @@ impl GlGpu {
         #[cfg(feature = "bench")]
         let timer = crate::bench::Timer::new(gl, caps.cpu_rasterizer);
         context.done_current();
-        let storage_windows =
-            if cfg!(target_family = "wasm") { StorageWindows::DefaultUniforms } else { StorageWindows::Single };
+        #[cfg(target_family = "wasm")]
+        let storage_windows = StorageWindows::DefaultUniforms;
+        #[cfg(not(target_family = "wasm"))]
+        let storage_windows = StorageWindows::Single;
         GlGpu {
             context,
             renderer,
+            #[cfg(not(target_family = "wasm"))]
             desktop,
             invalidates,
             caps,
@@ -1646,7 +1700,10 @@ impl GlGpu {
         // `GL_ARB_ES3_compatibility`, and every 3.3 context the GLSL 3.30
         // that the shaders are as well: what they use of GLSL ES is in it,
         // and it ignores their precision qualifiers.
+        #[cfg(not(target_family = "wasm"))]
         let version = if self.desktop { "#version 330 core\n" } else { "#version 300 es\n" };
+        #[cfg(target_family = "wasm")]
+        let version = "#version 300 es\n";
         let defines: String =
             key.define_values().iter().flat_map(|(name, value)| ["#define ", name, " ", value, "\n"]).collect();
         let fragment_defines = if highp_fragment { "#define HIGHP_FRAGMENT\n" } else { "" };
@@ -1780,6 +1837,7 @@ impl GlGpu {
                             program.reads.push(ShaderBinding::Buffer { id: id.into(), min_size });
                             program.blocks.push(Block {
                                 id,
+                                #[cfg(not(target_family = "wasm"))]
                                 size: block.size,
                                 backing: BlockBacking::Uniforms {
                                     element_size,
@@ -1791,26 +1849,32 @@ impl GlGpu {
                         }
                     }
                 } else {
-                    let block_count = gl.get_program_parameter_i32(object, glow::ACTIVE_UNIFORM_BLOCKS).max(0) as u32;
-                    (0..block_count).try_for_each(|index| {
-                        let block_name = gl.get_active_uniform_block_name(object, index);
-                        let info = uniform_block(declared, &block_name, alignment).ok_or_else(|| {
-                            GpuError::invalid(format!("{name}'s uniform block {block_name} has no buffer"))
+                    #[cfg(not(target_family = "wasm"))]
+                    {
+                        let block_count =
+                            gl.get_program_parameter_i32(object, glow::ACTIVE_UNIFORM_BLOCKS).max(0) as u32;
+                        (0..block_count).try_for_each(|index| {
+                            let block_name = gl.get_active_uniform_block_name(object, index);
+                            let info = uniform_block(declared, &block_name, alignment).ok_or_else(|| {
+                                GpuError::invalid(format!("{name}'s uniform block {block_name} has no buffer"))
+                            })?;
+                            let size =
+                                gl.get_active_uniform_block_parameter_i32(object, index, glow::UNIFORM_BLOCK_DATA_SIZE);
+                            gl.uniform_block_binding(object, index, info.id.index() as u32);
+                            let elements = info.elements.map(|(size, stride)| BlockElements { size, stride });
+                            let block_size = size.max(0) as usize;
+                            let min_size = elements.as_ref().map_or(block_size, |e| e.size) as u64;
+                            program.reads.push(ShaderBinding::Buffer { id: info.id.into(), min_size });
+                            program.blocks.push(Block {
+                                id: info.id,
+                                size: block_size,
+                                backing: BlockBacking::Ubo { elements },
+                            });
+                            Ok(())
                         })?;
-                        let size =
-                            gl.get_active_uniform_block_parameter_i32(object, index, glow::UNIFORM_BLOCK_DATA_SIZE);
-                        gl.uniform_block_binding(object, index, info.id.index() as u32);
-                        let elements = info.elements.map(|(size, stride)| BlockElements { size, stride });
-                        let block_size = size.max(0) as usize;
-                        let min_size = elements.as_ref().map_or(block_size, |e| e.size) as u64;
-                        program.reads.push(ShaderBinding::Buffer { id: info.id.into(), min_size });
-                        program.blocks.push(Block {
-                            id: info.id,
-                            size: block_size,
-                            backing: BlockBacking::Ubo { elements },
-                        });
-                        Ok(())
-                    })?;
+                    }
+                    #[cfg(target_family = "wasm")]
+                    let _ = alignment;
                 }
 
                 state.use_program(gl, Some(object));
@@ -2169,7 +2233,16 @@ impl Gpu for GlGpu {
         let unsupported = || GpuError::unsupported(format!("{size} bytes"));
         if desc.usage == BufferUsage::Storage {
             let data = vec![0u8; usize::try_from(size).map_err(|_| unsupported())?];
-            let elements = Elements { object: None, data, dirty: 0..0, layout: None, capacity: 0, version: 0 };
+            let elements = Elements {
+                object: None,
+                data,
+                dirty: 0..0,
+                #[cfg(not(target_family = "wasm"))]
+                layout: None,
+                #[cfg(not(target_family = "wasm"))]
+                capacity: 0,
+                version: 0,
+            };
             let object = BufferObject::Elements(self.elements.insert(elements));
             let buffer = Buffer {
                 object,
@@ -2807,16 +2880,38 @@ impl Gpu for GlGpu {
                     return Err(invalid(block, "a storage buffer bound to a block that reads no elements"));
                 }
                 (BufferObject::Buffer(gl_buffer), None) => {
-                    BlockRange::Uniform { buffer: buffer_id, gl_buffer: Some(gl_buffer), offset, size }
+                    #[cfg(target_family = "wasm")]
+                    let _ = gl_buffer;
+                    BlockRange::Uniform {
+                        buffer: buffer_id,
+                        #[cfg(not(target_family = "wasm"))]
+                        gl_buffer: Some(gl_buffer),
+                        offset,
+                        #[cfg(not(target_family = "wasm"))]
+                        size,
+                    }
                 }
-                (BufferObject::CpuUniform, None) => {
-                    BlockRange::Uniform { buffer: buffer_id, gl_buffer: None, offset, size }
-                }
+                (BufferObject::CpuUniform, None) => BlockRange::Uniform {
+                    buffer: buffer_id,
+                    #[cfg(not(target_family = "wasm"))]
+                    gl_buffer: None,
+                    offset,
+                    #[cfg(not(target_family = "wasm"))]
+                    size,
+                },
                 (BufferObject::Buffer(_) | BufferObject::CpuUniform, Some(_)) => {
                     return Err(invalid(block, "a uniform buffer bound to a block of a storage buffer's elements"));
                 }
             };
-            blocks.push(BoundBlock { id: block.id, range, size: block.size });
+            #[cfg(target_family = "wasm")]
+            let _ = size;
+            blocks.push(BoundBlock {
+                #[cfg(not(target_family = "wasm"))]
+                id: block.id,
+                range,
+                #[cfg(not(target_family = "wasm"))]
+                size: block.size,
+            });
         }
         let mut textures = Vec::with_capacity(program.textures.len());
         for &texture_slot in &program.textures {
@@ -2828,6 +2923,7 @@ impl Gpu for GlGpu {
             textures.push(TextureBinding {
                 unit: texture_slot.index() as u32,
                 texture: texture_entry.object.name(),
+                #[cfg(not(target_family = "wasm"))]
                 external: texture_entry.object.external(),
                 sampler: if texture_entry.mipmapped {
                     sampler_entry.object

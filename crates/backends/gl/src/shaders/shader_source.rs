@@ -6,10 +6,14 @@
 // reads it. A program without a projection declares no projection block.
 
 use mln_gfx::gpu::ShaderKey;
+#[cfg(not(target_family = "wasm"))]
 use mln_gfx::shaders::bindings::{BlockBinding, BufferBinding};
+#[cfg(not(target_family = "wasm"))]
 use mln_gfx::shaders::block::UniformBlock;
 use mln_gfx::shaders::glsl;
+#[cfg(not(target_family = "wasm"))]
 use mln_gfx::shaders::layer_ubo::ProjectionUBO;
+#[cfg(not(target_family = "wasm"))]
 use mln_gfx::shaders::program::{BufferKind, PROJECTION, Program, Projection};
 use mln_gfx::shaders::source::GlslEsSource;
 
@@ -22,10 +26,15 @@ pub(crate) enum StorageWindows {
     /// One element per `std140` uniform block (native OpenGL / OpenGL ES,
     /// where per-draw `glBindBufferRange` is cheap and dynamic UBO array
     /// indexing inhibits shader constant-register promotion).
+    #[cfg(not(target_family = "wasm"))]
     Single,
     /// Default-block GLSL uniforms with zero UBOs (WebGL2, avoiding ANGLE
     /// Metal's per-draw `std140` UBO conversion overhead, Adreno 3xx UBO
     /// window limits, and `bufferSubData` + `bindBufferRange` churn).
+    #[cfg_attr(
+        not(any(target_family = "wasm", test)),
+        expect(dead_code, reason = "constructed on wasm and in native tests")
+    )]
     DefaultUniforms,
 }
 
@@ -39,6 +48,7 @@ impl StorageWindows {
 
 /// The byte stride between elements of a storage buffer when each element is
 /// bound individually as a `std140` uniform block at multiples of `alignment`.
+#[cfg(not(target_family = "wasm"))]
 pub(crate) fn element_stride(element_size: usize, alignment: usize) -> Result<usize, String> {
     if element_size == 0 || !element_size.is_multiple_of(16) {
         return Err(format!("a storage buffer of elements of {element_size} bytes, which std140 doesn't lay out"));
@@ -72,16 +82,25 @@ pub(crate) fn compose(
         Stage::Fragment => (prelude::FRAGMENT, GLSL_FRAGMENT, source.fragment),
     };
     let program = key.program();
+    #[cfg(not(target_family = "wasm"))]
     let defines = key.define_values();
+    #[cfg(not(target_family = "wasm"))]
     let external = |name: &str| defines.iter().any(|(define, _)| define.strip_prefix("EXTERNAL_u_") == Some(name));
+    #[cfg(target_family = "wasm")]
+    let external = |_name: &str| false;
     let engine = declarations::engine(program, stage, windows);
     let declarations = declarations::program(program, source.declarations, stage, windows, &external)?;
     // An extension goes before anything but the preprocessor's lines.
-    let samples_external = program
-        .textures
-        .iter()
-        .any(|texture| !texture.is_unused() && stage.reads(texture.stages) && external(texture.name));
-    let extension = if samples_external { EXTERNAL_EXTENSION } else { "" };
+    #[cfg(not(target_family = "wasm"))]
+    let extension = {
+        let samples_external = program
+            .textures
+            .iter()
+            .any(|texture| !texture.is_unused() && stage.reads(texture.stages) && external(texture.name));
+        if samples_external { EXTERNAL_EXTENSION } else { "" }
+    };
+    #[cfg(target_family = "wasm")]
+    let extension = "";
     let vertex = if stage == Stage::Vertex { program.sources.vertex_prelude.glsl_es } else { "" };
     let fog = if stage == Stage::Fragment && program.fragment_reads_paint_params() { GLSL_FOG } else { "" };
     let mut out = [header, extension, &engine, prefix, helpers, &declarations, vertex, fog].concat();
@@ -96,9 +115,11 @@ pub(crate) fn compose(
 }
 
 /// The extension that `samplerExternalOES` is GLSL ES 3.00's with.
+#[cfg(not(target_family = "wasm"))]
 const EXTERNAL_EXTENSION: &str = "#extension GL_OES_EGL_image_external_essl3 : require\n";
 
 /// Where a uniform block of a program's GLSL binds.
+#[cfg(not(target_family = "wasm"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct UniformBlockInfo {
     /// The id of the buffer the block reads, which is its binding point.
@@ -112,6 +133,7 @@ pub(crate) struct UniformBlockInfo {
 
 /// Where `program`'s uniform block `name` binds, where GL binds single
 /// elements of storage buffers at multiples of `alignment` bytes.
+#[cfg(not(target_family = "wasm"))]
 pub(crate) fn uniform_block(program: &Program, name: &str, alignment: usize) -> Option<UniformBlockInfo> {
     let (buffer, block, element_size) = if name == ProjectionUBO::BLOCK.name {
         let block = ProjectionUBO::BLOCK;

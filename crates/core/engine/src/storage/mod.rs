@@ -12,6 +12,7 @@
 pub mod android;
 #[cfg(any(has_cache_database, feature = "pmtiles", test))]
 mod archive_tilejson;
+#[cfg(not(target_family = "wasm"))]
 mod asset_file_source;
 pub mod cache_policy;
 pub mod chrono;
@@ -30,7 +31,9 @@ pub(crate) mod http_transport;
 #[cfg(target_os = "android")]
 mod http_url_connection_transport;
 mod loader;
+#[cfg(not(target_family = "wasm"))]
 mod local_file_request;
+#[cfg(not(target_family = "wasm"))]
 mod local_file_source;
 #[cfg(has_cache_database)]
 mod mbtiles_file_source;

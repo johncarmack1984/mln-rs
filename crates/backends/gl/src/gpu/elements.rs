@@ -4,8 +4,11 @@ use std::ops::Range;
 
 #[cfg(not(target_family = "wasm"))]
 use glow::HasContext;
-use mln_gfx::gpu::{BufferUsage, GpuError, Id, IdData};
+#[cfg(not(target_family = "wasm"))]
+use mln_gfx::gpu::GpuError;
+use mln_gfx::gpu::{BufferUsage, Id, IdData};
 
+#[cfg(not(target_family = "wasm"))]
 use crate::bytes::Bytes;
 #[cfg(target_arch = "wasm32")]
 use crate::glow;
@@ -25,8 +28,10 @@ pub(super) struct Elements {
     pub(super) dirty: Range<usize>,
     /// The element size and aligned stride the GL buffer holds the elements
     /// for; `None` before the first upload.
+    #[cfg(not(target_family = "wasm"))]
     pub(super) layout: Option<(usize, usize)>,
     /// The bytes the GL buffer holds.
+    #[cfg(not(target_family = "wasm"))]
     pub(super) capacity: usize,
     /// Monotonic counter incremented whenever `data` changes.
     pub(super) version: u64,
@@ -51,6 +56,7 @@ impl Elements {
     /// to `stride`, uploaded where they changed. `gl`'s context is current,
     /// `state` is its state, and `uploads` hands it the bytes. `spaced` is
     /// scratch for spacing elements when `stride > element_size`.
+    #[cfg(not(target_family = "wasm"))]
     pub(super) fn upload(
         &mut self,
         (gl, state, uploads): (&Gl, &mut State, Bytes<'_>),
@@ -180,6 +186,8 @@ impl Buffer {
     /// The context is current and binding to `buffer_target(self.usage)` is
     /// safe (for `BufferUsage::Index`, the intended VAO is already bound).
     pub(super) unsafe fn ensure_allocated(&mut self, gl: &Gl, state: &mut State) {
+        #[cfg(target_family = "wasm")]
+        let _ = state;
         if self.allocated {
             return;
         }
@@ -190,6 +198,7 @@ impl Buffer {
                 gl.bind_buffer(target, Some(object));
                 gl.buffer_data_size(target, self.size as i32, glow::DYNAMIC_DRAW);
             }
+            #[cfg(not(target_family = "wasm"))]
             if self.usage == BufferUsage::Uniform {
                 state.forget_uniform_buffer(object);
             }

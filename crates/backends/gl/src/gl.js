@@ -66,15 +66,6 @@ export function exec_cmds(ctx, w, data) {
       case 2:
         gl.bindBuffer(w[i++], objects[w[i++]]);
         break;
-      case 3:
-        gl.bindBufferRange(
-          w[i++],
-          w[i++],
-          objects[w[i++]],
-          w[i++] | 0,
-          w[i++] | 0,
-        );
-        break;
       case 4:
         gl.uniform1i(objects[w[i++]], w[i++] | 0);
         break;
@@ -320,14 +311,6 @@ export const get_shader_info_log = (c, s) =>
   objects[c].getShaderInfoLog(objects[s]) ?? "";
 export const get_program_info_log = (c, p) =>
   objects[c].getProgramInfoLog(objects[p]) ?? "";
-export const get_program_parameter_i32 = (c, p, k) =>
-  objects[c].getProgramParameter(objects[p], k) | 0;
-export const get_active_uniform_block_name = (c, p, i) =>
-  objects[c].getActiveUniformBlockName(objects[p], i) ?? "";
-export const get_active_uniform_block_parameter_i32 = (c, p, i, k) =>
-  objects[c].getActiveUniformBlockParameter(objects[p], i, k) | 0;
-export const uniform_block_binding = (c, p, i, b) =>
-  objects[c].uniformBlockBinding(objects[p], i, b);
 export function get_uniform_location(c, p, name) {
   const slot = store(objects[c].getUniformLocation(objects[p], name));
   if (slot !== 0) {

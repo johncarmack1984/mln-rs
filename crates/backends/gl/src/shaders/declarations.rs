@@ -59,13 +59,14 @@ pub(crate) fn engine(program: &Program, stage: Stage, windows: StorageWindows) -
     if stage == Stage::Vertex {
         let block = ProjectionUBO::BLOCK;
         let declarations = &GlslEsDeclarations::DEFAULT;
-        match program.projection {
-            Projection::None => {}
-            Projection::Own | Projection::PerDraw if windows.uses_default_uniforms() => {
+        match (program.projection, windows) {
+            (Projection::None, _) => {}
+            (Projection::Own | Projection::PerDraw, StorageWindows::DefaultUniforms) => {
                 declare_default_flat_uniforms(&mut out, declarations, block, "projection", "MLN_PROJECTION");
                 out.push_str("#define MLN_PROJECTION\n");
             }
-            Projection::Own | Projection::PerDraw => {
+            #[cfg(not(target_family = "wasm"))]
+            (Projection::Own | Projection::PerDraw, StorageWindows::Single) => {
                 let _ = writeln!(out, "layout(std140) uniform {} {{", block.name);
                 for member in block.members {
                     declare_member(&mut out, declarations, block, member);
@@ -107,20 +108,24 @@ pub(crate) fn program(
         let is_storage = matches!(buffer.kind, BufferKind::Storage { .. });
         write_conditional(&mut out, program.variant_condition(buffer.variants).as_deref(), |out| {
             let prefix = format!("MLN_{}", buffer.name);
-            if windows.uses_default_uniforms() {
-                if is_storage {
-                    declare_default_flat_uniforms(out, declarations, block, buffer.name, &prefix);
-                } else {
-                    declare_default_uniform_struct(out, declarations, block, buffer.name);
+            match windows {
+                StorageWindows::DefaultUniforms => {
+                    if is_storage {
+                        declare_default_flat_uniforms(out, declarations, block, buffer.name, &prefix);
+                    } else {
+                        declare_default_uniform_struct(out, declarations, block, buffer.name);
+                    }
                 }
-            } else {
-                let _ = writeln!(out, "layout(std140) uniform {} {{", block.name);
-                for member in block.members {
-                    declare_member(out, declarations, block, member);
-                }
-                let _ = writeln!(out, "}} {};", buffer.name);
-                if is_storage {
-                    declare_direct_member_macros(out, &prefix, buffer.name, block);
+                #[cfg(not(target_family = "wasm"))]
+                StorageWindows::Single => {
+                    let _ = writeln!(out, "layout(std140) uniform {} {{", block.name);
+                    for member in block.members {
+                        declare_member(out, declarations, block, member);
+                    }
+                    let _ = writeln!(out, "}} {};", buffer.name);
+                    if is_storage {
+                        declare_direct_member_macros(out, &prefix, buffer.name, block);
+                    }
                 }
             }
         });
@@ -134,7 +139,13 @@ pub(crate) fn program(
                 // GLSL ES 3.00 has no default precision for `sampler2DShadow`.
                 let _ = writeln!(out, "uniform highp sampler2DShadow u_{};", texture.name);
             } else {
+                #[cfg(not(target_family = "wasm"))]
                 let sampler = if external(texture.name) { "samplerExternalOES" } else { "sampler2D" };
+                #[cfg(target_family = "wasm")]
+                let sampler = {
+                    let _ = external;
+                    "sampler2D"
+                };
                 let precision = precision::sampler(declarations, texture)
                     .map_or(String::new(), |precision| format!("{} ", precision.qualifier()));
                 let _ = writeln!(out, "uniform {precision}{sampler} u_{};", texture.name);
@@ -161,6 +172,7 @@ fn block(buffer: &ProgramBuffer) -> Result<&'static Block, String> {
 /// Writes per-field macros (`{prefix}_{member}` and `{prefix}_{member}(mln_i)`
 /// for `Vec4Array`) reading non-padding members of `block` from the single-element
 /// uniform block instance `instance`.
+#[cfg(not(target_family = "wasm"))]
 fn declare_direct_member_macros(out: &mut String, prefix: &str, instance: &str, block: &Block) {
     for member in block.members {
         if precision::is_pad(member) {

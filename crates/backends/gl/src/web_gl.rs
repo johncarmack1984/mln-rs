@@ -16,11 +16,11 @@ use crate::web_cmd::CmdBuf;
 /// OpenGL / WebGL2 constants and compatibility types used by shared GL modules
 /// on `wasm32`, avoiding the `glow` dependency in browser builds.
 pub(crate) mod glow {
+    #[cfg(feature = "bench")]
     pub(crate) struct Version {
         pub(crate) major: u32,
         pub(crate) minor: u32,
         pub(crate) is_embedded: bool,
-        pub(crate) vendor_info: String,
     }
 
     pub(crate) enum PixelUnpackData<'a> {
@@ -53,7 +53,7 @@ pub(crate) mod glow {
         INVERT = 0x150A; COLOR = 0x1800; DEPTH = 0x1801; STENCIL = 0x1802;
         DEPTH_COMPONENT = 0x1902; RED = 0x1903; RGBA = 0x1908;
         KEEP = 0x1E00; REPLACE = 0x1E01; INCR = 0x1E02; DECR = 0x1E03;
-        RENDERER = 0x1F01; VERSION = 0x1F02;
+        RENDERER = 0x1F01;
         NEAREST = 0x2600; LINEAR = 0x2601; NEAREST_MIPMAP_LINEAR = 0x2702; LINEAR_MIPMAP_LINEAR = 0x2703;
         TEXTURE_MAG_FILTER = 0x2800; TEXTURE_MIN_FILTER = 0x2801; TEXTURE_WRAP_S = 0x2802; TEXTURE_WRAP_T = 0x2803;
         REPEAT = 0x2901;
@@ -62,7 +62,7 @@ pub(crate) mod glow {
         FUNC_ADD = 0x8006; MAX = 0x8008; FUNC_SUBTRACT = 0x800A; FUNC_REVERSE_SUBTRACT = 0x800B;
         RGBA8 = 0x8058; RGB10_A2 = 0x8059; SAMPLES = 0x80A9;
         CLAMP_TO_EDGE = 0x812F; TEXTURE_MAX_LEVEL = 0x813D; DEPTH_COMPONENT16 = 0x81A5;
-        DEPTH_STENCIL_ATTACHMENT = 0x821A; CONTEXT_FLAGS = 0x821E; CONTEXT_FLAG_FORWARD_COMPATIBLE_BIT = 0x0001;
+        DEPTH_STENCIL_ATTACHMENT = 0x821A;
         RG = 0x8227; R8 = 0x8229; RG8 = 0x822B; R16F = 0x822D; R32F = 0x822E;
         UNSIGNED_INT_2_10_10_10_REV = 0x8368;
         TEXTURE0 = 0x84C0; DEPTH_STENCIL = 0x84F9; UNSIGNED_INT_24_8 = 0x84FA;
@@ -71,14 +71,13 @@ pub(crate) mod glow {
         TEXTURE_COMPARE_MODE = 0x884C; TEXTURE_COMPARE_FUNC = 0x884D; COMPARE_REF_TO_TEXTURE = 0x884E;
         ARRAY_BUFFER = 0x8892; ELEMENT_ARRAY_BUFFER = 0x8893; STATIC_DRAW = 0x88E4; DYNAMIC_DRAW = 0x88E8; DEPTH24_STENCIL8 = 0x88F0;
         UNIFORM_BUFFER = 0x8A11; UNIFORM_BUFFER_OFFSET_ALIGNMENT = 0x8A34;
-        ACTIVE_UNIFORM_BLOCKS = 0x8A36; UNIFORM_BLOCK_DATA_SIZE = 0x8A40;
         FRAGMENT_SHADER = 0x8B30; VERTEX_SHADER = 0x8B31;
         SRGB8_ALPHA8 = 0x8C43; READ_FRAMEBUFFER = 0x8CA8; DRAW_FRAMEBUFFER = 0x8CA9;
         DEPTH_COMPONENT32F = 0x8CAC; DEPTH32F_STENCIL8 = 0x8CAD;
         FRAMEBUFFER_COMPLETE = 0x8CD5; COLOR_ATTACHMENT0 = 0x8CE0;
         DEPTH_ATTACHMENT = 0x8D00; STENCIL_ATTACHMENT = 0x8D20;
         FRAMEBUFFER = 0x8D40; RENDERBUFFER = 0x8D41;
-        FLOAT_32_UNSIGNED_INT_24_8_REV = 0x8DAD; FRAMEBUFFER_SRGB = 0x8DB9;
+        FLOAT_32_UNSIGNED_INT_24_8_REV = 0x8DAD;
     }
 
     #[cfg(feature = "bench")]
@@ -145,10 +144,6 @@ extern "C" {
     fn get_shader_compile_status(ctx: u32, shader: u32) -> bool;
     fn get_shader_info_log(ctx: u32, shader: u32) -> String;
     fn get_program_info_log(ctx: u32, program: u32) -> String;
-    fn get_program_parameter_i32(ctx: u32, program: u32, param: u32) -> i32;
-    fn get_active_uniform_block_name(ctx: u32, program: u32, index: u32) -> String;
-    fn get_active_uniform_block_parameter_i32(ctx: u32, program: u32, index: u32, param: u32) -> i32;
-    fn uniform_block_binding(ctx: u32, program: u32, index: u32, binding: u32);
     fn get_uniform_location(ctx: u32, program: u32, name: &str) -> u32;
     fn get_attrib_location(ctx: u32, program: u32, name: &str) -> i32;
 
@@ -201,6 +196,7 @@ fn slot_result<T>(slot: u32, wrap: fn(NonZeroU32) -> T, kind: &str) -> Result<T,
 pub(crate) struct WebGl {
     ctx_slot: u32,
     cmds: Mutex<CmdBuf>,
+    #[cfg(feature = "bench")]
     version: glow::Version,
     supported_extensions: HashSet<String>,
 }
@@ -262,15 +258,16 @@ macro_rules! creators {
 impl WebGl {
     pub(crate) fn new(webgl2: &web_sys::WebGl2RenderingContext) -> Self {
         let ctx_slot = register_context(webgl2);
-        let raw_version = get_parameter_string(ctx_slot, glow::VERSION);
-        let vendor_info = raw_version
-            .strip_prefix("WebGL ")
-            .and_then(|rest| rest.split_once(' ').map(|(_, info)| info))
-            .unwrap_or(&raw_version)
-            .to_owned();
-        let version = glow::Version { major: 3, minor: 0, is_embedded: true, vendor_info };
+        #[cfg(feature = "bench")]
+        let version = glow::Version { major: 3, minor: 0, is_embedded: true };
         let supported_extensions = init_extensions(ctx_slot).split_whitespace().map(str::to_owned).collect();
-        Self { ctx_slot, cmds: Mutex::new(CmdBuf::default()), version, supported_extensions }
+        Self {
+            ctx_slot,
+            cmds: Mutex::new(CmdBuf::default()),
+            #[cfg(feature = "bench")]
+            version,
+            supported_extensions,
+        }
     }
 
     pub(crate) fn flush_cmds(&self) {
@@ -296,6 +293,7 @@ impl WebGl {
         read_pixels(self.ctx_slot, x, y, w, h, pixels);
     }
 
+    #[cfg(feature = "bench")]
     pub(crate) fn version(&self) -> &glow::Version {
         &self.version
     }
@@ -308,8 +306,6 @@ impl WebGl {
         use_program(p: Option<ProgramID>) => use_program(p.map_or(0, |id| id.0.get()));
         bind_vertex_array(v: Option<VertexArrayID>) => bind_vertex_array(v.map_or(0, |id| id.0.get()));
         bind_buffer(t: u32, b: Option<BufferID>) => bind_buffer(t, b.map_or(0, |id| id.0.get()));
-        bind_buffer_range(t: u32, idx: u32, b: Option<BufferID>, off: i32, sz: i32) =>
-            bind_buffer_range(t, idx, b.map_or(0, |id| id.0.get()), off, sz);
         active_texture(tex: u32) => active_texture(tex);
         bind_texture(t: u32, tex: Option<TextureID>) => bind_texture(t, tex.map_or(0, |id| id.0.get()));
         bind_sampler(unit: u32, s: Option<SamplerID>) => bind_sampler(unit, s.map_or(0, |id| id.0.get()));
@@ -477,11 +473,6 @@ impl WebGl {
         get_shader_compile_status(s: ShaderID) -> bool => get_shader_compile_status(s.0.get());
         get_shader_info_log(s: ShaderID) -> String => get_shader_info_log(s.0.get());
         get_program_info_log(p: ProgramID) -> String => get_program_info_log(p.0.get());
-        get_program_parameter_i32(p: ProgramID, param: u32) -> i32 => get_program_parameter_i32(p.0.get(), param);
-        get_active_uniform_block_name(p: ProgramID, idx: u32) -> String => get_active_uniform_block_name(p.0.get(), idx);
-        get_active_uniform_block_parameter_i32(p: ProgramID, idx: u32, param: u32) -> i32 =>
-            get_active_uniform_block_parameter_i32(p.0.get(), idx, param);
-        uniform_block_binding(p: ProgramID, idx: u32, binding: u32) => uniform_block_binding(p.0.get(), idx, binding);
         sampler_parameter_i32(s: SamplerID, param: u32, v: i32) => sampler_parameter_i32(s.0.get(), param, v);
         sampler_parameter_f32(s: SamplerID, param: u32, v: f32) => sampler_parameter_f32(s.0.get(), param, v);
     }

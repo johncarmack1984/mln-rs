@@ -3,6 +3,7 @@ use std::sync::Arc;
 use parking_lot::Mutex;
 
 use crate::exec::pool::Pool;
+#[cfg(not(target_family = "wasm"))]
 use crate::storage::asset_file_source::AssetFileSource;
 use crate::storage::cache_policy;
 #[cfg(has_ambient_cache)]
@@ -14,6 +15,7 @@ use crate::storage::database_file_source::DatabaseFileSource;
 #[cfg(has_ambient_cache)]
 use crate::storage::file_source::Cache;
 use crate::storage::file_source::FileSource;
+#[cfg(not(target_family = "wasm"))]
 use crate::storage::local_file_source::LocalFileSource;
 #[cfg(has_cache_database)]
 use crate::storage::mbtiles_file_source::MBTilesFileSource;
@@ -36,7 +38,9 @@ use crate::storage::response::{Reason, ResourceError, Response};
 /// The file sources a [`Loader`] picks from.
 #[derive(Clone)]
 struct Sources {
+    #[cfg(not(target_family = "wasm"))]
     asset: Arc<dyn FileSource>,
+    #[cfg(not(target_family = "wasm"))]
     local: Arc<dyn FileSource>,
     #[cfg(has_cache_database)]
     mbtiles: Arc<dyn FileSource>,
@@ -53,14 +57,19 @@ type Task = Arc<Mutex<Option<Request>>>;
 impl Sources {
     /// The first of the local file sources that loads `resource`.
     fn local_for(&self, resource: &Resource) -> Option<&Arc<dyn FileSource>> {
+        #[cfg(not(target_family = "wasm"))]
+        let asset = Some(&self.asset);
+        #[cfg(target_family = "wasm")]
+        let asset = None;
+        #[cfg(not(target_family = "wasm"))]
+        let local = Some(&self.local);
+        #[cfg(target_family = "wasm")]
+        let local = None;
         #[cfg(has_cache_database)]
         let mbtiles = Some(&self.mbtiles);
         #[cfg(not(has_cache_database))]
         let mbtiles = None;
-        [Some(&self.asset), mbtiles, self.pmtiles.as_ref(), Some(&self.local)]
-            .into_iter()
-            .flatten()
-            .find(|source| source.can_request(resource))
+        [asset, mbtiles, self.pmtiles.as_ref(), local].into_iter().flatten().find(|source| source.can_request(resource))
     }
 
     #[cfg(has_ambient_cache)]
@@ -254,8 +263,12 @@ impl LoaderBuilder {
     #[must_use]
     pub fn build(self) -> Loader {
         let pool = self.pool;
+        #[cfg(target_family = "wasm")]
+        let _ = &self.asset_path;
         let mut sources = Sources {
+            #[cfg(not(target_family = "wasm"))]
             asset: Arc::new(AssetFileSource::new(&self.asset_path, pool.clone())),
+            #[cfg(not(target_family = "wasm"))]
             local: Arc::new(LocalFileSource::new(pool.clone())),
             #[cfg(has_cache_database)]
             mbtiles: Arc::new(MBTilesFileSource::new(pool.clone())),

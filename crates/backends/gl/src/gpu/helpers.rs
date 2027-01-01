@@ -55,6 +55,7 @@ pub(super) fn buffer_target(usage: BufferUsage) -> u32 {
 /// The major and minor version of the Mesa that `vendor_info`, what
 /// `GL_VERSION` says after its version number, names, as in
 /// `(Core Profile) Mesa 25.1.0`.
+#[cfg(not(target_family = "wasm"))]
 pub(crate) fn mesa_version(vendor_info: &str) -> Option<(u32, u32)> {
     let mut numbers = vendor_info.split_once("Mesa ")?.1.split(|c: char| !c.is_ascii_digit());
     Some((numbers.next()?.parse().ok()?, numbers.next()?.parse().ok()?))
@@ -180,7 +181,10 @@ pub(super) fn attribute_pointers(
 
 /// Deletes `buffer`, with the context current.
 pub(super) fn delete_buffer(gl: &Gl, state: &mut State, buffer: BufferID) {
+    #[cfg(not(target_family = "wasm"))]
     state.forget_uniform_buffer(buffer);
+    #[cfg(target_family = "wasm")]
+    let _ = state;
     // SAFETY: the buffer is alive, and only the backend's.
     unsafe { gl.delete_buffer(buffer) };
 }
