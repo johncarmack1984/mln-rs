@@ -6,7 +6,7 @@ use std::sync::Arc;
 use ::mln_engine::map::{MapMode, MapSnapshot, TerrainOptions, TerrainSkirtLength};
 use ::mln_runtime::{Applied, EventMask, FeatureState, FeatureStateSelector, MapOptions, MapSettings};
 use mln_style::constants::DEFAULT_STYLE_TRANSITION_EASE;
-use mln_style::feature::{Identifier, Value};
+use mln_style::feature::Identifier;
 use mln_style::geo::LatLngBounds;
 use mln_style::size::Size;
 use parking_lot::Mutex;
@@ -820,9 +820,10 @@ unsafe fn selector(selector: *const mln_feature_state_selector) -> Result<Featur
 /// The state that the JSON object `input` holds, parsed on the parse thread.
 fn feature_state(input: mln_wire::json::JsonInput) -> Result<FeatureState, Error> {
     parse_thread::run(move || match buffer::parse_json(input, "feature state") {
-        Ok(mln_wire::json::Value::Object(members)) => {
-            Ok(members.into_iter().map(|(key, member)| (key, mln_style::conversion::json_to_value(&member))).collect())
-        }
+        Ok(mln_wire::json::Value::Object(members)) => Ok(members
+            .into_iter()
+            .map(|(key, member)| (key, mln_style::conversion::into_feature_value(member)))
+            .collect()),
         Ok(_) => Err(Error::invalid_argument("feature state must be a JSON object")),
         Err(error) => Err(error),
     })?
@@ -872,10 +873,7 @@ pub(crate) unsafe extern "C" fn mln_map_get_feature_state(
                 map,
                 completion,
                 |map, reply| map.feature_state(&selector, reply),
-                |state| {
-                    let json = mln_style::conversion::value_to_json(&Value::Object(state));
-                    LentText::new(&json.to_string())
-                },
+                |state| LentText::new(&mln_style::conversion::feature_object_to_string(&state)),
             )
         }
     })

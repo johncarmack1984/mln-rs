@@ -212,9 +212,7 @@ syn = "3.0.14"
 # `alloc`: an `Arc` of a window is one too.
 raw-window-handle = { version = "0.6.2", features = ["alloc"] }
 regex = { version = "1.13.2", default-features = false }
-# tools/render-test's JSON (with serde_json), mln_engine's sprite index, and
-# the types that cross to a tile worker in another wasm instance (rc: the
-# values behind their `Arc`s).
+# Dev tools, tests, examples (`tsify` UI schema), and plugin helpers.
 serde = { version = "1.0.230", features = ["derive", "rc"] }
 # SQLite (crates/core/engine), built from source where the platform has
 # none. A range, because an app
@@ -224,9 +222,8 @@ serde = { version = "1.0.230", features = ["derive", "rc"] }
 # (3.38) unconditionally: iOS 15 ships SQLite 3.36, and macOS 14 3.43. 0.39
 # and 0.40 call neither while their modern_sqlite feature is off.
 rusqlite = ">=0.39.0, <0.41"
-# preserve_order: objects keep their members in document order, which the
-# conversions of serde_json values (the C API's filters and expressions) and
-# the order of their expression errors rely on.
+# JSON for dev tools, tests, and example apps (core libraries use `mln_wire::json`).
+# preserve_order: objects keep their members in document order.
 # float_roundtrip: correctly rounded float parsing (the default parser can be
 # off by an ULP).
 serde_json = { version = "1.0.157", features = [

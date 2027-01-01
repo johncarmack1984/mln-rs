@@ -16,7 +16,7 @@ use mln_plugin::{
     TransformPlan, Vec2 as PluginVec2,
 };
 use mln_style::color::Color;
-use mln_style::conversion::{Convertible, Error as ConversionError, value_to_json};
+use mln_style::conversion::{Convertible, Error as ConversionError, feature_value_to_string};
 use mln_style::error::Error as StyleError;
 use mln_style::expression::{Dependency, EvaluationContext, Functions, ValueConverter};
 use mln_style::feature::GeometryCollection;
@@ -213,7 +213,7 @@ impl<M: StyleMember> ErasedMember for EngineStyleMember<M> {
         value: &Convertible<'_>,
         functions: &Arc<Functions>,
     ) -> Result<(Arc<dyn Any + Send + Sync>, Dependency), ConversionError> {
-        let json = value_to_json(&value.to_owned_value()).to_string();
+        let json = feature_value_to_string(&value.to_owned_value());
         let mut backend = EngineExprCompileCx { functions, dependencies: Dependency::NONE };
         let mut cx = ExprCompileCx::from_backend(&mut backend);
         let parsed = self.member.parse(&json, &mut cx).map_err(|err| ConversionError::new(err.message))?;

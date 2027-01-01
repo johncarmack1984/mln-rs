@@ -219,8 +219,7 @@ impl RenderedFeatures {
                     let state = if feature.state.is_empty() {
                         LentText::default()
                     } else {
-                        let state = mln_style::feature::Value::Object(feature.state.clone());
-                        LentText::new(&mln_style::conversion::value_to_json(&state).to_string())
+                        LentText::new(&mln_style::conversion::feature_object_to_string(&feature.state))
                     };
                     [
                         feature_json(feature),

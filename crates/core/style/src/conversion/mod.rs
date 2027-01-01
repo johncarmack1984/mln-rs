@@ -30,7 +30,10 @@ mod value;
 pub use convertible::{Convertible, Error, to_geojson};
 pub use geojson_options::convert_geojson_options;
 pub use json_type::json_type;
-pub use value::{json_to_value, value_to_json};
+pub use value::{
+    feature_object_to_string, feature_value_to_string, into_feature_value, json_to_value, value_to_json,
+    write_feature_object, write_feature_value,
+};
 
 /// A conversion from a `Convertible` that takes no arguments besides the value
 /// and the error.

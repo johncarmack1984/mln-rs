@@ -414,7 +414,7 @@ mod tests {
     use super::*;
 
     fn tokens(source: &str) -> String {
-        crate::conversion::value_to_json(&token_string_expression(source)).to_string()
+        crate::conversion::feature_value_to_string(&token_string_expression(source))
     }
 
     /// A `{token}` reads the feature property of that name; unclosed braces

@@ -298,18 +298,18 @@ impl Style {
         input: impl Into<JsonSlice<'a>>,
     ) -> Result<(), Error> {
         let context = format!("global state property {}", quote(name));
-        let value = parse_slice_cow(input.into(), &context)?;
-        self.apply(Edit::SetGlobalState {
-            name: name.to_owned(),
-            value: crate::conversion::json_to_value(value.as_ref()),
-        })
+        let value = match parse_slice_cow(input.into(), &context)? {
+            std::borrow::Cow::Owned(v) => crate::conversion::into_feature_value(v),
+            std::borrow::Cow::Borrowed(v) => crate::conversion::json_to_value(v),
+        };
+        self.apply(Edit::SetGlobalState { name: name.to_owned(), value })
     }
 
     /// The values that the style's `global-state` expressions read, as a
     /// JSON object.
     #[must_use]
     pub fn global_state_json(&self) -> String {
-        json_text(&Value::Object((**self.global_state()).clone()))
+        crate::conversion::feature_object_to_string(self.global_state())
     }
 }
 
@@ -432,7 +432,7 @@ fn layer_not_found(id: &str) -> Error {
 }
 
 fn json_text(value: &Value) -> String {
-    mln_wire::json::to_string(&value_to_json(value))
+    crate::conversion::feature_value_to_string(value)
 }
 
 #[cfg(test)]

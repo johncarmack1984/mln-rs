@@ -135,7 +135,7 @@ pub fn eval_expr_arg<'a>(expr: &'a Expr, cx: &EvaluationContext<'_>) -> Result<E
 }
 
 fn serialize_arg_json(val: &Value) -> String {
-    mln_wire::json::to_string(&mln_style::conversion::value_to_json(&value::to_feature_value(val)))
+    mln_style::conversion::feature_value_to_string(&value::to_feature_value(val))
 }
 
 fn value_to_arg(val: Value) -> EvaluatedExprArg<'static> {

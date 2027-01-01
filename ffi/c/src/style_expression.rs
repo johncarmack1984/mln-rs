@@ -328,7 +328,7 @@ fn parse_object(input: Option<mln_wire::json::JsonInput>, name: &str) -> Result<
     if !document.is_object() {
         return Err(Error::invalid_argument(format!("{name} must contain a JSON object")));
     }
-    match mln_style::conversion::json_to_value(&document) {
+    match mln_style::conversion::into_feature_value(document) {
         JsonValue::Object(object) => Ok(Some(object)),
         _ => Err(Error::invalid_argument(format!("{name} must contain a JSON object"))),
     }
@@ -355,7 +355,7 @@ fn evaluate(expression: &Expr, inputs: Inputs) -> Result<String, Error> {
     };
     let result = result.map_err(|error| Error::invalid_argument(format!("expression: {}", error.message())))?;
     // A NaN or infinite number becomes null, as `JSON.stringify()` writes it.
-    Ok(mln_style::conversion::value_to_json(&mln_style::expression::value::to_feature_value(&result)).to_string())
+    Ok(mln_style::conversion::feature_value_to_string(&mln_style::expression::value::to_feature_value(&result)))
 }
 
 /// `mln_style_expression_evaluate()`.

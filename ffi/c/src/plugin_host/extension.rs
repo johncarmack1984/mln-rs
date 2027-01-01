@@ -20,7 +20,7 @@ use mln_plugin_abi::wire::{
 use mln_plugin_abi::{GuestOp, decode_json, decode_wire, pod};
 use mln_style::Style;
 use mln_style::color::Color;
-use mln_style::conversion::{Convertible, Error as ConversionError, value_to_json};
+use mln_style::conversion::{Convertible, Error as ConversionError, feature_value_to_string};
 use mln_style::error::{Error as StyleError, ErrorKind};
 use mln_style::expression::{Dependency, Functions};
 use mln_style::feature::GeometryCollection;
@@ -157,7 +157,7 @@ impl ErasedMember for PluginStyleMember {
         value: &Convertible<'_>,
         functions: &Arc<Functions>,
     ) -> Result<(Arc<dyn Any + Send + Sync>, Dependency), ConversionError> {
-        let json = value_to_json(&value.to_owned_value()).to_string();
+        let json = feature_value_to_string(&value.to_owned_value());
         let mut cx = HostExprCompileCx { functions, dependencies: Dependency::NONE };
         let scope = CallScope::enter();
         let compile_cx = scope.register(BorrowedEntry::ExprCompileCx(core::ptr::from_mut(&mut cx).cast()));
