@@ -10,11 +10,6 @@
 //!   Without it, the impl names `mln_wire` through the first of the
 //!   deriving package's dependencies that reaches it: `mln-rs-wire` itself,
 //!   `mln-rs-engine` or `mln-rs`, under the name the package gives it.
-//! - `#[wire(default)]` on a struct that implements `Default` reads it into
-//!   its default, one field after another. A struct literal of the fields
-//!   read drops those read so far at each place reading can fail, which
-//!   for a struct of many fields compiles to much more code.
-//!   Skipped fields keep the struct's default, unless they set their own `default`.
 //! - `#[wire(with = "path")]` on a field writes it with `path::write(&field,
 //!   writer)` and reads it with `path::read(reader)`.
 //! - `#[wire(skip)]` on a field leaves it out; it reads as its `Default`, or
@@ -81,7 +76,6 @@ fn field_mode(attrs: &[syn::Attribute]) -> syn::Result<FieldMode> {
 #[derive(Default)]
 struct ContainerAttrs {
     bound: Option<Vec<WherePredicate>>,
-    default: bool,
     krate: Option<Path>,
 }
 
@@ -89,10 +83,7 @@ fn container_attrs(attrs: &[syn::Attribute]) -> syn::Result<ContainerAttrs> {
     let mut result = ContainerAttrs::default();
     for attr in attrs.iter().filter(|attr| attr.path().is_ident("wire")) {
         attr.parse_nested_meta(|meta| {
-            if meta.path.is_ident("default") {
-                result.default = true;
-                Ok(())
-            } else if meta.path.is_ident("crate") {
+            if meta.path.is_ident("crate") {
                 result.krate = Some(meta.value()?.parse()?);
                 Ok(())
             } else if meta.path.is_ident("bound") {
@@ -108,7 +99,7 @@ fn container_attrs(attrs: &[syn::Attribute]) -> syn::Result<ContainerAttrs> {
                 result.bound = Some(predicates);
                 Ok(())
             } else {
-                Err(meta.error("expected `bound`, `crate` or `default`"))
+                Err(meta.error("expected `bound` or `crate`"))
             }
         })?;
     }
@@ -197,6 +188,139 @@ fn pattern(fields: &Fields, bindings: &[Ident]) -> TokenStream2 {
     }
 }
 
+/// Reads `fields` into a `MaybeUninit<slot_ty>` guarded by `PartialGuard` so
+/// early returns and unwinds drop initialized fields in one O(N) ladder
+/// instead of O(N^2) per-`?` drop paths.
+///
+/// `members` names each field inside `slot_ty` (struct field names/indices for
+/// `Self`, or tuple indices for an enum variant's temporary tuple).
+/// `finish` turns the initialized `slot_ty` binding into `Option<Self>`.
+fn read_fields_uninit(
+    wire: &TokenStream2,
+    fields: &Fields,
+    slot_ty: &TokenStream2,
+    members: &[TokenStream2],
+    finish: impl FnOnce(&Ident) -> TokenStream2,
+) -> syn::Result<TokenStream2> {
+    let guard = Ident::new("guard", Span::mixed_site());
+    let ptr = Ident::new("ptr", Span::mixed_site());
+    let init = Ident::new("init", Span::mixed_site());
+    let val = Ident::new("val", Span::mixed_site());
+    let done = Ident::new("done", Span::mixed_site());
+    let mut reads = Vec::new();
+    let mut drops = Vec::new();
+    let n = fields.len();
+    for (i, (field, member)) in fields.iter().zip(members).enumerate() {
+        let next_init = i + 1;
+        let read_stmt = match field_mode(&field.attrs)? {
+            FieldMode::Wire => quote! {
+                if !unsafe { #wire::read_into_uninit(&raw mut (*#guard.as_mut_ptr()).#member, r) } {
+                    return ::core::option::Option::None;
+                }
+            },
+            FieldMode::With(path) => quote! {
+                match #path::read(r) {
+                    ::core::option::Option::Some(#val) => unsafe { (&raw mut (*#guard.as_mut_ptr()).#member).write(#val) },
+                    ::core::option::Option::None => return ::core::option::Option::None,
+                }
+            },
+            FieldMode::Skip { default: Some(default) } => quote! {
+                let #val = #default();
+                unsafe { (&raw mut (*#guard.as_mut_ptr()).#member).write(#val) };
+            },
+            FieldMode::Skip { default: None } => quote! {
+                let #val = ::core::default::Default::default();
+                unsafe { (&raw mut (*#guard.as_mut_ptr()).#member).write(#val) };
+            },
+        };
+        reads.push(if next_init < n {
+            quote! { #read_stmt #guard.set_init(#next_init); }
+        } else {
+            read_stmt
+        });
+        if next_init < n {
+            drops.push(quote! {
+                if #init > #i {
+                    ::core::ptr::drop_in_place(&raw mut (*#ptr).#member);
+                }
+            });
+        }
+    }
+    let ok_expr = finish(&done);
+    Ok(quote! {
+        {
+            let mut #guard = #wire::PartialGuard::<#slot_ty, _>::new(|#ptr: *mut #slot_ty, #init: usize| {
+                unsafe { #(#drops)* }
+            });
+            #(#reads)*
+            let #done = unsafe { #guard.assume_init() };
+            #ok_expr
+        }
+    })
+}
+
+fn read_struct_uninit(wire: &TokenStream2, fields: &Fields) -> syn::Result<TokenStream2> {
+    let members: Vec<TokenStream2> = fields
+        .iter()
+        .enumerate()
+        .map(|(i, field)| {
+            if let Some(name) = &field.ident {
+                quote! { #name }
+            } else {
+                let index = Index::from(i);
+                quote! { #index }
+            }
+        })
+        .collect();
+    read_fields_uninit(wire, fields, &quote! { Self }, &members, |done| quote! { ::core::option::Option::Some(#done) })
+}
+
+fn read_variant_uninit(wire: &TokenStream2, variant_name: &Ident, fields: &Fields) -> syn::Result<TokenStream2> {
+    let tys: Vec<_> = fields.iter().map(|f| &f.ty).collect();
+    let members: Vec<TokenStream2> = (0..fields.len())
+        .map(|i| {
+            let idx = Index::from(i);
+            quote! { #idx }
+        })
+        .collect();
+    read_fields_uninit(wire, fields, &quote! { (#(#tys,)*) }, &members, |done| {
+        let ctor_fields: Vec<TokenStream2> = fields
+            .iter()
+            .zip(&members)
+            .map(|(field, idx)| {
+                if let Some(name) = &field.ident {
+                    quote! { #name: #done.#idx }
+                } else {
+                    quote! { #done.#idx }
+                }
+            })
+            .collect();
+        let ctor = match fields {
+            Fields::Named(_) => quote! { Self::#variant_name { #(#ctor_fields,)* } },
+            Fields::Unnamed(_) => quote! { Self::#variant_name( #(#ctor_fields,)* ) },
+            Fields::Unit => quote! { Self::#variant_name },
+        };
+        quote! { ::core::option::Option::Some(#ctor) }
+    })
+}
+
+fn is_packed(attrs: &[syn::Attribute]) -> bool {
+    let mut packed = false;
+    for attr in attrs.iter().filter(|attr| attr.path().is_ident("repr")) {
+        let _ = attr.parse_nested_meta(|meta| {
+            if meta.path.is_ident("packed") {
+                packed = true;
+            }
+            if meta.input.peek(syn::token::Paren) {
+                let _content;
+                syn::parenthesized!(_content in meta.input);
+            }
+            Ok(())
+        });
+    }
+    packed
+}
+
 fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
     let name = &input.ident;
     let mut generics = input.generics.clone();
@@ -216,6 +340,7 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
     }
     let (impl_generics, type_generics, where_clause) = generics.split_for_impl();
 
+    let mut read_uses_unsafe = false;
     let (write, read) = match &input.data {
         Data::Struct(data) => {
             let bindings: Vec<TokenStream2> = data
@@ -232,32 +357,9 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
                 })
                 .collect();
             let (write, read) = fields_code(&wire, &data.fields, &bindings)?;
-            if container.default {
-                // `mixed_site` keeps this from hiding a user's `default` function named `value`.
-                let value = Ident::new("value", Span::mixed_site());
-                let mut reads = Vec::new();
-                for (i, field) in data.fields.iter().enumerate() {
-                    let member = if let Some(name) = &field.ident {
-                        quote! { #name }
-                    } else {
-                        let index = Index::from(i);
-                        quote! { #index }
-                    };
-                    reads.push(match field_mode(&field.attrs)? {
-                        FieldMode::Wire => quote! { #wire::read_into(&mut #value.#member, r)?; },
-                        FieldMode::Skip { default: None } => continue,
-                        mode => {
-                            let read = read_field(&wire, &mode);
-                            quote! { #value.#member = #read; }
-                        }
-                    });
-                }
-                let read = quote! {
-                    let mut #value: Self = ::core::default::Default::default();
-                    #(#reads)*
-                    ::core::option::Option::Some(#value)
-                };
-                (write, read)
+            if data.fields.len() >= 2 && !is_packed(&input.attrs) {
+                read_uses_unsafe = true;
+                (write, read_struct_uninit(&wire, &data.fields)?)
             } else {
                 (write, quote! { ::core::option::Option::Some(Self #read) })
             }
@@ -287,7 +389,14 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
                 if !write.is_empty() {
                     write_arms.push(quote! { #(#cfgs)* Self::#variant_name #pattern => { #write } });
                 }
-                read_arms.push(quote! { #(#cfgs)* #index => ::core::option::Option::Some(Self::#variant_name #read), });
+                if variant.fields.len() >= 2 {
+                    read_uses_unsafe = true;
+                    let vread = read_variant_uninit(&wire, variant_name, &variant.fields)?;
+                    read_arms.push(quote! { #(#cfgs)* #index => #vread, });
+                } else {
+                    read_arms
+                        .push(quote! { #(#cfgs)* #index => ::core::option::Option::Some(Self::#variant_name #read), });
+                }
             }
             // The tag is written once, after a match that only finds it.
             let write = if data.variants.is_empty() {
@@ -325,6 +434,12 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
         Data::Union(_) => return Err(syn::Error::new(Span::call_site(), "unions can't derive Wire")),
     };
 
+    let read_allows = if read_uses_unsafe {
+        quote! { #[allow(unused_variables, unsafe_code)] }
+    } else {
+        quote! { #[allow(unused_variables)] }
+    };
+
     Ok(quote! {
         #[automatically_derived]
         impl #impl_generics #wire::Wire for #name #type_generics #where_clause {
@@ -333,7 +448,7 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
                 #write
             }
 
-            #[allow(unused_variables)]
+            #read_allows
             fn read(r: &mut #wire::Reader<'_>) -> ::core::option::Option<Self> {
                 #read
             }

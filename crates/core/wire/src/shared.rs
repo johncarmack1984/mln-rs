@@ -21,6 +21,7 @@
 //!
 //! Without its kind's table in the context, a value is written in full.
 
+use std::any::Any;
 use std::marker::PhantomData;
 use std::sync::{Arc, Weak};
 
@@ -38,24 +39,33 @@ pub trait Kind: 'static {
     fn read(r: &mut Reader<'_>) -> Option<Arc<Self::Value>>;
 }
 
-/// A value the side it comes from gave a key, and that key.
-type Keyed<T> = (Weak<T>, u64);
+/// Type-erased `Weak<T>` so [`Origin`] compiles once instead of once per
+/// [`Kind`].
+trait ErasedWeak: Any + Send + Sync {
+    fn strong_count(&self) -> usize;
+}
+
+impl<T: ?Sized + Send + Sync + 'static> ErasedWeak for Weak<T> {
+    fn strong_count(&self) -> usize {
+        Weak::strong_count(self)
+    }
+}
 
 /// The keys the side a kind's values come from gave them.
-struct Origin<T: ?Sized> {
-    by_address: HashMap<usize, Keyed<T>>,
-    by_key: HashMap<u64, Weak<T>>,
+struct Origin {
+    by_address: HashMap<usize, u64>,
+    by_key: HashMap<u64, (usize, Box<dyn ErasedWeak>)>,
     /// The keys of values that died and whose address a new value took
     /// before `forget_dead` saw them.
     dead: Vec<u64>,
     /// The keys given since the last `commit`, which `rollback` takes back.
-    uncommitted: Vec<(usize, Option<Keyed<T>>)>,
+    uncommitted: Vec<(usize, Option<u64>)>,
     next: u64,
 }
 
 /// The values the other side defined, by key.
-struct Copies<T: ?Sized> {
-    by_key: HashMap<u64, Arc<T>>,
+struct Copies {
+    by_key: HashMap<u64, (usize, Box<dyn Any + Send + Sync>)>,
     keys: HashMap<usize, u64>,
 }
 
@@ -63,35 +73,39 @@ fn address<T: ?Sized>(value: &Arc<T>) -> usize {
     Arc::as_ptr(value).cast::<()>() as usize
 }
 
-impl<T: ?Sized> Origin<T> {
-    /// The value's key, and whether it is new (the other side doesn't have
-    /// the value yet).
-    fn key(&mut self, value: &Arc<T>) -> (u64, bool) {
-        let address = address(value);
-        if let Some((weak, key)) = self.by_address.get(&address)
-            && weak.upgrade().is_some_and(|known| Arc::ptr_eq(&known, value))
-        {
-            return (*key, false);
-        }
-        let key = self.next;
-        self.next += 1;
-        let replaced = self.by_address.insert(address, (Arc::downgrade(value), key));
-        self.by_key.insert(key, Arc::downgrade(value));
-        self.uncommitted.push((address, replaced));
-        (key, true)
+impl Origin {
+    #[inline(never)]
+    fn get_by_address(&self, address: usize) -> Option<(u64, &dyn Any)> {
+        let &key = self.by_address.get(&address)?;
+        let (_, weak) = self.by_key.get(&key)?;
+        Some((key, &**weak))
     }
 
+    #[inline(never)]
+    fn insert(&mut self, address: usize, weak: Box<dyn ErasedWeak>) -> u64 {
+        let key = self.next;
+        self.next += 1;
+        let replaced = self.by_address.insert(address, key);
+        self.by_key.insert(key, (address, weak));
+        self.uncommitted.push((address, replaced));
+        key
+    }
+
+    #[inline(never)]
     fn commit(&mut self) {
         for (_, replaced) in self.uncommitted.drain(..) {
-            if let Some((_, dead)) = replaced {
+            if let Some(dead) = replaced
+                && self.by_key.remove(&dead).is_some()
+            {
                 self.dead.push(dead);
             }
         }
     }
 
+    #[inline(never)]
     fn rollback(&mut self) {
         for (address, replaced) in self.uncommitted.drain(..).rev() {
-            if let Some((_, key)) = self.by_address.remove(&address) {
+            if let Some(key) = self.by_address.remove(&address) {
                 self.by_key.remove(&key);
             }
             if let Some(replaced) = replaced {
@@ -100,20 +114,38 @@ impl<T: ?Sized> Origin<T> {
         }
     }
 
+    #[inline(never)]
     fn forget_dead(&mut self) -> Vec<u64> {
         let mut forget = std::mem::take(&mut self.dead);
-        self.by_address.retain(|_, (weak, key)| {
+        self.by_key.retain(|&key, (address, weak)| {
             let alive = weak.strong_count() > 0;
             if !alive {
-                forget.push(*key);
+                forget.push(key);
+                if self.by_address.get(address) == Some(&key) {
+                    self.by_address.remove(address);
+                }
             }
             alive
         });
-        for key in &forget {
-            self.by_key.remove(key);
-        }
         forget.sort_unstable();
         forget
+    }
+}
+
+impl Copies {
+    #[inline(never)]
+    fn define(&mut self, key: u64, address: usize, value: Box<dyn Any + Send + Sync>) {
+        self.keys.insert(address, key);
+        self.by_key.insert(key, (address, value));
+    }
+
+    #[inline(never)]
+    fn forget(&mut self, keys: &[u64]) {
+        for key in keys {
+            if let Some((addr, _)) = self.by_key.remove(key) {
+                self.keys.remove(&addr);
+            }
+        }
     }
 }
 
@@ -128,17 +160,17 @@ pub enum Role {
 
 /// One side's table of the values of kind `K`. A message written or read
 /// with it in its context ([`Context`](crate::Context)) refers to them by key.
-pub struct Table<K: Kind>(Side<K::Value>);
+pub struct Table<K: Kind>(Side, PhantomData<fn() -> K>);
 
-enum Side<T: ?Sized> {
-    Origin(Origin<T>),
-    Copies(Copies<T>),
+enum Side {
+    Origin(Origin),
+    Copies(Copies),
 }
 
-impl<K: Kind> Table<K> {
-    #[must_use]
-    pub fn new(role: Role) -> Self {
-        Table(match role {
+impl Side {
+    #[inline(never)]
+    fn new(role: Role) -> Self {
+        match role {
             Role::Origin => Side::Origin(Origin {
                 by_address: HashMap::default(),
                 by_key: HashMap::default(),
@@ -147,33 +179,51 @@ impl<K: Kind> Table<K> {
                 next: 0,
             }),
             Role::Copies => Side::Copies(Copies { by_key: HashMap::default(), keys: HashMap::default() }),
-        })
+        }
+    }
+}
+
+impl<K: Kind> Table<K> {
+    #[must_use]
+    pub fn new(role: Role) -> Self {
+        Table(Side::new(role), PhantomData)
     }
 
     /// How `value` is written, giving it a key if it is new.
     fn how(&mut self, value: &Arc<K::Value>) -> How {
+        let addr = address(value);
         match &mut self.0 {
-            Side::Origin(origin) => match origin.key(value) {
-                (key, true) => How::Define(key),
-                (key, false) => How::Ref(key),
-            },
-            Side::Copies(copies) => copies.keys.get(&address(value)).map_or(How::Inline, |key| How::Ref(*key)),
+            Side::Origin(origin) => {
+                if let Some((key, weak)) = origin.get_by_address(addr)
+                    && weak
+                        .downcast_ref::<Weak<K::Value>>()
+                        .and_then(Weak::upgrade)
+                        .is_some_and(|known| Arc::ptr_eq(&known, value))
+                {
+                    How::Ref(key)
+                } else {
+                    How::Define(origin.insert(addr, Box::new(Arc::downgrade(value))))
+                }
+            }
+            Side::Copies(copies) => copies.keys.get(&addr).map_or(How::Inline, |key| How::Ref(*key)),
         }
     }
 
     /// Keeps a value the other side defined under `key`.
     fn define(&mut self, key: u64, value: &Arc<K::Value>) {
         if let Side::Copies(copies) = &mut self.0 {
-            copies.keys.insert(address(value), key);
-            copies.by_key.insert(key, Arc::clone(value));
+            copies.define(key, address(value), Box::new(Arc::clone(value)));
         }
     }
 
     /// The value either side knows by `key`.
     fn by_key(&self, key: u64) -> Option<Arc<K::Value>> {
         match &self.0 {
-            Side::Origin(origin) => origin.by_key.get(&key).and_then(Weak::upgrade),
-            Side::Copies(copies) => copies.by_key.get(&key).cloned(),
+            Side::Origin(origin) => {
+                let weak: &dyn Any = &*origin.by_key.get(&key)?.1;
+                weak.downcast_ref::<Weak<K::Value>>()?.upgrade()
+            }
+            Side::Copies(copies) => copies.by_key.get(&key)?.1.downcast_ref::<Arc<K::Value>>().cloned(),
         }
     }
 }
@@ -221,11 +271,7 @@ impl<K: Kind> ErasedTable for Table<K> {
 
     fn forget(&mut self, keys: &[u64]) {
         if let Side::Copies(copies) = &mut self.0 {
-            for key in keys {
-                if let Some(value) = copies.by_key.remove(key) {
-                    copies.keys.remove(&address(&value));
-                }
-            }
+            copies.forget(keys);
         }
     }
 }

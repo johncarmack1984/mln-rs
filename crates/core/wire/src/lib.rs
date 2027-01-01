@@ -378,12 +378,80 @@ impl<'a> Reader<'a> {
 }
 
 /// Reads a `T` into `slot`, dropping what it held. Not inlined, so that a
-/// struct of many fields (`#[wire(default)]`) calls it once per field rather
-/// than holding each field's read, move and drop.
+/// generated property-set decoder calls it once per field rather than holding
+/// each field's read, move and drop.
 #[inline(never)]
 pub fn read_into<T: Wire>(slot: &mut T, r: &mut Reader<'_>) -> Option<()> {
     *slot = T::read(r)?;
     Some(())
+}
+
+/// Reads a `T` directly into an uninitialized `slot`. Not inlined, so that
+/// `#[derive(Wire)]` calls one small helper per field type rather than
+/// repeating `Option<T>` unpacking and moves at every field.
+///
+/// # Safety
+///
+/// `slot` must be valid for writes and properly aligned for `T`.
+#[inline(never)]
+#[expect(unsafe_code, reason = "writes a decoded Wire value into MaybeUninit field storage")]
+pub unsafe fn read_into_uninit<T: Wire>(slot: *mut T, r: &mut Reader<'_>) -> bool {
+    match T::read(r) {
+        Some(value) => {
+            // SAFETY: caller guarantees `slot` is valid for writes and properly aligned.
+            unsafe { slot.write(value) };
+            true
+        }
+        None => false,
+    }
+}
+
+/// Drops partially initialized fields of a `MaybeUninit<T>` on early return or
+/// unwind; disarmed by [`PartialGuard::assume_init`].
+pub struct PartialGuard<T, F: FnMut(*mut T, usize)> {
+    slot: core::mem::MaybeUninit<T>,
+    init: usize,
+    drop_partial: F,
+}
+
+impl<T, F: FnMut(*mut T, usize)> PartialGuard<T, F> {
+    #[inline]
+    pub fn new(drop_partial: F) -> Self {
+        Self { slot: core::mem::MaybeUninit::uninit(), init: 0, drop_partial }
+    }
+
+    #[inline]
+    pub fn as_mut_ptr(&mut self) -> *mut T {
+        self.slot.as_mut_ptr()
+    }
+
+    #[inline]
+    pub fn set_init(&mut self, count: usize) {
+        self.init = count;
+    }
+
+    /// Consumes the guard and returns the initialized `T` without running the
+    /// partial-drop callback.
+    ///
+    /// # Safety
+    ///
+    /// Every field of `slot` must have been initialized.
+    #[inline]
+    #[expect(unsafe_code, reason = "reads fully initialized MaybeUninit storage and disarms partial drop")]
+    pub unsafe fn assume_init(self) -> T {
+        // SAFETY: caller guarantees `self.slot` is fully initialized; `forget`
+        // prevents `Drop` from dropping the moved-out fields.
+        let value = unsafe { self.slot.assume_init_read() };
+        core::mem::forget(self);
+        value
+    }
+}
+
+impl<T, F: FnMut(*mut T, usize)> Drop for PartialGuard<T, F> {
+    #[inline]
+    fn drop(&mut self) {
+        (self.drop_partial)(self.slot.as_mut_ptr(), self.init);
+    }
 }
 
 /// Writes a varint.
@@ -1009,8 +1077,7 @@ mod tests {
     }
 
     #[derive(Debug, PartialEq, Wire)]
-    #[wire(default)]
-    struct Defaulted {
+    struct SkippedDefaults {
         a: u32,
         #[wire(skip)]
         b: u8,
@@ -1018,20 +1085,116 @@ mod tests {
         c: u8,
     }
 
-    impl Default for Defaulted {
-        fn default() -> Self {
-            Self { a: 1, b: 2, c: 3 }
-        }
-    }
-
     fn value() -> u8 {
         9
     }
 
     #[test]
-    fn a_skipped_fields_own_default_replaces_the_structs() {
-        let bytes = to_vec(&Defaulted { a: 300, b: 0, c: 0 }).unwrap();
-        assert_eq!(from_slice::<Defaulted>(&bytes), Ok(Defaulted { a: 300, b: 2, c: 9 }));
+    fn skipped_fields_use_default_or_custom_fn() {
+        let bytes = to_vec(&SkippedDefaults { a: 300, b: 0, c: 0 }).unwrap();
+        assert_eq!(from_slice::<SkippedDefaults>(&bytes), Ok(SkippedDefaults { a: 300, b: 0, c: 9 }));
+    }
+
+    #[repr(C, packed)]
+    #[derive(Debug, Wire)]
+    struct PackedSkipped {
+        tag: u8,
+        #[wire(skip, default = "packed_u64")]
+        unaligned: u64,
+    }
+
+    fn packed_u64() -> u64 {
+        0x0102_0304_0506_0708
+    }
+
+    #[test]
+    fn packed_struct_decodes_without_unaligned_writes() {
+        let bytes = to_vec(&PackedSkipped { tag: 7, unaligned: 0 }).unwrap();
+        let decoded = from_slice::<PackedSkipped>(&bytes).unwrap();
+        let tag = decoded.tag;
+        let unaligned = decoded.unaligned;
+        assert_eq!((tag, unaligned), (7, 0x0102_0304_0506_0708));
+    }
+
+    /// Tracks live instances to verify partial `Wire::read` failures drop
+    /// every already-initialized field and touch no uninitialized ones.
+    #[derive(Debug)]
+    struct Tracked {
+        id: u32,
+        live: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl Drop for Tracked {
+        fn drop(&mut self) {
+            self.live.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    struct LiveCounter(Arc<std::sync::atomic::AtomicUsize>);
+
+    impl Context for LiveCounter {
+        fn provide<'a>(&'a mut self, request: &mut Request<'a>) {
+            request.give(self);
+        }
+    }
+
+    impl Wire for Tracked {
+        fn write(&self, w: &mut Writer<'_>) {
+            self.id.write(w);
+        }
+
+        fn read(r: &mut Reader<'_>) -> Option<Self> {
+            let id = u32::read(r)?;
+            let live = Arc::clone(&r.context::<LiveCounter>()?.0);
+            live.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Some(Self { id, live })
+        }
+    }
+
+    #[derive(Debug, Wire)]
+    struct TrackedStruct {
+        first: Tracked,
+        second: Tracked,
+        third: Tracked,
+    }
+
+    #[derive(Debug, Wire)]
+    enum TrackedEnum {
+        Triple(Tracked, Tracked, Tracked),
+    }
+
+    #[test]
+    fn failed_multi_field_read_drops_initialized_fields() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let live = Arc::new(AtomicUsize::new(0));
+        let make = |id| {
+            live.fetch_add(1, Ordering::Relaxed);
+            Tracked { id, live: Arc::clone(&live) }
+        };
+
+        let struct_bytes = to_vec(&TrackedStruct { first: make(1), second: make(200), third: make(300) }).unwrap();
+        let enum_bytes = to_vec(&TrackedEnum::Triple(make(1), make(200), make(300))).unwrap();
+        assert_eq!(live.load(Ordering::Relaxed), 0);
+
+        let mut cx = LiveCounter(Arc::clone(&live));
+        for end in 0..struct_bytes.len() {
+            assert!(from_slice_in::<TrackedStruct>(&struct_bytes[..end], &mut cx).is_err());
+            assert_eq!(live.load(Ordering::Relaxed), 0);
+        }
+        let decoded = from_slice_in::<TrackedStruct>(&struct_bytes, &mut cx).unwrap();
+        assert_eq!(live.load(Ordering::Relaxed), 3);
+        drop(decoded);
+        assert_eq!(live.load(Ordering::Relaxed), 0);
+
+        for end in 0..enum_bytes.len() {
+            assert!(from_slice_in::<TrackedEnum>(&enum_bytes[..end], &mut cx).is_err());
+            assert_eq!(live.load(Ordering::Relaxed), 0);
+        }
+        let decoded = from_slice_in::<TrackedEnum>(&enum_bytes, &mut cx).unwrap();
+        assert_eq!(live.load(Ordering::Relaxed), 3);
+        drop(decoded);
+        assert_eq!(live.load(Ordering::Relaxed), 0);
     }
 
     #[test]

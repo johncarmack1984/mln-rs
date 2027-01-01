@@ -6,7 +6,6 @@
 //! `serde_json`, `mln_engine`, `mln_style`, `mln_gfx`, `mln_c`, or
 //! `mln_plugin`.
 
-#![forbid(unsafe_code)]
 #![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #![cfg_attr(not(test), warn(clippy::unreachable, clippy::print_stdout, clippy::print_stderr))]
 
