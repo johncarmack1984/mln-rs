@@ -144,11 +144,17 @@ pub struct TerrainElevation {
 
 impl fmt::Debug for TerrainElevation {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("TerrainElevation")
-            .field("tiles", &self.tiles.len())
-            .field("unpack", &self.unpack)
-            .field("exaggeration", &self.exaggeration)
-            .finish_non_exhaustive()
+        #[derive(Debug)]
+        #[expect(dead_code, reason = "fields exist for derived Debug formatting")]
+        struct TerrainElevation {
+            tiles: usize,
+            unpack: DemUnpack,
+            exaggeration: f32,
+        }
+        fmt::Debug::fmt(
+            &TerrainElevation { tiles: self.tiles.len(), unpack: self.unpack, exaggeration: self.exaggeration },
+            f,
+        )
     }
 }
 

@@ -29,8 +29,9 @@
 # leave it off because shrinking helpers pushes `skrifa` and `read-fonts`
 # routines past LLVM's inlining threshold. The
 # C library's release builds (`c-webgpu`, `c-gl`) and shapers also use
-# immediate-abort panics (`-C panic=immediate-abort`), while the browser demo
-# keeps panic messages.
+# immediate-abort panics (`-C panic=immediate-abort`) and strip derived
+# `Debug` formatting (`-Z fmt-debug=none`), while the browser demo keeps panic
+# messages and debug formatting.
 #
 # `web_bind <target dir> <profile> <crate> <out dir> [flag]...` makes
 # wasm-bindgen's output for a crate's module into the out directory. In a
@@ -121,7 +122,7 @@ web_build() {
             RUSTFLAGS="${RUSTFLAGS} -Z mir-move-elimination=yes"
         fi
         if [[ "$immediate_abort" == true ]]; then
-            RUSTFLAGS="${RUSTFLAGS} -C panic=immediate-abort"
+            RUSTFLAGS="${RUSTFLAGS} -C panic=immediate-abort -Z fmt-debug=none"
         fi
     fi
     "${cargo[@]}" build --profile "$profile" --target wasm32-unknown-unknown "${packages[@]}" ${config[@]+"${config[@]}"} "$@" \

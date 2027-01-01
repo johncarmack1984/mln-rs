@@ -24,16 +24,17 @@ use mln_gfx::AttributeDataType;
 use mln_gfx::texture2d::SamplerState;
 use mln_gfx::types::{TextureFilterType, TextureWrapType};
 use mln_style::bitmap::PremultipliedImage;
-use mln_style::collections::VecMap;
 use mln_style::color::Color;
 use mln_style::expression::{Dependency, EvaluationContext, feature_property_keys};
 use mln_style::feature::GeometryTileFeature;
+use mln_style::hash::HashMap;
 use mln_style::layers::FillExtrusion;
 use mln_style::property::evaluated::Evaluated;
 use mln_style::property::expression::PropertyExpression;
 use mln_style::property::value::PropertyValue;
 use mln_style::range::Range as ZoomRange;
 use mln_style::size::Size;
+use mln_wire::Wire as _;
 
 /// The define of the programs' variants that color extrusions by elevation.
 pub(crate) const ELEVATION_COLOR_DEFINE: &str = "ELEVATION_COLOR";
@@ -83,9 +84,9 @@ pub(crate) struct ElevationColors {
     /// of them share a run.
     #[wire(skip)]
     keys: Option<Vec<String>>,
-    /// The run of each of those values, by the values.
+    /// The run of each of those values, keyed by their canonical wire encoding.
     #[wire(skip)]
-    shared: VecMap<String, Run>,
+    shared: HashMap<Vec<u8>, Run>,
 }
 
 impl ElevationColors {
@@ -103,7 +104,7 @@ impl ElevationColors {
             zooms,
             vertex_data: InterleavedVertexData::Uninitialized,
             texels: Vec::new(),
-            shared: VecMap::new(),
+            shared: HashMap::default(),
         }
     }
 
@@ -162,9 +163,12 @@ impl ElevationColors {
         // A step past the top, which the top blends toward.
         let most = (MAX_TEXELS / 2) as f32 / STEPS_PER_METER;
         let steps = (top.clamp(0.0, most) * STEPS_PER_METER) as u32 + 2;
-        let key = self.keys.as_ref().map(|keys| {
-            let values: Vec<_> = keys.iter().map(|key| feature.value(key)).collect();
-            format!("{values:?}")
+        let key = self.keys.as_ref().and_then(|keys| {
+            let mut writer = mln_wire::Writer::new();
+            for key in keys {
+                feature.value(key).write(&mut writer);
+            }
+            writer.finish().ok()
         });
         let shared = key.as_ref().and_then(|key| self.shared.get(key)).copied();
         let run = match shared {

@@ -114,10 +114,16 @@ struct PluginEvaluator {
 
 impl std::fmt::Debug for PluginEvaluator {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("PluginEvaluator")
-            .field("registration_id", &self.registration_id)
-            .field("overload_index", &self.overload_index)
-            .finish_non_exhaustive()
+        #[derive(Debug)]
+        #[expect(dead_code, reason = "fields exist for derived Debug formatting")]
+        struct PluginEvaluator {
+            registration_id: u64,
+            overload_index: u32,
+        }
+        std::fmt::Debug::fmt(
+            &PluginEvaluator { registration_id: self.registration_id, overload_index: self.overload_index },
+            f,
+        )
     }
 }
 
