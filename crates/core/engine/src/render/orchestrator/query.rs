@@ -5,7 +5,6 @@ use std::sync::Arc;
 use mln_style::collections::VecMap;
 use mln_style::error::Error;
 use mln_style::expression::{EvaluationContext, with_geojson_feature};
-use mln_style::feature::PropertyMap;
 use mln_style::sort;
 
 use super::RenderOrchestrator;
@@ -15,7 +14,7 @@ use crate::placement::PlacedSymbolData;
 use crate::query::feature_index::{
     FeatureSelection, Found, QueryGround, QueryLayers, QueryResults, query_screen_geometry, tile_holding,
 };
-use crate::query::{FeatureExtensionValue, IndexedSubfeature, RenderedQueryOptions, SourceQueryOptions};
+use crate::query::{IndexedSubfeature, RenderedQueryOptions, SourceQueryOptions};
 use crate::render::terrain::{TerrainElevation, TileGround};
 use crate::tile::feature::Feature;
 use crate::tile_store::contents::RenderedFeatureQuery;
@@ -342,25 +341,5 @@ impl RenderOrchestrator {
         };
 
         source.query_source_features(options, self.global_state.as_deref(), self.view.world())
-    }
-
-    /// Queries a feature extension of the source `source_id`; a null value
-    /// for a source the style doesn't have.
-    pub(crate) fn query_feature_extensions(
-        &self,
-        source_id: &str,
-        feature: &Feature,
-        extension: &str,
-        extension_field: &str,
-        args: Option<&PropertyMap>,
-    ) -> Result<FeatureExtensionValue, Error> {
-        let Some(source) = self.render_source(source_id) else {
-            return Ok(FeatureExtensionValue::default());
-        };
-        let style_source = &source.base().style_source;
-        let Some(source_type) = self.registry.source_type(style_source.info().name()) else {
-            return Ok(FeatureExtensionValue::default());
-        };
-        source_type.query_feature_extension(style_source, feature, extension, extension_field, args)
     }
 }

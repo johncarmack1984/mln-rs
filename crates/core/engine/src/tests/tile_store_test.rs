@@ -383,8 +383,11 @@ fn queries_and_feature_state_read_the_shown_contents() {
     // A feature state edit reaches the shown contents, over their data.
     let mut state = mln_style::feature::FeatureState::new();
     state.insert("hover".to_owned(), mln_style::feature::Value::Bool(true));
+    let features = [(String::from("1"), state)].into_iter().collect();
+    let layers = [(String::new(), features)].into_iter().collect();
+    let states = crate::source::source_state::SourceFeatureStates::new(layers);
     let (source, _) = tile.store.source_mut(key).expect("the source");
-    source.info.feature_state.update_state(None, "1", &state);
+    source.info.feature_state.set_states(Some(&states));
     source.coalesce_feature_state(&mut ChangedBuckets::default());
     let version = source.info.feature_state.version();
     let shown_version = |tile: &OneTile| tile.tile().shown.as_ref().expect("contents").feature_state_version;

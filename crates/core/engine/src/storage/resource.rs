@@ -21,7 +21,6 @@ enum TileTemplateToken {
     Quadkey,
     Bbox,
     BboxEpsg3857,
-    Prefix,
     Ratio,
 }
 
@@ -36,7 +35,6 @@ impl FromStr for TileTemplateToken {
             "quadkey" => Ok(Self::Quadkey),
             "bbox" => Ok(Self::Bbox),
             "bbox-epsg-3857" => Ok(Self::BboxEpsg3857),
-            "prefix" => Ok(Self::Prefix),
             "ratio" => Ok(Self::Ratio),
             _ => Err(()),
         }
@@ -443,7 +441,6 @@ impl Resource {
         let supports_ratio = url_template.contains("{ratio}");
         let row = y;
         let y = if scheme == Scheme::Tms { flipped_row(y, z) } else { y };
-        let hex = b"0123456789abcdef";
         let url = replace_tokens(url_template, |token: &str| -> Option<String> {
             token.parse::<TileTemplateToken>().ok().map(|token| match token {
                 TileTemplateToken::Z => z.to_string(),
@@ -452,9 +449,6 @@ impl Resource {
                 TileTemplateToken::Quadkey => quad_key(x, y, z),
                 TileTemplateToken::Bbox => tile_bbox_in(&tile_matrix_set, x, row, z),
                 TileTemplateToken::BboxEpsg3857 => tile_bbox_in(&TileMatrixSet::WEB_MERCATOR, x, row, z),
-                TileTemplateToken::Prefix => {
-                    [hex[(x % 16) as usize] as char, hex[(y % 16) as usize] as char].iter().collect()
-                }
                 TileTemplateToken::Ratio => {
                     if pixel_ratio > 1.0 {
                         "@2x".to_owned()
@@ -497,7 +491,6 @@ mod tests {
             ("http://example.com/{z}/{x}/{y}{ratio}.png", (1, 2, 3), 2.0, Scheme::Xyz, "http://example.com/3/1/2@2x.png".to_owned(), 2, 2),
             ("http://example.com/{z}/{x}/{y}{ratio}.png", (1, 2, 3), 2.0, Scheme::Tms, "http://example.com/3/1/5@2x.png".to_owned(), 5, 2),
             ("http://example.com/{z}/{x}/{y}{ratio}.png", (1, 2, 3), 1.0, Scheme::Xyz, "http://example.com/3/1/2.png".to_owned(), 2, 1),
-            ("http://example.com/{prefix}/{z}/{x}/{y}.mvt", (1, 2, 3), 2.0, Scheme::Xyz, "http://example.com/12/3/1/2.mvt".to_owned(), 2, 1),
             ("http://example.com/{quadkey}.png", (0, 0, 1), 2.0, Scheme::Xyz, "http://example.com/0.png".to_owned(), 0, 1),
             ("http://example.com/{quadkey}.png", (0, 0, 2), 2.0, Scheme::Xyz, "http://example.com/00.png".to_owned(), 0, 1),
             ("http://example.com/{quadkey}.png", (1, 1, 2), 2.0, Scheme::Xyz, "http://example.com/03.png".to_owned(), 1, 1),

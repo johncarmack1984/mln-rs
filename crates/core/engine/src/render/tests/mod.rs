@@ -150,7 +150,6 @@ pub(super) fn draw_whole_map(renderer: &mut TestRenderer, pool: &Pool, mut param
 /// An orchestrator whose background work runs on `pool`.
 pub(super) fn orchestrator(pool: &Pool) -> RenderOrchestrator {
     RenderOrchestrator::new(
-        true,
         8192,
         crate::text::local_fonts::LocalGlyphs::default(),
         Arc::default(),

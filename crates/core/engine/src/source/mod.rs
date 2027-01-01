@@ -30,7 +30,6 @@ use mln_style::tileset::{RasterEncoding, Tileset};
 
 use crate::exec::pool::Pool;
 use crate::map::MapMode;
-use crate::query::FeatureExtensionValue;
 use crate::source::erased::{ErasedOrigin, UpdateParts, typed};
 use crate::storage::resource::RequestOrder;
 use crate::storage::{Data, FileSource};
@@ -171,18 +170,6 @@ pub trait SourceType: Send + Sync + 'static {
     /// What `source`, a source of the type, supplies the renderer, which
     /// makes it once, as the source joins the renderer's style.
     fn supply(source: &Source) -> Supply;
-
-    /// The `field` of the extension `extension` of `feature`, a feature
-    /// that a query found in a tile of `source`, with `args`.
-    fn query_feature_extension(
-        _source: &Source,
-        _feature: &crate::tile::feature::Feature,
-        _extension: &str,
-        _field: &str,
-        _args: Option<&mln_style::feature::PropertyMap>,
-    ) -> Result<FeatureExtensionValue, Error> {
-        Ok(FeatureExtensionValue::default())
-    }
 }
 
 /// What a source supplies the renderer: tiles loaded by a [`TileOrigin`], or

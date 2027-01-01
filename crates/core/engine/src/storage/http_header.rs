@@ -154,19 +154,13 @@ impl CachingHeaders<'_> {
     }
 }
 
-/// When to retry a rate-limited request, from `Retry-After` (seconds or an
-/// HTTP date) or else `X-Rate-Limit-Reset` (a Unix time). `None` when the
-/// header it reads is absent or doesn't parse.
-pub(crate) fn parse_retry_headers(retry_after: Option<&str>, x_rate_limit_reset: Option<&str>) -> Option<Timestamp> {
-    if let Some(retry_after) = retry_after {
-        match retry_after.trim().parse::<u32>() {
-            Ok(secs) => Some(Timestamp::from_secs(now().secs_since_epoch() + i64::from(secs))),
-            Err(_) => parse_http_date(retry_after),
-        }
-    } else if let Some(x_rate_limit_reset) = x_rate_limit_reset {
-        x_rate_limit_reset.trim().parse::<i64>().ok().map(Timestamp::from_secs)
-    } else {
-        None
+/// When to retry a rate-limited or unavailable request, from `Retry-After`
+/// (seconds or an HTTP date). `None` when absent or unparseable.
+pub(crate) fn parse_retry_after(retry_after: Option<&str>) -> Option<Timestamp> {
+    let retry_after = retry_after?;
+    match retry_after.trim().parse::<u32>() {
+        Ok(secs) => Some(Timestamp::from_secs(now().secs_since_epoch() + i64::from(secs))),
+        Err(_) => parse_http_date(retry_after),
     }
 }
 

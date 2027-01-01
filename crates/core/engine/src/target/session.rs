@@ -5,7 +5,6 @@ use std::sync::Arc;
 use mln_gfx::Handoff;
 use mln_style::bitmap::PremultipliedImage;
 use mln_style::error::Error;
-use mln_style::feature::PropertyMap;
 use mln_style::size::Size;
 
 use super::attachment::{RendererFactory, StillOutcome, disown_still, physical_size};
@@ -14,7 +13,7 @@ use super::frame::{DemandMode, DemandOrigin, FrameDisposition, FrameResult};
 use super::local::LocalTarget;
 use super::ring::{PublishedFrame, RingPick, RingState};
 use crate::exec::event_queue::Waker;
-use crate::query::{FeatureExtensionValue, RenderedQueryGeometry, RenderedQueryOptions, SourceQueryOptions};
+use crate::query::{RenderedQueryGeometry, RenderedQueryOptions, SourceQueryOptions};
 use crate::tile::feature::Feature;
 use crate::{Renderer, RendererEvent, RendererEvents, Repaint, Update};
 
@@ -574,22 +573,6 @@ impl TargetSession {
         };
         let result = renderer.query_source_features(source_id, options);
         (result, renderer.take_events())
-    }
-
-    /// Queries a feature extension (such as `supercluster` children/leaves) on
-    /// the attached renderer.
-    pub fn query_feature_extensions(
-        &self,
-        source_id: &str,
-        feature: &Feature,
-        extension: &str,
-        extension_field: &str,
-        args: Option<&PropertyMap>,
-    ) -> Result<FeatureExtensionValue, Error> {
-        let Some(renderer) = self.local.renderer() else {
-            return Err(Error::invalid_state("the map has no attached renderer"));
-        };
-        renderer.query_feature_extensions(source_id, feature, extension, extension_field, args)
     }
 
     /// Drains pending renderer events and tears down the renderer cleanly.

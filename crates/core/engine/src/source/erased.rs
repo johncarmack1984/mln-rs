@@ -13,7 +13,6 @@ use mln_style::error::Error;
 use mln_style::source::{ErasedDescription, ErasedStyleSourceType, SourceData, style_source_entry};
 use mln_style::tileset::Tileset;
 
-use crate::query::FeatureExtensionValue;
 use crate::source::{
     Cover, Described, Load, LoadContext, MapSettings, OfflineResources, OriginUpdate, Respond, SourceType, Supplied,
     TileKind, TileOrigin,
@@ -68,16 +67,6 @@ pub(crate) trait ErasedSourceType: Send + Sync + 'static {
     #[cfg_attr(not(has_cache_database), expect(dead_code, reason = "only offline downloads ask"))]
     fn offline_tileset(&self, source: &Source, _tilejson: &[u8]) -> Result<Tileset, String> {
         Err(format!("a {} source has no TileJSON", source.info().name()))
-    }
-    fn query_feature_extension(
-        &self,
-        _source: &Source,
-        _feature: &crate::tile::feature::Feature,
-        _extension: &str,
-        _field: &str,
-        _args: Option<&mln_style::feature::PropertyMap>,
-    ) -> Result<FeatureExtensionValue, Error> {
-        Ok(FeatureExtensionValue::default())
     }
 }
 
@@ -160,17 +149,6 @@ impl<T: SourceType> ErasedSourceType for Entry<T> {
     fn offline_tileset(&self, source: &Source, tilejson: &[u8]) -> Result<Tileset, String> {
         let data = data::<T>(source).ok_or_else(|| "a source of another type".to_owned())?;
         T::offline_tileset(data, tilejson)
-    }
-
-    fn query_feature_extension(
-        &self,
-        source: &Source,
-        feature: &crate::tile::feature::Feature,
-        extension: &str,
-        field: &str,
-        args: Option<&mln_style::feature::PropertyMap>,
-    ) -> Result<FeatureExtensionValue, Error> {
-        T::query_feature_extension(source, feature, extension, field, args)
     }
 }
 

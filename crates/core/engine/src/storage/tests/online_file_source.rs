@@ -365,18 +365,13 @@ fn offline_a_request_fails_at_once_and_loads_once_back_online() {
     assert!(answers[1].data().is_some());
 }
 
-/// A 429 reports when to retry, from `Retry-After` or `x-rate-limit-reset`,
-/// if it says, and no time if it doesn't.
+/// A 429 reports when to retry, from `Retry-After`, if it says, and no time
+/// if it doesn't.
 #[test]
 fn a_rate_limit_reports_when_to_retry() {
     type Case = (&'static str, fn() -> Reply, bool);
-    let cases: [Case; 3] = [
+    let cases: [Case; 2] = [
         ("Retry-After", || Reply::status(429).header("Retry-After", "1"), true),
-        (
-            "x-rate-limit-reset",
-            || Reply::status(429).header("x-rate-limit-reset", (now().secs_since_epoch() + 1).to_string()),
-            true,
-        ),
         ("no header", || Reply::status(429), false),
     ];
     for (case, reply, retry_after) in cases {

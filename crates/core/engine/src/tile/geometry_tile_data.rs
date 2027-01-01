@@ -16,7 +16,7 @@ use crate::tile::TileError;
 pub fn limit_holes(polygon: &mut GeometryCollection, max_holes: u32) {
     let max_holes = max_holes as usize;
     if polygon.len() > 1 + max_holes {
-        polygon[1..].select_nth_unstable_by(max_holes, |a, b| signed_area(b).abs().total_cmp(&signed_area(a).abs()));
+        mln_style::sort::sort_by(&mut polygon[1..], |a, b| signed_area(b).abs().total_cmp(&signed_area(a).abs()));
         polygon.truncate(1 + max_holes);
     }
 }

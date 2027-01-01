@@ -116,7 +116,6 @@ pub(crate) struct RenderOrchestrator {
 
     /// The placements of the layers that place, such as symbols.
     placements: Placements,
-    background_layer_as_color: bool,
     /// The center's longitude at the last update, which tells a wrap jump.
     longitude: f32,
     tile_cache_enabled: bool,
@@ -205,9 +204,7 @@ impl RenderOrchestrator {
     /// An orchestrator whose background work runs in a group of its own on
     /// `pool`, which its drop waits for, and whose tiles and glyphs call
     /// `waker` for an update (see `Renderer::with_glyph_cache`).
-    #[expect(clippy::too_many_arguments, reason = "the renderer supplies the device limit and the shared services")]
     pub(crate) fn new(
-        background_layer_as_color: bool,
         max_texture_size: u32,
         local_glyphs: LocalGlyphs,
         glyph_cache: Arc<GlyphCache>,
@@ -254,7 +251,6 @@ impl RenderOrchestrator {
             style_to_render: Vec::new(),
             render_light: crate::render::light::RenderLight::new(Arc::default()),
             render_sky: None,
-            background_layer_as_color,
             longitude: 0.0,
             tile_cache_enabled: true,
             initial_load_complete: false,
@@ -669,7 +665,7 @@ impl RenderOrchestrator {
                             && layer.casts_shadow()
                     }));
             let deferred_env = crate::layer::render_layer::ShaderEnv { shadows: deferred_shadows, ..env };
-            let backdrop_layer = (self.background_layer_as_color && !globe && !terrain && self.render_sky.is_none())
+            let backdrop_layer = (!globe && !terrain && self.render_sky.is_none())
                 .then(|| self.render_index_of(0))
                 .flatten()
                 .filter(|&index| {
@@ -801,11 +797,6 @@ impl RenderOrchestrator {
         self.tile_store.source(self.render_source(id)?.tiles()?)
     }
 
-    fn source_tiles_mut(&mut self, id: &str) -> Option<&mut SourceTiles> {
-        let key = self.render_source(id)?.tiles()?;
-        Some(self.tile_store.source_mut(key)?.0)
-    }
-
     /// The sky and atmosphere passes.
     pub(crate) fn sky_pass(&mut self) -> &mut crate::render::sky_pass::SkyPass {
         &mut self.sky_pass
@@ -824,42 +815,6 @@ impl RenderOrchestrator {
     #[cfg(test)]
     pub(crate) fn layer_evaluated(&self, id: &str) -> Option<&Arc<dyn ErasedEvaluatedLayer>> {
         self.layers.iter().find(|layer| layer.id() == id).map(|layer| &layer.base().evaluated_properties)
-    }
-
-    pub(crate) fn set_feature_state(
-        &mut self,
-        source_id: &str,
-        source_layer_id: Option<&str>,
-        feature_id: &str,
-        state: &mln_style::feature::FeatureState,
-    ) {
-        if let Some(source) = self.source_tiles_mut(source_id) {
-            source.info.feature_state.update_state(source_layer_id, feature_id, state);
-        }
-    }
-
-    pub(crate) fn feature_state(
-        &self,
-        source_id: &str,
-        source_layer_id: Option<&str>,
-        feature_id: &str,
-    ) -> mln_style::feature::FeatureState {
-        match self.source_tiles(source_id) {
-            Some(source) => source.info.feature_state.state(source_layer_id, feature_id),
-            None => mln_style::feature::FeatureState::default(),
-        }
-    }
-
-    pub(crate) fn remove_feature_state(
-        &mut self,
-        source_id: &str,
-        source_layer_id: Option<&str>,
-        feature_id: Option<&str>,
-        state_key: Option<&str>,
-    ) {
-        if let Some(source) = self.source_tiles_mut(source_id) {
-            source.info.feature_state.remove_state(source_layer_id, feature_id, state_key);
-        }
     }
 
     pub(crate) fn collect_placed_symbol_data(&mut self, enable: bool) {

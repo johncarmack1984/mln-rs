@@ -17,7 +17,7 @@
 //! host's `Accept` or `User-Agent` replaces the default).
 //!
 //! Response headers are matched ASCII-case-insensitively: `Last-Modified`,
-//! `ETag`, `Retry-After`, `X-Rate-Limit-Reset`, `Content-Type`, and the caching
+//! `ETag`, `Retry-After`, `Content-Type`, and the caching
 //! headers (`Cache-Control`, `Expires`, `Date`, `Age`), which determine
 //! freshness together regardless of header order.
 
@@ -37,7 +37,7 @@ use parking_lot::{Condvar, Mutex};
 #[cfg(not(target_family = "wasm"))]
 use crate::storage::chrono::rfc1123;
 use crate::storage::chrono::{Timestamp, now, parse_http_date};
-use crate::storage::http_header::{CacheControl, CachingHeaders, parse_retry_headers};
+use crate::storage::http_header::{CacheControl, CachingHeaders, parse_retry_after};
 use crate::storage::request::Responder;
 use crate::storage::resource::{Kind, Resource, TileFormat};
 use crate::storage::resource_transform::HttpHeaders;
@@ -241,7 +241,6 @@ struct ParsedHeaders<'a> {
     date: Option<Timestamp>,
     age: Option<u64>,
     retry_after: Option<String>,
-    x_rate_limit_reset: Option<String>,
     total_size: Option<u64>,
 }
 
@@ -254,7 +253,6 @@ fn parse_headers(headers: &[(String, String)]) -> ParsedHeaders<'_> {
         date: None,
         age: None,
         retry_after: None,
-        x_rate_limit_reset: None,
         total_size: None,
     };
     for (name, value) in headers {
@@ -283,8 +281,6 @@ fn parse_headers(headers: &[(String, String)]) -> ParsedHeaders<'_> {
                 .then(|| value.parse::<u64>().unwrap_or(u64::MAX));
         } else if let Some(value) = header_value(name, "retry-after", value) {
             parsed.retry_after = Some(value.to_owned());
-        } else if let Some(value) = header_value(name, "x-rate-limit-reset", value) {
-            parsed.x_rate_limit_reset = Some(value.to_owned());
         } else if let Some(value) = header_value(name, "content-range", value) {
             parsed.total_size = value
                 .trim()
@@ -365,7 +361,7 @@ pub(crate) fn build_response(resource: &Resource, transfer: Result<RawResponse, 
         ResponseBody::Error(Box::new(ResourceError::with_retry_after(
             Reason::RateLimit,
             "HTTP status code 429",
-            parse_retry_headers(parsed.retry_after.as_deref(), parsed.x_rate_limit_reset.as_deref()),
+            parse_retry_after(parsed.retry_after.as_deref()),
         )))
     } else if response_code == 408 {
         // The server timed out waiting for the request, which may be sent again.
@@ -375,7 +371,7 @@ pub(crate) fn build_response(resource: &Resource, transfer: Result<RawResponse, 
         ResponseBody::Error(Box::new(ResourceError::with_retry_after(
             Reason::Server,
             format!("HTTP status code {response_code}"),
-            parse_retry_headers(parsed.retry_after.as_deref(), None),
+            parse_retry_after(parsed.retry_after.as_deref()),
         )))
     } else {
         ResponseBody::Error(Box::new(ResourceError::new(Reason::Other, format!("HTTP status code {response_code}"))))

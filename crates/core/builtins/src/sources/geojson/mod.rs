@@ -19,7 +19,6 @@ use std::sync::Arc;
 
 use mln_engine::MapMode;
 use mln_engine::exec::pool::TaskGroup;
-use mln_engine::query::FeatureExtensionValue;
 use mln_engine::source::{
     Cover, Described, Fetch, Load, LoadContext, OfflineResources, OriginUpdate, Replier, Respond, SourceType, Supply,
     TileOrigin, TilePayload,
@@ -92,19 +91,6 @@ impl SourceType for GeoJsonSource {
 
     fn supply(_source: &Source) -> Supply {
         Supply::tiles(GeoJsonOrigin { data: None, version: 0, cuts: None, synchronous: false })
-    }
-
-    /// The "supercluster" extension: a cluster feature's "children",
-    /// "leaves" (`args` "limit", default 10, and "offset", default 0) or
-    /// "expansion-zoom". Anything else is a null value.
-    fn query_feature_extension(
-        source: &Source,
-        feature: &mln_engine::tile::feature::Feature,
-        extension: &str,
-        field: &str,
-        args: Option<&PropertyMap>,
-    ) -> Result<FeatureExtensionValue, Error> {
-        query_feature_extension(source, feature, extension, field, args)
     }
 }
 
@@ -567,67 +553,6 @@ enum Answered {
     Pending,
     Now(TileData),
     Later,
-}
-
-/// [`GeoJsonSource::query_feature_extension`]: a null value for a source of
-/// another type or data without clusters.
-fn query_feature_extension(
-    source: &Source,
-    feature: &mln_engine::tile::feature::Feature,
-    extension: &str,
-    extension_field: &str,
-    args: Option<&PropertyMap>,
-) -> Result<FeatureExtensionValue, Error> {
-    if extension != "supercluster" {
-        return Ok(FeatureExtensionValue::default());
-    }
-    let Some(cluster_id) = uint_property(&feature.properties, "cluster_id") else {
-        return Ok(FeatureExtensionValue::default());
-    };
-    let Some(clusters) = geojson_data(source).and_then(|data| data.clusters()) else {
-        return Ok(FeatureExtensionValue::default());
-    };
-    let Ok(cluster_id) = u32::try_from(cluster_id) else {
-        return Err(Error::not_found(cluster::Error::NoSuchCluster.to_string()));
-    };
-    supercluster_extension(clusters, extension_field, cluster_id, args)
-        .unwrap_or_else(|| Ok(FeatureExtensionValue::default()))
-}
-
-/// The property `name`, if it is an unsigned integer.
-fn uint_property(properties: &PropertyMap, name: &str) -> Option<u64> {
-    match properties.get(name) {
-        Some(Value::Uint(value)) => Some(*value),
-        _ => None,
-    }
-}
-
-/// The supercluster `extensionGetters`: the `extension_field` of cluster
-/// `cluster_id`, or `None` for a field it doesn't have.
-fn supercluster_extension(
-    clusters: &dyn ClusterQueries,
-    extension_field: &str,
-    cluster_id: u32,
-    args: Option<&PropertyMap>,
-) -> Option<Result<FeatureExtensionValue, Error>> {
-    Some(match extension_field {
-        "children" => clusters.children(cluster_id).map(FeatureExtensionValue::FeatureCollection),
-        "leaves" => {
-            // Offset cannot be set without limit.
-            let saturate = |value: u64| u32::try_from(value).unwrap_or(u32::MAX);
-            let page = match args.and_then(|args| Some((uint_property(args, "limit")?, args))) {
-                Some((limit, args)) => {
-                    Page { limit: saturate(limit), offset: uint_property(args, "offset").map_or(0, saturate) }
-                }
-                None => Page { limit: 10, offset: 0 },
-            };
-            clusters.leaves(cluster_id, page).map(FeatureExtensionValue::FeatureCollection)
-        }
-        "expansion-zoom" => {
-            clusters.expansion_zoom(cluster_id).map(|zoom| FeatureExtensionValue::Value(Value::Uint(u64::from(zoom))))
-        }
-        _ => return None,
-    })
 }
 
 /// The data of `source`, if it's a GeoJSON source with data.

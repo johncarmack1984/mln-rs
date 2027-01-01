@@ -133,8 +133,9 @@ impl FillBuffers<'_> {
         let mut flush = |polygon: &mut SmallVec<[&[Point<i16>]; 8]>| {
             if polygon.len() > 1 + MAX_HOLES {
                 // Bounds earcut's work on polygons with very many holes.
-                polygon[1..]
-                    .select_nth_unstable_by(MAX_HOLES, |a, b| signed_area(b).abs().total_cmp(&signed_area(a).abs()));
+                mln_style::sort::sort_by(&mut polygon[1..], |a, b| {
+                    signed_area(b).abs().total_cmp(&signed_area(a).abs())
+                });
                 polygon.truncate(1 + MAX_HOLES);
             }
             self.add_polygon(polygon, None, canonical, granularity, tessellator);

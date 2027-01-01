@@ -314,7 +314,6 @@ impl Renderer {
         Renderer {
             compiles: ShaderCompiles::new(pool),
             orchestrator: RenderOrchestrator::new(
-                true,
                 gpu.caps().max_texture_size,
                 local_glyphs,
                 glyph_cache,
@@ -534,69 +533,12 @@ impl Renderer {
         features
     }
 
-    /// Queries a feature extension: for a GeoJSON source with `cluster` on,
-    /// the "supercluster" extension's "children", "leaves" or
-    /// "expansion-zoom" of a cluster feature (one with a `cluster_id`
-    /// property). Anything else is a null value. `Err` for a cluster ID the
-    /// source doesn't have.
-    pub fn query_feature_extensions(
-        &self,
-        source_id: &str,
-        feature: &crate::tile::feature::Feature,
-        extension: &str,
-        extension_field: &str,
-        args: Option<&mln_style::feature::PropertyMap>,
-    ) -> Result<crate::query::FeatureExtensionValue, Error> {
-        self.orchestrator.query_feature_extensions(source_id, feature, extension, extension_field, args)
-    }
-
     /// The data of the symbols the last placement placed, when
     /// [`collect_placed_symbol_data`](Self::collect_placed_symbol_data)
     /// turned their collection on.
     #[must_use]
     pub fn placed_symbols_data(&self) -> Vec<crate::placement::PlacedSymbolData> {
         self.orchestrator.placed_symbols_data()
-    }
-
-    /// Merges `state` into a feature's state.
-    ///
-    /// An update whose feature state for the source differs from the last
-    /// update's replaces the source's state with the update's, undoing what
-    /// this and [`remove_feature_state`](Self::remove_feature_state) did. A
-    /// renderer that a map drives takes its state from the map's
-    /// `set_feature_state`.
-    pub fn set_feature_state(
-        &mut self,
-        source_id: &str,
-        source_layer_id: Option<&str>,
-        feature_id: &str,
-        state: &mln_style::feature::FeatureState,
-    ) {
-        self.orchestrator.set_feature_state(source_id, source_layer_id, feature_id, state);
-    }
-
-    /// The state of a feature.
-    #[must_use]
-    pub fn feature_state(
-        &self,
-        source_id: &str,
-        source_layer_id: Option<&str>,
-        feature_id: &str,
-    ) -> mln_style::feature::FeatureState {
-        self.orchestrator.feature_state(source_id, source_layer_id, feature_id)
-    }
-
-    /// Removes a key of a feature's state, a feature's whole state, or a
-    /// source layer's. An update replaces the source's state as it does for
-    /// [`set_feature_state`](Self::set_feature_state).
-    pub fn remove_feature_state(
-        &mut self,
-        source_id: &str,
-        source_layer_id: Option<&str>,
-        feature_id: Option<&str>,
-        state_key: Option<&str>,
-    ) {
-        self.orchestrator.remove_feature_state(source_id, source_layer_id, feature_id, state_key);
     }
 
     pub fn collect_placed_symbol_data(&mut self, enable: bool) {

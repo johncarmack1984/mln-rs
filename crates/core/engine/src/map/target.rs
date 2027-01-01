@@ -6,7 +6,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use mln_style::bitmap::PremultipliedImage;
 use mln_style::error::Error;
-use mln_style::feature::PropertyMap;
 use mln_style::size::Size;
 use mln_style::time::Instant;
 
@@ -20,7 +19,7 @@ use crate::exec::event_queue::Waker;
 use crate::map::Map;
 use crate::map::map::MAX_GROUND_MOVES_PER_STILL;
 use crate::map::options::MapMode;
-use crate::query::{FeatureExtensionValue, RenderedQueryGeometry, RenderedQueryOptions, SourceQueryOptions};
+use crate::query::{RenderedQueryGeometry, RenderedQueryOptions, SourceQueryOptions};
 pub use crate::target::MapTarget;
 use crate::target::{
     AcquiredFrame, BackendRef, BorrowedRing, ConsumerSync, DemandMode, DemandOrigin, Device, DiscardFrameError,
@@ -668,22 +667,6 @@ impl Map {
             self.handle_renderer_event(event);
         }
         result
-    }
-
-    /// Queries a feature extension (such as `supercluster` children/leaves) on
-    /// the attached renderer.
-    pub fn query_feature_extensions(
-        &self,
-        source_id: &str,
-        feature: &Feature,
-        extension: &str,
-        extension_field: &str,
-        args: Option<&PropertyMap>,
-    ) -> Result<FeatureExtensionValue, Error> {
-        let Some(attached) = self.attached.as_ref() else {
-            return Err(Error::invalid_state("the map has no attached render target"));
-        };
-        attached.session.query_feature_extensions(source_id, feature, extension, extension_field, args)
     }
 
     // MARK: - Testing & bench helpers

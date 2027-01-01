@@ -738,8 +738,7 @@ impl RenderOrchestrator {
                 // horizon the frame stays clear, so it covers only the
                 // ground there. A translucent background over a non-transparent
                 // clear color also stays a layer so it blends over the clear.
-                if self.background_layer_as_color
-                    && !self.routing.routes(index)
+                if !self.routing.routes(index)
                     && frame.sky.is_none()
                     && !update_parameters.view.is_globe()
                     && !update_parameters.view.shows_horizon()

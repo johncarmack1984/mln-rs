@@ -223,7 +223,6 @@ pub struct OnlineCore {
     /// The last generation handed out.
     generation: u64,
 
-    online: bool,
     maximum_concurrent_requests: u32,
     #[cfg(not(target_family = "wasm"))]
     transport: Arc<dyn HttpTransport>,
@@ -401,13 +400,6 @@ impl OnlineCore {
     /// Starts request `id`'s transfer, which the pending requests that
     /// share it join.
     fn activate_request(&mut self, id: u64) {
-        if !self.online {
-            self.completed(
-                id,
-                Response::error(ResourceError::new(Reason::Connection, "Online connectivity is disabled.")),
-            );
-            return;
-        }
         let generation = self.next_generation();
         let queue = self.queue.clone();
         let Some(req) = self.requests.get_mut(&id) else { return };
@@ -688,7 +680,6 @@ impl OnlineFileSource {
             pending_requests: PendingRequests::default(),
             transfers: VecMap::new(),
             generation: 0,
-            online: true,
             maximum_concurrent_requests: DEFAULT_MAXIMUM_CONCURRENT_REQUESTS,
             transport: make_transport(),
             resource_transform: None,

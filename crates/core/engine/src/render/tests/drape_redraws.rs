@@ -175,6 +175,8 @@ struct DrapedMap {
     time_point: Option<Instant>,
     /// The screen pixel ratio carried in updates.
     pixel_ratio: f32,
+    /// The feature states carried in updates.
+    feature_states: crate::source::source_state::FeatureStatesBySource,
     work: TileWork,
     /// The pool of the renderer's background work, which runs between its
     /// frames.
@@ -211,6 +213,7 @@ impl DrapedMap {
             still_image: None,
             time_point: None,
             pixel_ratio: 1.0,
+            feature_states: crate::source::source_state::FeatureStatesBySource::new(),
             work: TileWork::default(),
             pool,
             queued,
@@ -230,6 +233,7 @@ impl DrapedMap {
             still_image: self.still_image,
             time_point: self.time_point,
             pixel_ratio: self.pixel_ratio,
+            feature_states: Arc::new(self.feature_states.clone()),
             ..update_parameters(Arc::clone(&self.style), self.transform.view().clone(), MapMode::Continuous)
         };
         let mut full = false;
@@ -506,7 +510,9 @@ fn a_feature_state_change_draws_its_drapes_again() {
     let (mut map, _) = settled(Tiles::default());
     let mut hover = FeatureState::new();
     hover.insert("hover".into(), mln_style::feature::Value::Bool(true));
-    map.renderer.renderer.set_feature_state("shapes", None, "1", &hover);
+    let features = [(String::from("1"), hover)].into_iter().collect();
+    let layers = [(String::new(), features)].into_iter().collect();
+    map.feature_states.insert("shapes".into(), crate::source::source_state::SourceFeatureStates::new(layers));
     assert_eq!(BTreeSet::from([(north_west(), 0)]), map.frame().1);
     assert!(map.frame().1.is_empty());
 }

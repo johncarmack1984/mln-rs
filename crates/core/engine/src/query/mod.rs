@@ -36,18 +36,3 @@ impl SourceQueryOptions {
         SourceQueryOptions { source_layers, filter }
     }
 }
-
-/// The result of `Renderer::query_feature_extensions`: a value or a feature
-/// collection.
-#[derive(Clone, Debug, PartialEq)]
-pub enum FeatureExtensionValue {
-    Value(mln_style::feature::Value),
-    FeatureCollection(Vec<mln_style::feature::Feature<f64>>),
-}
-
-impl Default for FeatureExtensionValue {
-    /// A null value.
-    fn default() -> Self {
-        FeatureExtensionValue::Value(mln_style::feature::Value::Null)
-    }
-}

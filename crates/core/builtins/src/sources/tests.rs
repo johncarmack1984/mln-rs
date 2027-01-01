@@ -4,7 +4,6 @@
 
 use std::sync::Arc;
 
-use mln_engine::query::FeatureExtensionValue;
 use mln_engine::source::{Described, Fetch, Load, SourceType};
 use mln_style::conversion::{Convertible, Error};
 use mln_style::error::ErrorKind;
@@ -267,12 +266,8 @@ fn geojson_filter_drops_features_before_they_take_ids() {
 }
 
 #[test]
-fn unclustered_geojson_answers_cluster_queries_with_null() {
+fn unclustered_geojson_has_no_clusters() {
     let point = r#"{"type": "Feature", "properties": {}, "geometry": {"type": "Point", "coordinates": [0, 0]}}"#;
-    let feature = mln_engine::tile::feature::Feature {
-        properties: PropertyMap::from_iter([("cluster_id".to_owned(), Value::Uint(1))]),
-        ..Default::default()
-    };
     for json in [
         format!(r#"{{"type": "geojson", "data": {{"type": "FeatureCollection", "features": [{point}]}}}}"#),
         format!(r#"{{"type": "geojson", "cluster": true, "data": {point}}}"#),
@@ -280,37 +275,31 @@ fn unclustered_geojson_answers_cluster_queries_with_null() {
     ] {
         let source = described_geojson(&converted_source(&json).unwrap(), None);
         assert!(geojson_data(&source).expect("data").clusters().is_none(), "{json}");
-        for field in ["children", "leaves", "expansion-zoom"] {
-            let value = GeoJsonSource::query_feature_extension(&source, &feature, "supercluster", field, None);
-            assert_eq!(Ok(FeatureExtensionValue::default()), value, "{json} {field}");
-        }
     }
 }
 
 #[test]
-fn a_cluster_id_above_u32_is_an_unknown_cluster() {
+fn unknown_cluster_id_returns_not_found() {
     let point = r#"{"type": "Feature", "properties": {}, "geometry": {"type": "Point", "coordinates": [0, 0]}}"#;
     let json = format!(
         r#"{{"type": "geojson", "cluster": true, "data": {{"type": "FeatureCollection", "features": [{point}, {point}]}}}}"#
     );
     let source = described_geojson(&converted_source(&json).unwrap(), None);
-    let tile = geojson_data(&source).expect("data").tile(&mln_style::tile_id::CanonicalTileID::new(0, 0, 0));
+    let data = geojson_data(&source).expect("data");
+    let tile = data.tile(&mln_style::tile_id::CanonicalTileID::new(0, 0, 0));
     let [cluster] = &tile[..] else { panic!("one cluster: {tile:?}") };
     let Some(Value::Uint(id)) = cluster.properties.get("cluster_id") else { panic!("a cluster ID") };
-    let query = |id: u64| {
-        let feature = mln_engine::tile::feature::Feature {
-            properties: PropertyMap::from_iter([("cluster_id".to_owned(), Value::Uint(id))]),
-            ..Default::default()
-        };
-        ["children", "leaves", "expansion-zoom"]
-            .map(|field| GeoJsonSource::query_feature_extension(&source, &feature, "supercluster", field, None))
-    };
-    for value in query(*id) {
-        assert!(value.is_ok(), "{value:?}");
-    }
-    for value in query(u64::from(u32::MAX) - 1).iter().chain(&query(*id + (1 << 32))) {
-        assert_eq!(Err(ErrorKind::NotFound), value.as_ref().map_err(mln_style::error::Error::kind), "{value:?}");
-    }
+    let clusters = data.clusters().expect("clusters");
+    let id = u32::try_from(*id).expect("cluster id fits u32");
+    assert!(clusters.children(id).is_ok());
+    assert!(clusters.leaves(id, crate::sources::geojson::Page { limit: 10, offset: 0 }).is_ok());
+    assert!(clusters.expansion_zoom(id).is_ok());
+    assert_eq!(ErrorKind::NotFound, clusters.children(u32::MAX - 1).unwrap_err().kind());
+    assert_eq!(
+        ErrorKind::NotFound,
+        clusters.leaves(u32::MAX - 1, crate::sources::geojson::Page { limit: 10, offset: 0 }).unwrap_err().kind()
+    );
+    assert_eq!(ErrorKind::NotFound, clusters.expansion_zoom(u32::MAX - 1).unwrap_err().kind());
 }
 
 /// A source serializes as style JSON that converts back to it, with the
