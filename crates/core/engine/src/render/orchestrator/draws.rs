@@ -16,7 +16,7 @@ use crate::render::paint_parameters::PaintParameters;
 use crate::render::pass::Pass;
 use crate::render::shadow::fit::ShadowFit;
 use crate::render::shared_targets::Run;
-use crate::render::terrain::{DrapeStacks, Draped};
+use crate::render::terrain::Draped;
 use crate::render::update_parameters::UpdateParameters;
 use crate::source::render_source::UploadStatus;
 
@@ -679,7 +679,7 @@ impl RenderOrchestrator {
                 paint_parameters.shadow = None;
             }
         }
-        self.stacks = if frame.terrain {
+        if frame.terrain {
             let layers = &mut self.layers;
             let light = paint_parameters.light;
             let draped = |&index: &u32| {
@@ -706,10 +706,10 @@ impl RenderOrchestrator {
                 });
                 Some((index, draped))
             };
-            DrapeStacks::of(frame.layers.iter().filter_map(draped))
+            self.stacks.rebuild(frame.layers.iter().filter_map(draped));
         } else {
-            DrapeStacks::default()
-        };
+            self.stacks.clear();
+        }
         let (sources_by_id, render_sources, tile_store) = (&self.sources_by_id, &self.render_sources, &self.tile_store);
         self.terrain.update_dems(paint_parameters, |id| {
             tile_store.source(render_source_in(sources_by_id, render_sources, id)?.tiles()?)

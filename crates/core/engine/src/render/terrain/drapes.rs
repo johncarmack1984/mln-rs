@@ -58,7 +58,6 @@ use mln_style::expression::GlobalStateMap;
 use mln_style::layer::ErasedLayerStyle;
 use mln_style::sort;
 use mln_style::time::Instant;
-use smallvec::SmallVec;
 
 use super::TerrainCover;
 use crate::camera::View;
@@ -296,8 +295,14 @@ fn texture_bytes(side: u32) -> u64 {
 /// The bytes held by plain drapes (at `sizes[i]`) and surface-lit drapes (at
 /// `sizes[i].min(largest_lit)`), plus one depth-stencil attachment per distinct
 /// side in use.
-fn held_bytes_with_lit(sizes: &[u32], held_plain: &[usize], held_lit: &[usize], largest_lit: u32) -> u64 {
-    let mut sides: SmallVec<[u32; 8]> = SmallVec::new();
+fn held_bytes_with_lit(
+    sizes: &[u32],
+    held_plain: &[usize],
+    held_lit: &[usize],
+    largest_lit: u32,
+    sides: &mut Vec<u32>,
+) -> u64 {
+    sides.clear();
     let mut bytes = 0u64;
     for i in 0..sizes.len() {
         let size = sizes[i];
@@ -323,14 +328,21 @@ fn held_bytes_with_lit(sizes: &[u32], held_plain: &[usize], held_lit: &[usize], 
 
 /// Lowers `sizes`, nearest the view's center first, until plain and surface-lit
 /// drapes hold at most `cap` bytes ([`held_bytes_with_lit`]).
-fn cap_sizes_with_lit(sizes: &mut [u32], held_plain: &[usize], held_lit: &[usize], largest_lit: u32, cap: u64) {
+fn cap_sizes_with_lit(
+    sizes: &mut [u32],
+    held_plain: &[usize],
+    held_lit: &[usize],
+    largest_lit: u32,
+    cap: u64,
+    sides: &mut Vec<u32>,
+) {
     let mut limit = sizes.iter().copied().max().unwrap_or(0);
-    while held_bytes_with_lit(sizes, held_plain, held_lit, largest_lit) > cap && limit > 1 {
+    while held_bytes_with_lit(sizes, held_plain, held_lit, largest_lit, sides) > cap && limit > 1 {
         let lower = limit / 2;
         for tile in (0..sizes.len()).rev() {
             if sizes[tile] > lower {
                 sizes[tile] = lower;
-                if held_bytes_with_lit(sizes, held_plain, held_lit, largest_lit) <= cap {
+                if held_bytes_with_lit(sizes, held_plain, held_lit, largest_lit, sides) <= cap {
                     return;
                 }
             }
@@ -345,7 +357,8 @@ fn cap_sizes_with_lit(sizes: &mut [u32], held_plain: &[usize], held_lit: &[usize
 #[cfg(test)]
 fn held_bytes(sizes: &[u32], held: &[usize]) -> u64 {
     let no_lit = vec![0usize; sizes.len()];
-    held_bytes_with_lit(sizes, held, &no_lit, 0)
+    let mut sides = Vec::new();
+    held_bytes_with_lit(sizes, held, &no_lit, 0, &mut sides)
 }
 
 /// Lowers `sizes`, each the side of the drapes of a tile of which `held`
@@ -356,7 +369,8 @@ fn held_bytes(sizes: &[u32], held: &[usize]) -> u64 {
 #[cfg(test)]
 fn cap_sizes(sizes: &mut [u32], held: &[usize], cap: u64) {
     let no_lit = vec![0usize; sizes.len()];
-    cap_sizes_with_lit(sizes, held, &no_lit, 0, cap);
+    let mut sides = Vec::new();
+    cap_sizes_with_lit(sizes, held, &no_lit, 0, cap, &mut sides);
 }
 
 /// What a drape keeps of a layer: its draws there, with the style they
@@ -588,6 +602,19 @@ struct Targets {
     layer_composite: LayerComposite,
 }
 
+/// Reusable per-frame scratch buffers owned by [`Drapes`].
+#[derive(Default)]
+struct DrapeScratch {
+    order: Vec<usize>,
+    held_plain: Vec<usize>,
+    held_lit: Vec<usize>,
+    live_plain: Vec<usize>,
+    live_lit: Vec<usize>,
+    sizes: Vec<u32>,
+    sides: Vec<u32>,
+    buckets: Vec<OverscaledTileID>,
+}
+
 /// The drapes of the terrain tiles of a frame, in the cover's order.
 #[derive(Default)]
 pub(crate) struct Drapes {
@@ -637,6 +664,7 @@ pub(crate) struct Drapes {
     last_zoom_moved_at: Option<Instant>,
     /// Follow-up repaint needed for any deferred drapes from the last frame.
     repaint: Repaint,
+    scratch: DrapeScratch,
 }
 
 impl Drapes {
@@ -846,7 +874,7 @@ impl Drapes {
             // not invalidate cached drapes.
             if let Some((source, found)) = &found {
                 key.tiles.extend(source.stamps(found.clone(), drape.tile.to_unwrapped(), self.globe));
-                canonicalize_layer_tiles(&mut key.tiles, start, self.globe);
+                canonicalize_layer_tiles(&mut key.tiles, start, self.globe, &mut self.scratch.buckets);
             }
             if by_bearing {
                 key.bearing = Some(-drape.transform.view.bearing_rad());
@@ -943,10 +971,13 @@ impl Drapes {
         let center = parameters.view().center_world();
         let center = (center.x, center.y);
         let globe = self.globe;
-        let mut order: SmallVec<[usize; 16]> = (0..self.drapes.len()).collect();
-        sort::sort_indices_by(&mut order, |a, b| {
-            tile_distance_sq(self.drapes[a].tile, center, globe).total_cmp(&tile_distance_sq(
-                self.drapes[b].tile,
+        let n = self.drapes.len();
+        self.scratch.order.clear();
+        self.scratch.order.extend(0..n);
+        let drapes_ref = &self.drapes;
+        sort::sort_indices_by(&mut self.scratch.order, |a, b| {
+            tile_distance_sq(drapes_ref[a].tile, center, globe).total_cmp(&tile_distance_sq(
+                drapes_ref[b].tile,
                 center,
                 globe,
             ))
@@ -955,12 +986,15 @@ impl Drapes {
         let mut budget = MAX_DRAPES_PER_FRAME;
         let retired = &self.retired;
         let cached = &self.cached;
-        let n = self.drapes.len();
-        let mut held_plain: SmallVec<[usize; 16]> = smallvec::smallvec![0; n];
-        let mut held_lit: SmallVec<[usize; 16]> = smallvec::smallvec![0; n];
-        let mut live_plain: SmallVec<[usize; 16]> = smallvec::smallvec![0; n];
-        let mut live_lit: SmallVec<[usize; 16]> = smallvec::smallvec![0; n];
-        for &tile_idx in &order {
+        self.scratch.held_plain.clear();
+        self.scratch.held_plain.resize(n, 0);
+        self.scratch.held_lit.clear();
+        self.scratch.held_lit.resize(n, 0);
+        self.scratch.live_plain.clear();
+        self.scratch.live_plain.resize(n, 0);
+        self.scratch.live_lit.clear();
+        self.scratch.live_lit.resize(n, 0);
+        for &tile_idx in &self.scratch.order {
             let Drape { tile, transform, stacks, .. } = &mut self.drapes[tile_idx];
             let paint =
                 stacks.iter().any(|drape| drape.by_zoom).then(|| PaintParameters::drape_paint_params(transform));
@@ -1043,13 +1077,21 @@ impl Drapes {
                     tile_held_plain += usize::from(reserved);
                 }
             }
-            held_plain[tile_idx] = tile_held_plain;
-            held_lit[tile_idx] = tile_held_lit;
-            live_plain[tile_idx] = tile_live_plain;
-            live_lit[tile_idx] = tile_live_lit;
+            self.scratch.held_plain[tile_idx] = tile_held_plain;
+            self.scratch.held_lit[tile_idx] = tile_held_lit;
+            self.scratch.live_plain[tile_idx] = tile_live_plain;
+            self.scratch.live_lit[tile_idx] = tile_live_lit;
         }
-        let mut sizes: SmallVec<[u32; 16]> = self.drapes.iter().map(|drape| drape.target_size).collect();
-        cap_sizes_with_lit(&mut sizes, &held_plain, &held_lit, self.largest_lit, self.byte_cap);
+        self.scratch.sizes.clear();
+        self.scratch.sizes.extend(self.drapes.iter().map(|drape| drape.target_size));
+        cap_sizes_with_lit(
+            &mut self.scratch.sizes,
+            &self.scratch.held_plain,
+            &self.scratch.held_lit,
+            self.largest_lit,
+            self.byte_cap,
+            &mut self.scratch.sides,
+        );
         // Promote any cached ancestor referenced as a stand-in into `retired`,
         // move unreferenced `retired` drapes into the off-screen LRU `cached`,
         // and drop all stand-ins only if `live` + `retired_bytes` would exceed
@@ -1099,7 +1141,13 @@ impl Drapes {
                 );
             }
         }
-        let live_bytes = held_bytes_with_lit(&sizes, &live_plain, &live_lit, self.largest_lit);
+        let live_bytes = held_bytes_with_lit(
+            &self.scratch.sizes,
+            &self.scratch.live_plain,
+            &self.scratch.live_lit,
+            self.largest_lit,
+            &mut self.scratch.sides,
+        );
         if self.byte_cap < u64::MAX && retired_bytes > 0 && live_bytes.saturating_add(retired_bytes) > self.byte_cap {
             for drape in &mut self.drapes {
                 for stack in &mut drape.stacks {
@@ -1129,8 +1177,8 @@ impl Drapes {
         let mut any_budget_deferred = false;
         let mut any_zoom_deferred = false;
         let mut any_size_deferred = false;
-        for &tile_idx in &order {
-            let size = sizes[tile_idx];
+        for &tile_idx in &self.scratch.order {
+            let size = self.scratch.sizes[tile_idx];
             let drape = &mut self.drapes[tile_idx];
             drape.size = size;
             for stack in &mut drape.stacks {
@@ -1309,20 +1357,20 @@ impl Drapes {
         if active_motion {
             // Keep pooled textures within the configured byte cap.
             if self.byte_cap < u64::MAX && !self.pool.is_empty() {
-                let mut sides: SmallVec<[u32; 8]> = SmallVec::new();
+                self.scratch.sides.clear();
                 let mut used = 0u64;
                 for drape in self.drapes.iter().flat_map(|d| &d.stacks) {
                     if let Some(&(_, side)) = drape.texture.as_ref() {
                         used = used.saturating_add(texture_bytes(side));
-                        if !sides.contains(&side) {
-                            sides.push(side);
+                        if !self.scratch.sides.contains(&side) {
+                            self.scratch.sides.push(side);
                         }
                     }
                 }
                 for stack in self.retired.iter().chain(self.cached.iter()).flat_map(|r| &r.stacks).flatten() {
                     used = used.saturating_add(texture_bytes(stack.side));
                 }
-                for &side in &sides {
+                for &side in &self.scratch.sides {
                     used = used.saturating_add(attachment_bytes(Size::new(side, side), DEPTH_STENCIL));
                 }
                 let mut pooled = 0u64;
@@ -1608,16 +1656,26 @@ impl Drapes {
     /// layer composite, which takes the composited draw groups of those that
     /// draw again, and drops its textures where there are none.
     pub(crate) fn upload(&mut self, gpu: &mut dyn Gpu, parameters: &mut PaintParameters<'_>) {
-        let drapes = || self.drapes.iter().flat_map(|drape| &drape.stacks);
-        let sides: SmallVec<[u32; 8]> =
-            drapes().filter_map(|drape| drape.texture.as_ref().map(|&(_, side)| side)).collect();
+        self.scratch.sides.clear();
+        for side in self
+            .drapes
+            .iter()
+            .flat_map(|drape| &drape.stacks)
+            .filter_map(|drape| drape.texture.as_ref().map(|&(_, s)| s))
+        {
+            if !self.scratch.sides.contains(&side) {
+                self.scratch.sides.push(side);
+            }
+        }
+        let sides = &self.scratch.sides;
         self.targets.retain(|targets| sides.contains(&targets.side));
-        for &side in &sides {
+        for &side in sides {
             if self.targets.iter().all(|targets| targets.side != side) {
                 let layer_composite = LayerComposite::default();
                 self.targets.push(Targets { side, depth_stencil: None, layer_composite });
             }
         }
+        let drapes = || self.drapes.iter().flat_map(|drape| &drape.stacks);
         let redraws_at = |drape: &StackDrape, side: u32| {
             drape.updated && drape.texture.as_ref().is_some_and(|&(_, texture_side)| texture_side == side)
         };
@@ -1791,7 +1849,12 @@ impl Drapes {
 /// ancestor data tile in this layer, and sorts the remaining tile stamps
 /// canonically so camera-distance ordering swaps between disjoint tiles do not
 /// invalidate a drape's key.
-fn canonicalize_layer_tiles(tiles: &mut Vec<TileStamp>, start: usize, globe: bool) {
+fn canonicalize_layer_tiles(
+    tiles: &mut Vec<TileStamp>,
+    start: usize,
+    globe: bool,
+    buckets: &mut Vec<OverscaledTileID>,
+) {
     let slice = &tiles[start..];
     match slice.len() {
         0 => return,
@@ -1803,7 +1866,7 @@ fn canonicalize_layer_tiles(tiles: &mut Vec<TileStamp>, start: usize, globe: boo
         }
         _ => {}
     }
-    let mut buckets: SmallVec<[OverscaledTileID; 8]> = SmallVec::new();
+    buckets.clear();
     let mut any_fading = false;
     for stamp in slice {
         if stamp.bucket.is_some() {

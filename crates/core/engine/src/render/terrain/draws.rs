@@ -79,6 +79,22 @@ struct StackDraws {
 /// grids have skirts.
 type BuiltFor = (ProjectionVariant, bool);
 
+/// Reusable per-frame scratch buffers for [`TerrainDraws::update`].
+#[derive(Default)]
+struct DrawsScratch {
+    cover_ids: Vec<CanonicalTileID>,
+    stack_shaders: Vec<ShaderKey>,
+    stack_roles: Vec<StackRole>,
+    stack_shadings: Vec<Option<&'static mut dyn super::SurfaceShading>>,
+}
+
+/// Reuses an emptied `Vec`'s heap allocation across lifetime erasure without
+/// `unsafe` via `std::vec::Vec`'s in-place `FromIterator` specialization.
+fn recycle_empty<T, U>(mut vec: Vec<T>) -> Vec<U> {
+    vec.clear();
+    vec.into_iter().filter_map(|_| None).collect()
+}
+
 /// The draws of the terrain's tiles, a set for each stack, which draw in the
 /// translucent pass, a set of the surface's depth and one of the ground's
 /// depth, where the frame draws them, nearest the center first,
@@ -105,6 +121,7 @@ pub(crate) struct TerrainDraws {
     /// Whether the backend failed to make the surface's shader the last
     /// time a frame asked for it.
     failed: bool,
+    scratch: DrawsScratch,
 }
 
 impl TerrainDraws {
@@ -136,8 +153,9 @@ impl TerrainDraws {
             return;
         };
 
-        let mut stack_shadings: smallvec::SmallVec<[Option<&mut dyn super::SurfaceShading>; 4]> =
-            (0..stacks).map(|_| None).collect();
+        let mut stack_shadings: Vec<Option<&mut dyn super::SurfaceShading>> =
+            recycle_empty(std::mem::take(&mut self.scratch.stack_shadings));
+        stack_shadings.resize_with(stacks, || None);
         {
             let frame = parameters.frame();
             for (layer_idx, layer) in layers.iter_mut().enumerate() {
@@ -164,15 +182,17 @@ impl TerrainDraws {
 
         let remap_clip_z = needs_depth_remap(view, context.caps().clip_depth);
         self.stacks.resize_with(stacks, StackDraws::default);
-        let roles = stack_roles(&stack_shadings, lights);
-        let cover_ids: smallvec::SmallVec<[CanonicalTileID; 32]> =
-            cover.tiles.iter().map(|tile| tile.id.canonical).collect();
-        let mut stack_shaders: smallvec::SmallVec<[ShaderKey; 4]> = smallvec::SmallVec::with_capacity(stacks);
+        stack_roles(&stack_shadings, lights, &mut self.scratch.stack_roles);
+        if stack_shadings.iter().any(Option::is_some) {
+            self.scratch.cover_ids.clear();
+            self.scratch.cover_ids.extend(cover.tiles.iter().map(|tile| tile.id.canonical));
+        }
+        self.scratch.stack_shaders.clear();
         for (stack_idx, stack) in self.stacks.iter_mut().enumerate() {
             let (program, shader_define) = match &mut stack_shadings[stack_idx] {
                 Some(shading) => {
-                    shading.set_tiles(&cover_ids, view.world());
-                    if let StackRole::Composite { below, above } = roles[stack_idx] {
+                    shading.set_tiles(&self.scratch.cover_ids, view.world());
+                    if let StackRole::Composite { below, above } = self.scratch.stack_roles[stack_idx] {
                         shading.set_composite_neighbors(below.is_some(), above.is_some());
                     }
                     (shading.program(), shading.shader_define())
@@ -193,7 +213,7 @@ impl TerrainDraws {
                 }
                 key
             };
-            stack_shaders.push(key);
+            self.scratch.stack_shaders.push(key);
         }
         for (set, wanted) in
             [(&mut self.depth, depth_first), (&mut self.ground, ground), (&mut self.shadow, shadow.is_some())]
@@ -205,7 +225,7 @@ impl TerrainDraws {
             }
         }
         for (stack_idx, stack) in self.stacks.iter_mut().enumerate() {
-            if matches!(roles[stack_idx], StackRole::Absorbed) {
+            if matches!(self.scratch.stack_roles[stack_idx], StackRole::Absorbed) {
                 stack.tiles.clear();
             } else {
                 stack.tiles.set_tiles(cover.tiles.iter().map(|tile| tile.id));
@@ -267,7 +287,7 @@ impl TerrainDraws {
                     entry.get_or_insert_with(mesh)
                 } else {
                     let (drape, below_tex, above_tex, shader, color_mode) = match set {
-                        Set::Stack(stack) => match roles[stack] {
+                        Set::Stack(stack) => match self.scratch.stack_roles[stack] {
                             StackRole::Absorbed => continue,
                             StackRole::Composite { below, above } => {
                                 let lit_drape = drapes.texture(stack, &tile.id);
@@ -301,7 +321,7 @@ impl TerrainDraws {
                                     Some(primary),
                                     Some(below_tex),
                                     Some(above_tex),
-                                    &stack_shaders[stack],
+                                    &self.scratch.stack_shaders[stack],
                                     ColorMode::alpha_blended(),
                                 )
                             }
@@ -311,7 +331,7 @@ impl TerrainDraws {
                                     .or_else(|| (stack == 0).then(|| (dems.flat(), [1.0, 0.0, 0.0, 0.0]))),
                                 None,
                                 None,
-                                &stack_shaders[stack],
+                                &self.scratch.stack_shaders[stack],
                                 ColorMode::alpha_blended(),
                             ),
                         },
@@ -378,7 +398,7 @@ impl TerrainDraws {
                 if let Some(stack) = set.stack()
                     && let Some(shading) = stack_shadings[stack].as_deref()
                 {
-                    if matches!(roles[stack], StackRole::Composite { .. }) {
+                    if matches!(self.scratch.stack_roles[stack], StackRole::Composite { .. }) {
                         shading.write_tile_block_with_neighbors(
                             &tile.id.canonical,
                             neighbor_below,
@@ -428,6 +448,8 @@ impl TerrainDraws {
             }
             frame.finish(gpu, context, None, []);
         }
+        self.scratch.stack_shaders.clear();
+        self.scratch.stack_shadings = recycle_empty(stack_shadings);
     }
 
     /// Drops offscreen cached terrain tile meshes and their cached bindings
@@ -552,9 +574,11 @@ enum StackRole {
 fn stack_roles(
     stack_shadings: &[Option<&mut dyn super::SurfaceShading>],
     lights: &DrapeStacks,
-) -> smallvec::SmallVec<[StackRole; 4]> {
+    roles: &mut Vec<StackRole>,
+) {
     let stacks = stack_shadings.len();
-    let mut roles: smallvec::SmallVec<[StackRole; 4]> = smallvec::smallvec![StackRole::Standalone; stacks];
+    roles.clear();
+    roles.resize(stacks, StackRole::Standalone);
     for s in 0..stacks {
         if !stack_shadings[s].as_deref().is_some_and(super::SurfaceShading::composites_neighbors) {
             continue;
@@ -567,13 +591,13 @@ fn stack_roles(
                 && lights.same_run(s, other)
                 && lights.lighting_mix(other).to_bits() == mix_bits
         };
-        let below = if s > 0 && can_absorb(s - 1, &roles) {
+        let below = if s > 0 && can_absorb(s - 1, roles) {
             roles[s - 1] = StackRole::Absorbed;
             Some(s - 1)
         } else {
             None
         };
-        let above = if s + 1 < stacks && can_absorb(s + 1, &roles) {
+        let above = if s + 1 < stacks && can_absorb(s + 1, roles) {
             roles[s + 1] = StackRole::Absorbed;
             Some(s + 1)
         } else {
@@ -581,7 +605,6 @@ fn stack_roles(
         };
         roles[s] = StackRole::Composite { below, above };
     }
-    roles
 }
 
 /// A set of the terrain's draws.
@@ -724,7 +747,8 @@ mod tests {
         ]);
         let mut shading = CompositeShading;
         let shadings: [Option<&mut dyn super::super::SurfaceShading>; 3] = [None, Some(&mut shading), None];
-        let roles = stack_roles(&shadings, &stacks);
+        let mut roles = Vec::new();
+        stack_roles(&shadings, &stacks, &mut roles);
         assert_eq!(
             roles.as_slice(),
             &[StackRole::Absorbed, StackRole::Composite { below: Some(0), above: Some(2) }, StackRole::Absorbed]
@@ -746,7 +770,8 @@ mod tests {
         let mut s2 = CompositeShading;
         let shadings: [Option<&mut dyn super::super::SurfaceShading>; 5] =
             [None, Some(&mut s1), None, Some(&mut s2), None];
-        let roles = stack_roles(&shadings, &stacks);
+        let mut roles = Vec::new();
+        stack_roles(&shadings, &stacks, &mut roles);
         // Stack 0 lights_before_blending, stack 2 has different lighting_mix,
         // stack 3 is in a different run from stack 2, and stack 4 matches stack 3.
         assert_eq!(

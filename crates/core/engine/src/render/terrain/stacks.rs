@@ -3,8 +3,6 @@
 //! that stands on terrain and draws onto the ground under it draws into the
 //! drapes of the run it ends.
 
-use smallvec::SmallVec;
-
 /// How a frame layer that drapes takes part in its stack.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Draped {
@@ -47,42 +45,62 @@ struct Stack {
 pub(crate) struct DrapeStacks {
     /// The draped layers' style indexes, stack after stack, each stack in
     /// drawing order.
-    layers: SmallVec<[u32; 16]>,
-    ends: SmallVec<[Stack; 4]>,
+    layers: Vec<u32>,
+    ends: Vec<Stack>,
     runs: u16,
+    /// Reusable scratch buffer for grouping each contiguous draped run during
+    /// [`rebuild`](Self::rebuild).
+    run: Vec<(u32, Draped)>,
 }
 
 impl DrapeStacks {
     /// Splits the frame's layers into stacks from `(style index, how it
     /// drapes)` in drawing order, with `None` for a layer that doesn't drape.
+    #[cfg(test)]
     pub(crate) fn of(layers: impl IntoIterator<Item = (u32, Option<Draped>)>) -> Self {
         let mut stacks = Self::default();
-        let mut run: SmallVec<[(u32, Draped); 16]> = SmallVec::new();
-        for (index, draped) in layers {
-            match draped {
-                Some(Draped::OnGround) => {
-                    run.push((index, Draped::OnGround));
-                    stacks.end_run(&mut run);
-                }
-                Some(draped) => run.push((index, draped)),
-                None => stacks.end_run(&mut run),
-            }
-        }
-        stacks.end_run(&mut run);
+        stacks.rebuild(layers);
         stacks
     }
 
-    /// Adds the stacks of `run`, a run of draped layers, and empties it.
-    fn end_run(&mut self, run: &mut SmallVec<[(u32, Draped); 16]>) {
-        if run.is_empty() {
+    /// Empties the stacks while retaining their scratch capacity for the next
+    /// frame.
+    pub(crate) fn clear(&mut self) {
+        self.layers.clear();
+        self.ends.clear();
+        self.runs = 0;
+        self.run.clear();
+    }
+
+    /// Replaces the stacks from `(style index, how it drapes)` in drawing
+    /// order, reusing existing buffers across frames.
+    pub(crate) fn rebuild(&mut self, layers: impl IntoIterator<Item = (u32, Option<Draped>)>) {
+        self.clear();
+        for (index, draped) in layers {
+            match draped {
+                Some(Draped::OnGround) => {
+                    self.run.push((index, Draped::OnGround));
+                    self.end_run();
+                }
+                Some(draped) => self.run.push((index, draped)),
+                None => self.end_run(),
+            }
+        }
+        self.end_run();
+    }
+
+    /// Adds the stacks of `self.run`, a run of draped layers, and empties it.
+    fn end_run(&mut self) {
+        if self.run.is_empty() {
             return;
         }
         // The layers under the last that blends are in its drapes.
         let blended =
-            run.iter().rposition(|(_, draped)| matches!(draped, Draped::Blends(_))).map_or(0, |last| last + 1);
+            self.run.iter().rposition(|(_, draped)| matches!(draped, Draped::Blends(_))).map_or(0, |last| last + 1);
         let mut current = None;
         let mut mixed = false;
-        for (at, (index, draped)) in run.drain(..).enumerate() {
+        let mut run = std::mem::take(&mut self.run);
+        for (at, &(index, draped)) in run.iter().enumerate() {
             let mix = match draped {
                 Draped::OnGround => {
                     self.layers.push(index);
@@ -109,6 +127,8 @@ impl DrapeStacks {
             current = Some(mix);
             self.layers.push(index);
         }
+        run.clear();
+        self.run = run;
         self.end_stack(false, (!mixed).then_some(current.unwrap_or_default()));
         self.runs = self.runs.saturating_add(1);
     }

@@ -1,5 +1,6 @@
 //! The ground a frame drew, as the map's camera reads it.
 
+use std::cell::Cell;
 use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -12,7 +13,6 @@ use mln_style::geometry::Point;
 use mln_style::hash::HashMap;
 use mln_style::sort;
 use mln_style::tile_id::CanonicalTileID;
-use smallvec::SmallVec;
 
 use crate::camera::{Elevation, TileProjector, VerticalPerspectiveProjection, View};
 use crate::geo::ScreenCoordinate;
@@ -60,21 +60,90 @@ enum CellSurface {
 /// DEM seams and partially covered frustum edges.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct SurfaceGrid {
-    xs: SmallVec<[u64; 4]>,
-    ys: SmallVec<[u64; 4]>,
-    cells: SmallVec<[CellSurface; 4]>,
+    xs: Vec<u64>,
+    ys: Vec<u64>,
+    cells: Vec<CellSurface>,
+}
+
+/// Fallback stamp payload for full-globe antimeridian wrap, non-canonical DEM
+/// coordinate bindings, or grids above the subdivision cap.
+#[derive(Clone, Debug, PartialEq)]
+struct DrawnStamp {
+    tiles: Vec<DrawnTileStamp>,
+    clearance: Vec<(CanonicalTileID, u64)>,
 }
 
 /// How [`TileGroundStamp`] identifies the ground surface over a tile's point
 /// bounds.
 #[derive(Clone, Debug, PartialEq)]
 enum StampCoverage {
-    /// Canonical minimal grid of effective DEM/flat/uncovered surfaces over
+    /// Entire queried box resolves to one effective surface (the common case,
+    /// kept inline without heap allocation).
+    Uniform { x0_bits: u64, y0_bits: u64, cell: CellSurface },
+    /// Multi-cell canonical grid of effective DEM/flat/uncovered surfaces over
     /// the queried box.
-    Grid(SurfaceGrid),
+    Grid(Box<SurfaceGrid>),
     /// Full-globe antimeridian wrap, non-canonical DEM coordinate bindings, or
     /// grids above the subdivision cap.
-    Drawn { tiles: SmallVec<[DrawnTileStamp; 4]>, clearance: SmallVec<[(CanonicalTileID, u64); 4]> },
+    Drawn(Box<DrawnStamp>),
+}
+
+struct MatchedTile {
+    idx: usize,
+    z: u8,
+    dx0: f64,
+    dy0: f64,
+    dx1: f64,
+    dy1: f64,
+}
+
+struct SurfaceGridWork {
+    rects: Vec<MatchedTile>,
+    xs: Vec<f64>,
+    ys: Vec<f64>,
+    grid: Vec<CellSurface>,
+    kept_cols: Vec<usize>,
+    kept_rows: Vec<usize>,
+}
+
+struct ElevationScratch {
+    matched: Vec<usize>,
+    grid_work: SurfaceGridWork,
+}
+
+impl ElevationScratch {
+    const fn new() -> Self {
+        ElevationScratch {
+            matched: Vec::new(),
+            grid_work: SurfaceGridWork {
+                rects: Vec::new(),
+                xs: Vec::new(),
+                ys: Vec::new(),
+                grid: Vec::new(),
+                kept_cols: Vec::new(),
+                kept_rows: Vec::new(),
+            },
+        }
+    }
+}
+
+impl Default for ElevationScratch {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+thread_local! {
+    static ELEVATION_SCRATCH: Cell<ElevationScratch> = const { Cell::new(ElevationScratch::new()) };
+}
+
+fn with_elevation_scratch<R>(f: impl FnOnce(&mut ElevationScratch) -> R) -> R {
+    ELEVATION_SCRATCH.with(|cell| {
+        let mut scratch = cell.take();
+        let result = f(&mut scratch);
+        cell.set(scratch);
+        result
+    })
 }
 
 /// Identity of the subset of a [`TerrainElevation`] surface that overlaps one
@@ -458,27 +527,27 @@ impl TerrainElevation {
         (qx0, qy0, qx1, qy1)
     }
 
-    /// Builds the minimal canonical [`SurfaceGrid`] over the closed world box
+    /// Builds the minimal canonical [`StampCoverage`] over the closed world box
     /// `[qx0, qx1] × [qy0, qy1]` from `matched` (falling back to loaded
     /// `clearance` DEMs for points outside the drawn terrain frustum),
-    /// returning `None` on full-globe wrap or if any covering tile uses
-    /// non-canonical DEM coordinates.
-    fn build_surface_grid(&self, matched: &[usize], qx0: f64, qy0: f64, qx1: f64, qy1: f64) -> Option<SurfaceGrid> {
+    /// returning `None` on full-globe wrap, if any covering tile uses
+    /// non-canonical DEM coordinates, or when `uniform_only` is set and the
+    /// box spans multiple distinct surfaces.
+    fn build_surface_grid_with(
+        &self,
+        matched: &[usize],
+        (qx0, qy0, qx1, qy1): (f64, f64, f64, f64),
+        uniform_only: bool,
+        work: &mut SurfaceGridWork,
+    ) -> Option<StampCoverage> {
         const MAX_SURFACE_GRID_CELLS: usize = 1024;
-        struct MatchedTile {
-            idx: usize,
-            z: u8,
-            dx0: f64,
-            dy0: f64,
-            dx1: f64,
-            dy1: f64,
-        }
         if self.full_globe || qx0 > qx1 || qy0 > qy1 {
             return None;
         }
-        let mut rects: SmallVec<[MatchedTile; 8]> = SmallVec::with_capacity(matched.len());
-        let mut xs: SmallVec<[f64; 16]> = SmallVec::new();
-        let mut ys: SmallVec<[f64; 16]> = SmallVec::new();
+        let SurfaceGridWork { rects, xs, ys, grid, kept_cols, kept_rows } = work;
+        rects.clear();
+        xs.clear();
+        ys.clear();
         xs.push(qx0);
         if qx1 != qx0 {
             xs.push(qx1);
@@ -552,9 +621,9 @@ impl TerrainElevation {
                 }
             }
         }
-        sort::sort_by(&mut xs, f64::total_cmp);
+        sort::sort_by(xs, f64::total_cmp);
         xs.dedup();
-        sort::sort_by(&mut ys, f64::total_cmp);
+        sort::sort_by(ys, f64::total_cmp);
         ys.dedup();
 
         let cols = xs.len();
@@ -562,11 +631,11 @@ impl TerrainElevation {
         if rows.checked_mul(cols).is_none_or(|cells| cells > MAX_SURFACE_GRID_CELLS) {
             return None;
         }
-        let mut grid: SmallVec<[CellSurface; 16]> = SmallVec::with_capacity(rows * cols);
-        for &y in &ys {
-            for &x in &xs {
+        grid.clear();
+        for &y in ys.iter() {
+            for &x in xs.iter() {
                 let mut best: Option<(usize, u8)> = None;
-                for rect in &rects {
+                for rect in rects.iter() {
                     if tile_box_contains(rect.dx0, rect.dy0, rect.dx1, rect.dy1, x, y)
                         && best.is_none_or(|(_, best_z)| rect.z > best_z)
                     {
@@ -600,7 +669,7 @@ impl TerrainElevation {
         }
 
         // Drop redundant interior X breakpoints where adjacent columns match across all rows.
-        let mut kept_cols: SmallVec<[usize; 8]> = SmallVec::with_capacity(cols);
+        kept_cols.clear();
         kept_cols.push(0);
         for c in 1..cols {
             let prev = *kept_cols.last().unwrap_or(&0);
@@ -609,7 +678,7 @@ impl TerrainElevation {
             }
         }
         // Drop redundant interior Y breakpoints where adjacent rows match across all kept columns.
-        let mut kept_rows: SmallVec<[usize; 8]> = SmallVec::with_capacity(rows);
+        kept_rows.clear();
         kept_rows.push(0);
         for r in 1..rows {
             let prev = *kept_rows.last().unwrap_or(&0);
@@ -618,17 +687,27 @@ impl TerrainElevation {
             }
         }
 
-        let mut cells = SmallVec::with_capacity(kept_rows.len() * kept_cols.len());
-        for &r in &kept_rows {
-            for &c in &kept_cols {
+        if kept_cols.len() == 1 && kept_rows.len() == 1 {
+            return Some(StampCoverage::Uniform {
+                x0_bits: xs[kept_cols[0]].to_bits(),
+                y0_bits: ys[kept_rows[0]].to_bits(),
+                cell: grid[kept_rows[0] * cols + kept_cols[0]],
+            });
+        }
+        if uniform_only {
+            return None;
+        }
+        let mut cells = Vec::with_capacity(kept_rows.len() * kept_cols.len());
+        for &r in kept_rows.iter() {
+            for &c in kept_cols.iter() {
                 cells.push(grid[r * cols + c]);
             }
         }
-        Some(SurfaceGrid {
-            xs: kept_cols.into_iter().map(|c| xs[c].to_bits()).collect(),
-            ys: kept_rows.into_iter().map(|r| ys[r].to_bits()).collect(),
+        Some(StampCoverage::Grid(Box::new(SurfaceGrid {
+            xs: kept_cols.iter().map(|&c| xs[c].to_bits()).collect(),
+            ys: kept_rows.iter().map(|&r| ys[r].to_bits()).collect(),
             cells,
-        })
+        })))
     }
 
     /// Identity of the drawn terrain tiles overlapping the inclusive tile-unit
@@ -636,35 +715,40 @@ impl TerrainElevation {
     pub(crate) fn tile_stamp(&self, tile: UnwrappedTileID, bounds: ([i16; 2], [i16; 2])) -> TileGroundStamp {
         let (qx0, qy0, qx1, qy1) = Self::query_world_box(tile, bounds);
 
-        let mut matched_indices: SmallVec<[usize; 8]> = SmallVec::new();
-        for (idx, drawn) in self.tiles.iter().enumerate() {
-            if drawn.drawn && drawn_tile_overlaps_box(drawn.id, self.full_globe, qx0, qy0, qx1, qy1) {
-                matched_indices.push(idx);
+        let coverage = with_elevation_scratch(|scratch| {
+            scratch.matched.clear();
+            for (idx, drawn) in self.tiles.iter().enumerate() {
+                if drawn.drawn && drawn_tile_overlaps_box(drawn.id, self.full_globe, qx0, qy0, qx1, qy1) {
+                    scratch.matched.push(idx);
+                }
             }
-        }
-        let coverage = if let Some(grid) = self.build_surface_grid(&matched_indices, qx0, qy0, qx1, qy1) {
-            StampCoverage::Grid(grid)
-        } else {
-            let mut matched: SmallVec<[DrawnTileStamp; 4]> = matched_indices
-                .into_iter()
-                .map(|idx| {
-                    let drawn = &self.tiles[idx];
-                    let dem = drawn.dem.as_ref().map(|d| (d.id, d.coords, d.image_id));
-                    DrawnTileStamp { tile: drawn.id, dem }
-                })
-                .collect();
-            sort::sort_by(&mut matched, |a, b| a.tile.cmp(&b.tile));
-            let mut clearance: SmallVec<[(CanonicalTileID, u64); 4]> = self
-                .clearance
-                .iter()
-                .filter(|&(&cid, _)| {
-                    drawn_tile_overlaps_box(OverscaledTileID::new(cid.z, 0, cid), true, qx0, qy0, qx1, qy1)
-                })
-                .map(|(&cid, &(_, _, image_id))| (cid, image_id))
-                .collect();
-            sort::sort_by(&mut clearance, |a, b| a.0.cmp(&b.0));
-            StampCoverage::Drawn { tiles: matched, clearance }
-        };
+            if let Some(coverage) =
+                self.build_surface_grid_with(&scratch.matched, (qx0, qy0, qx1, qy1), false, &mut scratch.grid_work)
+            {
+                coverage
+            } else {
+                let mut matched: Vec<DrawnTileStamp> = scratch
+                    .matched
+                    .iter()
+                    .map(|&idx| {
+                        let drawn = &self.tiles[idx];
+                        let dem = drawn.dem.as_ref().map(|d| (d.id, d.coords, d.image_id));
+                        DrawnTileStamp { tile: drawn.id, dem }
+                    })
+                    .collect();
+                sort::sort_by(&mut matched, |a, b| a.tile.cmp(&b.tile));
+                let mut clearance: Vec<(CanonicalTileID, u64)> = self
+                    .clearance
+                    .iter()
+                    .filter(|&(&cid, _)| {
+                        drawn_tile_overlaps_box(OverscaledTileID::new(cid.z, 0, cid), true, qx0, qy0, qx1, qy1)
+                    })
+                    .map(|(&cid, &(_, _, image_id))| (cid, image_id))
+                    .collect();
+                sort::sort_by(&mut clearance, |a, b| a.0.cmp(&b.0));
+                StampCoverage::Drawn(Box::new(DrawnStamp { tiles: matched, clearance }))
+            }
+        });
         let valid = self.world.valid_world_box();
         TileGroundStamp {
             unpack: self.unpack,
@@ -1024,8 +1108,8 @@ impl DrawnTileBox {
 }
 
 struct BoxedSampler<'a> {
-    boxes: SmallVec<[DrawnTileBox; 8]>,
-    dems: SmallVec<[DemCellSampler<'a>; 4]>,
+    boxes: Vec<DrawnTileBox>,
+    dems: Vec<DemCellSampler<'a>>,
     disjoint: bool,
     last_box: usize,
 }
@@ -1115,153 +1199,163 @@ impl<'a> TileGround<'a> {
         {
             return TileGroundSampler(SamplerKind::Fallback(*self));
         }
-        let mut matched: SmallVec<[usize; 8]> = SmallVec::new();
-        for (idx, drawn) in self.ground.tiles.iter().enumerate() {
-            if drawn.drawn && drawn_tile_overlaps_box(drawn.id, false, qx0, raw_qy0, qx1, raw_qy1) {
-                matched.push(idx);
+        with_elevation_scratch(|scratch| {
+            let matched = &mut scratch.matched;
+            matched.clear();
+            for (idx, drawn) in self.ground.tiles.iter().enumerate() {
+                if drawn.drawn && drawn_tile_overlaps_box(drawn.id, false, qx0, raw_qy0, qx1, raw_qy1) {
+                    matched.push(idx);
+                }
             }
-        }
-        if (matched.is_empty() || matched.iter().all(|&idx| self.ground.tiles[idx].dem.is_none()))
-            && self.ground.clearance_zooms.is_empty()
-        {
-            return TileGroundSampler(SamplerKind::Flat);
-        }
-        let copy = qx0.floor();
+            if (matched.is_empty() || matched.iter().all(|&idx| self.ground.tiles[idx].dem.is_none()))
+                && self.ground.clearance_zooms.is_empty()
+            {
+                return TileGroundSampler(SamplerKind::Flat);
+            }
+            let copy = qx0.floor();
 
-        // Fast path: if the canonical surface grid collapses to a single DEM
-        // (including frustum-culled corners served by the same loaded DEM),
-        // skip all per-point box checks.
-        if let Some(grid) = self.ground.build_surface_grid(&matched, qx0, raw_qy0, qx1, raw_qy1)
-            && grid.cells.len() == 1
-        {
-            match grid.cells[0] {
-                CellSurface::Uncovered | CellSurface::Flat => return TileGroundSampler(SamplerKind::Flat),
-                CellSurface::Dem(dem_id, image_id) => {
-                    let source = matched
-                        .iter()
-                        .find_map(|&idx| {
-                            let dem = self.ground.tiles[idx].dem.as_ref()?;
-                            (dem.id == dem_id && dem.image_id == image_id).then_some((dem.image.as_ref(), dem.dim))
-                        })
-                        .or_else(|| {
-                            let (image, dim, cid) = self.ground.clearance.get(&dem_id.canonical)?;
-                            (*cid == image_id).then_some((image.as_ref(), *dim))
-                        });
-                    if let Some((image, dim)) = source
-                        && let Some(cell) = DemCellSampler::new(
-                            self.tile,
-                            copy,
-                            dem_id.canonical,
-                            image,
-                            dim,
-                            self.ground.unpack,
-                            self.ground.exaggeration,
-                        )
-                    {
-                        return TileGroundSampler(SamplerKind::Single(cell));
+            // Fast path: if the canonical surface grid collapses to a single DEM
+            // (including frustum-culled corners served by the same loaded DEM),
+            // skip all per-point box checks.
+            if let Some(StampCoverage::Uniform { cell, .. }) =
+                self.ground.build_surface_grid_with(matched, (qx0, raw_qy0, qx1, raw_qy1), true, &mut scratch.grid_work)
+            {
+                match cell {
+                    CellSurface::Uncovered | CellSurface::Flat => return TileGroundSampler(SamplerKind::Flat),
+                    CellSurface::Dem(dem_id, image_id) => {
+                        let source = matched
+                            .iter()
+                            .find_map(|&idx| {
+                                let dem = self.ground.tiles[idx].dem.as_ref()?;
+                                (dem.id == dem_id && dem.image_id == image_id).then_some((dem.image.as_ref(), dem.dim))
+                            })
+                            .or_else(|| {
+                                let (image, dim, cid) = self.ground.clearance.get(&dem_id.canonical)?;
+                                (*cid == image_id).then_some((image.as_ref(), *dim))
+                            });
+                        if let Some((image, dim)) = source
+                            && let Some(cell) = DemCellSampler::new(
+                                self.tile,
+                                copy,
+                                dem_id.canonical,
+                                image,
+                                dim,
+                                self.ground.unpack,
+                                self.ground.exaggeration,
+                            )
+                        {
+                            return TileGroundSampler(SamplerKind::Single(cell));
+                        }
                     }
                 }
             }
-        }
 
-        // Sort finest-zoom first to match `drawn_tile_at`.
-        sort::sort_by(&mut matched, |&a, &b| {
-            self.ground.tiles[b].id.canonical.z.cmp(&self.ground.tiles[a].id.canonical.z)
-        });
-
-        let mut dem_keys: SmallVec<[(DataTileID, u64); 4]> = SmallVec::new();
-        let mut dems: SmallVec<[DemCellSampler<'a>; 4]> = SmallVec::new();
-        let mut boxes: SmallVec<[DrawnTileBox; 8]> = SmallVec::with_capacity(matched.len());
-        let tile_wrap = f64::from(self.tile.wrap);
-        let tile_x = f64::from(self.tile.canonical.x);
-        let tile_y = f64::from(self.tile.canonical.y);
-        let mut push_dem = |dem_id: DataTileID, image: &'a PremultipliedImage, dim: u32, image_id: u64| -> Option<u8> {
-            let key = (dem_id, image_id);
-            if let Some(pos) = dem_keys.iter().position(|&k| k == key) {
-                return Some(pos as u8);
-            }
-            let pos = u8::try_from(dems.len()).ok()?;
-            let cell = DemCellSampler::new(
-                self.tile,
-                copy,
-                dem_id.canonical,
-                image,
-                dim,
-                self.ground.unpack,
-                self.ground.exaggeration,
-            )?;
-            dem_keys.push(key);
-            dems.push(cell);
-            Some(pos)
-        };
-
-        for &idx in &matched {
-            let drawn = &self.ground.tiles[idx];
-            let dem_idx = match &drawn.dem {
-                None => None,
-                Some(dem) => {
-                    if !is_canonical_dem_coords(drawn.id.canonical, dem) {
-                        return TileGroundSampler(SamplerKind::Fallback(*self));
-                    }
-                    let Some(pos) = push_dem(dem.id, dem.image.as_ref(), dem.dim, dem.image_id) else {
-                        return TileGroundSampler(SamplerKind::Fallback(*self));
-                    };
-                    Some(pos)
-                }
-            };
-            let (dx0, dy0, dx1, dy1) = tile_world_bounds(drawn.id);
-            boxes.push(DrawnTileBox {
-                tx0: ((dx0 - tile_wrap) * tiles - tile_x) * extent,
-                ty0: (dy0 * tiles - tile_y) * extent,
-                tx1: ((dx1 - tile_wrap) * tiles - tile_x) * extent,
-                ty1: (dy1 * tiles - tile_y) * extent,
-                bottom_row: dy1 == 1.0,
-                dem_idx,
+            // Sort finest-zoom first to match `drawn_tile_at`.
+            sort::sort_by(matched, |&a, &b| {
+                self.ground.tiles[b].id.canonical.z.cmp(&self.ground.tiles[a].id.canonical.z)
             });
-        }
-        // Append overlapping clearance DEM tiles after drawn tiles (finest-zoom
-        // first) so uncovered frustum corners resolve without falling back.
-        if !self.ground.clearance.is_empty() {
-            let Ok(wrap) = i16::try_from(copy as i64) else {
-                return TileGroundSampler(SamplerKind::Fallback(*self));
-            };
-            let mut clearance_hits: SmallVec<[(&CanonicalTileID, &PremultipliedImage, u32, u64); 4]> = SmallVec::new();
-            for (cid, (image, dim, image_id)) in &self.ground.clearance {
-                if drawn_tile_overlaps_box(OverscaledTileID::new(cid.z, wrap, *cid), false, qx0, raw_qy0, qx1, raw_qy1)
-                {
-                    clearance_hits.push((cid, image.as_ref(), *dim, *image_id));
-                }
-            }
-            sort::sort_by(&mut clearance_hits, |a, b| b.0.z.cmp(&a.0.z).then_with(|| a.0.cmp(b.0)));
-            for (cid, image, dim, image_id) in clearance_hits {
-                let Some(pos) = push_dem(DataTileID::new(cid.z, *cid), image, dim, image_id) else {
-                    return TileGroundSampler(SamplerKind::Fallback(*self));
+
+            let mut dem_keys: Vec<(DataTileID, u64)> = Vec::new();
+            let mut dems: Vec<DemCellSampler<'a>> = Vec::new();
+            let mut boxes: Vec<DrawnTileBox> = Vec::with_capacity(matched.len());
+            let tile_wrap = f64::from(self.tile.wrap);
+            let tile_x = f64::from(self.tile.canonical.x);
+            let tile_y = f64::from(self.tile.canonical.y);
+            let mut push_dem =
+                |dem_id: DataTileID, image: &'a PremultipliedImage, dim: u32, image_id: u64| -> Option<u8> {
+                    let key = (dem_id, image_id);
+                    if let Some(pos) = dem_keys.iter().position(|&k| k == key) {
+                        return Some(pos as u8);
+                    }
+                    let pos = u8::try_from(dems.len()).ok()?;
+                    let cell = DemCellSampler::new(
+                        self.tile,
+                        copy,
+                        dem_id.canonical,
+                        image,
+                        dim,
+                        self.ground.unpack,
+                        self.ground.exaggeration,
+                    )?;
+                    dem_keys.push(key);
+                    dems.push(cell);
+                    Some(pos)
                 };
-                let (dx0, dy0, dx1, dy1) = tile_world_bounds(OverscaledTileID::new(cid.z, wrap, *cid));
+
+            for &idx in matched.iter() {
+                let drawn = &self.ground.tiles[idx];
+                let dem_idx = match &drawn.dem {
+                    None => None,
+                    Some(dem) => {
+                        if !is_canonical_dem_coords(drawn.id.canonical, dem) {
+                            return TileGroundSampler(SamplerKind::Fallback(*self));
+                        }
+                        let Some(pos) = push_dem(dem.id, dem.image.as_ref(), dem.dim, dem.image_id) else {
+                            return TileGroundSampler(SamplerKind::Fallback(*self));
+                        };
+                        Some(pos)
+                    }
+                };
+                let (dx0, dy0, dx1, dy1) = tile_world_bounds(drawn.id);
                 boxes.push(DrawnTileBox {
                     tx0: ((dx0 - tile_wrap) * tiles - tile_x) * extent,
                     ty0: (dy0 * tiles - tile_y) * extent,
                     tx1: ((dx1 - tile_wrap) * tiles - tile_x) * extent,
                     ty1: (dy1 * tiles - tile_y) * extent,
                     bottom_row: dy1 == 1.0,
-                    dem_idx: Some(pos),
+                    dem_idx,
                 });
             }
-        }
-
-        // Check whether drawn boxes are mutually disjoint so `last_box` lookup
-        // can short-circuit without checking finer-zoom predecessors.
-        let mut disjoint = true;
-        'overlap: for i in 0..boxes.len() {
-            for j in (i + 1)..boxes.len() {
-                let (a, b) = (&boxes[i], &boxes[j]);
-                if a.tx0 < b.tx1 && b.tx0 < a.tx1 && a.ty0 < b.ty1 && b.ty0 < a.ty1 {
-                    disjoint = false;
-                    break 'overlap;
+            // Append overlapping clearance DEM tiles after drawn tiles (finest-zoom
+            // first) so uncovered frustum corners resolve without falling back.
+            if !self.ground.clearance.is_empty() {
+                let Ok(wrap) = i16::try_from(copy as i64) else {
+                    return TileGroundSampler(SamplerKind::Fallback(*self));
+                };
+                let mut clearance_hits: Vec<(&CanonicalTileID, &PremultipliedImage, u32, u64)> = Vec::new();
+                for (cid, (image, dim, image_id)) in &self.ground.clearance {
+                    if drawn_tile_overlaps_box(
+                        OverscaledTileID::new(cid.z, wrap, *cid),
+                        false,
+                        qx0,
+                        raw_qy0,
+                        qx1,
+                        raw_qy1,
+                    ) {
+                        clearance_hits.push((cid, image.as_ref(), *dim, *image_id));
+                    }
+                }
+                sort::sort_by(&mut clearance_hits, |a, b| b.0.z.cmp(&a.0.z).then_with(|| a.0.cmp(b.0)));
+                for (cid, image, dim, image_id) in clearance_hits {
+                    let Some(pos) = push_dem(DataTileID::new(cid.z, *cid), image, dim, image_id) else {
+                        return TileGroundSampler(SamplerKind::Fallback(*self));
+                    };
+                    let (dx0, dy0, dx1, dy1) = tile_world_bounds(OverscaledTileID::new(cid.z, wrap, *cid));
+                    boxes.push(DrawnTileBox {
+                        tx0: ((dx0 - tile_wrap) * tiles - tile_x) * extent,
+                        ty0: (dy0 * tiles - tile_y) * extent,
+                        tx1: ((dx1 - tile_wrap) * tiles - tile_x) * extent,
+                        ty1: (dy1 * tiles - tile_y) * extent,
+                        bottom_row: dy1 == 1.0,
+                        dem_idx: Some(pos),
+                    });
                 }
             }
-        }
-        TileGroundSampler(SamplerKind::Boxed(Box::new(BoxedSampler { boxes, dems, disjoint, last_box: 0 })))
+
+            // Check whether drawn boxes are mutually disjoint so `last_box` lookup
+            // can short-circuit without checking finer-zoom predecessors.
+            let mut disjoint = true;
+            'overlap: for i in 0..boxes.len() {
+                for j in (i + 1)..boxes.len() {
+                    let (a, b) = (&boxes[i], &boxes[j]);
+                    if a.tx0 < b.tx1 && b.tx0 < a.tx1 && a.ty0 < b.ty1 && b.ty0 < a.ty1 {
+                        disjoint = false;
+                        break 'overlap;
+                    }
+                }
+            }
+            TileGroundSampler(SamplerKind::Boxed(Box::new(BoxedSampler { boxes, dems, disjoint, last_box: 0 })))
+        })
     }
 
     /// The height of the surface the frame drew at `point`, in `EXTENT`
@@ -1908,8 +2002,9 @@ mod tests {
         g_coarse_with_fine_dem.clearance_zooms = vec![z14_dem.z];
         let coarse_stamp = g_coarse_with_fine_dem.tile_stamp(z0_tile, ([0, 0], [8192, 8192]));
         match &coarse_stamp.coverage {
+            StampCoverage::Uniform { .. } => {}
             StampCoverage::Grid(grid) => assert!(grid.cells.len() <= 16, "unexpected grid size: {}", grid.cells.len()),
-            other @ StampCoverage::Drawn { .. } => panic!("expected bounded grid, got {other:?}"),
+            other @ StampCoverage::Drawn(_) => panic!("expected bounded grid, got {other:?}"),
         }
 
         // On full globe, tile_stamp tracks overlapping clearance DEMs so loading
