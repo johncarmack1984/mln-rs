@@ -1,5 +1,5 @@
-The Unicode tables in src/text (arabic_tables.rs, bidi_mirroring.rs) are
-generated from the Unicode Character Database, which is under this license:
+The Unicode table in src/text/arabic_tables.rs comes from the Unicode
+Character Database, which is under this license:
 
 UNICODE LICENSE V3
 

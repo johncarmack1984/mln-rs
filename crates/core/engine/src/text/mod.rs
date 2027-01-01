@@ -14,8 +14,6 @@ mod arabic;
 mod arabic_tables;
 pub mod atlas;
 mod bidi;
-#[rustfmt::skip]
-mod bidi_mirroring;
 #[cfg(target_family = "wasm")]
 pub mod browser_glyph_rasterizer;
 #[cfg(feature = "font-face-shaper")]

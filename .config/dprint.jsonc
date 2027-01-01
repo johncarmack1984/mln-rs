@@ -51,9 +51,7 @@
     "../crates/core/style/src/layers/spec_table_test.rs",
     "../crates/core/style/src/light_properties.rs",
     "../crates/core/style/src/sky_properties.rs",
-    "../crates/core/style/src/i18n_tables.rs",
     "../crates/core/engine/src/text/arabic_tables.rs",
-    "../crates/core/engine/src/text/bidi_mirroring.rs",
     "../examples/web/pnpm-lock.yaml",
     // Copies of other projects' files, kept as they are there.
     "**/testdata/**",

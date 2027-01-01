@@ -22,8 +22,12 @@
 //! - `has_any_backend`: at least one graphics backend is available for this
 //!   target and feature set.
 
+use std::fmt::Write as _;
+use std::path::PathBuf;
+
 fn main() {
     println!("cargo::rerun-if-changed=build.rs");
+    generate_bidi_tables();
 
     let feature = |name: &str| std::env::var_os(format!("CARGO_FEATURE_{}", name.to_uppercase())).is_some();
     let cfg = |name: &str| std::env::var(format!("CARGO_CFG_{}", name.to_uppercase())).unwrap_or_default();
@@ -109,4 +113,62 @@ fn main() {
     if has_metal || has_vulkan || has_d3d12 || has_native_webgpu || has_wasm_webgpu || has_gl {
         println!("cargo::rustc-cfg=has_any_backend");
     }
+}
+
+/// Generates compact `Bidi_Class` (Structure-of-Arrays `[u32]` starts +
+/// `[BidiClass]` values) and `Bidi_Mirroring_Glyph` (`[(u16, u16)]`) tables
+/// into `OUT_DIR/bidi_tables.rs` from `unicode-bidi` and
+/// `unicode-bidi-mirroring`, avoiding their larger upstream tables in targets.
+fn generate_bidi_tables() {
+    let mut starts = Vec::new();
+    let mut values = Vec::new();
+    let mut last = None;
+    let mut mirrors: Vec<(u16, u16)> = Vec::new();
+    for cp in 0_u32..=0x10_FFFF {
+        let Some(c) = char::from_u32(cp) else {
+            continue;
+        };
+        let cls = unicode_bidi::bidi_class(c);
+        if last != Some(cls) {
+            starts.push(cp);
+            values.push(cls);
+            last = Some(cls);
+        }
+        if let Some(mirrored) = unicode_bidi_mirroring::get_mirrored(c) {
+            let from = u16::try_from(cp).expect("Bidi_Mirroring_Glyph source fits in BMP");
+            let to = u16::try_from(u32::from(mirrored)).expect("Bidi_Mirroring_Glyph target fits in BMP");
+            // unicode-bidi-mirroring's reverse lookup binary-searches an unsorted
+            // column, so symmetrize from its sorted forward pairs.
+            mirrors.push((from, to));
+            mirrors.push((to, from));
+        }
+    }
+    mirrors.sort_unstable();
+    mirrors.dedup();
+
+    let mut out = String::from(
+        "use unicode_bidi::BidiClass::{\n\
+         \x20   AL, AN, B, BN, CS, EN, ES, ET, FSI, L, LRE, LRI, LRO, NSM, ON, PDF, PDI, R, RLE, RLI, RLO, S, WS,\n\
+         };\n\n",
+    );
+    let _ = writeln!(out, "static BIDI_CLASS_STARTS: [u32; {}] = [", starts.len());
+    for &cp in &starts {
+        if cp > 0xFFFF {
+            let _ = writeln!(out, "    0x{:02x}_{:04x},", cp >> 16, cp & 0xFFFF);
+        } else {
+            let _ = writeln!(out, "    0x{cp:04x},");
+        }
+    }
+    let _ = writeln!(out, "];\n\nstatic BIDI_CLASS_VALUES: [BidiClass; {}] = [", values.len());
+    for cls in &values {
+        let _ = writeln!(out, "    {cls:?},");
+    }
+    let _ = writeln!(out, "];\n\npub(super) static BIDI_MIRRORING_GLYPH: [(u16, u16); {}] = [", mirrors.len());
+    for (from, to) in mirrors {
+        let _ = writeln!(out, "    (0x{from:04x}, 0x{to:04x}),");
+    }
+    out.push_str("];\n");
+
+    let out_dir = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR set by Cargo"));
+    std::fs::write(out_dir.join("bidi_tables.rs"), out).expect("write bidi_tables.rs");
 }

@@ -99,19 +99,6 @@ outputs = [
 ]
 run = "pnpm --dir examples/web install --frozen-lockfile && node -e \"require('node:fs').writeFileSync('examples/web/node_modules/CACHEDIR.TAG', 'Signature: 8a477f597d28d172789f06886806bc55\\n')\""
 
-# Once per user and Unicode version. One curl command, which cmd runs on
-# Windows too; --fail-early and --remove-on-error leave a file that it couldn't
-# download missing, so the next `mise deps` downloads them again.
-[deps.ucd]
-description = "Download the Unicode Character Database files that generate:unicode-tables reads"
-outputs = [
-  "{{ vars.ucd }}/ArabicShaping.txt",
-  "{{ vars.ucd }}/UnicodeData.txt",
-  "{{ vars.ucd }}/BidiMirroring.txt",
-  "{{ vars.ucd_i18n }}/DerivedGeneralCategory.txt",
-]
-run = 'curl -fsSL --fail-early --remove-on-error --create-dirs --output-dir "{{ vars.ucd }}" --remote-name-all "https://www.unicode.org/Public/{{ vars.unicode_version }}/ucd/{ArabicShaping,UnicodeData,BidiMirroring}.txt" && curl -fsSL --fail-early --remove-on-error --create-dirs --output-dir "{{ vars.ucd_i18n }}" --remote-name "https://www.unicode.org/Public/{{ vars.unicode_i18n_version }}/ucd/extracted/DerivedGeneralCategory.txt"'
-
 # The files that the build and the tests need and Git ignores: every `mise run`
 # and `mise exec` makes the ones that are missing or out of date. Each is a task
 # in .config/mise/tasks/deps/, which declares its sources and outputs. mise
@@ -136,15 +123,6 @@ outputs = [
 run = "mise run --no-deps deps:angle"
 
 [vars]
-# The Unicode version of unicode-bidi's tables, which mln_engine's Arabic and
-# mirroring tables must match: bump it with the crate, then run
-# `mise run generate:unicode-tables`.
-unicode_version = "16.0.0"
-ucd = "{{ xdg_cache_home }}/mln-rs/ucd-{{ vars.unicode_version }}"
-# The Unicode version of harfrust and unicode-segmentation's tables, which
-# mln_style::i18n's General_Category tables match.
-unicode_i18n_version = "18.0.0"
-ucd_i18n = "{{ xdg_cache_home }}/mln-rs/ucd-{{ vars.unicode_i18n_version }}"
 angle_version = "chromium-7151_rev1"
 angle = "{{ xdg_cache_home }}/mln-rs/angle-{{ vars.angle_version }}"
 
@@ -233,14 +211,6 @@ run = "cargo run -q -p mln-rs-c-abi-gen"
 [tasks."generate:spirv"]
 description = "Compile Vulkan GLSL with glslc, spirv-opt, and spirv-val"
 run = "mise run --no-deps --force deps:spirv"
-
-# From the files of deps.ucd, which it downloads first if `mise deps` hasn't.
-[tasks."generate:unicode-tables"]
-description = "Regenerate mln_style's General_Category tables and mln_engine's Arabic presentation forms and Bidi_Mirroring_Glyph tables from the Unicode Character Database"
-run = [
-  "mise deps install ucd",
-  'cargo run -q -p mln-rs-unicode-tables -- "{{ vars.ucd }}" "{{ vars.ucd_i18n }}"',
-]
 
 # style-codegen's generated_code_test checks that the code is up to date.
 [tasks."generate:style"]

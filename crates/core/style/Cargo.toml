@@ -4,9 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 description.workspace = true
-# The Unicode tables of src/i18n_tables.rs are generated from the Unicode
-# Character Database.
-license = "BSD-2-Clause AND ISC AND Unicode-3.0"
+license = "BSD-2-Clause AND ISC"
 repository.workspace = true
 keywords.workspace = true
 categories.workspace = true
@@ -95,6 +93,11 @@ icu_locale = { workspace = true, optional = true }
 icu_plurals = { workspace = true, optional = true }
 icu_provider = { workspace = true, optional = true }
 writeable = { workspace = true, optional = true }
+
+[build-dependencies]
+# Used at build time (build.rs) to emit compact packed General_Category range
+# tables into OUT_DIR without linking the full 41 KiB table into target binaries.
+unicode-properties.workspace = true
 
 [dev-dependencies]
 approx.workspace = true

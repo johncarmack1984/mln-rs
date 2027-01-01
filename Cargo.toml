@@ -23,7 +23,6 @@ members = [
   "tools/render-test",
   "tools/spirv",
   "tools/style-codegen",
-  "tools/unicode-tables",
 ]
 
 [workspace.package]
@@ -273,12 +272,20 @@ brotli-decompressor = { version = "6.4.2" }
 wasmparser = { version = "0.264.0", default-features = false, features = [
   "std",
 ] }
-# The Unicode bidi algorithm (mln_engine's text/bidi.rs). Its mirroring and
-# Arabic tables come from the same Unicode version: .config/mise/config.toml's
-# unicode_version, which a bump changes with them.
-unicode-bidi = { version = "0.3.18" }
+# The Unicode bidi algorithm (mln_engine's text/bidi.rs). Its hardcoded table
+# is disabled on targets; mln_engine/build.rs re-emits it as a compact SoA table
+# alongside Bidi_Mirroring_Glyph (unicode-bidi-mirroring, build-time only).
+unicode-bidi = { version = "0.3.18", default-features = false, features = [
+  "std",
+] }
+unicode-bidi-mirroring = { version = "0.4.0" }
 # Where label text may break into lines (mln_engine's text/line_breaks.rs): UAX #14.
 unicode-linebreak = { version = "0.1.5" }
+# Build-time only (mln_style/build.rs): emits compact General_Category range
+# tables into OUT_DIR without linking the full 41 KiB table into target binaries.
+unicode-properties = { version = "0.1.5", default-features = false, features = [
+  "general-category",
+] }
 # Extended grapheme clusters (UAX #29, including Indic conjunct clusters) for
 # HarfRust initial cluster assignment (mln_engine's text/shaper.rs).
 unicode-segmentation = { version = "1.14.0" }

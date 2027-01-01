@@ -3,9 +3,8 @@
 //! The `unicode-bidi` crate resolves levels and visual runs (UAX #9), and
 //! this module writes them: runs in visual order, RTL runs reversed by
 //! character with each character replaced by its `Bidi_Mirroring_Glyph`
-//! (rule L4, which unicode-bidi leaves to the renderer; `crate::text::bidi_mirroring`,
-//! from the same Unicode version as unicode-bidi's tables), and BiDi controls
-//! removed.
+//! (rule L4, which unicode-bidi leaves to the renderer; generated into
+//! `OUT_DIR/bidi_tables.rs` by `build.rs`), and BiDi controls removed.
 //!
 //! The line splitters take line break points as offsets into the text, in
 //! characters. Each must end a nonempty line within the text (`0 < point <=
@@ -14,18 +13,38 @@
 
 use std::ops::Range;
 
-use unicode_bidi::{BidiClass, BidiInfo};
+use unicode_bidi::{BidiClass, BidiDataSource, BidiInfo};
 
-use crate::text::bidi_mirroring::BIDI_MIRRORING_GLYPH;
 use crate::text::shaping::{trim_string, trim_vec};
 use crate::text::tagged_string::SectionIndex;
+
+mod bidi_tables {
+    use unicode_bidi::BidiClass;
+    include!(concat!(env!("OUT_DIR"), "/bidi_tables.rs"));
+
+    pub(super) fn bidi_class(c: char) -> BidiClass {
+        let cp = u32::from(c);
+        let idx = BIDI_CLASS_STARTS.partition_point(|&start| start <= cp).saturating_sub(1);
+        BIDI_CLASS_VALUES[idx]
+    }
+}
+
+use bidi_tables::BIDI_MIRRORING_GLYPH;
+
+struct BidiData;
+
+impl BidiDataSource for BidiData {
+    fn bidi_class(&self, c: char) -> BidiClass {
+        bidi_tables::bidi_class(c)
+    }
+}
 
 /// Whether the first character in `text` with a strong direction runs right
 /// to left.
 #[must_use]
 pub fn starts_right_to_left(text: &[char]) -> bool {
     for &ch in text {
-        match unicode_bidi::bidi_class(ch) {
+        match bidi_tables::bidi_class(ch) {
             BidiClass::L => return false,
             BidiClass::R | BidiClass::AL => return true,
             _ => {}
@@ -92,7 +111,7 @@ fn scan_ltr(text: &[char]) -> LtrScan {
         if is_bidi_control(c) {
             has_controls = true;
         }
-        match unicode_bidi::bidi_class(c) {
+        match bidi_tables::bidi_class(c) {
             R | AL | AN | LRE | RLE | LRO | RLO | LRI | RLI | FSI => {
                 return LtrScan { pure_ltr: false, has_controls, has_paragraph_sep };
             }
@@ -107,7 +126,7 @@ fn scan_ltr(text: &[char]) -> LtrScan {
 /// and at the end of the text, which may also end the last separator's
 /// paragraph.
 fn paragraph_ends(text: &[char]) -> impl Iterator<Item = usize> {
-    let separators = text.iter().enumerate().filter(|&(_, &c)| unicode_bidi::bidi_class(c) == BidiClass::B);
+    let separators = text.iter().enumerate().filter(|&(_, &c)| bidi_tables::bidi_class(c) == BidiClass::B);
     separators.map(|(i, _)| i + 1).chain([text.len()])
 }
 
@@ -196,7 +215,7 @@ impl<'text, 'off> Analysis<'text, 'off> {
                 offsets.push(offset);
             }
         }
-        Analysis { info: BidiInfo::new(utf8, None), offsets }
+        Analysis { info: BidiInfo::new_with_data_source(&BidiData, utf8, None), offsets }
     }
 
     /// The byte offset of the character at `index`, or of the text's end.
@@ -547,7 +566,7 @@ mod tests {
             assert!(!scan.has_controls, "ASCII U+{b:04X} should not be a bidi control");
             assert_eq!(
                 scan.has_paragraph_sep,
-                unicode_bidi::bidi_class(c) == BidiClass::B,
+                bidi_tables::bidi_class(c) == BidiClass::B,
                 "ASCII U+{b:04X} paragraph separator mismatch",
             );
         }

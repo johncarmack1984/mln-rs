@@ -1,7 +1,11 @@
 // The block tables cover the Basic Multilingual Plane: a character beyond it
 // is in none of them.
 
-use crate::i18n_tables::{
+mod i18n_tables {
+    include!(concat!(env!("OUT_DIR"), "/i18n_tables.rs"));
+}
+
+use i18n_tables::{
     DECIMAL_NUMBERS, ENCLOSING_MARKS, FORMAT_CHARS, NONSPACING_MARKS, PUNCTUATION_OR_SYMBOLS, SPACING_MARKS,
 };
 
