@@ -5,6 +5,7 @@ use core::ffi::c_char;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
+#[cfg(not(target_family = "wasm"))]
 use std::thread::ThreadId;
 
 use ::mln_runtime::frame_pacer::{FramePacer, Limit};
@@ -680,12 +681,24 @@ struct Driving {
 /// The thread that services each caller-driven attachment, from its first
 /// service until its driver work finishes, which outlasts a release of the
 /// map handle.
+#[cfg(not(target_family = "wasm"))]
 static SERVICING: Mutex<VecMap<u64, ThreadId>> = Mutex::new(VecMap::new());
 
 /// Caller-driven attachments whose teardown is still being serviced after
 /// `mln_map_release()`, `mln_handle_dispose()`, or an abandon followed by
 /// reattaching a replacement target.
 static RETIRING_MAPS: Mutex<VecMap<mln_map, Vec<u64>>> = Mutex::new(VecMap::new());
+
+fn is_servicing(attachment_id: u64) -> bool {
+    #[cfg(not(target_family = "wasm"))]
+    {
+        SERVICING.lock().contains_key(&attachment_id)
+    }
+    #[cfg(target_family = "wasm")]
+    {
+        DRIVERS.with(|drivers| drivers.0.borrow().contains_key(&attachment_id))
+    }
+}
 
 pub(crate) fn mark_retiring(map: mln_map, attachment_id: u64) {
     let mut retiring = RETIRING_MAPS.lock();
@@ -696,7 +709,7 @@ pub(crate) fn mark_retiring(map: mln_map, attachment_id: u64) {
 }
 
 pub(crate) fn mark_retiring_if_servicing(map: mln_map, attachment_id: u64) {
-    if SERVICING.lock().contains_key(&attachment_id) {
+    if is_servicing(attachment_id) {
         mark_retiring(map, attachment_id);
     }
 }
@@ -706,7 +719,7 @@ pub(crate) fn clear_retiring(map: mln_map, attachment_id: u64) {
     // its servicing thread (for example, when an open `FrameView` waits for one
     // more service after map removal); `service()` removes both entries once
     // `work.is_finished()`.
-    if SERVICING.lock().contains_key(&attachment_id) {
+    if is_servicing(attachment_id) {
         return;
     }
     let mut retiring = RETIRING_MAPS.lock();
@@ -732,6 +745,7 @@ fn service_retiring_on_this_thread(map: mln_map, skip: Option<u64>) {
         let _ = wake.answer(|| work.service());
         if work.is_finished() {
             DRIVERS.with(|drivers| drivers.0.borrow_mut().remove(&id));
+            #[cfg(not(target_family = "wasm"))]
             SERVICING.lock().remove(&id);
             clear_retiring(map, id);
         }
@@ -740,6 +754,7 @@ fn service_retiring_on_this_thread(map: mln_map, skip: Option<u64>) {
 
 /// Fails unless `attachment_id`'s driver work is this thread's, or no thread's
 /// yet.
+#[cfg(not(target_family = "wasm"))]
 fn check_servicing_thread(servicing: &VecMap<u64, ThreadId>, attachment_id: u64) -> Result<(), Error> {
     match servicing.get(&attachment_id) {
         Some(thread) if *thread != std::thread::current().id() => {
@@ -753,12 +768,15 @@ fn check_servicing_thread(servicing: &VecMap<u64, ThreadId>, attachment_id: u64)
 /// once the work finished.
 fn take_driver_work(map_obj: &MapObject, wakes: &TargetWakes) -> Result<Option<Driving>, Error> {
     let attachment_id = wakes.id;
+    #[cfg(not(target_family = "wasm"))]
     check_servicing_thread(&SERVICING.lock(), attachment_id)?;
     if map_obj.map.render_capabilities()?.driver == Driver::CoreWorker {
         return Err(Error::invalid_state("render target is driven by its own core worker"));
     }
+    #[cfg(not(target_family = "wasm"))]
     let mut servicing = SERVICING.lock();
     // Another thread may have taken it meanwhile.
+    #[cfg(not(target_family = "wasm"))]
     check_servicing_thread(&servicing, attachment_id)?;
     if wakes.driver_work_ended.load(Ordering::Acquire) {
         return Ok(None);
@@ -777,8 +795,11 @@ fn take_driver_work(map_obj: &MapObject, wakes: &TargetWakes) -> Result<Option<D
         Err(err) => return Err(err),
     };
     let driving = Driving { work: Rc::new(work), wake: wakes.driver_work_wake.clone() };
-    servicing.insert(attachment_id, std::thread::current().id());
-    drop(servicing);
+    #[cfg(not(target_family = "wasm"))]
+    {
+        servicing.insert(attachment_id, std::thread::current().id());
+        drop(servicing);
+    }
     DRIVERS.with(|drivers| drivers.0.borrow_mut().insert(attachment_id, driving.clone()));
     Ok(Some(driving))
 }
@@ -827,6 +848,7 @@ fn service(map: mln_map) -> Result<ServiceOutcome, Error> {
         if let Some(driving) = DRIVERS.with(|drivers| drivers.0.borrow().get(&attachment_id).cloned()) {
             driving
         } else {
+            #[cfg(not(target_family = "wasm"))]
             check_servicing_thread(&SERVICING.lock(), attachment_id)?;
             let Some((object, wakes)) = live.as_ref() else {
                 return Err(Error::invalid_state("mln_map handle is stale; the object it named has been released"));
@@ -844,6 +866,7 @@ fn service(map: mln_map) -> Result<ServiceOutcome, Error> {
             wakes.driver_work_ended.store(true, Ordering::Release);
         }
         DRIVERS.with(|drivers| drivers.0.borrow_mut().remove(&attachment_id));
+        #[cfg(not(target_family = "wasm"))]
         SERVICING.lock().remove(&attachment_id);
         clear_retiring(map, attachment_id);
     }

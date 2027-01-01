@@ -6,8 +6,10 @@
 //! (`TileStore::receive`).
 
 use std::any::Any;
+use std::collections::VecDeque;
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, Sender, channel};
+
+use parking_lot::Mutex;
 
 use crate::text::font_stack::FontStack;
 use crate::text::glyph::{FontFace, GlyphRange};
@@ -46,14 +48,23 @@ pub(crate) enum TileEvent {
 /// The receiving end, which the tile store owns.
 pub(crate) struct Inbox {
     sender: InboxSender,
-    receiver: Receiver<TileEvent>,
+    queue: Arc<Mutex<Option<VecDeque<TileEvent>>>>,
+}
+
+impl Drop for Inbox {
+    fn drop(&mut self) {
+        // Drop queued events outside the lock so their destructors cannot
+        // re-enter the inbox.
+        let dropped = self.queue.lock().take();
+        drop(dropped);
+    }
 }
 
 impl Inbox {
     /// An inbox whose senders call `wake` after each event.
     pub(crate) fn new(wake: Waker) -> Self {
-        let (sender, receiver) = channel();
-        Inbox { sender: InboxSender { sender, wake }, receiver }
+        let queue = Arc::new(Mutex::new(Some(VecDeque::new())));
+        Inbox { sender: InboxSender { queue: Arc::clone(&queue), wake }, queue }
     }
 
     /// Where to send events from.
@@ -63,22 +74,34 @@ impl Inbox {
 
     /// The oldest event not taken yet.
     pub(crate) fn next(&self) -> Option<TileEvent> {
-        self.receiver.try_recv().ok()
+        self.queue.lock().as_mut().and_then(VecDeque::pop_front)
     }
 }
 
 /// Sends events to an [`Inbox`], from any thread.
 #[derive(Clone)]
 pub(crate) struct InboxSender {
-    sender: Sender<TileEvent>,
+    queue: Arc<Mutex<Option<VecDeque<TileEvent>>>>,
     wake: Waker,
 }
 
 impl InboxSender {
     /// Sends `event` and wakes the renderer, unless the inbox is gone.
     pub(crate) fn send(&self, event: TileEvent) {
-        if self.sender.send(event).is_ok() {
+        let rejected = {
+            let mut queue = self.queue.lock();
+            if let Some(queue) = queue.as_mut() {
+                queue.push_back(event);
+                None
+            } else {
+                Some(event)
+            }
+        };
+        if rejected.is_none() {
             (self.wake)();
         }
+        // Drop a rejected event outside the lock so its destructor cannot
+        // re-enter the inbox.
+        drop(rejected);
     }
 }

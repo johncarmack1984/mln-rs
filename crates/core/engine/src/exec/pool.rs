@@ -12,6 +12,7 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(not(target_family = "wasm"))]
 use std::thread::ThreadId;
 
 use parking_lot::{Condvar, Mutex};
@@ -78,6 +79,7 @@ struct Shared {
     #[cfg(not(target_family = "wasm"))]
     priority: Priority,
     /// The workers started so far.
+    #[cfg(not(target_family = "wasm"))]
     threads: Mutex<Threads>,
     /// Signalled when an in-progress join of the pool's workers finishes.
     #[cfg(not(target_family = "wasm"))]
@@ -87,12 +89,11 @@ struct Shared {
     stopped: AtomicBool,
 }
 
+#[cfg(not(target_family = "wasm"))]
 #[derive(Default)]
 struct Threads {
-    #[cfg(not(target_family = "wasm"))]
     joined: Vec<Joined>,
     ids: Vec<ThreadId>,
-    #[cfg(not(target_family = "wasm"))]
     joining: usize,
 }
 
@@ -233,7 +234,15 @@ impl Pool {
     /// Whether this thread is one of the pool's workers.
     #[must_use]
     pub fn is_worker(&self) -> bool {
-        self.workers.shared.threads.lock().ids.contains(&std::thread::current().id())
+        #[cfg(not(target_family = "wasm"))]
+        {
+            self.workers.shared.threads.lock().ids.contains(&std::thread::current().id())
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            let _ = self;
+            false
+        }
     }
 }
 
@@ -337,6 +346,7 @@ impl Shared {
             worker_name,
             #[cfg(not(target_family = "wasm"))]
             priority,
+            #[cfg(not(target_family = "wasm"))]
             threads: Mutex::default(),
             #[cfg(not(target_family = "wasm"))]
             threads_done: Condvar::new(),

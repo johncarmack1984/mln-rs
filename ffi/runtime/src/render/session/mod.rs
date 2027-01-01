@@ -164,7 +164,7 @@ impl Map {
         }
         shared
             .thread
-            .set(std::thread::current().id())
+            .set(crate::runtime::current_thread_id())
             .map_err(|_| Error::invalid_state("the render session's driver work was taken already"))?;
         drop(state);
         Ok(DriverWork::new(shared))

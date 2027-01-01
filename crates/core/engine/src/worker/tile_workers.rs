@@ -120,13 +120,13 @@ impl InlineWorkers {
     /// answers later: its reply here is `Failed`.
     pub(crate) fn run(run: Run) -> Reply {
         let id = run.id;
-        let (sender, reply) = std::sync::mpsc::channel();
+        let slot = Arc::new(parking_lot::Mutex::new(None));
+        let writer = Arc::clone(&slot);
         run_job(run, None, None, move |reply| {
-            let _ = sender.send(reply);
+            *writer.lock() = Some(reply);
         });
-        reply
-            .try_recv()
-            .unwrap_or_else(|_| Reply { id, result: JobResult::Failed(mln_style::error::Error::failed("no reply")) })
+        let reply = slot.lock().take();
+        reply.unwrap_or_else(|| Reply { id, result: JobResult::Failed(mln_style::error::Error::failed("no reply")) })
     }
 }
 

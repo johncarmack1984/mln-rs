@@ -1,7 +1,6 @@
 use std::any::Any;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
-use std::thread::ThreadId;
 use std::time::Duration;
 
 use mln_engine::exec::queue::PostEffect;
@@ -19,6 +18,7 @@ use crate::render::target::{DeviceLease, Driver, Wake, run_wake};
 #[cfg(target_family = "wasm")]
 use crate::render::worker;
 use crate::render::worker::{SessionQueue, Worker};
+use crate::runtime::{ThreadId, current_thread_id};
 
 /// The ID of a render session, unique in the process.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -616,7 +616,7 @@ impl SessionShared {
     /// objects, which only its thread may free. Once this returns, the host
     /// may destroy what they were made on.
     pub(crate) fn abandon(&self, by: Abandoner, keep_graphics: bool) -> Result<u32, Error> {
-        let on_driver = self.thread.get() == Some(&std::thread::current().id());
+        let on_driver = self.thread.get() == Some(&current_thread_id());
         if self.in_call.load(Ordering::SeqCst) {
             if on_driver {
                 return Err(Error::busy("the render session's driver call is running on this thread"));
@@ -667,14 +667,18 @@ impl SessionShared {
         let unbind = map.as_ref().map(|map| map.unbind_session(self.id));
         // An unbuilt worker skips graphics. Its thread may be waiting for
         // the very claim callback that is abandoning this target.
+        #[cfg(not(target_family = "wasm"))]
         let (sender, torn_down) = if self.driver == Driver::CoreWorker && !on_driver && !unbuilt {
             let (tx, rx) = std::sync::mpsc::sync_channel::<()>(1);
             (Some(tx), Some(rx))
         } else {
             (None, None)
         };
+        #[cfg(target_family = "wasm")]
+        let _ = unbuilt;
         let post = self.queue.post_deferred(move |worker, outbox| {
             worker.finish(outbox);
+            #[cfg(not(target_family = "wasm"))]
             if let Some(sender) = sender {
                 outbox.push(move || drop(sender));
             }
@@ -687,6 +691,7 @@ impl SessionShared {
             map.release_target_claim(self.id);
         }
         post.finish();
+        #[cfg(not(target_family = "wasm"))]
         if let Some(receiver) = torn_down {
             // Closing the queue also drops the sender if the runtime failed.
             let _ = receiver.recv();

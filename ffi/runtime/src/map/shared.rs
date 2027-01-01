@@ -467,21 +467,25 @@ impl Drop for MapHandle {
         let target = self.shared.target();
         if let Some(target) = target {
             #[cfg(not(target_family = "wasm"))]
-            let wait = target.driver == Driver::CoreWorker
-                && !mln_engine::exec::thread::is_library_thread()
-                && !target.is_released();
-            #[cfg(target_family = "wasm")]
-            let wait = false;
-            if wait {
-                let (tx, rx) = std::sync::mpsc::sync_channel::<()>(1);
-                let resolver = Reply::callback(move |_| {
-                    let _ = tx.send(());
-                })
-                .into_resolver();
-                if target.dispose(Some(resolver)).is_ok() {
-                    let _ = rx.recv();
+            {
+                let wait = target.driver == Driver::CoreWorker
+                    && !mln_engine::exec::thread::is_library_thread()
+                    && !target.is_released();
+                if wait {
+                    let (tx, rx) = std::sync::mpsc::sync_channel::<()>(1);
+                    let resolver = Reply::callback(move |_| {
+                        let _ = tx.send(());
+                    })
+                    .into_resolver();
+                    if target.dispose(Some(resolver)).is_ok() {
+                        let _ = rx.recv();
+                    }
+                } else {
+                    let _ = target.dispose(None);
                 }
-            } else {
+            }
+            #[cfg(target_family = "wasm")]
+            {
                 let _ = target.dispose(None);
             }
         }

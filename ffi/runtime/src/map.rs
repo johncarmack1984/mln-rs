@@ -552,7 +552,7 @@ impl Map {
         self.shared().is_released()
     }
 
-    pub(crate) fn runtime_thread(&self) -> std::thread::ThreadId {
+    pub(crate) fn runtime_thread(&self) -> crate::runtime::ThreadId {
         self.shared().runtime.thread()
     }
 

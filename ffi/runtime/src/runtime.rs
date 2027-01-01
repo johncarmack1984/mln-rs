@@ -4,12 +4,12 @@
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::thread::ThreadId;
 
 pub use mln_engine::ContextOptions as RuntimeOptions;
 use mln_engine::Registry;
 use mln_engine::exec::pool::Pool;
 use mln_engine::exec::queue::{PostEffect, Queue, TimedTask};
+#[cfg(not(target_family = "wasm"))]
 use mln_engine::exec::thread::Joined;
 use mln_engine::resources::{CacheDatabaseOperation, ResourceProvider};
 #[cfg(has_cache_database)]
@@ -30,6 +30,24 @@ use crate::event::{EventHandler, RuntimeEvent};
 use crate::map::{Applied, Map, MapEntry, MapId, MapOptions, MapShared, Published};
 use crate::offline::Offline;
 use crate::render::{Driver, DriverWork, SessionId, SessionShared};
+
+/// Thread identity for same-thread checks; zero-sized on single-threaded `wasm32`.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) type ThreadId = std::thread::ThreadId;
+#[cfg(target_family = "wasm")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct ThreadId;
+
+pub(crate) fn current_thread_id() -> ThreadId {
+    #[cfg(not(target_family = "wasm"))]
+    {
+        std::thread::current().id()
+    }
+    #[cfg(target_family = "wasm")]
+    {
+        ThreadId
+    }
+}
 
 /// A runtime: a thread of its own that holds maps and core-worker render
 /// sessions, and the resource loading, cache and offline regions that they
@@ -120,6 +138,7 @@ pub(crate) struct RuntimeShared {
     /// The runtime's thread, which the drop waits for after the shutdown
     /// unless a release or disposal detached it, except in the browser,
     /// where the thread is the host's.
+    #[cfg(not(target_family = "wasm"))]
     thread_end: Option<Joined>,
 }
 
@@ -196,7 +215,10 @@ impl RuntimeShared {
             Err(rejected) => rejected(&mut CoreState::Stopped),
         }
         if shut_down {
+            #[cfg(not(target_family = "wasm"))]
             self.shut_down(None, None);
+            #[cfg(target_family = "wasm")]
+            self.shut_down(None);
         }
     }
 
@@ -222,7 +244,12 @@ impl RuntimeShared {
 
     /// Leaves the runtime's thread to end alone, for a release or disposal,
     /// which don't wait for it.
+    #[cfg_attr(
+        target_family = "wasm",
+        expect(clippy::unused_self, reason = "wasm32 has no dedicated runtime thread to detach")
+    )]
     fn detach_thread(&self) {
+        #[cfg(not(target_family = "wasm"))]
         if let Some(thread) = &self.thread_end {
             thread.detach();
         }
@@ -243,7 +270,11 @@ impl RuntimeShared {
     /// Tears the runtime down on its thread, after the commands sent before.
     /// When `on_shutdown` is given, notifies it once `RuntimeCore` has dropped
     /// with whether core-worker views are still keeping the queue alive.
-    fn shut_down(&self, release: Option<Resolver<()>>, on_shutdown: Option<std::sync::mpsc::SyncSender<bool>>) {
+    fn shut_down(
+        &self,
+        release: Option<Resolver<()>>,
+        #[cfg(not(target_family = "wasm"))] on_shutdown: Option<std::sync::mpsc::SyncSender<bool>>,
+    ) {
         let queue = self.queue.clone();
         let pool = self.renderer_factory.pool().clone();
         self.queue.post(move |core| {
@@ -265,6 +296,7 @@ impl RuntimeShared {
             } else {
                 queue.stop();
             }
+            #[cfg(not(target_family = "wasm"))]
             if let Some(tx) = on_shutdown {
                 let _ = tx.send(draining);
             }
@@ -280,15 +312,19 @@ impl Drop for RuntimeShared {
     fn drop(&mut self) {
         if !self.lifecycle.get_mut().shut_down {
             #[cfg(not(target_family = "wasm"))]
-            if self.thread_end.is_some() && !mln_engine::exec::thread::is_library_thread() {
-                let (tx, rx) = std::sync::mpsc::sync_channel(1);
-                self.shut_down(None, Some(tx));
-                if rx.recv() == Ok(true) {
-                    self.detach_thread();
+            {
+                if self.thread_end.is_some() && !mln_engine::exec::thread::is_library_thread() {
+                    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+                    self.shut_down(None, Some(tx));
+                    if rx.recv() == Ok(true) {
+                        self.detach_thread();
+                    }
+                    return;
                 }
-                return;
+                self.shut_down(None, None);
             }
-            self.shut_down(None, None);
+            #[cfg(target_family = "wasm")]
+            self.shut_down(None);
         }
     }
 }
@@ -545,9 +581,9 @@ impl RuntimeCore {
         let id = shared.id;
         let ready = Arc::clone(&self.ready);
         let queue = self.queue.downgrade();
-        let thread = std::thread::current().id();
+        let thread = current_thread_id();
         shared.set_driver_waker(move || {
-            if std::thread::current().id() == thread {
+            if current_thread_id() == thread {
                 let mut ready = ready.lock();
                 if ready.active {
                     ready.sessions.push_back((id, map));
@@ -696,7 +732,10 @@ impl Runtime {
                 queue.post(move |core| fail(core, &message));
             }
         })));
+        #[cfg(not(target_family = "wasm"))]
         let (thread, thread_end) = Self::start(context, queue.clone(), queued.clone(), Arc::clone(&failure))?;
+        #[cfg(target_family = "wasm")]
+        let thread = Self::start(context, queue.clone(), queued.clone(), Arc::clone(&failure))?;
         Ok(Runtime {
             shared: Arc::new(RuntimeShared {
                 queue,
@@ -706,6 +745,7 @@ impl Runtime {
                 failure,
                 next_map_id: AtomicU64::new(1),
                 renderer_factory,
+                #[cfg(not(target_family = "wasm"))]
                 thread_end,
             }),
         })
@@ -754,10 +794,10 @@ impl Runtime {
         queue: CoreQueue,
         queued: BurstCounter,
         failure: Arc<OnceLock<Error>>,
-    ) -> Result<(ThreadId, Option<Joined>), Error> {
+    ) -> Result<ThreadId, Error> {
         let core = CoreState::Live(Box::new(RuntimeCore::new(context, queue.clone(), queued, failure)));
         crate::web::drive(queue, core);
-        Ok((std::thread::current().id(), None))
+        Ok(current_thread_id())
     }
 
     /// What the runtime's maps parse against, their renderers draw and
@@ -1038,7 +1078,10 @@ impl Runtime {
             lifecycle.shut_down = true;
         }
         self.shared.detach_thread();
+        #[cfg(not(target_family = "wasm"))]
         self.shared.shut_down(Some(reply.into_resolver()), None);
+        #[cfg(target_family = "wasm")]
+        self.shared.shut_down(Some(reply.into_resolver()));
         Ok(())
     }
 
@@ -1059,7 +1102,10 @@ impl Runtime {
         };
         self.shared.detach_thread();
         if shut_down {
+            #[cfg(not(target_family = "wasm"))]
             self.shared.shut_down(None, None);
+            #[cfg(target_family = "wasm")]
+            self.shared.shut_down(None);
         }
         Ok(())
     }

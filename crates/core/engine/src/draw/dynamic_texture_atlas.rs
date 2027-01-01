@@ -4,8 +4,7 @@
 // its layout goes, and dropping a lease queues its bins for the atlas to free
 // the next time it packs or uploads.
 
-use std::sync::Arc;
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Weak};
 
 use mln_gfx::gpu::Gpu;
 use mln_gfx::types::TexturePixelType;
@@ -15,6 +14,7 @@ use mln_style::geometry::Point;
 use mln_style::hash::{HashMap, RandomState};
 use mln_style::image::{StyleImage, StyleImageSource};
 use mln_style::size::Size;
+use parking_lot::Mutex;
 
 #[cfg(test)]
 use super::dynamic_texture::QueuedPixels;
@@ -206,7 +206,7 @@ pub(crate) struct AtlasLease {
     texture_handles: Vec<TextureHandle>,
     /// What each of `texture_handles` is for.
     uses: Vec<BinUse>,
-    releases: Sender<Release>,
+    releases: Weak<Mutex<Vec<Release>>>,
 }
 
 impl AtlasLease {
@@ -224,9 +224,10 @@ impl AtlasLease {
 
 impl Drop for AtlasLease {
     fn drop(&mut self) {
-        if !self.texture_handles.is_empty() {
-            // The atlas may be gone, and its bins with it.
-            let _ = self.releases.send((self.page, std::mem::take(&mut self.texture_handles)));
+        if !self.texture_handles.is_empty()
+            && let Some(releases) = self.releases.upgrade()
+        {
+            releases.lock().push((self.page, std::mem::take(&mut self.texture_handles)));
         }
     }
 }
@@ -352,8 +353,7 @@ pub(crate) struct DynamicTextureAtlas {
     image_allocation_keys: HashMap<BinKey, ImageAllocationKey>,
     glyph_allocations: HashMap<GlyphAllocationKey, GlyphAllocation>,
     glyph_allocation_keys: HashMap<BinKey, GlyphAllocationKey>,
-    releases: Sender<Release>,
-    released: Receiver<Release>,
+    released: Arc<Mutex<Vec<Release>>>,
 }
 
 impl Default for DynamicTextureAtlas {
@@ -364,7 +364,6 @@ impl Default for DynamicTextureAtlas {
 
 impl DynamicTextureAtlas {
     pub(crate) fn new(max_texture_size: u32) -> Self {
-        let (releases, released) = channel();
         DynamicTextureAtlas {
             max_side: max_texture_size.clamp(1, MAX_SIDE),
             pages: Vec::new(),
@@ -376,14 +375,13 @@ impl DynamicTextureAtlas {
             image_allocation_keys: HashMap::default(),
             glyph_allocations: HashMap::default(),
             glyph_allocation_keys: HashMap::default(),
-            releases,
-            released,
+            released: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
     fn lease(&self, page: &Page, texture_handles: Vec<TextureHandle>, uses: Vec<BinUse>) -> AtlasLease {
         debug_assert_eq!(texture_handles.len(), uses.len());
-        AtlasLease { page: page.id, texture_handles, uses, releases: self.releases.clone() }
+        AtlasLease { page: page.id, texture_handles, uses, releases: Arc::downgrade(&self.released) }
     }
 
     /// A lease on the bins of `lease` that `keep` keeps, on the same page.
@@ -405,7 +403,7 @@ impl DynamicTextureAtlas {
                 }
             }
         }
-        AtlasLease { page: lease.page, texture_handles, uses, releases: self.releases.clone() }
+        AtlasLease { page: lease.page, texture_handles, uses, releases: Arc::downgrade(&self.released) }
     }
 
     /// A lease on the bin of the 1×1 page of `pixel_type`.
@@ -715,8 +713,11 @@ impl DynamicTextureAtlas {
     /// Frees the bins of the leases dropped since, and the pages left
     /// without bins.
     pub(crate) fn free_released(&mut self) {
-        let mut freed = false;
-        while let Ok((page, texture_handles)) = self.released.try_recv() {
+        let released = std::mem::take(&mut *self.released.lock());
+        if released.is_empty() {
+            return;
+        }
+        for (page, texture_handles) in released {
             if let Some(index) = self.pages.iter().position(|candidate| candidate.id == page) {
                 self.release_handles(index, &texture_handles);
             } else if let Some(dummy) = self.dummies.iter_mut().find(|candidate| candidate.id == page) {
@@ -724,12 +725,9 @@ impl DynamicTextureAtlas {
                     dummy.texture.remove_texture(tex_handle);
                 }
             }
-            freed = true;
         }
-        if freed {
-            self.pages.retain(|page| !page.texture.is_empty());
-            self.dummies.retain(|page| !page.texture.is_empty());
-        }
+        self.pages.retain(|page| !page.texture.is_empty());
+        self.dummies.retain(|page| !page.texture.is_empty());
     }
 
     /// Copies `image` into the bins of every revision of it of the same size,
