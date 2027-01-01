@@ -1,63 +1,14 @@
-// Polygon fixup runs on i_overlay. Ring classification
-// and the conversions to and from longitude/latitude are in
-// `mln_style::feature`, where expressions reach them.
+// Hole limits and feature conversion. Ring classification and the conversions
+// to and from longitude/latitude are in `mln_style::feature`, where
+// expressions reach them.
 
-use i_overlay::core::fill_rule::FillRule;
-use i_overlay::core::overlay::{Overlay, ShapeType};
-use i_overlay::core::overlay_rule::OverlayRule;
-use i_overlay::i_float::int::point::IntPoint;
-use mln_style::constants::EXTENT;
 use mln_style::crs::WorldMapping;
 use mln_style::feature::{
-    Feature, GeometryCollection, GeometryCoordinates, GeometryRef, GeometryTileFeature, convert_geometry, signed_area,
+    Feature, GeometryCollection, GeometryRef, GeometryTileFeature, convert_geometry, signed_area,
 };
-use mln_style::geometry::Point;
 use mln_style::tile_id::CanonicalTileID;
 
 use crate::tile::TileError;
-
-/// Repairs the rings of a polygon from a version 1 vector tile, whose spec
-/// doesn't require them to be wound or simple: unions them with an even-odd
-/// fill. Gives each polygon's outer ring, wound clockwise with y down as
-/// version 2 wants, followed by its holes, wound the other way; every ring
-/// is closed.
-#[cfg(any(feature = "mvt", test))]
-#[must_use]
-pub(crate) fn fixup_polygons(rings: &GeometryCollection) -> GeometryCollection {
-    overlay_rings(rings, OverlayRule::Subject)
-}
-
-/// Intersect a polygon with the tile proper. A hole that reaches a tile
-/// edge becomes part of the outline, and a concave polygon can split.
-#[must_use]
-pub fn clip_polygon_to_tile(rings: &GeometryCollection) -> GeometryCollection {
-    overlay_rings(rings, OverlayRule::Intersect)
-}
-
-fn overlay_rings(rings: &GeometryCollection, rule: OverlayRule) -> GeometryCollection {
-    let mut overlay = Overlay::new(rings.iter().map(Vec::len).sum());
-    for ring in rings.iter() {
-        overlay.add_path_iter(ring.iter().map(|p| IntPoint::new(i32::from(p.x), i32::from(p.y))), ShapeType::Subject);
-    }
-
-    if rule == OverlayRule::Intersect {
-        let corners = [(0, 0), (EXTENT, 0), (EXTENT, EXTENT), (0, EXTENT)];
-        overlay.add_path_iter(corners.into_iter().map(|(x, y)| IntPoint::new(x, y)), ShapeType::Clip);
-    }
-    let mut result = GeometryCollection::new();
-    for shape in overlay.overlay(rule, FillRule::EvenOdd) {
-        for contour in shape {
-            // The union's vertices lie within the input's bounding box, so
-            // they fit an i16.
-            let mut ring: GeometryCoordinates = contour.iter().map(|p| Point::new(p.x as i16, p.y as i16)).collect();
-            if let Some(&first) = ring.first() {
-                ring.push(first);
-            }
-            result.push(ring);
-        }
-    }
-    result
-}
 
 /// Truncates `polygon` to its `max_holes` largest inner rings by absolute
 /// area. The order of the kept rings is unspecified, and so is which of
@@ -89,9 +40,10 @@ pub(crate) fn convert_feature<'a>(
 
 #[cfg(test)]
 mod tests {
-    use mln_style::feature::classify_rings;
+    use mln_style::feature::{GeometryCollection, GeometryCoordinates, signed_area};
+    use mln_style::geometry::Point;
 
-    use super::*;
+    use super::limit_holes;
 
     fn ring(points: &[(i16, i16)]) -> GeometryCoordinates {
         points.iter().map(|&(x, y)| Point::new(x, y)).collect()
@@ -103,47 +55,6 @@ mod tests {
 
     fn test_signed_area(ring: &GeometryCoordinates) -> f64 {
         signed_area(ring)
-    }
-
-    /// The (outer ring, hole count) of each polygon, with every ring
-    /// closed and wound as `fixup_polygons` promises.
-    fn fixed_polygons(rings: &[&[(i16, i16)]]) -> Vec<(GeometryCoordinates, usize)> {
-        let fixed = fixup_polygons(&collection(rings));
-        let polygons = classify_rings(&fixed);
-        for polygon in &polygons {
-            for (i, ring) in polygon.iter().enumerate() {
-                assert_eq!(ring.first(), ring.last(), "{ring:?}");
-                assert_eq!(signed_area(ring) > 0.0, i == 0, "{ring:?}");
-            }
-        }
-        polygons.iter().map(|polygon| (polygon[0].clone(), polygon.len() - 1)).collect()
-    }
-
-    #[test]
-    fn fixup_polygons_rewinds_rings() {
-        // Two outer rings wound opposite ways, and a hole wound as its
-        // outer ring is.
-        let polygons = fixed_polygons(&[
-            &[(0, 0), (0, 40), (40, 40), (40, 0), (0, 0)],
-            &[(10, 10), (10, 20), (20, 20), (20, 10), (10, 10)],
-            &[(50, 0), (90, 0), (90, 40), (50, 40), (50, 0)],
-        ]);
-        assert_eq!(polygons.len(), 2);
-        let mut holes: Vec<usize> = polygons.iter().map(|(_, holes)| *holes).collect();
-        holes.sort_unstable();
-        assert_eq!(holes, [0, 1]);
-    }
-
-    #[test]
-    fn fixup_polygons_splits_a_self_intersecting_ring() {
-        let polygons = fixed_polygons(&[&[(0, 0), (20, 20), (20, 0), (0, 20), (0, 0)]]);
-        assert_eq!(polygons.len(), 2);
-        for (outer, holes) in &polygons {
-            assert_eq!(*holes, 0);
-            assert_eq!(outer.len(), 4, "a closed triangle: {outer:?}");
-            // Twice the triangle's area.
-            assert_eq!(signed_area(outer), 200.0);
-        }
     }
 
     #[test]

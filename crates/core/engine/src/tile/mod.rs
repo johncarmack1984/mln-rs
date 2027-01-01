@@ -7,10 +7,9 @@
 //!   fast-mvt, an MLT tile decoded with mlt-core, or features already in
 //!   tile coordinates (GeoJSON and custom geometry sources). Its layers
 //!   ([`TileLayer`]) and features ([`Feature`]) are views that borrow it.
-//! - [`geometry_tile_data`]: hole limits, polygon fixup on `i_overlay`,
-//!   feature conversion and corner rounding. The feature interface that the
-//!   tiles implement, ring classification and coordinate conversion are in
-//!   `mln_style::feature`.
+//! - [`geometry_tile_data`]: hole limits and feature conversion. The feature
+//!   interface that the tiles implement, ring classification and coordinate
+//!   conversion are in `mln_style::feature`.
 
 pub mod cut;
 pub mod dem;

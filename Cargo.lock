@@ -2739,7 +2739,6 @@ dependencies = [
  "hashlink",
  "httpdate",
  "httpmock",
- "i_overlay",
  "icu_locale",
  "image-webp",
  "jni",

@@ -28,10 +28,10 @@ use half::f16;
 use mln_engine::draw::rows::FeatureRowVertex;
 use mln_engine::draw::{DrawRange, IndexBuffer, Resources, VertexAttribute, VertexBuffer};
 use mln_engine::layer::{GeometryVec, Upload};
-use mln_engine::tile::geometry_tile_data::{clip_polygon_to_tile, limit_holes};
+use mln_engine::tile::geometry_tile_data::limit_holes;
 use mln_gfx::gfx_types::AttributeDataType;
 use mln_style::constants::EXTENT;
-use mln_style::feature::{GeometryCollection, GeometryCoordinate, classify_rings, signed_area};
+use mln_style::feature::{GeometryCollection, GeometryCoordinate, GeometryCoordinates, classify_rings, signed_area};
 
 use crate::layers::clip_lines::clip_to_box;
 use crate::layers::subdivision::{subdivide_polygon_grid, subdivide_vertex_line};
@@ -190,9 +190,9 @@ impl ShapeBucket {
                     && polygon
                         .iter()
                         .flatten()
-                        .any(|p| !(0..=EXTENT as i16).contains(&p.x) || !(0..=EXTENT as i16).contains(&p.y))
+                        .any(|p| !(0..=TILE_MAX).contains(&p.x) || !(0..=TILE_MAX).contains(&p.y))
                 {
-                    for part in classify_rings(&clip_polygon_to_tile(&polygon)) {
+                    for part in clip_polygon_to_tile(polygon, t) {
                         self.polygon(edges, folds.as_deref_mut(), part, granularity, t);
                     }
                 } else {
@@ -318,6 +318,375 @@ impl ShapeBucket {
     }
 }
 
+const TILE_MAX: i16 = EXTENT as i16;
+const TILE_MAX_F64: f64 = EXTENT as f64;
+
+fn ring_overlaps_tile(ring: &[GeometryCoordinate]) -> bool {
+    let (mut min_x, mut max_x) = (i16::MAX, i16::MIN);
+    let (mut min_y, mut max_y) = (i16::MAX, i16::MIN);
+    for p in ring {
+        min_x = min_x.min(p.x);
+        max_x = max_x.max(p.x);
+        min_y = min_y.min(p.y);
+        max_y = max_y.max(p.y);
+    }
+    max_x > 0 && min_x < TILE_MAX && max_y > 0 && min_y < TILE_MAX
+}
+
+/// Clips a convex polygon (at most 7 vertices) against one axis-aligned
+/// half-plane (`p[axis] >= bound` if `keep_ge`, else `<= bound`). Intersections
+/// canonicalize endpoint order so shared edges between adjacent triangles
+/// produce bit-identical vertices.
+fn clip_plane(src: &[[f64; 2]], out: &mut [[f64; 2]; 8], axis: usize, bound: f64, keep_ge: bool) -> usize {
+    let Some(&last) = src.last() else { return 0 };
+    let inside = |p: [f64; 2]| if keep_ge { p[axis] >= bound } else { p[axis] <= bound };
+    let intersect = |p0: [f64; 2], p1: [f64; 2]| {
+        let (a, b) = if p0 <= p1 { (p0, p1) } else { (p1, p0) };
+        let t = (bound - a[axis]) / (b[axis] - a[axis]);
+        let other = 1 - axis;
+        let mut p = [0.0; 2];
+        p[axis] = bound;
+        p[other] = a[other] + (b[other] - a[other]) * t;
+        p
+    };
+    let mut len = 0;
+    let mut prev = last;
+    let mut prev_in = inside(prev);
+    for &curr in src {
+        let curr_in = inside(curr);
+        if curr_in {
+            if !prev_in && len < out.len() {
+                out[len] = intersect(prev, curr);
+                len += 1;
+            }
+            if len < out.len() {
+                out[len] = curr;
+                len += 1;
+            }
+        } else if prev_in && len < out.len() {
+            out[len] = intersect(prev, curr);
+            len += 1;
+        }
+        prev = curr;
+        prev_in = curr_in;
+    }
+    len
+}
+
+/// Packs a clipped tile point (`0..=EXTENT` on each axis) into 28 bits.
+fn pack_tile_point(p: GeometryCoordinate) -> u32 {
+    ((p.x as u32) << 14) | (p.y as u32)
+}
+
+fn unpack_tile_point(packed: u32) -> GeometryCoordinate {
+    GeometryCoordinate::new((packed >> 14) as i16, (packed & 0x3FFF) as i16)
+}
+
+fn push_undirected_edge(edges: &mut Vec<u64>, a: GeometryCoordinate, b: GeometryCoordinate) {
+    let (pa, pb) = (pack_tile_point(a), pack_tile_point(b));
+    let (lo, hi, bwd) = if pa < pb { (pa, pb, 0u64) } else { (pb, pa, 1u64) };
+    edges.push((u64::from(lo) << 29) | (u64::from(hi) << 1) | bwd);
+}
+
+/// Clips a triangle to `[0, EXTENT] × [0, EXTENT]` and appends the packed
+/// half-edges of its non-empty clockwise pieces to `edges`.
+fn clip_triangle_edges(mut tri: [GeometryCoordinate; 3], edges: &mut Vec<u64>) {
+    if tri.iter().all(|p| p.x <= 0)
+        || tri.iter().all(|p| p.x >= TILE_MAX)
+        || tri.iter().all(|p| p.y <= 0)
+        || tri.iter().all(|p| p.y >= TILE_MAX)
+    {
+        return;
+    }
+    if tri.iter().all(|p| (0..=TILE_MAX).contains(&p.x) && (0..=TILE_MAX).contains(&p.y)) {
+        let area = signed_area(&tri);
+        if area != 0.0 {
+            if area < 0.0 {
+                tri.swap(0, 1);
+            }
+            push_undirected_edge(edges, tri[0], tri[1]);
+            push_undirected_edge(edges, tri[1], tri[2]);
+            push_undirected_edge(edges, tri[2], tri[0]);
+        }
+        return;
+    }
+    let mut buf_a = [[0.0f64; 2]; 8];
+    let mut buf_b = [[0.0f64; 2]; 8];
+    for (dst, p) in buf_a.iter_mut().zip(tri) {
+        *dst = [f64::from(p.x), f64::from(p.y)];
+    }
+    let n = clip_plane(&buf_a[..3], &mut buf_b, 0, 0.0, true);
+    let n = clip_plane(&buf_b[..n], &mut buf_a, 0, TILE_MAX_F64, false);
+    let n = clip_plane(&buf_a[..n], &mut buf_b, 1, 0.0, true);
+    let n = clip_plane(&buf_b[..n], &mut buf_a, 1, TILE_MAX_F64, false);
+    if n < 3 {
+        return;
+    }
+    let mut pts = [GeometryCoordinate::new(0, 0); 8];
+    let mut count = 0;
+    for &[x, y] in &buf_a[..n] {
+        let p = GeometryCoordinate::new(
+            (x.round() as i32).clamp(0, EXTENT) as i16,
+            (y.round() as i32).clamp(0, EXTENT) as i16,
+        );
+        if count == 0 || pts[count - 1] != p {
+            pts[count] = p;
+            count += 1;
+        }
+    }
+    while count > 1 && pts[count - 1] == pts[0] {
+        count -= 1;
+    }
+    if count < 3 {
+        return;
+    }
+    for i in 1..count - 1 {
+        let mut piece = [pts[0], pts[i], pts[i + 1]];
+        let area = signed_area(&piece);
+        if area == 0.0 {
+            continue;
+        }
+        if area < 0.0 {
+            piece.swap(0, 1);
+        }
+        push_undirected_edge(edges, piece[0], piece[1]);
+        push_undirected_edge(edges, piece[1], piece[2]);
+        push_undirected_edge(edges, piece[2], piece[0]);
+    }
+}
+
+/// Clips a polygon (outer ring and holes) to `[0, EXTENT] × [0, EXTENT]` by
+/// triangulating, clipping each triangle to the tile box, cancelling shared
+/// interior edges, tracing simplified boundary rings, and pairing holes with
+/// their enclosing outer rings.
+fn clip_polygon_to_tile(mut polygon: GeometryCollection, t: &mut Tessellator) -> Vec<GeometryCollection> {
+    const USED: u64 = 1 << 63;
+    const PT_MASK: u64 = (1 << 28) - 1;
+
+    let Some(outer) = polygon.first() else { return Vec::new() };
+    if signed_area(outer) == 0.0 || !ring_overlaps_tile(outer) {
+        return Vec::new();
+    }
+    if polygon.len() > 1 {
+        let mut idx = 1;
+        while idx < polygon.len() {
+            if ring_overlaps_tile(&polygon[idx]) {
+                idx += 1;
+            } else {
+                polygon.swap_remove(idx);
+            }
+        }
+    }
+    limit_holes(&mut polygon, 500);
+    let points: Vec<_> = polygon.iter().flatten().copied().collect();
+    let raw_triangles = t.triangulate(&polygon);
+    let mut edges: Vec<u64> = Vec::with_capacity(raw_triangles.len() * 3);
+    for tri in raw_triangles {
+        clip_triangle_edges(tri.map(|i| points[i as usize]), &mut edges);
+    }
+    if edges.is_empty() {
+        return Vec::new();
+    }
+
+    // Cancel opposite half-edges and compact net boundary edges in place as
+    // `(start << 28) | end`.
+    edges.sort_unstable();
+    let mut write = 0usize;
+    let mut read = 0usize;
+    while read < edges.len() {
+        let key = edges[read] >> 1;
+        let (mut fwd, mut bwd) = (0usize, 0usize);
+        while read < edges.len() && (edges[read] >> 1) == key {
+            if edges[read] & 1 == 0 {
+                fwd += 1;
+            } else {
+                bwd += 1;
+            }
+            read += 1;
+        }
+        let lo = key >> 28;
+        let hi = key & PT_MASK;
+        for _ in 0..fwd.saturating_sub(bwd) {
+            edges[write] = (lo << 28) | hi;
+            write += 1;
+        }
+        for _ in 0..bwd.saturating_sub(fwd) {
+            edges[write] = (hi << 28) | lo;
+            write += 1;
+        }
+    }
+    edges.truncate(write);
+    if edges.is_empty() {
+        return Vec::new();
+    }
+
+    // Sort directed boundary edges by start vertex and trace closed rings.
+    edges.sort_unstable();
+    let mut outers: Vec<(f64, GeometryCollection)> = Vec::new();
+    let mut holes: Vec<GeometryCoordinates> = Vec::new();
+
+    for start_idx in 0..edges.len() {
+        if edges[start_idx] & USED != 0 {
+            continue;
+        }
+        let e = edges[start_idx];
+        edges[start_idx] = e | USED;
+        let start = (e >> 28) as u32;
+        let mut curr = (e & PT_MASK) as u32;
+        let mut prev = start;
+        let mut ring: GeometryCoordinates = vec![unpack_tile_point(start)];
+        while curr != start {
+            ring.push(unpack_tile_point(curr));
+            let range_start = edges.partition_point(|&x| ((x & !USED) >> 28) < u64::from(curr));
+            let mut range_end = range_start;
+            while range_end < edges.len() && ((edges[range_end] & !USED) >> 28) == u64::from(curr) {
+                range_end += 1;
+            }
+            let Some(next_idx) = pick_rightmost_edge(&edges, range_start..range_end, prev, curr) else {
+                break;
+            };
+            let next_e = edges[next_idx];
+            edges[next_idx] = next_e | USED;
+            prev = curr;
+            curr = (next_e & PT_MASK) as u32;
+        }
+        simplify_closed_ring(&mut ring);
+        if ring.len() < 3 {
+            continue;
+        }
+        let area = signed_area(&ring);
+        if area == 0.0 {
+            continue;
+        }
+        ring.push(ring[0]);
+        if area > 0.0 {
+            outers.push((area, GeometryCollection::from(vec![ring])));
+        } else {
+            holes.push(ring);
+        }
+    }
+
+    if outers.is_empty() {
+        return Vec::new();
+    }
+    if outers.len() == 1 {
+        for hole in holes {
+            outers[0].1.push(hole);
+        }
+    } else if !holes.is_empty() {
+        // Assign each hole to the smallest-area outer ring that contains it.
+        for hole in holes {
+            let probe = hole[0];
+            let owner = outers
+                .iter()
+                .enumerate()
+                .filter(|(_, (_, poly))| point_in_ring(probe, &poly[0]))
+                .min_by(|(_, (a, _)), (_, (b, _))| a.total_cmp(b))
+                .map(|(idx, _)| idx);
+            if let Some(idx) = owner {
+                outers[idx].1.push(hole);
+            }
+        }
+    }
+    outers.into_iter().map(|(_, poly)| poly).collect()
+}
+
+/// Picks the unused outgoing edge from `curr` with the sharpest right turn
+/// relative to `prev -> curr` (smallest CCW angle from `curr -> prev` in
+/// y-down coordinates), keeping the filled interior immediately to the right.
+fn pick_rightmost_edge(edges: &[u64], range: std::ops::Range<usize>, prev: u32, curr: u32) -> Option<usize> {
+    const USED: u64 = 1 << 63;
+    const PT_MASK: u64 = (1 << 28) - 1;
+
+    let mut first = None;
+    let mut count = 0usize;
+    for idx in range.clone() {
+        if edges[idx] & USED == 0 {
+            first = Some(idx);
+            count += 1;
+        }
+    }
+    if count <= 1 {
+        return first;
+    }
+    let prev = unpack_tile_point(prev);
+    let curr = unpack_tile_point(curr);
+    let back_x = f64::from(prev.x) - f64::from(curr.x);
+    let back_y = f64::from(prev.y) - f64::from(curr.y);
+    let mut best_idx = None;
+    let mut best_angle = f64::INFINITY;
+    for idx in range {
+        let e = edges[idx];
+        if e & USED != 0 {
+            continue;
+        }
+        let next = unpack_tile_point((e & PT_MASK) as u32);
+        let out_x = f64::from(next.x) - f64::from(curr.x);
+        let out_y = f64::from(next.y) - f64::from(curr.y);
+        let cross = back_x * out_y - back_y * out_x;
+        let dot = back_x * out_x + back_y * out_y;
+        let mut angle = (-cross).atan2(dot);
+        if angle <= 0.0 {
+            angle += TAU;
+        }
+        if angle < best_angle {
+            best_angle = angle;
+            best_idx = Some(idx);
+        }
+    }
+    best_idx
+}
+
+/// Drops consecutive collinear vertices from an open cycle of ring vertices.
+fn simplify_closed_ring(ring: &mut GeometryCoordinates) {
+    let is_collinear = |a: GeometryCoordinate, b: GeometryCoordinate, c: GeometryCoordinate| {
+        let abx = i64::from(b.x) - i64::from(a.x);
+        let aby = i64::from(b.y) - i64::from(a.y);
+        let bcx = i64::from(c.x) - i64::from(b.x);
+        let bcy = i64::from(c.y) - i64::from(b.y);
+        abx * bcy - aby * bcx == 0 && abx * bcx + aby * bcy >= 0
+    };
+    let mut write = 0usize;
+    for read in 0..ring.len() {
+        let p = ring[read];
+        while write >= 2 && is_collinear(ring[write - 2], ring[write - 1], p) {
+            write -= 1;
+        }
+        if write == 0 || ring[write - 1] != p {
+            ring[write] = p;
+            write += 1;
+        }
+    }
+    ring.truncate(write);
+    loop {
+        let n = ring.len();
+        if n < 3 {
+            break;
+        }
+        if is_collinear(ring[n - 2], ring[n - 1], ring[0]) {
+            ring.pop();
+        } else if is_collinear(ring[n - 1], ring[0], ring[1]) {
+            ring.remove(0);
+        } else {
+            break;
+        }
+    }
+}
+
+fn point_in_ring(p: GeometryCoordinate, ring: &[GeometryCoordinate]) -> bool {
+    let (px, py) = (f64::from(p.x), f64::from(p.y));
+    let mut inside = false;
+    for pair in ring.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        let (ax, ay) = (f64::from(a.x), f64::from(a.y));
+        let (bx, by) = (f64::from(b.x), f64::from(b.y));
+        if ((ay > py) != (by > py)) && (px < (bx - ax) * (py - ay) / (by - ay) + ax) {
+            inside = !inside;
+        }
+    }
+    inside
+}
+
 #[repr(transparent)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 pub(crate) struct Corner {
@@ -439,4 +808,63 @@ pub(crate) fn integral_table() -> Vec<f16> {
         }
     }
     table
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::layers::test_support::collection;
+
+    #[test]
+    fn clip_polygon_to_tile_simplifies_tile_border_and_opens_crossing_holes() {
+        let mut t = Tessellator::default();
+
+        // A rectangle crossing the right tile border simplifies to a 4-vertex
+        // closed rectangle without extra diagonal-crossing vertices on x = EXTENT.
+        let rect = collection(&[&[(4000, 1000), (9000, 1000), (9000, 7000), (4000, 7000), (4000, 1000)]]);
+        let parts = clip_polygon_to_tile(rect, &mut t);
+        assert_eq!(parts.len(), 1);
+        assert_eq!(parts[0].len(), 1);
+        assert_eq!(parts[0][0].len(), 5);
+        assert_eq!(signed_area(&parts[0][0]), 2.0 * (8192.0 - 4000.0) * 6000.0);
+
+        // A hole crossing the left tile border merges into the outer ring.
+        let with_crossing_hole = collection(&[
+            &[(-100, -100), (9000, -100), (9000, 9000), (-100, 9000), (-100, -100)],
+            &[(-50, 2000), (-50, 6000), (3000, 6000), (3000, 2000), (-50, 2000)],
+        ]);
+        let parts = clip_polygon_to_tile(with_crossing_hole, &mut t);
+        assert_eq!(parts.len(), 1);
+        assert_eq!(parts[0].len(), 1, "crossing hole becomes part of outer boundary");
+        assert_eq!(signed_area(&parts[0][0]), 2.0 * (8192.0 * 8192.0 - 3000.0 * 4000.0));
+    }
+
+    #[test]
+    fn clip_polygon_to_tile_splits_concave_polygon_and_pairs_holes() {
+        let mut t = Tessellator::default();
+
+        // U-shape extending above y = 0 splits into two pieces; the hole inside
+        // the right arm stays paired with the right arm.
+        let u_with_hole = collection(&[
+            &[
+                (1000, -500),
+                (7000, -500),
+                (7000, 4000),
+                (5000, 4000),
+                (5000, -100),
+                (3000, -100),
+                (3000, 4000),
+                (1000, 4000),
+                (1000, -500),
+            ],
+            &[(5500, 1000), (5500, 3000), (6500, 3000), (6500, 1000), (5500, 1000)],
+        ]);
+        let parts = clip_polygon_to_tile(u_with_hole, &mut t);
+        assert_eq!(parts.len(), 2);
+        let mut hole_counts: Vec<usize> = parts.iter().map(|p| p.len() - 1).collect();
+        hole_counts.sort_unstable();
+        assert_eq!(hole_counts, [0, 1]);
+        let total_area: f64 = parts.iter().flat_map(|p| p.iter()).map(|r| signed_area(r)).sum();
+        assert_eq!(total_area, 2.0 * (2.0 * 2000.0 * 4000.0 - 1000.0 * 2000.0));
+    }
 }

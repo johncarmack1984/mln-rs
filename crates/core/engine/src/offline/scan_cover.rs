@@ -4,9 +4,6 @@ use std::collections::{BTreeMap, VecDeque, btree_map};
 use std::iter::Peekable;
 
 use geo_types::{Coord, Geometry, LineString, MultiLineString, MultiPoint, MultiPolygon, Polygon};
-use i_overlay::core::fill_rule::FillRule;
-use i_overlay::core::overlay_rule::OverlayRule;
-use i_overlay::float::single::SingleFloatOverlay;
 use mln_style::crs::{WorldBox, WorldMapping};
 use mln_style::geometry::{FeatureType, Point, to_feature_type};
 use mln_style::hash::HashSet;
@@ -28,16 +25,15 @@ struct Bound {
 }
 
 impl Bound {
-    /// Compute the interpolated x coordinate at y for the current edge.
+    /// Compute the interpolated x coordinate at `yf` for the current edge.
     #[must_use]
-    fn interpolate(&self, y: u64) -> f64 {
+    fn interpolate(&self, yf: f64) -> f64 {
         let p0 = &self.points[self.current_point];
         let p1 = &self.points[self.current_point + 1];
 
         let dx = p1.x - p0.x;
         let dy = p1.y - p0.y;
         let x = p0.x;
-        let yf = y as f64;
         if dx == 0.0 {
             return x;
         } else if dy == 0.0 {
@@ -56,9 +52,9 @@ impl Bound {
 type PointList = Vec<Point<f64>>;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct TileSpan {
-    xmin: i64,
-    xmax: i64,
+struct FloatSpan {
+    xmin: f64,
+    xmax: f64,
     winding: i8,
 }
 
@@ -168,11 +164,44 @@ fn start_row(y: f64, max_tile: f64) -> u64 {
     clamp_f64(y, 0.0, max_tile).floor() as u64
 }
 
+fn push_bound(mut bnd: Bound, max_tile: u64, et: &mut BoundsMap, closed: bool, y_bounds: Option<(f64, f64)>) {
+    if bnd.points.len() < 2 {
+        return;
+    }
+    if closed && bnd.winding == 0 {
+        return;
+    }
+    let (Some(first), Some(last)) = (bnd.points.first().copied(), bnd.points.last().copied()) else {
+        return;
+    };
+    let start_y = if let Some((y_min, y_max)) = y_bounds {
+        if closed && (last.y <= y_min || first.y >= y_max || y_min >= y_max) {
+            return;
+        }
+        let num_edges = bnd.points.len() - 1;
+        while bnd.current_point + 1 < num_edges && bnd.points[bnd.current_point + 1].y <= y_min {
+            bnd.current_point += 1;
+        }
+        first.y.max(y_min)
+    } else {
+        first.y
+    };
+    // Projections may result in values beyond the bounds, clamp to max tile coordinates
+    let y = start_row(start_y, max_tile as f64);
+    et.entry(y).or_default().push(bnd);
+}
+
 /// Given a set of points (ring or list) representing a shape, compute a set
 /// of `Bound`s, where each `Bound` represents edges going from a local minima
 /// to a local maxima point. The `BoundsMap` is an edge table indexed on the
 /// starting Y-tile of each `Bound`.
-fn build_bounds_map(points: &mut PointList, max_tile: u64, et: &mut BoundsMap, closed: bool) {
+fn build_bounds_map(
+    points: &mut PointList,
+    max_tile: u64,
+    et: &mut BoundsMap,
+    closed: bool,
+    y_bounds: Option<(f64, f64)>,
+) {
     if points.len() < 2 {
         return;
     }
@@ -187,84 +216,88 @@ fn build_bounds_map(points: &mut PointList, max_tile: u64, et: &mut BoundsMap, c
         let to_max = create_bound_towards_maximum(points, &mut points_iter);
         let to_min = create_bound_towards_minimum(points, &mut points_iter);
 
-        if to_max.points.len() >= 2
-            && let Some(first) = to_max.points.first()
-        {
-            // Projections may result in values beyond the bounds, clamp to max tile coordinates
-            let y = start_row(first.y, max_tile as f64);
-            et.entry(y).or_default().push(to_max);
-        }
-        if to_min.points.len() >= 2
-            && let Some(first) = to_min.points.first()
-        {
-            let y = start_row(first.y, max_tile as f64);
-            et.entry(y).or_default().push(to_min);
-        }
+        push_bound(to_max, max_tile, et, closed, y_bounds);
+        push_bound(to_min, max_tile, et, closed, y_bounds);
     }
     debug_assert_eq!(points_iter, points.len());
-}
-
-fn update_span(xp: &mut TileSpan, x: f64) {
-    xp.xmin = std::cmp::min(xp.xmin, x.floor() as i64);
-    xp.xmax = std::cmp::max(xp.xmax, x.ceil() as i64);
 }
 
 /// Use the active bounds, an accumulation of all bounds that enter the y tile
 /// row, or start in that row.
 /// Iterate all points of a bound until it exits the row (or ends) and compute
-/// the set of X tiles it spans across. The winding direction of the bound is
-/// also captured for each span to later fill tiles between bounds for
+/// the continuous X interval it spans across. The winding direction of the
+/// bound is also captured for each span to later fill tiles between bounds for
 /// polygons.
-fn scan_row(y: u64, active_bounds: &mut Bounds, is_closed: bool) -> Vec<TileSpan> {
-    let mut tile_range: Vec<TileSpan> = Vec::with_capacity(active_bounds.len());
+fn scan_row(y: u64, active_bounds: &mut Bounds, is_closed: bool, y_bounds: Option<(f64, f64)>) -> Vec<FloatSpan> {
+    let (row_top, row_bot) = match y_bounds {
+        Some((y_min, y_max)) => ((y as f64).max(y_min), ((y + 1) as f64).min(y_max)),
+        None => (y as f64, (y + 1) as f64),
+    };
+    if is_closed && row_top >= row_bot {
+        active_bounds.clear();
+        return Vec::new();
+    }
 
-    // The bottom of the row.
-    let y1 = y + 1;
+    let mut spans: Vec<FloatSpan> = Vec::with_capacity(active_bounds.len());
     for b in active_bounds.iter_mut() {
-        let mut xp = TileSpan { xmin: i64::MAX, xmax: i64::MIN, winding: b.winding };
-        let mut x;
+        let mut xmin = f64::INFINITY;
+        let mut xmax = f64::NEG_INFINITY;
         let num_edges = b.points.len().saturating_sub(1);
+        if is_closed {
+            // Skip edges that end at or above `row_top` (including horizontal
+            // shelves lying on `row_top`), which do not enter `(row_top, row_bot)`.
+            while b.current_point < num_edges && b.points[b.current_point + 1].y <= row_top {
+                b.current_point += 1;
+            }
+        }
         while b.current_point < num_edges {
-            x = b.interpolate(y);
-            update_span(&mut xp, x);
+            let x = b.interpolate(row_top);
+            xmin = xmin.min(x);
+            xmax = xmax.max(x);
 
-            // If this edge ends beyond the current row, find the x-intercept
-            // where it exits the row
+            // If this edge ends beyond the current row (or at `row_bot` for a
+            // closed polygon, so a horizontal shelf on `row_bot` isn't pulled
+            // into this row), find the x-intercept where it exits the row.
             let p1 = b.points[b.current_point + 1];
-            if p1.y > y1 as f64 {
-                x = b.interpolate(y1);
-                update_span(&mut xp, x);
+            if p1.y > row_bot {
+                let x = b.interpolate(row_bot);
+                xmin = xmin.min(x);
+                xmax = xmax.max(x);
                 break;
-            } else if b.current_point == num_edges - 1 {
+            }
+            if is_closed && p1.y == row_bot {
+                xmin = xmin.min(p1.x);
+                xmax = xmax.max(p1.x);
+                b.current_point += 1;
+                break;
+            }
+            if b.current_point == num_edges - 1 {
                 // For last edge, consider x-intercept at the end of the edge.
-                x = p1.x;
-                update_span(&mut xp, x);
+                xmin = xmin.min(p1.x);
+                xmax = xmax.max(p1.x);
             }
             b.current_point += 1;
         }
-        // An open geometry (point or vertical line) on an exact tile-column
-        // boundary produces `floor(x) == ceil(x)`; assign it to column `floor(x)`.
-        if !is_closed && xp.xmin == xp.xmax {
-            xp.xmax = xp.xmin.saturating_add(1);
+        if xmin.is_finite() && xmax.is_finite() {
+            spans.push(FloatSpan { xmin, xmax, winding: b.winding });
         }
-        tile_range.push(xp);
     }
     // Erase bounds in the active table whose current edge ends inside this row,
     // or there are no more edges
     active_bounds.retain(|bound| {
-        !(bound.current_point == bound.points.len().saturating_sub(1)
-            && bound.points[bound.current_point].y <= y1 as f64)
+        !(bound.current_point == bound.points.len().saturating_sub(1) && bound.points[bound.current_point].y <= row_bot)
     });
-    // Sort the X-extents of each crossing bound by x_min, x_max
-    tile_range.sort_by_key(|span| (span.xmin, span.xmax));
+    // Sort the X-extents of each crossing bound by xmin, xmax
+    spans.sort_by(|a, b| a.xmin.total_cmp(&b.xmin).then_with(|| a.xmax.total_cmp(&b.xmax)));
 
-    tile_range
+    spans
 }
 
 /// The geometry visitor that builds the edge table, mapping each point through
 /// `project`.
 struct BuildBoundsMap<P> {
     max_tile: u64,
+    y_bounds: Option<(f64, f64)>,
     project: P,
 }
 
@@ -274,7 +307,7 @@ impl<P: Fn(Point<f64>) -> Point<f64>> BuildBoundsMap<P> {
         for &p in points {
             projected_points.push((self.project)(Point::from(p)));
         }
-        build_bounds_map(&mut projected_points, self.max_tile, et, closed);
+        build_bounds_map(&mut projected_points, self.max_tile, et, closed, self.y_bounds);
     }
 
     fn build_polygon_table(&self, polygon: &Polygon<f64>, et: &mut BoundsMap) {
@@ -332,12 +365,13 @@ impl<P: Fn(Point<f64>) -> Point<f64>> BuildBoundsMap<P> {
     }
 }
 
-/// Clips a world-square geometry to `valid` (always on `y`, and on `x` when
-/// `!wraps`), dropping out-of-bounds parts and preserving disconnected pieces
-/// of clipped concave polygons via `i_overlay`. When `wraps` is true, each
-/// point or connected component is also shifted by an integer world copy so
-/// its start lies in `[0, 1)`.
-fn clip_world_geometry(geom: &Geometry<f64>, valid: WorldBox, wraps: bool) -> Option<Geometry<f64>> {
+/// Prepares a world-square geometry for [`ScanCover`]: clips points and open
+/// lines to `valid` (always on `y`, and on `x` when `!wraps`), validates
+/// polygons for finite coordinates, and when `wraps` is true shifts each
+/// connected component by an integer world copy so its start lies in `[0, 1)`.
+/// Polygons are clipped against `valid` directly during scanline conversion
+/// rather than via boolean polygon clipping.
+fn prepare_world_geometry(geom: &Geometry<f64>, valid: WorldBox, wraps: bool) -> Option<Geometry<f64>> {
     let in_y = |y: f64| y.is_finite() && (valid.min.y..=valid.max.y).contains(&y);
     let in_x = |x: f64| x.is_finite() && (wraps || (valid.min.x..=valid.max.x).contains(&x));
     let shift_x = |x: f64, shift: f64| if wraps { x - shift } else { x };
@@ -356,73 +390,45 @@ fn clip_world_geometry(geom: &Geometry<f64>, valid: WorldBox, wraps: bool) -> Op
     };
 
     let to_ls = |pts: Vec<[f64; 2]>| LineString(pts.into_iter().map(|[x, y]| Coord { x, y }).collect());
-    let to_closed_ls = |mut pts: Vec<[f64; 2]>| {
-        if let (Some(&first), Some(&last)) = (pts.first(), pts.last())
-            && first != last
-        {
-            pts.push(first);
-        }
-        to_ls(pts)
-    };
 
-    let clip_poly = |poly: &Polygon<f64>| -> Vec<Polygon<f64>> {
+    let prepare_poly = |poly: &Polygon<f64>| -> Option<Polygon<f64>> {
         let shift = poly.exterior().0.first().map_or(0.0, |c| c.x.floor());
-        let mut subj: Vec<Vec<[f64; 2]>> = Vec::with_capacity(1 + poly.interiors().len());
+        let mut rings = Vec::with_capacity(1 + poly.interiors().len());
         let (mut min_x, mut max_x) = (f64::INFINITY, f64::NEG_INFINITY);
-        let mut all_inside = true;
+        let (mut min_y, mut max_y) = (f64::INFINITY, f64::NEG_INFINITY);
         for ring in std::iter::once(poly.exterior()).chain(poly.interiors()) {
             if !ring.0.iter().all(|c| c.x.is_finite() && c.y.is_finite()) {
-                return Vec::new();
+                return None;
             }
-            let mut contour: Vec<[f64; 2]> = ring.0.iter().map(|c| [shift_x(c.x, shift), c.y]).collect();
-            if contour.len() > 1 && contour.first() == contour.last() {
-                contour.pop();
-            }
-            if contour.len() < 3 {
+            let distinct =
+                if ring.0.len() > 1 && ring.0.first() == ring.0.last() { ring.0.len() - 1 } else { ring.0.len() };
+            if distinct < 3 {
                 continue;
             }
-            for &[x, y] in &contour {
-                min_x = min_x.min(x);
-                max_x = max_x.max(x);
-                if !in_x(x) || !in_y(y) {
-                    all_inside = false;
-                }
-            }
-            subj.push(contour);
+            let coords: Vec<Coord<f64>> = ring
+                .0
+                .iter()
+                .map(|c| {
+                    min_x = min_x.min(c.x);
+                    max_x = max_x.max(c.x);
+                    min_y = min_y.min(c.y);
+                    max_y = max_y.max(c.y);
+                    Coord { x: shift_x(c.x, shift), y: c.y }
+                })
+                .collect();
+            rings.push(LineString(coords));
         }
-        if subj.is_empty() || !(max_x - min_x).is_finite() {
-            return Vec::new();
+        if max_y <= valid.min.y || min_y >= valid.max.y || (!wraps && (max_x <= valid.min.x || min_x >= valid.max.x)) {
+            return None;
         }
-        // Preserve full f64 precision (avoiding i_overlay's integer grid) when
-        // the polygon already lies wholly within `valid`.
-        if all_inside {
-            let mut rings = subj.into_iter().map(to_closed_ls);
-            let Some(exterior) = rings.next() else {
-                return Vec::new();
-            };
-            return vec![Polygon::new(exterior, rings.collect())];
-        }
-        let (clip_min_x, clip_max_x) = if wraps { (min_x - 1.0, max_x + 1.0) } else { (valid.min.x, valid.max.x) };
-        let clip = [
-            [clip_min_x, valid.min.y],
-            [clip_max_x, valid.min.y],
-            [clip_max_x, valid.max.y],
-            [clip_min_x, valid.max.y],
-        ];
-        subj.overlay(&clip, OverlayRule::Intersect, FillRule::NonZero)
-            .into_iter()
-            .filter_map(|shape| {
-                let mut rings = shape.into_iter();
-                let exterior = to_closed_ls(rings.next()?);
-                let interiors = rings.map(to_closed_ls).collect();
-                Some(Polygon::new(exterior, interiors))
-            })
-            .collect()
+        let mut iter = rings.into_iter();
+        let exterior = iter.next()?;
+        Some(Polygon::new(exterior, iter.collect()))
     };
 
     match geom {
         Geometry::GeometryCollection(collection) => {
-            let kept: Vec<_> = collection.iter().filter_map(|g| clip_world_geometry(g, valid, wraps)).collect();
+            let kept: Vec<_> = collection.iter().filter_map(|g| prepare_world_geometry(g, valid, wraps)).collect();
             (!kept.is_empty()).then_some(Geometry::GeometryCollection(geo_types::GeometryCollection(kept)))
         }
         Geometry::Point(p) => (in_x(p.x()) && in_y(p.y())).then(|| {
@@ -466,20 +472,11 @@ fn clip_world_geometry(geom: &Geometry<f64>, valid: WorldBox, wraps: bool) -> Op
                 .collect();
             (!parts.is_empty()).then_some(Geometry::MultiLineString(MultiLineString(parts)))
         }
-        Geometry::Rect(r) => {
-            let polys = clip_poly(&r.to_polygon());
-            (!polys.is_empty()).then_some(Geometry::MultiPolygon(MultiPolygon(polys)))
-        }
-        Geometry::Triangle(t) => {
-            let polys = clip_poly(&t.to_polygon());
-            (!polys.is_empty()).then_some(Geometry::MultiPolygon(MultiPolygon(polys)))
-        }
-        Geometry::Polygon(p) => {
-            let polys = clip_poly(p);
-            (!polys.is_empty()).then_some(Geometry::MultiPolygon(MultiPolygon(polys)))
-        }
+        Geometry::Rect(r) => prepare_poly(&r.to_polygon()).map(Geometry::Polygon),
+        Geometry::Triangle(t) => prepare_poly(&t.to_polygon()).map(Geometry::Polygon),
+        Geometry::Polygon(p) => prepare_poly(p).map(Geometry::Polygon),
         Geometry::MultiPolygon(mp) => {
-            let polys: Vec<_> = mp.iter().flat_map(clip_poly).collect();
+            let polys: Vec<_> = mp.iter().filter_map(prepare_poly).collect();
             (!polys.is_empty()).then_some(Geometry::MultiPolygon(MultiPolygon(polys)))
         }
     }
@@ -493,10 +490,13 @@ type TileSpans = VecDeque<(i64, i64)>;
 /// A `BoundsMap` edge table is built from the input geometry, indexed by the
 /// starting tile row of each monotonic `Bound`. For each row, `active_bounds`
 /// aggregates all bounds entering or starting in that row and scans their x
-/// extents; closed polygons merge spans using the non-zero winding rule.
+/// extents; closed polygons merge spans using the non-zero winding rule and
+/// clip each row/span directly against the valid world bounds.
 struct ScanCover {
     max_tile: u64,
     is_closed: bool,
+    y_bounds: Option<(f64, f64)>,
+    x_bounds: Option<(f64, f64)>,
 
     /// The bounds map's entries not yet moved into `active_bounds`, in key
     /// order.
@@ -519,6 +519,8 @@ impl ScanCover {
         ScanCover {
             max_tile: Self::max_tile(z),
             is_closed: false,
+            y_bounds: None,
+            x_bounds: None,
             current_bounds: BoundsMap::new().into_iter().peekable(),
             active_bounds: Bounds::new(),
             tile_x_spans: TileSpans::new(),
@@ -530,42 +532,56 @@ impl ScanCover {
     /// The cover at zoom `z` of `geom` in tile coordinates.
     #[cfg(test)]
     fn new(z: u8, geom: &Geometry<f64>) -> ScanCover {
-        Self::build(z, geom, |p| p)
+        Self::build(z, geom, None, None, |p| p)
     }
 
     /// The cover at zoom `z` of `geom` in the world square of `world`, clipped
     /// to `world.valid_world_box()` (horizontally only when `!world.wraps()`).
-    /// Coordinates lying on the south (or, for non-wrapping CRSs, east) edge of
-    /// `world.valid_world_box()` are nudged into the adjacent in-bounds tile so
-    /// boundary geometries match
+    /// Open geometries lying on the south (or, for non-wrapping CRSs, east)
+    /// edge of `world.valid_world_box()` are nudged into the adjacent
+    /// in-bounds tile so boundary geometries match
     /// [`TileRange::from_world_box_for`](crate::tile::tile_range::TileRange::from_world_box_for).
     fn new_in_world_square(z: u8, geom: &Geometry<f64>, world: &WorldMapping) -> ScanCover {
         let valid = world.valid_world_box();
         let wraps = world.wraps();
-        let Some(clipped) = clip_world_geometry(geom, valid, wraps) else {
+        let Some(prepared) = prepare_world_geometry(geom, valid, wraps) else {
             return Self::empty(z);
         };
         let scale = 2f64.powi(i32::from(z));
-        Self::build(z, &clipped, |mut p: Point<f64>| {
-            if p.y == valid.max.y {
-                p.y = p.y.next_down().max(valid.min.y);
-            }
-            if !wraps && p.x == valid.max.x {
-                p.x = p.x.next_down().max(valid.min.x);
-            }
-            Point::new(p.x * scale, p.y * scale)
-        })
+        if to_feature_type(Some(&prepared)) == FeatureType::Polygon {
+            let y_bounds = Some((valid.min.y * scale, valid.max.y * scale));
+            let x_bounds = (!wraps).then_some((valid.min.x * scale, valid.max.x * scale));
+            Self::build(z, &prepared, y_bounds, x_bounds, |p: Point<f64>| Point::new(p.x * scale, p.y * scale))
+        } else {
+            Self::build(z, &prepared, None, None, |mut p: Point<f64>| {
+                if p.y == valid.max.y {
+                    p.y = p.y.next_down().max(valid.min.y);
+                }
+                if !wraps && p.x == valid.max.x {
+                    p.x = p.x.next_down().max(valid.min.x);
+                }
+                Point::new(p.x * scale, p.y * scale)
+            })
+        }
     }
 
-    fn build(z: u8, geom: &Geometry<f64>, project: impl Fn(Point<f64>) -> Point<f64>) -> ScanCover {
+    fn build(
+        z: u8,
+        geom: &Geometry<f64>,
+        y_bounds: Option<(f64, f64)>,
+        x_bounds: Option<(f64, f64)>,
+        project: impl Fn(Point<f64>) -> Point<f64>,
+    ) -> ScanCover {
         let is_closed = to_feature_type(Some(geom)) == FeatureType::Polygon;
         let max_tile = Self::max_tile(z);
 
-        let bounds_map = BuildBoundsMap { max_tile, project }.apply(geom);
+        let bounds_map = BuildBoundsMap { max_tile, y_bounds, project }.apply(geom);
         let empty = bounds_map.is_empty();
         let mut this = ScanCover {
             max_tile,
             is_closed,
+            y_bounds,
+            x_bounds,
             current_bounds: bounds_map.into_iter().peekable(),
             active_bounds: Bounds::new(),
             tile_x_spans: TileSpans::new(),
@@ -586,36 +602,139 @@ impl ScanCover {
     }
 
     /// Aggregate all bounds that start in or enter into the next `tile_y` row,
-    /// skipping empty rows between disjoint geometries, scan their x extents,
-    /// and merge spans using the non-zero winding rule for polygons.
+    /// skipping empty rows between disjoint geometries (or rows clipped empty
+    /// by `x_bounds`), scan their x extents, and merge spans using the
+    /// non-zero winding rule for polygons.
     fn next_row(&mut self) {
-        if let Some(&(first, _)) = self.current_bounds.peek()
-            && self.active_bounds.is_empty()
-            && first > self.tile_y
-        {
-            self.tile_y = first;
+        while self.tile_x_spans.is_empty() && self.tile_y < self.max_tile {
+            if let Some((_, y_max)) = self.y_bounds
+                && (self.tile_y as f64) >= y_max
+            {
+                break;
+            }
+            if self.active_bounds.is_empty() {
+                let Some(&(first, _)) = self.current_bounds.peek() else {
+                    break;
+                };
+                if first > self.tile_y {
+                    self.tile_y = first;
+                }
+            }
+            let tile_y = self.tile_y;
+            if let Some((_, bounds)) = self.current_bounds.next_if(|&(first, _)| first == tile_y) {
+                self.active_bounds.extend(bounds);
+            }
+            let xps = scan_row(self.tile_y, &mut self.active_bounds, self.is_closed, self.y_bounds);
+            if let Some((first, rest)) = xps.split_first() {
+                if self.is_closed {
+                    self.merge_closed_spans(first, rest);
+                } else {
+                    self.merge_open_spans(first, rest);
+                }
+            }
+            if self.tile_x_spans.is_empty() {
+                self.tile_y = self.next_excluded_row();
+            }
         }
-        let tile_y = self.tile_y;
-        if let Some((_, bounds)) = self.current_bounds.next_if(|&(first, _)| first == tile_y) {
-            self.active_bounds.extend(bounds);
+    }
+
+    /// Next row to inspect after a row produced no spans. When active closed
+    /// bounds all lie outside `x_bounds`, jumps straight to the earliest row
+    /// where a bound turns, crosses into `x_bounds`, or a new bound starts,
+    /// avoiding row-by-row scans across tall excluded regions at high zooms.
+    fn next_excluded_row(&mut self) -> u64 {
+        let next = self.tile_y + 1;
+        let Some((x_min, x_max)) = self.x_bounds else {
+            return next;
+        };
+        if !self.is_closed || self.active_bounds.is_empty() {
+            return next;
         }
-        let xps = scan_row(self.tile_y, &mut self.active_bounds, self.is_closed);
-        let Some((first, rest)) = xps.split_first() else {
-            return;
+        let mut jump = self.current_bounds.peek().map_or(self.max_tile, |&(first, _)| first);
+        if let Some((_, y_max)) = self.y_bounds {
+            jump = jump.min(y_max.ceil().max(0.0) as u64);
+        }
+        let next_y_f = next as f64;
+        for b in &self.active_bounds {
+            let (Some(&p0), Some(&p1)) = (b.points.get(b.current_point), b.points.get(b.current_point + 1)) else {
+                return next;
+            };
+            let x_next = b.interpolate(next_y_f);
+            let event_y = if (x_next <= x_min && p1.x <= x_min) || (x_next >= x_max && p1.x >= x_max) {
+                p1.y
+            } else if x_next < x_min && p1.x > x_min {
+                p0.y + (x_min - p0.x) * (p1.y - p0.y) / (p1.x - p0.x)
+            } else if x_next > x_max && p1.x < x_max {
+                p0.y + (x_max - p0.x) * (p1.y - p0.y) / (p1.x - p0.x)
+            } else {
+                return next;
+            };
+            let row = event_y.floor().max(0.0) as u64;
+            jump = jump.min(row);
+            if jump <= next {
+                return next;
+            }
+        }
+        jump.max(next)
+    }
+
+    fn merge_open_spans(&mut self, first: &FloatSpan, rest: &[FloatSpan]) {
+        let to_tile = |xp: &FloatSpan| {
+            let xmin = xp.xmin.floor() as i64;
+            let mut xmax = xp.xmax.ceil() as i64;
+            // An open geometry (point or vertical line) on an exact tile-column
+            // boundary produces `floor(x) == ceil(x)`; assign it to column `floor(x)`.
+            if xmin == xmax {
+                xmax = xmin.saturating_add(1);
+            }
+            (xmin, xmax)
+        };
+        let (mut x_min, mut x_max) = to_tile(first);
+        for xp in rest {
+            let (xmin, xmax) = to_tile(xp);
+            if xmin > x_max && xmax >= x_max {
+                self.tile_x_spans.push_back((x_min, x_max));
+                x_min = xmin;
+            }
+            x_max = std::cmp::max(x_max, xmax);
+        }
+        self.tile_x_spans.push_back((x_min, x_max));
+    }
+
+    fn merge_closed_spans(&mut self, first: &FloatSpan, rest: &[FloatSpan]) {
+        let mut push_span = |mut lo: f64, mut hi: f64| {
+            if let Some((x_min, x_max)) = self.x_bounds {
+                if hi <= x_min || lo >= x_max {
+                    return;
+                }
+                lo = lo.max(x_min);
+                hi = hi.min(x_max);
+            }
+            let tile_min = lo.floor() as i64;
+            let tile_max = hi.ceil() as i64;
+            if tile_min < tile_max {
+                if let Some(last) = self.tile_x_spans.back_mut()
+                    && tile_min <= last.1
+                {
+                    last.1 = last.1.max(tile_max);
+                } else {
+                    self.tile_x_spans.push_back((tile_min, tile_max));
+                }
+            }
         };
 
         let mut x_min = first.xmin;
         let mut x_max = first.xmax;
         let mut nz_rule: i32 = i32::from(first.winding);
         for xp in rest {
-            if (!self.is_closed || nz_rule == 0) && xp.xmin > x_max && xp.xmax >= x_max {
-                self.tile_x_spans.push_back((x_min, x_max));
+            if nz_rule == 0 && xp.xmin > x_max && xp.xmax >= x_max {
+                push_span(x_min, x_max);
                 x_min = xp.xmin;
             }
             nz_rule += i32::from(xp.winding);
-            x_max = std::cmp::max(x_max, xp.xmax);
+            x_max = x_max.max(xp.xmax);
         }
-        self.tile_x_spans.push_back((x_min, x_max));
+        push_span(x_min, x_max);
     }
 }
 
@@ -865,6 +984,67 @@ mod tests {
         cover_world_geometry(&poly, &WorldMapping::default(), 4, |id| tiles.push(id));
         // Tile (4, 8, 8) lies strictly inside the inner ring [0.3, 0.7]^2 -> [4.8, 11.2]^2.
         assert!(tiles.contains(&cn(4, 8, 8)), "interior tile must remain filled under non-zero rule");
+    }
+
+    #[test]
+    fn clipped_concave_polygon_does_not_bridge_disconnected_pieces() {
+        // U-shape whose connecting bar lies north of y = 0; only the two
+        // disjoint arms enter [0, 1]^2, leaving the middle gap uncovered.
+        let u_shape = Geometry::Polygon(polygon(vec![line(&[
+            (0.1, -0.2),
+            (0.9, -0.2),
+            (0.9, 0.5),
+            (0.7, 0.5),
+            (0.7, -0.1),
+            (0.3, -0.1),
+            (0.3, 0.5),
+            (0.1, 0.5),
+            (0.1, -0.2),
+        ])]));
+        let mut tiles = Vec::new();
+        cover_world_geometry(&u_shape, &WorldMapping::default(), 4, |id| tiles.push(id));
+        assert!(tiles.contains(&cn(4, 2, 0)));
+        assert!(tiles.contains(&cn(4, 12, 0)));
+        assert!(!tiles.contains(&cn(4, 8, 0)), "gap between arms must stay empty on top row");
+
+        // C-shape whose connecting bar lies west of x_min = 2.0 on a bounded
+        // non-wrapping plane; the middle row between the two arms must stay empty
+        // and scanning must still reach the bottom arm.
+        let c_shape = Geometry::Polygon(polygon(vec![line(&[
+            (0.0, 1.0),
+            (6.0, 1.0),
+            (6.0, 2.0),
+            (1.0, 2.0),
+            (1.0, 4.0),
+            (6.0, 4.0),
+            (6.0, 5.0),
+            (0.0, 5.0),
+            (0.0, 1.0),
+        ])]));
+        let covered: Vec<_> = ScanCover::build(3, &c_shape, Some((0.0, 8.0)), Some((2.0, 8.0)), |p| p).collect();
+        assert!(covered.contains(&(2, 1)));
+        assert!(covered.contains(&(5, 1)));
+        assert!(covered.contains(&(2, 4)));
+        assert!(covered.contains(&(5, 4)));
+        assert!(!covered.iter().any(|&(_, y)| y == 2 || y == 3), "middle gap rows must stay empty");
+        assert!(!covered.iter().any(|&(x, _)| x < 2), "columns west of x_min must be excluded");
+
+        // At high zoom, a tall excluded gap between arms jumps past excluded
+        // rows without walking O(2^z) rows.
+        let s = f64::from(1u32 << 22);
+        let tall_c = Geometry::Polygon(polygon(vec![line(&[
+            (-10.0, 1.0),
+            (3.0, 1.0),
+            (3.0, 2.0),
+            (-1.0, 2.0),
+            (-1.0, s - 2.0),
+            (3.0, s - 2.0),
+            (3.0, s - 1.0),
+            (-10.0, s - 1.0),
+            (-10.0, 1.0),
+        ])]));
+        let tall: Vec<_> = ScanCover::build(22, &tall_c, Some((0.0, s)), Some((0.0, s)), |p| p).collect();
+        assert_eq!(tall, vec![(0, 1), (1, 1), (2, 1), (0, (1 << 22) - 2), (1, (1 << 22) - 2), (2, (1 << 22) - 2)]);
     }
 
     #[test]
