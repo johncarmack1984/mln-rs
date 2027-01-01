@@ -801,14 +801,10 @@ mod hash {
 
     use super::{Reader, Wire, Writer, write_len};
 
-    /// foldhash's hasher, with a fixed seed in the benchmarks' builds, as
-    /// `mln_style::hash`'s.
-    #[cfg(not(mln_bench_fixed_hash))]
-    pub(crate) type Hasher = foldhash::fast::RandomState;
-    #[cfg(mln_bench_fixed_hash)]
-    pub(crate) type Hasher = foldhash::fast::FixedState;
+    /// The hasher for this crate's own tables, matching `mln_style::hash`.
+    pub(crate) type Hasher = rustc_hash::FxBuildHasher;
 
-    /// std's map, with foldhash's hasher for this crate's own tables.
+    /// std's map, with this crate's default hasher.
     #[expect(clippy::disallowed_types, reason = "impls for every hasher, mln_style's among them")]
     pub(crate) type HashMap<K, V, S = Hasher> = std::collections::HashMap<K, V, S>;
 

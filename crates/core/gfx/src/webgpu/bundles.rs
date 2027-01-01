@@ -14,7 +14,7 @@ use std::collections::VecDeque;
 use std::hash::{BuildHasher, Hash, Hasher};
 
 use crate::gpu::{BindingsId, Draw, GeometryId, PipelineId, ResourceId};
-use crate::util_hash::{HashMap, HashSet, RandomState};
+use crate::util_hash::{HashMap, HashSet, HashState};
 
 /// Minimum draws in a constant-dynamic-state run before bundling pays off.
 /// WebGPU is primarily targeted at browsers, where JS/IPC encoding overhead
@@ -105,7 +105,7 @@ pub enum Lookup<'a, B> {
 /// Bounded LRU cache of render bundles with 2-hit promotion hysteresis
 /// and reverse-dependency eviction on resource destruction.
 pub struct BundleCache<F, B> {
-    hasher: RandomState,
+    hasher: HashState,
     tick: u64,
     live: usize,
     entries: Vec<Option<CachedBundle<F, B>>>,
@@ -120,7 +120,7 @@ pub struct BundleCache<F, B> {
 impl<F, B> Default for BundleCache<F, B> {
     fn default() -> Self {
         Self {
-            hasher: RandomState::default(),
+            hasher: HashState::default(),
             tick: 0,
             live: 0,
             entries: Vec::new(),

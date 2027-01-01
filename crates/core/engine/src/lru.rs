@@ -5,12 +5,12 @@ use std::borrow::Borrow;
 use std::hash::Hash;
 
 use hashlink::LinkedHashMap;
-use mln_style::hash::RandomState;
+use mln_style::hash::HashState;
 
 /// An O(1) least-recently-used cache bounded by both total entry weight
 /// (`budget`) and entry count (`max_entries`).
 pub(crate) struct Lru<K, V> {
-    map: LinkedHashMap<K, (V, u64), RandomState>,
+    map: LinkedHashMap<K, (V, u64), HashState>,
     weight: u64,
     budget: u64,
     max_entries: usize,
@@ -37,7 +37,7 @@ where
     /// (`max_entries`).
     #[must_use]
     pub(crate) fn with_limits(budget: u64, max_entries: usize) -> Self {
-        Lru { map: LinkedHashMap::with_hasher(RandomState::default()), weight: 0, budget, max_entries }
+        Lru { map: LinkedHashMap::with_hasher(HashState::default()), weight: 0, budget, max_entries }
     }
 
     /// Current weight budget.

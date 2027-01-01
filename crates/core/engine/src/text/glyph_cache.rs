@@ -5,7 +5,7 @@ use std::hash::{BuildHasher, Hash, Hasher};
 use std::sync::{Arc, Weak};
 
 use mln_style::collections::VecMap;
-use mln_style::hash::{HashMap, RandomState};
+use mln_style::hash::{HashMap, HashState};
 use parking_lot::Mutex;
 
 use crate::text::glyph::{Glyph, GlyphID};
@@ -23,10 +23,7 @@ const MIN_SWEEP: usize = 4096;
 #[derive(Default)]
 pub struct GlyphCache {
     inner: Mutex<Inner>,
-    /// Glyphs come from the network: a seed of the cache's own (fixed only
-    /// in the benchmarks' builds) keeps their hashes from being chosen to
-    /// collide.
-    hasher: RandomState,
+    hasher: HashState,
 }
 
 #[derive(Default)]

@@ -20,19 +20,13 @@ pub fn hash(values: &[u64]) -> u64 {
     seed
 }
 
-/// The hasher of [`HashMap`] and [`HashSet`]: foldhash's, seeded for each
-/// process. The benchmarks' builds (`tools/bench/profile.toml`) set the
-/// `mln_bench_fixed_hash` cfg, which gives every map the same seed, so that a
-/// benchmark does the same work every run.
-#[cfg(not(mln_bench_fixed_hash))]
-pub type RandomState = foldhash::fast::RandomState;
-#[cfg(mln_bench_fixed_hash)]
-pub type RandomState = foldhash::fast::FixedState;
+/// The hasher of [`HashMap`] and [`HashSet`], matching `mln_style::hash`.
+pub type HashState = rustc_hash::FxBuildHasher;
 
-/// A [`std::collections::HashMap`] with [`RandomState`].
+/// A [`std::collections::HashMap`] with [`HashState`].
 #[expect(clippy::disallowed_types, reason = "the alias that names it")]
-pub type HashMap<K, V> = std::collections::HashMap<K, V, RandomState>;
+pub type HashMap<K, V> = std::collections::HashMap<K, V, HashState>;
 
-/// A [`std::collections::HashSet`] with [`RandomState`].
+/// A [`std::collections::HashSet`] with [`HashState`].
 #[expect(clippy::disallowed_types, reason = "the alias that names it")]
-pub type HashSet<T> = std::collections::HashSet<T, RandomState>;
+pub type HashSet<T> = std::collections::HashSet<T, HashState>;

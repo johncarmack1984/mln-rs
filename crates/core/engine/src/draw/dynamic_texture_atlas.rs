@@ -11,7 +11,7 @@ use mln_gfx::types::TexturePixelType;
 use mln_style::bitmap::PremultipliedImage;
 use mln_style::collections::VecSet;
 use mln_style::geometry::Point;
-use mln_style::hash::{HashMap, RandomState};
+use mln_style::hash::{HashMap, HashState};
 use mln_style::image::{StyleImage, StyleImageSource};
 use mln_style::size::Size;
 use parking_lot::Mutex;
@@ -519,8 +519,8 @@ impl DynamicTextureAtlas {
         glyph_positions: &mut GlyphPositions,
     ) -> (ImagePage, bool) {
         let mut positions = (
-            ImagePositions::with_capacity_and_hasher(icons.len(), RandomState::default()),
-            ImagePositions::with_capacity_and_hasher(patterns.len(), RandomState::default()),
+            ImagePositions::with_capacity_and_hasher(icons.len(), HashState::default()),
+            ImagePositions::with_capacity_and_hasher(patterns.len(), HashState::default()),
         );
         // An image larger than the largest page gets no position, like a
         // missing image.

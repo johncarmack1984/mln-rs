@@ -44,9 +44,9 @@ dsl = []
 
 [dependencies]
 cheap-ruler = { workspace = true, optional = true }
-foldhash.workspace = true
 geo-types.workspace = true
 mln_wire = { workspace = true, features = ["geo-types"] }
+rustc-hash.workspace = true
 smallvec.workspace = true
 thiserror.workspace = true
 web-time.workspace = true

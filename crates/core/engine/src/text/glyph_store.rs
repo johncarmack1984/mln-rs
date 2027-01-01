@@ -62,7 +62,7 @@ use std::sync::{Arc, Weak};
 use hashlink::LinkedHashMap;
 use mln_style::collections::{VecMap, VecSet};
 use mln_style::error::Error;
-use mln_style::hash::{HashMap, HashSet, RandomState};
+use mln_style::hash::{HashMap, HashSet, HashState};
 use mln_style::{i18n, sort};
 
 use crate::exec::pool::TaskGroup;
@@ -344,14 +344,14 @@ fn cache_entry_bytes(glyph: &Glyph) -> usize {
 
 /// Strong references held for reuse between tiles.
 struct BitmapCache<K> {
-    map: LinkedHashMap<K, Arc<Glyph>, RandomState>,
+    map: LinkedHashMap<K, Arc<Glyph>, HashState>,
     bytes: usize,
     budget: usize,
 }
 
 impl<K: Copy + Eq + std::hash::Hash> BitmapCache<K> {
     fn new(budget: usize) -> Self {
-        BitmapCache { map: LinkedHashMap::with_hasher(RandomState::default()), bytes: 0, budget }
+        BitmapCache { map: LinkedHashMap::with_hasher(HashState::default()), bytes: 0, budget }
     }
 
     fn get(&mut self, key: K) -> Option<Arc<Glyph>> {

@@ -8,7 +8,7 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use mln_style::expression::Expr;
-use mln_style::hash::{HashMap, RandomState};
+use mln_style::hash::{HashMap, HashState};
 use mln_style::layer::{LayerStyle, LayerTypeInfo};
 use mln_style::types::VisibilityType;
 
@@ -131,7 +131,7 @@ pub(crate) fn group_layers_with_transforms(layers: &[Arc<EvaluatedLayer>], trans
     let mut group_map: GroupMap = Vec::with_capacity(layers.len());
     // The first group with each key hash, and for each group the next
     // group with its key's hash.
-    let mut first: HashMap<u64, usize> = HashMap::with_capacity_and_hasher(layers.len(), RandomState::default());
+    let mut first: HashMap<u64, usize> = HashMap::with_capacity_and_hasher(layers.len(), HashState::default());
     let mut next: Vec<Option<usize>> = Vec::with_capacity(layers.len());
 
     for layer in layers {

@@ -301,7 +301,7 @@ mod borrowed {
 
     use super::{Convertible, Error};
     use crate::feature::Value;
-    use crate::hash::{HashSet, RandomState};
+    use crate::hash::{HashSet, HashState};
 
     pub(super) fn member<'a, 'ctx>(
         entries: &'a [(Cow<'ctx, str>, BorrowedValue<'ctx>)],
@@ -314,7 +314,7 @@ mod borrowed {
         if entries.len() <= 16 {
             entries.iter().enumerate().any(|(i, (name, _))| entries[..i].iter().any(|(earlier, _)| earlier == name))
         } else {
-            let mut seen = HashSet::with_capacity_and_hasher(entries.len(), RandomState::default());
+            let mut seen = HashSet::with_capacity_and_hasher(entries.len(), HashState::default());
             !entries.iter().all(|(name, _)| seen.insert(&**name))
         }
     }

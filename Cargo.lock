@@ -2840,12 +2840,12 @@ name = "mln-rs-gfx"
 version = "0.0.28"
 dependencies = [
  "bytemuck",
- "foldhash 0.2.0",
  "js-sys",
  "libloading 0.9.1",
  "ohos-window-sys",
  "parking_lot",
  "raw-window-handle",
+ "rustc-hash 2.1.5",
  "sha2",
  "slotmap",
  "tempfile",
@@ -3164,7 +3164,6 @@ dependencies = [
  "approx",
  "cheap-ruler",
  "fixed_decimal",
- "foldhash 0.2.0",
  "geo-types",
  "icu_collator",
  "icu_decimal",
@@ -3180,6 +3179,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "parking_lot",
  "rstest",
+ "rustc-hash 2.1.5",
  "smallvec",
  "thiserror 2.0.24",
  "unicode-properties",
@@ -3289,12 +3289,12 @@ name = "mln-rs-wire"
 version = "0.0.28"
 dependencies = [
  "bytemuck",
- "foldhash 0.2.0",
  "geo-types",
  "glam",
  "js-sys",
  "mln-rs-wire-derive",
  "parking_lot",
+ "rustc-hash 2.1.5",
  "wasm-bindgen",
  "web-sys",
 ]

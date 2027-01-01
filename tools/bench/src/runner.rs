@@ -43,14 +43,13 @@ pub(crate) fn warm_up(binary: &Path, scenarios: &[&Scenario]) -> Result<(), Stri
     Ok(())
 }
 
-/// Fails unless this binary was built as `profile.toml` builds it, with the
-/// libraries' hash maps seeded alike in every process.
+/// Fails unless this binary was built as `profile.toml` builds it.
 pub(crate) fn check_build() -> Result<(), String> {
-    if mln_style::hash::SEED_IS_FIXED {
+    if cfg!(mln_bench_fixed_hash) {
         Ok(())
     } else {
-        Err("this build lacks tools/bench/profile.toml's `--cfg mln_bench_fixed_hash`, without which hash maps \
-             hash differently in every run: build with `--config tools/bench/profile.toml`, and without RUSTFLAGS"
+        Err("this build lacks tools/bench/profile.toml's `--cfg mln_bench_fixed_hash`: \
+             build with `--config tools/bench/profile.toml`, and without RUSTFLAGS"
             .to_owned())
     }
 }
