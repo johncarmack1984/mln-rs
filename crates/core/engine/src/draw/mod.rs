@@ -123,10 +123,11 @@ pub mod ground {
         point_bounds, point_center,
     };
 
-    /// The GLSL snippets of the ground: `ground_visibility!()`, which a
-    /// program that hides behind the ground declares.
+    /// GLSL ground helpers.
     pub mod glsl {
-        pub use mln_plugin::terrain_glsl_ground_visibility as ground_visibility;
+        use mln_gfx::shaders::source::GlslSection;
+
+        pub const GROUND_VISIBILITY: GlslSection = mln_gfx::glsl_section!(mln_plugin::shaders::GROUND_VISIBILITY_GLSL);
     }
 
     /// HLSL ground helpers.
@@ -134,14 +135,14 @@ pub mod ground {
         pub const GROUND_VISIBILITY: &str = mln_gfx::minify_hlsl!(mln_plugin::shaders::GROUND_VISIBILITY_HLSL);
     }
 
-    /// [`glsl`]'s snippets in MSL.
+    /// MSL ground helpers.
     pub mod msl {
-        pub use mln_plugin::terrain_msl_ground_visibility as ground_visibility;
+        pub const GROUND_VISIBILITY: &str = mln_gfx::minify_msl!(mln_plugin::shaders::GROUND_VISIBILITY_MSL);
     }
 
-    /// [`glsl`]'s snippets in WGSL.
+    /// WGSL ground helpers.
     pub mod wgsl {
-        pub use mln_plugin::terrain_wgsl_ground_visibility as ground_visibility;
+        pub const GROUND_VISIBILITY: &str = mln_gfx::minify_wgsl!(mln_plugin::shaders::GROUND_VISIBILITY_WGSL);
     }
 }
 
@@ -155,10 +156,9 @@ pub mod shadow {
         ShadowTileReceiver, globe_light_position, light_position,
     };
 
-    /// GLSL shadow projection and sampling snippets (`shadow_project!()` and
-    /// `shadow_sample!()`).
+    /// GLSL shadow helpers.
     pub mod glsl {
-        pub use crate::{shadow_glsl_project as shadow_project, shadow_glsl_sample as shadow_sample};
+        pub use crate::render::shadow::glsl::{ENDIF, IFDEF_SHADOWS, SHADOW_PROJECT, SHADOW_SAMPLE};
     }
 
     /// HLSL shadow helpers.
@@ -166,13 +166,13 @@ pub mod shadow {
         pub use crate::render::shadow::hlsl::{SHADOW_PROJECT, SHADOW_SAMPLE};
     }
 
-    /// MSL shadow projection and sampling snippets.
+    /// MSL shadow helpers.
     pub mod msl {
-        pub use crate::{shadow_msl_project as shadow_project, shadow_msl_sample as shadow_sample};
+        pub use crate::render::shadow::msl::{SHADOW_PROJECT, SHADOW_SAMPLE};
     }
 
-    /// WGSL shadow projection and sampling snippets.
+    /// WGSL shadow helpers.
     pub mod wgsl {
-        pub use crate::{shadow_wgsl_project as shadow_project, shadow_wgsl_sample as shadow_sample};
+        pub use crate::render::shadow::wgsl::{SHADOW_PROJECT, SHADOW_SAMPLE};
     }
 }

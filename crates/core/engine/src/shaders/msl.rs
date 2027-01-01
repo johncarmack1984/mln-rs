@@ -2,10 +2,11 @@
 
 use mln_gfx::shaders::source::MslSource;
 
-pub(crate) const ATMOSPHERE: MslSource = mln_gfx::minify_msl_source!(MslSource {
+pub(crate) const ATMOSPHERE: MslSource = MslSource {
     vertex_main_function: r"vertexMain",
     fragment_main_function: r"fragmentMain",
-    source: r"
+    source: &[mln_gfx::minify_msl!(
+        r"
 
 struct AtmosphereFragmentStage {
     float4 position [[position, invariant]];
@@ -167,14 +168,16 @@ half4 fragment fragmentMain(AtmosphereFragmentStage in [[stage_in]] MLN_FRAGMENT
     const float alpha = max(rayleigh.a + halo.a - rayleigh.a * halo.a, max(rgb.r, max(rgb.g, rgb.b)));
     return half4(float4(rgb, alpha));
 }
-",
+"
+    )],
     fast_math: true,
-});
+};
 
-pub(crate) const CLIPPING_MASK: MslSource = mln_gfx::minify_msl_source!(MslSource {
+pub(crate) const CLIPPING_MASK: MslSource = MslSource {
     vertex_main_function: r"vertexMain",
     fragment_main_function: r"fragmentMain",
-    source: r"
+    source: &[mln_gfx::minify_msl!(
+        r"
 
 struct FragmentStage {
     float4 position [[position, invariant]];
@@ -192,14 +195,16 @@ FragmentStage vertex vertexMain(VertexStage in [[stage_in]] MLN_VERTEX_BINDINGS)
 half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS) {
     return half4(1.0);
 }
-",
+"
+    )],
     fast_math: true,
-});
+};
 
-pub(crate) const GLOBE_DEPTH: MslSource = mln_gfx::minify_msl_source!(MslSource {
+pub(crate) const GLOBE_DEPTH: MslSource = MslSource {
     vertex_main_function: r"vertexMain",
     fragment_main_function: r"fragmentMain",
-    source: r"
+    source: &[mln_gfx::minify_msl!(
+        r"
 
 struct FragmentStage {
     float4 position [[position, invariant]];
@@ -214,17 +219,19 @@ FragmentStage vertex vertexMain(VertexStage in [[stage_in]] MLN_VERTEX_BINDINGS)
 half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS) {
     return half4(0.0);
 }
-",
+"
+    )],
     fast_math: true,
-});
+};
 
 /// A layer's texture, the size of the frame, composited onto it
 /// texel for texel, with its opacity and, for the blend modes that no blend
 /// function expresses, against a copy of the frame (`backdrop`).
-pub(crate) const LAYER_COMPOSITE: MslSource = mln_gfx::minify_msl_source!(MslSource {
+pub(crate) const LAYER_COMPOSITE: MslSource = MslSource {
     vertex_main_function: r"vertexMain",
     fragment_main_function: r"fragmentMain",
-    source: r"
+    source: &[mln_gfx::minify_msl!(
+        r"
 
 struct FragmentStage {
     float4 position [[position, invariant]];
@@ -326,14 +333,16 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS)
     }
     return half4(composite(src, backdrop.read(texel), props.blend));
 }
-",
+"
+    )],
     fast_math: true,
-});
+};
 
-pub(crate) const SKY: MslSource = mln_gfx::minify_msl_source!(MslSource {
+pub(crate) const SKY: MslSource = MslSource {
     vertex_main_function: r"vertexMain",
     fragment_main_function: r"fragmentMain",
-    source: r"
+    source: &[mln_gfx::minify_msl!(
+        r"
 
 struct SkyFragmentStage {
     float4 position [[position, invariant]];
@@ -389,17 +398,19 @@ half4 fragment fragmentMain(SkyFragmentStage in [[stage_in]] MLN_FRAGMENT_BINDIN
 
     return half4(color * mix(1.0, opacity, sky.sky_blend));
 }
-",
+"
+    )],
     fast_math: true,
-});
+};
 
 /// A video frame's planes, drawn into a texture of the frame's size: each
 /// fragment samples the planes where its texel is, and turns a YUV sample
 /// into RGB.
-pub(crate) const VIDEO_FRAME: MslSource = mln_gfx::minify_msl_source!(MslSource {
+pub(crate) const VIDEO_FRAME: MslSource = MslSource {
     vertex_main_function: r"vertexMain",
     fragment_main_function: r"fragmentMain",
-    source: r"
+    source: &[mln_gfx::minify_msl!(
+        r"
 
 struct FragmentStage {
     float4 position [[position, invariant]];
@@ -431,6 +442,7 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS)
     return half4(half3(channels), half(sample0.a));
 #endif
 }
-",
+"
+    )],
     fast_math: true,
-});
+};

@@ -70,33 +70,40 @@ mod wgsl;
 
 /// The terrain's programs and the blocks they read, which the terrain keeps
 /// with its text, and its surface's prelude in each language, for a program
-/// that reads the surface as the terrain's programs do: `ground_height!()`,
-/// with `terrain_props!()` in GLSL, and the prelude as one text in WGSL. A
-/// surface (`surface!`) covers its color with the fog of the paint
-/// parameters, which its program reads in its fragment stage.
+/// that reads the surface as the terrain's programs do: `GROUND_HEIGHT` (or
+/// `TERRAIN_PROPS` in GLSL) and `TERRAIN_PRELUDE` in WGSL. A surface
+/// (`surface!`) covers its color with the fog of the paint parameters, which
+/// its program reads in its fragment stage.
 pub mod terrain {
     pub use crate::render::terrain::{programs, ubo};
 
     pub mod glsl {
-        pub use crate::render::terrain::glsl::TERRAIN_DECLARATIONS;
-        pub use crate::{
-            terrain_glsl_ground_height as ground_height, terrain_glsl_surface as surface,
-            terrain_glsl_terrain_props as terrain_props,
+        pub use crate::render::terrain::glsl::{
+            SURFACE_FRAGMENT_HEAD, SURFACE_LIGHTING, SURFACE_SLOPE, SURFACE_VERTEX_HEAD, SURFACE_VERTEX_TAIL,
+            TERRAIN_DECLARATIONS, TERRAIN_PROPS,
         };
+        pub use crate::terrain_glsl_surface as surface;
     }
 
     /// HLSL terrain helpers.
     pub mod hlsl {
-        pub use crate::render::terrain::hlsl::{GROUND_HEIGHT, SURFACE_LIGHTING, SURFACE_SLOPE, TERRAIN};
+        pub use crate::render::terrain::hlsl::{
+            GROUND_HEIGHT, SURFACE_LIGHTING, SURFACE_SLOPE, SURFACE_VERTEX_HEAD, SURFACE_VERTEX_TAIL, TERRAIN,
+        };
         pub use crate::terrain_hlsl_surface as surface;
     }
 
     pub mod msl {
-        pub use crate::{terrain_msl_ground_height as ground_height, terrain_msl_surface as surface};
+        pub use crate::render::terrain::msl::{
+            GROUND_HEIGHT, SURFACE_LIGHTING, SURFACE_SLOPE, SURFACE_VERTEX_HEAD, SURFACE_VERTEX_TAIL,
+        };
+        pub use crate::terrain_msl_surface as surface;
     }
 
     pub mod wgsl {
-        pub use crate::render::terrain::wgsl::TERRAIN_PRELUDE;
+        pub use crate::render::terrain::wgsl::{
+            SURFACE_LIGHTING, SURFACE_SLOPE, SURFACE_VERTEX_HEAD, SURFACE_VERTEX_TAIL, TERRAIN_PRELUDE,
+        };
         pub use crate::terrain_wgsl_surface as surface;
     }
 }

@@ -4,7 +4,8 @@
 use mln_gfx::shaders::source::{GlslEsDeclarations, GlslEsSource, GlslSource};
 
 pub(crate) const RASTER: GlslSource = GlslSource {
-    vertex: r"
+    vertex: &[mln_gfx::glsl_section!(
+        r"
 
 MLN_LOC(0) out highp vec3 v_pos0;
 #ifdef RASTER_FADE
@@ -52,8 +53,10 @@ void main() {
 #endif
     v_fade = vec2(MLN_drawableVector_fade_t, MLN_drawableVector_fade_opacity);
 }
-",
-    fragment: r"
+"
+    )],
+    fragment: &[mln_gfx::glsl_section!(
+        r"
 
 MLN_LOC(0) in highp vec3 v_pos0;
 #ifdef RASTER_FADE
@@ -112,7 +115,8 @@ void main() {
 #endif
     fragColor = mln_fog(mln_light(out_color, ndotl, props.lighting_mix), gl_FragCoord.w);
 }
-",
+"
+    )],
 };
 
-pub(crate) const RASTER_ES: GlslEsSource = mln_gfx::glsl_es_source!(RASTER, &GlslEsDeclarations::DEFAULT);
+pub(crate) const RASTER_ES: GlslEsSource = RASTER.es(&GlslEsDeclarations::DEFAULT);

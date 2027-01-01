@@ -2,25 +2,22 @@
 
 use mln_gfx::shaders::source::MslSource;
 
-use crate::layers::pattern::msl::pattern_pos;
+use crate::layers::pattern::MSL_PATTERN_POS;
 
 /// `round_corner`, where a vertex of a fill with rounded corners is.
-macro_rules! round_corner {
-    () => {
-        r"
+const ROUND_CORNER: &str = mln_gfx::minify_msl!(
+    r"
 // Where the vertex at `pos` is with the corners rounded `distance` tile units
 // from them: `arc` is how it moves with the distance (`FillArcVertex`).
 float2 round_corner(float2 pos, float4 arc, float distance) {
     return pos + arc.xy / 16384.0 * clamp(distance, arc.w, arc.z);
 }
 "
-    };
-}
+);
 
 /// `outline_corner`, the corner of an instanced fill outline's quad.
-macro_rules! outline_corner {
-    () => {
-        r"
+const OUTLINE_CORNER: &str = mln_gfx::minify_msl!(
+    r"
 // The width of the outline in pixels.
 constant float LINE_WIDTH = 2.0;
 
@@ -75,8 +72,7 @@ OutlineCorner outline_corner(float4 start, float4 end, short2 corner, float2 wor
     return result;
 }
 "
-    };
-}
+);
 
 /// Shared `FragmentStage` for pattern fills and instanced pattern fill outlines.
 macro_rules! pattern_stage {
@@ -112,9 +108,8 @@ struct FragmentStage {
 }
 
 /// Shared pattern bounds and display-size setup in pattern fill vertex stages.
-macro_rules! pattern_vertex_setup {
-    () => {
-        r"
+const PATTERN_VERTEX_SETUP: &str = mln_gfx::minify_msl!(
+    r"
     device const FillPatternDrawableUBO& drawable = drawableVector[uboIndex];
     device const FillPatternTilePropsUBO& tileProps = tilePropsVector[uboIndex];
 
@@ -140,28 +135,10 @@ macro_rules! pattern_vertex_setup {
     const float2 display_size_a = (pattern_from.zw - pattern_from.xy) / pixel_ratio_a;
     const float2 display_size_b = (pattern_to.zw - pattern_to.xy) / pixel_ratio_b;
 "
-    };
-}
+);
 
-/// Shared fragment stage for pattern fills and instanced pattern fill outlines.
-macro_rules! pattern_fragment {
-    (fill) => {
-        pattern_fragment!(@body "", "")
-    };
-    (outline) => {
-        pattern_fragment!(
-            @body
-            r"
-    // The outline fades over a pixel from the line, as in the GL and Vulkan shaders.
-    const float dist = length(in.v_pos - in.position.xy);
-    const float alpha = 1.0 - smoothstep(0.0, 1.0, dist);
-",
-            " * alpha"
-        )
-    };
-    (@body $fragment_alpha:expr, $alpha_mul:expr) => {
-        concat!(
-            r"
+const PATTERN_FRAGMENT_HEAD: &str = mln_gfx::minify_msl!(
+    r"
 half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS) {
     device const FillPatternTilePropsUBO& tileProps = tilePropsVector[uboIndex];
 
@@ -207,24 +184,11 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS)
         const float2 pos2 = atlas_pos(pattern_tl_b / tileProps.texsize, (pattern_br_b - pattern_tl_b) / tileProps.texsize * imagecoord_b);
         color2 = image.sample(image_sampler, pos2);
     }
-",
-            $fragment_alpha,
-            r"
-    float4 shaded;
-    if (tileProps.sdf > 0.5) {
-        const float sdf_edge = (256.0 - 64.0) / 256.0;
-        const float sdf_gamma_a = max(fwidth(color1.a) * 0.5, 1.0 / 255.0 / 16.0);
-        const float sdf_gamma_b = max(fwidth(color2.a) * 0.5, 1.0 / 255.0 / 16.0);
-        const float sdf_alpha_a = smoothstep(sdf_edge - sdf_gamma_a, sdf_edge + sdf_gamma_a, color1.a);
-        const float sdf_alpha_b = smoothstep(sdf_edge - sdf_gamma_b, sdf_edge + sdf_gamma_b, color2.a);
-        shaded = float4(mix(color * sdf_alpha_a, color * sdf_alpha_b, props.fade)",
-            $alpha_mul,
-            r" * opacity);
-    } else {
-        shaded = float4(mix(color1, color2, props.fade)",
-            $alpha_mul,
-            r" * opacity);
-    }
+"
+);
+
+const PATTERN_FRAGMENT_FINISH: &str = mln_gfx::minify_msl!(
+    r"
 #if defined(PROJECTION_GLOBE)
     const float ndotl = mln_globe_ndotl(in.globe_normal, paintParams);
 #else
@@ -233,20 +197,19 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS)
     return half4(mln_fog_at(mln_light(shaded, ndotl, props.lighting_mix, paintParams), in.position.w, in.position.xy, paintParams));
 }
 "
-        )
-    };
-}
+);
 
 /// The pattern fill outline, drawn as an instance of a quad per segment.
-pub(crate) const FILL_OUTLINE_PATTERN_INSTANCED: MslSource = mln_gfx::minify_msl_source!(MslSource {
+pub(crate) const FILL_OUTLINE_PATTERN_INSTANCED: MslSource = MslSource {
     vertex_main_function: r"vertexMain",
     fragment_main_function: r"fragmentMain",
-    source: concat!(
-        pattern_pos!(),
-        round_corner!(),
-        pattern_stage!("    float2 v_pos;\n"),
-        outline_corner!(),
-        r"
+    source: &[
+        MSL_PATTERN_POS,
+        ROUND_CORNER,
+        mln_gfx::minify_msl!(pattern_stage!("    float2 v_pos;\n")),
+        OUTLINE_CORNER,
+        mln_gfx::minify_msl!(
+            r"
 FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_VERTEX_BINDINGS) {
 #ifndef ROUNDED_CORNERS
     const float2 start = float2(vertx.outline_pos);
@@ -261,9 +224,11 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_
     if (all(start == end)) {
         return { .position = float4(0.0) };
     }
-",
-        pattern_vertex_setup!(),
-        r"
+"
+        ),
+        PATTERN_VERTEX_SETUP,
+        mln_gfx::minify_msl!(
+            r"
     const OutlineCorner corner = outline_corner(projectTile(start, start, projectionVector[uboIndex]),
                                                 projectTile(end, end, projectionVector[uboIndex]),
                                                 vertx.pos, paintParams.world_size);
@@ -291,19 +256,35 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_
 #endif
     };
 }
-",
-        pattern_fragment!(outline),
-    ),
-    fast_math: true,
-});
-
-/// The fill outline, drawn as an instance of a quad per segment.
-// The outlines' fragment stage, and the corner of a segment's quad
-// (`outline_corner`).
-macro_rules! outline_stages {
-    () => {
-        concat!(
+"
+        ),
+        PATTERN_FRAGMENT_HEAD,
+        mln_gfx::minify_msl!(
             r"
+    // The outline fades over a pixel from the line, as in the GL and Vulkan shaders.
+    const float dist = length(in.v_pos - in.position.xy);
+    const float alpha = 1.0 - smoothstep(0.0, 1.0, dist);
+    float4 shaded;
+    if (tileProps.sdf > 0.5) {
+        const float sdf_edge = (256.0 - 64.0) / 256.0;
+        const float sdf_gamma_a = max(fwidth(color1.a) * 0.5, 1.0 / 255.0 / 16.0);
+        const float sdf_gamma_b = max(fwidth(color2.a) * 0.5, 1.0 / 255.0 / 16.0);
+        const float sdf_alpha_a = smoothstep(sdf_edge - sdf_gamma_a, sdf_edge + sdf_gamma_a, color1.a);
+        const float sdf_alpha_b = smoothstep(sdf_edge - sdf_gamma_b, sdf_edge + sdf_gamma_b, color2.a);
+        shaded = float4(mix(color * sdf_alpha_a, color * sdf_alpha_b, props.fade) * alpha * opacity);
+    } else {
+        shaded = float4(mix(color1, color2, props.fade) * alpha * opacity);
+    }
+"
+        ),
+        PATTERN_FRAGMENT_FINISH,
+    ],
+    fast_math: true,
+};
+
+/// The outlines' fragment stage and `FragmentStage` struct.
+const OUTLINE_FRAGMENT: &str = mln_gfx::minify_msl!(
+    r"
 struct FragmentStage {
     float4 position [[position, invariant]];
     float2 pos;
@@ -317,9 +298,7 @@ struct FragmentStage {
     float3 globe_normal;
 #endif
 };
-",
-            outline_corner!(),
-            r"
+
 half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS) {
     // The outline fades over a pixel from the line, as in the GLSL shaders.
     const float dist = length(in.pos - in.position.xy);
@@ -345,24 +324,21 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS)
     return half4(mln_fog_at(mln_light(float4(color * opacity * half(alpha)), ndotl, props.lighting_mix, paintParams), in.position.w, in.position.xy, paintParams));
 }
 "
-        )
-    };
-}
+);
 
 // An instance of the outline shaders is a segment of an outline: a vertex
 // and the end of its segment, which the same vertices and a buffer of the
 // ends provide. The quad's corner is the vertex. Metal draws no lines wider
 // than 1 px, so it draws every outline with these.
-pub(crate) const FILL_OUTLINE_INSTANCED: MslSource = mln_gfx::minify_msl_source!(MslSource {
+pub(crate) const FILL_OUTLINE_INSTANCED: MslSource = MslSource {
     vertex_main_function: r"vertexMain",
     fragment_main_function: r"fragmentMain",
-    source: concat!(
-        r"
-
-",
-        outline_stages!(),
-        round_corner!(),
-        r"
+    source: &[
+        OUTLINE_CORNER,
+        OUTLINE_FRAGMENT,
+        ROUND_CORNER,
+        mln_gfx::minify_msl!(
+            r"
 FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_VERTEX_BINDINGS) {
 
     device const FillOutlineDrawableUBO& drawable = drawableVector[uboIndex];
@@ -397,21 +373,23 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_
 #endif
     };
 }
-
 "
-    ),
+        ),
+    ],
     fast_math: true,
-});
+};
 
 // The pulled outlines read the same vertices, ends and paint values by
 // vertex index, four vertices a segment, as storage buffers
 // (`FILL_OUTLINE_PULLED`'s `outlineVertices` and on).
-pub(crate) const FILL_OUTLINE_PULLED: MslSource = mln_gfx::minify_msl_source!(MslSource {
+pub(crate) const FILL_OUTLINE_PULLED: MslSource = MslSource {
     vertex_main_function: r"vertexMain",
     fragment_main_function: r"fragmentMain",
-    source: concat!(
-        outline_stages!(),
-        r"
+    source: &[
+        OUTLINE_CORNER,
+        OUTLINE_FRAGMENT,
+        mln_gfx::minify_msl!(
+            r"
 FragmentStage vertex vertexMain(uint vertex_id [[vertex_id]], uint instance_id [[instance_id]] MLN_VERTEX_BINDINGS) {
     // Four vertices a segment, in the order of the instanced quad's corners:
     // a vertex of the fill and the end of the segment that starts there. The draw's
@@ -448,21 +426,25 @@ FragmentStage vertex vertexMain(uint vertex_id [[vertex_id]], uint instance_id [
     };
 }
 "
-    ),
+        ),
+    ],
     fast_math: true,
-});
+};
 
-pub(crate) const FILL_PATTERN: MslSource = mln_gfx::minify_msl_source!(MslSource {
+pub(crate) const FILL_PATTERN: MslSource = MslSource {
     vertex_main_function: r"vertexMain",
     fragment_main_function: r"fragmentMain",
-    source: concat!(
-        pattern_pos!(),
-        round_corner!(),
-        pattern_stage!(),
-        r"
-FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_VERTEX_BINDINGS) {",
-        pattern_vertex_setup!(),
-        r"
+    source: &[
+        MSL_PATTERN_POS,
+        ROUND_CORNER,
+        mln_gfx::minify_msl!(pattern_stage!()),
+        mln_gfx::minify_msl!(
+            r"
+FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_VERTEX_BINDINGS) {"
+        ),
+        PATTERN_VERTEX_SETUP,
+        mln_gfx::minify_msl!(
+            r"
 #ifndef ROUNDED_CORNERS
     const float2 pos = float2(vertx.pos);
 #else
@@ -490,18 +472,36 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_
 #endif
     };
 }
-",
-        pattern_fragment!(fill),
-    ),
+"
+        ),
+        PATTERN_FRAGMENT_HEAD,
+        mln_gfx::minify_msl!(
+            r"
+    float4 shaded;
+    if (tileProps.sdf > 0.5) {
+        const float sdf_edge = (256.0 - 64.0) / 256.0;
+        const float sdf_gamma_a = max(fwidth(color1.a) * 0.5, 1.0 / 255.0 / 16.0);
+        const float sdf_gamma_b = max(fwidth(color2.a) * 0.5, 1.0 / 255.0 / 16.0);
+        const float sdf_alpha_a = smoothstep(sdf_edge - sdf_gamma_a, sdf_edge + sdf_gamma_a, color1.a);
+        const float sdf_alpha_b = smoothstep(sdf_edge - sdf_gamma_b, sdf_edge + sdf_gamma_b, color2.a);
+        shaded = float4(mix(color * sdf_alpha_a, color * sdf_alpha_b, props.fade) * opacity);
+    } else {
+        shaded = float4(mix(color1, color2, props.fade) * opacity);
+    }
+"
+        ),
+        PATTERN_FRAGMENT_FINISH,
+    ],
     fast_math: true,
-});
+};
 
-pub(crate) const FILL: MslSource = mln_gfx::minify_msl_source!(MslSource {
+pub(crate) const FILL: MslSource = MslSource {
     vertex_main_function: r"vertexMain",
     fragment_main_function: r"fragmentMain",
-    source: concat!(
-        round_corner!(),
-        r"
+    source: &[
+        ROUND_CORNER,
+        mln_gfx::minify_msl!(
+            r"
 
 struct FragmentStage {
     float4 position [[position, invariant]];
@@ -561,6 +561,7 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS)
     return half4(mln_fog_at(mln_light(float4(color * opacity), ndotl, props.lighting_mix, paintParams), in.position.w, in.position.xy, paintParams));
 }
 "
-    ),
+        ),
+    ],
     fast_math: true,
-});
+};

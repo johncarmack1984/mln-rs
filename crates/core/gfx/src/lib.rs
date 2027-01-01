@@ -124,31 +124,6 @@ macro_rules! minify_wgsl {
     };
 }
 
-/// Minifies a [`shaders::source::WgslSource`] at compile time when the `wgsl`
-/// feature and [`shaders::minify::ENABLED`] are on.
-#[macro_export]
-#[doc(hidden)]
-macro_rules! minify_wgsl_source {
-    (@opt $field:expr) => {
-        if $field.is_some() {
-            Some($crate::minify_wgsl!(match $field {
-                Some(s) => s,
-                None => "",
-            }))
-        } else {
-            None
-        }
-    };
-    ($source:expr) => {{
-        const __SRC: &$crate::shaders::source::WgslSource = &$source;
-        $crate::shaders::source::WgslSource {
-            vertex: $crate::minify_wgsl_source!(@opt __SRC.vertex),
-            fragment: $crate::minify_wgsl_source!(@opt __SRC.fragment),
-            prelude: $crate::minify_wgsl_source!(@opt __SRC.prelude),
-        }
-    }};
-}
-
 /// Minifies a GLSL ES snippet at compile time when the `glsl-es` feature and
 /// [`shaders::minify::ENABLED`] are on, returns it verbatim in debug builds
 /// with `glsl-es` enabled, or yields `""` when `glsl-es` is disabled.
@@ -160,22 +135,18 @@ macro_rules! minify_glsl_es {
     };
 }
 
-/// Builds a compile-time minified [`shaders::source::GlslEsSource`] from a
-/// [`shaders::source::GlslSource`] and its [`shaders::source::GlslEsDeclarations`].
-///
-/// The original `GlslSource` stays untouched for offline Vulkan SPIR-V
-/// generation (`mln_glsl`).
+/// Builds a [`shaders::source::GlslSection`] holding raw GLSL when `glsl` is
+/// enabled (for offline Vulkan SPIR-V generation) and compile-time minified
+/// GLSL ES when `glsl-es` is enabled.
 #[macro_export]
 #[doc(hidden)]
-macro_rules! glsl_es_source {
-    ($source:expr, $declarations:expr) => {{
-        const __SRC: &$crate::shaders::source::GlslSource = &$source;
-        $crate::shaders::source::GlslEsSource {
-            vertex: $crate::minify_glsl_es!(__SRC.vertex),
-            fragment: $crate::minify_glsl_es!(__SRC.fragment),
-            declarations: $declarations,
-        }
-    }};
+macro_rules! glsl_section {
+    ($source:expr) => {
+        $crate::shaders::source::GlslSection::from_parts(
+            if $crate::shaders::source::Sources::GLSL_ENABLED { $source } else { "" },
+            $crate::minify_glsl_es!($source),
+        )
+    };
 }
 
 /// Minifies an MSL snippet at compile time when the `msl` feature and
@@ -187,22 +158,6 @@ macro_rules! minify_msl {
     ($source:expr) => {
         $crate::minify_shader!($crate::shaders::source::Sources::MSL_ENABLED, false, $source)
     };
-}
-
-/// Minifies an [`shaders::source::MslSource`] at compile time when the `msl`
-/// feature and [`shaders::minify::ENABLED`] are on.
-#[macro_export]
-#[doc(hidden)]
-macro_rules! minify_msl_source {
-    ($source:expr) => {{
-        const __SRC: &$crate::shaders::source::MslSource = &$source;
-        $crate::shaders::source::MslSource {
-            vertex_main_function: __SRC.vertex_main_function,
-            fragment_main_function: __SRC.fragment_main_function,
-            source: $crate::minify_msl!(__SRC.source),
-            fast_math: __SRC.fast_math,
-        }
-    }};
 }
 
 /// Minifies an HLSL snippet at compile time when the `hlsl` feature and

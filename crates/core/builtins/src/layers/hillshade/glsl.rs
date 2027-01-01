@@ -1,11 +1,10 @@
 //! The GLSL (for Vulkan, OpenGL, and OpenGL ES) of the hillshades'
 //! programs.
 
-use mln_gfx::shaders::source::{GlslEsDeclarations, GlslEsSource, GlslSource};
+use mln_gfx::shaders::source::{GlslEsDeclarations, GlslEsSource, GlslSection, GlslSource};
 
-macro_rules! hillshade_common {
-    () => {
-        r"
+const HILLSHADE_COMMON: GlslSection = mln_gfx::glsl_section!(
+    r"
 #define STANDARD 0
 #define COMBINED 1
 #define IGOR 2
@@ -61,12 +60,10 @@ vec4 standard_hillshade(vec2 deriv) {
     return props.accent * accent_weight + shade_color;
 }
 "
-    };
-}
+);
 
-macro_rules! hillshade_all_methods {
-    () => {
-        r"
+const HILLSHADE_ALL_METHODS: GlslSection = mln_gfx::glsl_section!(
+    r"
 // Basic directional hillshade (Method 4: BASIC)
 vec4 basic_hillshade(vec2 deriv) {
     deriv = deriv * props.exaggeration * 2.0;
@@ -175,37 +172,15 @@ vec4 hillshade_color(vec2 deriv) {
     }
 }
 "
-    };
-}
-
-macro_rules! hillshade_shading {
-    () => {
-        concat!(hillshade_common!(), hillshade_all_methods!())
-    };
-    (specialize_standard) => {
-        concat!(
-            hillshade_common!(),
-            r"
-#ifdef HILLSHADE_STANDARD
-vec4 hillshade_color(vec2 deriv) {
-    return standard_hillshade(deriv);
-}
-#else
-",
-            hillshade_all_methods!(),
-            r"
-#endif
-"
-        )
-    };
-}
+);
 
 /// The DEM, which GL ES samples at `highp`.
 const HILLSHADE_PREPARE_DECLARATIONS: GlslEsDeclarations =
     GlslEsDeclarations { highp_samplers: &["image"], ..GlslEsDeclarations::DEFAULT };
 
 pub(crate) const HILLSHADE: GlslSource = GlslSource {
-    vertex: r"
+    vertex: &[mln_gfx::glsl_section!(
+        r"
 
 MLN_LOC(0) out highp vec2 v_pos;
 // Past 0 on a cap to a pole, whose vertex at the pole has 1.
@@ -226,9 +201,11 @@ void main() {
 #endif
     v_cap = float(a_pos.y) < GLOBE_POLE_NORTH_Y || float(a_pos.y) > GLOBE_POLE_SOUTH_Y ? 1.0 : 0.0;
 }
-",
-    fragment: concat!(
-        r"
+"
+    )],
+    fragment: &[
+        mln_gfx::glsl_section!(
+            r"
 
 MLN_LOC(0) in highp vec2 v_pos;
 MLN_LOC(1) in float v_cap;
@@ -236,9 +213,12 @@ MLN_LOC(1) in float v_cap;
 MLN_LOC(2) in highp vec3 v_globe_normal;
 #endif
 
-",
-        hillshade_shading!(),
-        r"
+"
+        ),
+        HILLSHADE_COMMON,
+        HILLSHADE_ALL_METHODS,
+        mln_gfx::glsl_section!(
+            r"
 void main() {
     highp vec2 dim = vec2(textureSize(u_image, 0));
     highp vec2 sample_pos = (v_pos * (dim - 2.0) + 1.0) / dim;
@@ -295,13 +275,15 @@ void main() {
     fragColor = mln_fog(mln_light(hillshade_color(deriv), ndotl, props.lighting_mix), gl_FragCoord.w);
 }
 "
-    ),
+        ),
+    ],
 };
 
-pub(crate) const HILLSHADE_ES: GlslEsSource = mln_gfx::glsl_es_source!(HILLSHADE, &GlslEsDeclarations::DEFAULT);
+pub(crate) const HILLSHADE_ES: GlslEsSource = HILLSHADE.es(&GlslEsDeclarations::DEFAULT);
 
 pub(crate) const HILLSHADE_PREPARE: GlslSource = GlslSource {
-    vertex: r"
+    vertex: &[mln_gfx::glsl_section!(
+        r"
 
 MLN_LOC(0) out vec2 v_pos;
 
@@ -312,8 +294,10 @@ void main() {
     float scale = (tileProps.dimension.x - 2.0) / tileProps.dimension.x;
     v_pos = vec2(a_texture_pos) / 8192.0 * scale + epsilon;
 }
-",
-    fragment: r"#ifdef GL_ES
+"
+    )],
+    fragment: &[mln_gfx::glsl_section!(
+        r"#ifdef GL_ES
 precision highp float;
 #endif
 
@@ -382,11 +366,11 @@ void main() {
         1.0,
         1.0), 0.0, 1.0);
 }
-",
+"
+    )],
 };
 
-pub(crate) const HILLSHADE_PREPARE_ES: GlslEsSource =
-    mln_gfx::glsl_es_source!(HILLSHADE_PREPARE, &HILLSHADE_PREPARE_DECLARATIONS);
+pub(crate) const HILLSHADE_PREPARE_ES: GlslEsSource = HILLSHADE_PREPARE.es(&HILLSHADE_PREPARE_DECLARATIONS);
 
 pub(crate) const TERRAIN_HILLSHADE: GlslSource = mln_engine::shaders::terrain::glsl::surface!(
     r"
@@ -418,7 +402,24 @@ MLN_LOC(4) out highp vec4 v_neighbors;
 MLN_LOC(3) in highp vec3 v_stretch_cap;
 MLN_LOC(4) in highp vec4 v_neighbors;
 ",
-    hillshade_shading!(specialize_standard),
+    [
+        HILLSHADE_COMMON,
+        mln_gfx::glsl_section!(
+            r"
+#ifdef HILLSHADE_STANDARD
+vec4 hillshade_color(vec2 deriv) {
+    return standard_hillshade(deriv);
+}
+#else
+"
+        ),
+        HILLSHADE_ALL_METHODS,
+        mln_gfx::glsl_section!(
+            r"
+#endif
+"
+        ),
+    ],
     r"
     vec4 color = texture(u_drape, v_drape_pos);
     vec4 below = vec4(0.0);
@@ -452,5 +453,4 @@ const TERRAIN_HILLSHADE_DECLARATIONS: GlslEsDeclarations = GlslEsDeclarations {
     ..mln_engine::shaders::terrain::glsl::TERRAIN_DECLARATIONS
 };
 
-pub(crate) const TERRAIN_HILLSHADE_ES: GlslEsSource =
-    mln_gfx::glsl_es_source!(TERRAIN_HILLSHADE, &TERRAIN_HILLSHADE_DECLARATIONS);
+pub(crate) const TERRAIN_HILLSHADE_ES: GlslEsSource = TERRAIN_HILLSHADE.es(&TERRAIN_HILLSHADE_DECLARATIONS);

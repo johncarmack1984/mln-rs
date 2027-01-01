@@ -1,10 +1,9 @@
 //! The MSL of the circles' program.
 
-use mln_engine::draw::ground::msl::ground_visibility;
+use mln_engine::draw::ground::msl::GROUND_VISIBILITY;
 use mln_gfx::shaders::source::MslSource;
 
-const CIRCLE_SOURCE: &str = concat!(
-    ground_visibility!(),
+const CIRCLE_SOURCE: &str = mln_gfx::minify_msl!(
     r"
 
 struct FragmentStage {
@@ -239,12 +238,12 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS)
 #endif
     return half4(mln_fog_at(mln_light(shaded, ndotl, props.lighting_mix, paintParams), in.position.w, in.position.xy, paintParams));
 }
-",
+"
 );
 
-pub(crate) const CIRCLE: MslSource = mln_gfx::minify_msl_source!(MslSource {
+pub(crate) const CIRCLE: MslSource = MslSource {
     vertex_main_function: r"vertexMain",
     fragment_main_function: r"fragmentMain",
-    source: CIRCLE_SOURCE,
+    source: &[GROUND_VISIBILITY, CIRCLE_SOURCE],
     fast_math: true,
-});
+};

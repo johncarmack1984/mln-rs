@@ -343,7 +343,7 @@ mod tests {
         let helpers = program.sources.vertex_prelude;
         if let Some(wgsl) = program.sources.wgsl {
             let mut set = BTreeSet::new();
-            for text in [wgsl.prelude, wgsl.vertex, wgsl.fragment].into_iter().flatten() {
+            for text in wgsl.prelude.iter().chain(wgsl.vertex).chain(wgsl.fragment) {
                 set.extend(tested_defines(text));
             }
             set.extend(tested_defines(helpers.wgsl));
@@ -351,7 +351,9 @@ mod tests {
         }
         if let Some(msl) = program.sources.msl {
             let mut tested = tested_defines(helpers.msl);
-            tested.extend(tested_defines(msl.source));
+            for section in msl.source {
+                tested.extend(tested_defines(section));
+            }
             targets.push(("msl", tested));
         }
         if let Some(hlsl) = program.sources.hlsl {
@@ -363,14 +365,18 @@ mod tests {
             targets.push(("hlsl", set));
         }
         if let Some(glsl) = program.sources.glsl {
-            let mut set = tested_defines(glsl.vertex);
-            set.extend(tested_defines(glsl.fragment));
+            let mut set = BTreeSet::new();
+            for section in glsl.vertex.iter().chain(glsl.fragment) {
+                set.extend(tested_defines(section.glsl()));
+            }
             set.extend(tested_defines(helpers.glsl));
             targets.push(("glsl", set));
         }
         if let Some(glsl_es) = program.sources.glsl_es {
-            let mut set = tested_defines(glsl_es.vertex);
-            set.extend(tested_defines(glsl_es.fragment));
+            let mut set = BTreeSet::new();
+            for section in glsl_es.vertex.iter().chain(glsl_es.fragment) {
+                set.extend(tested_defines(section.glsl_es()));
+            }
             set.extend(tested_defines(helpers.glsl_es));
             targets.push(("glsl_es", set));
         }
@@ -504,28 +510,28 @@ mod tests {
             assert_eq!(minified_len(helpers.msl, false), helpers.msl.len(), "{} vertex_prelude.msl", program.name);
             assert_eq!(minified_len(helpers.hlsl, false), helpers.hlsl.len(), "{} vertex_prelude.hlsl", program.name);
             if let Some(wgsl) = program.sources.wgsl {
-                for (stage, text) in [("prelude", wgsl.prelude), ("vertex", wgsl.vertex), ("fragment", wgsl.fragment)] {
-                    if let Some(text) = text {
-                        assert_eq!(minified_len(text, true), text.len(), "{} wgsl.{stage}", program.name);
+                for (stage, sections) in
+                    [("prelude", wgsl.prelude), ("vertex", wgsl.vertex), ("fragment", wgsl.fragment)]
+                {
+                    for (i, text) in sections.iter().enumerate() {
+                        assert_eq!(minified_len(text, true), text.len(), "{} wgsl.{stage}[{i}]", program.name);
                     }
                 }
             }
             if let Some(glsl_es) = program.sources.glsl_es {
-                assert_eq!(
-                    minified_len(glsl_es.vertex, false),
-                    glsl_es.vertex.len(),
-                    "{} glsl_es.vertex",
-                    program.name
-                );
-                assert_eq!(
-                    minified_len(glsl_es.fragment, false),
-                    glsl_es.fragment.len(),
-                    "{} glsl_es.fragment",
-                    program.name
-                );
+                for (i, section) in glsl_es.vertex.iter().enumerate() {
+                    let text = section.glsl_es();
+                    assert_eq!(minified_len(text, false), text.len(), "{} glsl_es.vertex[{i}]", program.name);
+                }
+                for (i, section) in glsl_es.fragment.iter().enumerate() {
+                    let text = section.glsl_es();
+                    assert_eq!(minified_len(text, false), text.len(), "{} glsl_es.fragment[{i}]", program.name);
+                }
             }
             if let Some(msl) = program.sources.msl {
-                assert_eq!(minified_len(msl.source, false), msl.source.len(), "{} msl.source", program.name);
+                for (i, section) in msl.source.iter().enumerate() {
+                    assert_eq!(minified_len(section, false), section.len(), "{} msl.source[{i}]", program.name);
+                }
             }
             if let Some(hlsl) = program.sources.hlsl {
                 assert_eq!(minified_len(hlsl.shared, false), hlsl.shared.len(), "{} hlsl.shared", program.name);

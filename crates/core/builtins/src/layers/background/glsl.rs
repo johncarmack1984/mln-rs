@@ -3,10 +3,11 @@
 
 use mln_gfx::shaders::source::{GlslEsDeclarations, GlslEsSource, GlslSource};
 
-use crate::layers::pattern::glsl::pattern_pos;
+use crate::layers::pattern::GLSL_PATTERN_POS;
 
 pub(crate) const BACKGROUND: GlslSource = GlslSource {
-    vertex: r"
+    vertex: &[mln_gfx::glsl_section!(
+        r"
 #ifdef PROJECTION_GLOBE
 MLN_LOC(0) out highp vec3 v_globe_normal;
 #endif
@@ -17,8 +18,10 @@ void main() {
     v_globe_normal = globeSurfaceNormal(vec2(a_pos), vec2(a_pos));
 #endif
 }
-",
-    fragment: r"
+"
+    )],
+    fragment: &[mln_gfx::glsl_section!(
+        r"
 #ifdef PROJECTION_GLOBE
 MLN_LOC(0) in highp vec3 v_globe_normal;
 #endif
@@ -31,15 +34,17 @@ void main() {
 #endif
     fragColor = mln_fog(mln_light(props.color * props.opacity, ndotl, props.lighting_mix), gl_FragCoord.w);
 }
-",
+"
+    )],
 };
 
-pub(crate) const BACKGROUND_ES: GlslEsSource = mln_gfx::glsl_es_source!(BACKGROUND, &GlslEsDeclarations::DEFAULT);
+pub(crate) const BACKGROUND_ES: GlslEsSource = BACKGROUND.es(&GlslEsDeclarations::DEFAULT);
 
 pub(crate) const BACKGROUND_PATTERN: GlslSource = GlslSource {
-    vertex: concat!(
-        pattern_pos!(),
-        r"
+    vertex: &[
+        GLSL_PATTERN_POS,
+        mln_gfx::glsl_section!(
+            r"
 
 MLN_LOC(0) out highp vec2 v_pos_a;
 MLN_LOC(1) out highp vec2 v_pos_b;
@@ -64,9 +69,11 @@ void main() {
     v_globe_normal = globeSurfaceNormal(vec2(a_pos), vec2(a_pos));
 #endif
 }
-",
-    ),
-    fragment: r"
+"
+        ),
+    ],
+    fragment: &[mln_gfx::glsl_section!(
+        r"
 MLN_LOC(0) in highp vec2 v_pos_a;
 MLN_LOC(1) in highp vec2 v_pos_b;
 #ifdef PROJECTION_GLOBE
@@ -95,8 +102,8 @@ void main() {
 #endif
     fragColor = mln_fog(mln_light(mix(color1, color2, props.mix) * props.opacity, ndotl, props.lighting_mix), gl_FragCoord.w);
 }
-",
+"
+    )],
 };
 
-pub(crate) const BACKGROUND_PATTERN_ES: GlslEsSource =
-    mln_gfx::glsl_es_source!(BACKGROUND_PATTERN, &GlslEsDeclarations::DEFAULT);
+pub(crate) const BACKGROUND_PATTERN_ES: GlslEsSource = BACKGROUND_PATTERN.es(&GlslEsDeclarations::DEFAULT);

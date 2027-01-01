@@ -1,16 +1,24 @@
 //! The MSL of the fill extrusions' programs.
 
-use mln_engine::draw::shadow::msl::{shadow_project, shadow_sample};
+use mln_engine::draw::shadow::msl::{SHADOW_PROJECT, SHADOW_SAMPLE};
 use mln_gfx::shaders::source::MslSource;
 
-use crate::layers::pattern::msl::pattern_pos;
+use crate::layers::pattern::MSL_PATTERN_POS;
+use crate::layers::tile_coverage::CLIP_MSL;
+
+const IFDEF_SHADOWS: &str = "#if defined(SHADOWS)\n";
+const IFDEF_DEPTH_ONLY: &str = "#if defined(DEPTH_ONLY)\n";
+const IFNDEF_DEPTH_ONLY: &str = "#if !defined(DEPTH_ONLY)\n";
+const IFDEF_PITCHED_ROOFS: &str = "#if defined(PITCHED_ROOFS)\n";
+const IFDEF_PARTIAL_TILE: &str = "#ifdef PARTIAL_TILE\n";
+const ELSE: &str = "#else\n";
+const ENDIF: &str = "#endif\n";
 
 /// `wall_normal`, the normal at a wall's end from its outline vertex's
 /// `decimals_ed.x`: the one the walls there share, or else `own`, the
 /// wall's own.
-macro_rules! wall_normal {
-    () => {
-        r"
+const WALL_NORMAL: &str = mln_gfx::minify_msl!(
+    r"
 // The normal at the end of a fill extrusion wall from its outline vertex's
 // packed decimals_ed.x: the one the walls there share, whose angle from -pi
 // its bits 2 to 15 hold where bit 1 is set, or else `own`, the wall's.
@@ -22,16 +30,14 @@ float2 wall_normal(const uint bits, const float2 own) {
     return float2(metal::cos(angle), metal::sin(angle));
 }
 "
-    };
-}
+);
 
 /// `roof_height`, how high the extrusion's roof is, and `roof_pitch_height`,
 /// how high it is at its shape's pitch, which a negative height stands for:
 /// of a variant with roofs that aren't flat. No roof is higher than its
 /// extrusion, and a flat one, which has no pitch height, has no height.
-macro_rules! roof_height {
-    () => {
-        r"
+const ROOF_HEIGHT: &str = mln_gfx::minify_msl!(
+    r"
 #if defined(HAS_UNIFORM_u_roof_height)
     const float roof_height_value = props.roof_height;
 #else
@@ -47,23 +53,17 @@ macro_rules! roof_height {
     const float roof_height = min(roof_height_value < 0.0 ? roof_pitch_height : roof_height_value,
                                   vertx.roof.y == 0 ? 0.0 : max(height - base, 0.0));
 "
-    };
-}
+);
 
-/// A roof vertex's `top`, how high it is, and `normal`, which way its
-/// surface faces: at the extrusion's height and up, or on a roof that isn't
-/// flat, as far down from there as the vertex is from the roof's top, on a
-/// surface with the vertex's slope. The underside of an overhang reverses
-/// the normal. At zero roof height the outline replaces the bulb.
-macro_rules! roof_surface {
-    () => {
-        concat!(
-            r"
+const ROOF_SURFACE_HEAD: &str = mln_gfx::minify_msl!(
+    r"
     float2 roof_pos = float2(vertx.pos);
 #if defined(PITCHED_ROOFS)
-",
-            roof_height!(),
-            r"
+"
+);
+
+const ROOF_SURFACE_TAIL: &str = mln_gfx::minify_msl!(
+    r"
     const float top = height - roof_height * (1.0 - float(vertx.roof.x) / 65535.0);
     bool down = (vertx.decimals_ed.x & 16u) != 0u && roof_height > 0.0;
     const float3 normal = normalize(float3((float2(vertx.roof.zw) - 32768.0) * (roof_height / (1024.0 * max(roof_pitch_height, 0.0625))), 1.0)) * (down ? -1.0 : 1.0);
@@ -75,34 +75,20 @@ macro_rules! roof_surface {
     const float3 normal = float3(0.0, 0.0, 1.0);
 #endif
 "
-        )
-    };
-}
+);
 
-/// `top`, how high the wall's top is at the vertex's end of it: the
-/// extrusion's height, or under a roof that isn't flat, where the roof is
-/// over the outline vertex there.
-macro_rules! wall_top {
-    () => {
-        concat!(
-            r"
-#if defined(PITCHED_ROOFS)
-",
-            roof_height!(),
-            r"
+const WALL_TOP_TAIL: &str = mln_gfx::minify_msl!(
+    r"
     const float top = height - roof_height * (1.0 - float(vertx.pos.x == 0 ? vertx.roof.x : vertx.roof.z) / 65535.0);
 #else
     const float top = height;
 #endif
 "
-        )
-    };
-}
+);
 
 /// `light_at`, the light on a surface at a point of the tile.
-macro_rules! light_at {
-    () => {
-        r"
+const LIGHT_AT: &str = mln_gfx::minify_msl!(
+    r"
 // The light on a surface at `pos` of the tile, in the frame of the map
 // there, x east, y south and z up: on the flat map, the map's light; on the
 // globe, the light in the unit sphere's frame turned into the frame of the
@@ -120,13 +106,11 @@ float3 light_at(const float2 pos, device const ProjectionUBO& projection, device
 #endif
 }
 "
-    };
-}
+);
 
 /// The darkening of a wall near the ground.
-macro_rules! wall_occlusion {
-    () => {
-        r"
+const WALL_OCCLUSION: &str = mln_gfx::minify_msl!(
+    r"
 #if defined(WALL_OCCLUSION)
 // The fraction of ambient light reaching the wall at this height in meters.
 float wall_occlusion(const float height, device const FillExtrusionPropsUBO& props) {
@@ -135,12 +119,10 @@ float wall_occlusion(const float height, device const FillExtrusionPropsUBO& pro
 }
 #endif
 "
-    };
-}
+);
 
-macro_rules! surface_lighting {
-    () => {
-        r"
+const SURFACE_LIGHTING: &str = mln_gfx::minify_msl!(
+    r"
 // Only the increase above the implicit ambient level comes from the sun.
 // The implicit light's minimum color is part of the ambient contribution.
 float3 lit_color(const float3 base, const float peak, const float facing, const float gradient, const float ambient_visibility, device const FillExtrusionPropsUBO& props) {
@@ -156,18 +138,10 @@ float3 lit_color(const float3 base, const float peak, const float facing, const 
     return clamp(base * implicit_light * sun, minimum, float3(1.0));
 }
 "
-    };
-}
+);
 
-macro_rules! plain_stage_decls {
-    () => {
-        concat!(
-            light_at!(),
-            surface_lighting!(),
-            wall_occlusion!(),
-            mln_engine::draw::shadow::msl::shadow_project!(),
-            mln_engine::draw::shadow::msl::shadow_sample!(),
-            r"
+const PLAIN_STAGE_DECLS: &str = mln_gfx::minify_msl!(
+    r"
 #if defined(SHADOWS)
 static float4 extrusion_shadow_coord(
     const float2 pos,
@@ -319,26 +293,19 @@ float4 elevation_color(texture2d<float, access::read> colors, const float elevat
 }
 #endif
 "
-        )
-    };
-}
+);
 
-macro_rules! plain_fragment_body {
-    ($elev_base:expr) => {
-        concat!(
-            r"
+const PLAIN_FRAGMENT_HEAD: &str = mln_gfx::minify_msl!(
+    r"
 #if defined(SHADOWS)
     const float shadow_weight = props.shadow_params.x * shadow_occluded(in.shadow_coord.xyz, props.shadow_params.y, props.shadow_params.z, in.shadow_coord.w > 0.0, true, shadow_map, shadow_map_sampler);
 #endif
-#ifdef PARTIAL_TILE",
-            crate::layers::tile_coverage::clip_msl!(),
-            r"
-#endif
-#if defined(WALL_OCCLUSION)
-#if defined(ELEVATION_COLOR)
-    const float4 base_color = ",
-            $elev_base,
-            r";
+#ifdef PARTIAL_TILE
+"
+);
+
+const PLAIN_FRAGMENT_TAIL: &str = mln_gfx::minify_msl!(
+    r"
 #else
     const float4 base_color = float4(in.color);
 #endif
@@ -366,39 +333,94 @@ macro_rules! plain_fragment_body {
 #endif
     return { half4(mln_fog_at(color, in.position.w, in.position.xy, paintParams)) };
 "
-        )
-    };
-}
+);
 
-/// The plain roofs' and walls' lighting, their fragment stage and
-/// `plain_stage`, which sets a vertex's stage. The variants that color by
-/// elevation read the color at the fragment's height above the ground from
-/// its extrusion's run of colors ([`super::elevation`]) and light it.
-macro_rules! plain_stage {
-    () => {
-        concat!(
-            plain_stage_decls!(),
-            r"
-fragment FragmentOutput fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS) {
-",
-            plain_fragment_body!("elevation_color(elevation_colors, in.elevation, in.run)"),
-            r"
-}
+const PLAIN_FRAGMENT_FN_HEAD: &str =
+    mln_gfx::minify_msl!("fragment FragmentOutput fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS) {");
+
+const PLAIN_FRAGMENT_ELEV_PLAIN: &str = mln_gfx::minify_msl!(
+    r"
+#endif
+#if defined(WALL_OCCLUSION)
+#if defined(ELEVATION_COLOR)
+    const float4 base_color = elevation_color(elevation_colors, in.elevation, in.run);
 "
-        )
-    };
-}
+);
 
-// The walls' shared text, and `wall`, the vertex of a wall, which reads
-// the instanced walls' attributes as the fields of `vertx`, with `$top`, the
-// text that gives the wall's `top` (`wall_top`).
-macro_rules! extrusion_wall {
-    ($top:expr) => {
-        concat!(
+const PLAIN_FRAGMENT_ELEV_UNIFIED: &str = mln_gfx::minify_msl!(
+    r"
+#endif
+#if defined(WALL_OCCLUSION)
+#if defined(ELEVATION_COLOR)
+    const float4 base_color = in.color.a > 0.0h ? float4(in.color) : elevation_color(elevation_colors, in.elevation, in.run);
+"
+);
+
+const DEPTH_ONLY_STAGE_DECLS: &str = mln_gfx::minify_msl!(
+    r"
+struct FragmentStage {
+    float4 position [[position, invariant]];
+#ifdef PARTIAL_TILE
+    float2 tile_at;
+#endif
+};
+
+struct FragmentOutput {
+    half4 color [[color(0)]];
+};
+"
+);
+
+const BASE_HEIGHT_OPACITY_MSL: &str = mln_gfx::minify_msl!(
+    r"
+#if defined(HAS_UNIFORM_u_base)
+    const auto base   = props.base;
+#else
+    const auto base   = row_number(ROW_DATA, vertx.feature, drawable.row_layout, 4u, drawable.base_t);
+#endif
+#if defined(HAS_UNIFORM_u_height)
+    const auto height = max(props.height, base);
+#else
+    const auto height = max(row_number(ROW_DATA, vertx.feature, drawable.row_layout, 8u, drawable.height_t), base);
+#endif
+#if defined(HAS_UNIFORM_u_opacity)
+    const float opacity = props.opacity;
+#else
+    const float opacity = clamp(row_number(ROW_DATA, vertx.feature, drawable.row_layout, 12u, drawable.opacity_t), 0.0, 1.0) * props.opacity;
+#endif
+"
+);
+
+// An instance of the instanced shaders is an outline vertex, and the vertex
+// after it.
+pub(crate) const FILL_EXTRUSION_INSTANCED: MslSource = MslSource {
+    vertex_main_function: "vertexMain",
+    fragment_main_function: "fragmentMain",
+    source: &[
+        WALL_NORMAL,
+        mln_gfx::minify_msl!(
             r"
-",
-            plain_stage!(),
+#if !defined(HAS_UNIFORM_u_base) || !defined(HAS_UNIFORM_u_color) || !defined(HAS_UNIFORM_u_height) || !defined(HAS_UNIFORM_u_opacity) || !defined(HAS_UNIFORM_u_roof_height)
+#define MLN_PER_VERTEX
+#endif
+"
+        ),
+        LIGHT_AT,
+        SURFACE_LIGHTING,
+        WALL_OCCLUSION,
+        IFDEF_SHADOWS,
+        SHADOW_PROJECT,
+        SHADOW_SAMPLE,
+        ENDIF,
+        PLAIN_STAGE_DECLS,
+        PLAIN_FRAGMENT_FN_HEAD,
+        PLAIN_FRAGMENT_HEAD,
+        CLIP_MSL,
+        PLAIN_FRAGMENT_ELEV_PLAIN,
+        PLAIN_FRAGMENT_TAIL,
+        mln_gfx::minify_msl!(
             r"
+}
 
 template <typename Vertex>
 FragmentStage wall(thread const Vertex& vertx,
@@ -417,23 +439,11 @@ FragmentStage wall(thread const Vertex& vertx,
             .color    = half4(0.0),
         };
     }
-
-#if defined(HAS_UNIFORM_u_base)
-    const auto base   = props.base;
-#else
-    const auto base   = row_number(ROW_DATA, vertx.feature, drawable.row_layout, 4u, drawable.base_t);
-#endif
-#if defined(HAS_UNIFORM_u_height)
-    const auto height = max(props.height, base);
-#else
-    const auto height = max(row_number(ROW_DATA, vertx.feature, drawable.row_layout, 8u, drawable.height_t), base);
-#endif
-#if defined(HAS_UNIFORM_u_opacity)
-    const float opacity = props.opacity;
-#else
-    const float opacity = clamp(row_number(ROW_DATA, vertx.feature, drawable.row_layout, 12u, drawable.opacity_t), 0.0, 1.0) * props.opacity;
-#endif
-
+"
+        ),
+        BASE_HEIGHT_OPACITY_MSL,
+        mln_gfx::minify_msl!(
+            r"
     const float2 p1 = float2(vertx.outline_pos);
     const float2 p2 = float2(vertx.next_outline_pos);
     const float2 edgevector = normalize(p2 - p1);
@@ -441,8 +451,12 @@ FragmentStage wall(thread const Vertex& vertx,
 
     const float3 normal = float3(vertx.pos.x == 0 ? wall_normal(vertx.decimals_ed.x, own) : wall_normal(vertx.next_decimals_ed.x, own), 0.0);
     const float t = float(vertx.pos.y);
-",
-            $top,
+"
+        ),
+        IFDEF_PITCHED_ROOFS,
+        ROOF_HEIGHT,
+        WALL_TOP_TAIL,
+        mln_gfx::minify_msl!(
             r"
     // Over terrain, the extrusion stands on the ground under its polygon's
     // centroid, its base 10 m lower where it is at the ground, so that it
@@ -476,26 +490,7 @@ FragmentStage wall(thread const Vertex& vertx,
 #endif
     return out;
 }
-"
-        )
-    };
-}
 
-// An instance of the instanced shaders is an outline vertex, and the vertex
-// after it.
-pub(crate) const FILL_EXTRUSION_INSTANCED: MslSource = mln_gfx::minify_msl_source!(MslSource {
-    vertex_main_function: r"vertexMain",
-    fragment_main_function: r"fragmentMain",
-    source: concat!(
-        wall_normal!(),
-        r"
-#if !defined(HAS_UNIFORM_u_base) || !defined(HAS_UNIFORM_u_color) || !defined(HAS_UNIFORM_u_height) || !defined(HAS_UNIFORM_u_opacity) || !defined(HAS_UNIFORM_u_roof_height)
-#define MLN_PER_VERTEX
-#endif
-
-",
-        extrusion_wall!(wall_top!()),
-        r"
 FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_VERTEX_BINDINGS) {
     return wall(vertx, drawableVector[uboIndex], projectionVector[uboIndex], props
 #ifdef MLN_PER_VERTEX
@@ -503,66 +498,18 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_
 #endif
     );
 }
-
 "
-    ),
+        ),
+    ],
     fast_math: true,
-});
-
-/// Unified plain fragment/stage prelude: minimal `FragmentStage` and empty
-/// fragment under `DEPTH_ONLY`, full shading otherwise. Keeps one
-/// `fragmentMain` signature so `MLN_FRAGMENT_BINDINGS` appears exactly once.
-macro_rules! unified_plain_stage {
-    () => {
-        concat!(
-            r"
-#if defined(DEPTH_ONLY)
-struct FragmentStage {
-    float4 position [[position, invariant]];
-#ifdef PARTIAL_TILE
-    float2 tile_at;
-#endif
 };
 
-struct FragmentOutput {
-    half4 color [[color(0)]];
-};
-#else
-",
-            plain_stage_decls!(),
-            r"
-#endif
-
-fragment FragmentOutput fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS) {
-#if defined(DEPTH_ONLY)
-#ifdef PARTIAL_TILE",
-            crate::layers::tile_coverage::clip_msl!(),
-            r"
-#endif
-    return { half4(0.0h) };
-#else
-",
-            plain_fragment_body!(
-                "in.color.a > 0.0h ? float4(in.color) : elevation_color(elevation_colors, in.elevation, in.run)"
-            ),
-            r"
-#endif
-}
-"
-        )
-    };
-}
-
-macro_rules! coalesced_base_and_height_msl {
-    ($feature:expr) => {
-        concat!(
-            r"
+const COALESCED_BASE_AND_HEIGHT: &str = mln_gfx::minify_msl!(
+    r"
 #if !defined(HAS_UNIFORM_u_base) && !defined(HAS_UNIFORM_u_height) && defined(SOURCE_ROWS)
     const uint base_off = (drawable.row_layout >> 4u) & 15u;
     const uint height_off = (drawable.row_layout >> 8u) & 15u;
-    const uint row_base = ",
-            $feature,
-            r" * (drawable.row_layout & 15u);
+    const uint row_base = feature * (drawable.row_layout & 15u);
     const float4 base_quad = row_quad(ROW_DATA, row_base + (base_off >> 2u));
     const float base = base_quad[base_off & 3u];
     float4 height_quad;
@@ -576,27 +523,19 @@ macro_rules! coalesced_base_and_height_msl {
 #if defined(HAS_UNIFORM_u_base)
     const auto base = props.base;
 #else
-    const auto base = row_number(ROW_DATA, ",
-            $feature,
-            r", drawable.row_layout, 4u, drawable.base_t);
+    const auto base = row_number(ROW_DATA, feature, drawable.row_layout, 4u, drawable.base_t);
 #endif
 #if defined(HAS_UNIFORM_u_height)
     const auto height = max(props.height, base);
 #else
-    const auto height = max(row_number(ROW_DATA, ",
-            $feature,
-            r", drawable.row_layout, 8u, drawable.height_t), base);
+    const auto height = max(row_number(ROW_DATA, feature, drawable.row_layout, 8u, drawable.height_t), base);
 #endif
 #endif
 "
-        )
-    };
-}
+);
 
-macro_rules! unified_plain_finish_msl {
-    ($feature:expr, $local_ground:expr) => {
-        concat!(
-            r"
+const UNIFIED_PLAIN_FINISH_HEAD: &str = mln_gfx::minify_msl!(
+    r"
 #if defined(DEPTH_ONLY)
     FragmentStage out;
     out.position = position;
@@ -606,15 +545,11 @@ macro_rules! unified_plain_finish_msl {
     return out;
 #else
 #if defined(ELEVATION_COLOR) && !defined(HAS_UNIFORM_u_color)
-    float4 color = row_block(ROW_DATA, ",
-            $feature,
-            r", drawable.row_layout, 20u);
+    float4 color = row_block(ROW_DATA, feature, drawable.row_layout, 20u);
 #elif defined(HAS_UNIFORM_u_color)
     float4 color = props.color;
 #else
-    float4 color = row_color(ROW_DATA, ",
-            $feature,
-            r", drawable.row_layout, 20u, drawable.color_t);
+    float4 color = row_color(ROW_DATA, feature, drawable.row_layout, 20u, drawable.color_t);
 #endif
 
     bool roofed = false;
@@ -624,9 +559,7 @@ macro_rules! unified_plain_finish_msl {
         roofed = props.roof_color.x >= 0.0;
         roof_color = props.roof_color;
 #else
-        const float4 roof_colors = row_color_stops(ROW_DATA, ",
-            $feature,
-            r", drawable.row_layout, 24u);
+        const float4 roof_colors = row_color_stops(ROW_DATA, feature, drawable.row_layout, 24u);
         roofed = (drawable.roof_color_t >= 1.0 || roof_colors.x >= 0.0)
             && (drawable.roof_color_t <= 0.0 || roof_colors.z >= 0.0);
         roof_color = unpack_mix_color(roof_colors, drawable.roof_color_t);
@@ -645,9 +578,11 @@ macro_rules! unified_plain_finish_msl {
     if (is_roof) {
         out.wall_height = 1.0e9;
     } else {
-        out.wall_height = z - (",
-            $local_ground,
-            r");
+"
+);
+
+const UNIFIED_PLAIN_FINISH_TAIL: &str = mln_gfx::minify_msl!(
+    r"
     }
 #else
     out.wall_height = is_roof ? 1.0e9 : z;
@@ -667,29 +602,65 @@ macro_rules! unified_plain_finish_msl {
 #endif
     return out;
 #endif
-"
-        )
-    };
 }
+"
+);
+
+const UNIFIED_FRAGMENT_DEPTH_BODY: &str = mln_gfx::minify_msl!(
+    r"
+#endif
+    return { half4(0.0h) };
+#else
+"
+);
+
+const UNIFIED_FRAGMENT_CLOSE: &str = mln_gfx::minify_msl!(
+    r"
+#endif
+}
+"
+);
 
 // Unified flat-roof + wall mesh drawn from storage buffers without vertex
 // attributes (`FILL_EXTRUSION_PULLED`'s `wallVertices` and on).
-pub(crate) const FILL_EXTRUSION_PULLED: MslSource = mln_gfx::minify_msl_source!(MslSource {
-    vertex_main_function: r"vertexMain",
-    fragment_main_function: r"fragmentMain",
-    source: concat!(
-        r"
-#if !defined(DEPTH_ONLY)
-",
-        wall_normal!(),
-        r"
-#endif
+pub(crate) const FILL_EXTRUSION_PULLED: MslSource = MslSource {
+    vertex_main_function: "vertexMain",
+    fragment_main_function: "fragmentMain",
+    source: &[
+        IFNDEF_DEPTH_ONLY,
+        WALL_NORMAL,
+        ENDIF,
+        mln_gfx::minify_msl!(
+            r"
 #if !defined(HAS_UNIFORM_u_base) || !defined(HAS_UNIFORM_u_color) || !defined(HAS_UNIFORM_u_height) || !defined(HAS_UNIFORM_u_opacity) || !defined(HAS_UNIFORM_u_roof_color)
 #define MLN_PER_VERTEX
 #endif
-",
-        unified_plain_stage!(),
-        r"
+"
+        ),
+        IFDEF_DEPTH_ONLY,
+        DEPTH_ONLY_STAGE_DECLS,
+        ELSE,
+        LIGHT_AT,
+        SURFACE_LIGHTING,
+        WALL_OCCLUSION,
+        IFDEF_SHADOWS,
+        SHADOW_PROJECT,
+        SHADOW_SAMPLE,
+        ENDIF,
+        PLAIN_STAGE_DECLS,
+        ENDIF,
+        PLAIN_FRAGMENT_FN_HEAD,
+        IFDEF_DEPTH_ONLY,
+        IFDEF_PARTIAL_TILE,
+        CLIP_MSL,
+        UNIFIED_FRAGMENT_DEPTH_BODY,
+        PLAIN_FRAGMENT_HEAD,
+        CLIP_MSL,
+        PLAIN_FRAGMENT_ELEV_UNIFIED,
+        PLAIN_FRAGMENT_TAIL,
+        UNIFIED_FRAGMENT_CLOSE,
+        mln_gfx::minify_msl!(
+            r"
 FragmentStage vertex vertexMain(uint vertex_id [[vertex_id]], uint instance_id [[instance_id]] MLN_VERTEX_BINDINGS) {
     device const FillExtrusionDrawableUBO& drawable = drawableVector[uboIndex];
     device const ProjectionUBO& projection = projectionVector[uboIndex];
@@ -719,9 +690,11 @@ FragmentStage vertex vertexMain(uint vertex_id [[vertex_id]], uint instance_id [
 #else
     const uint feature = 0u;
 #endif
-",
-        coalesced_base_and_height_msl!("feature"),
-        r"
+"
+        ),
+        COALESCED_BASE_AND_HEIGHT,
+        mln_gfx::minify_msl!(
+            r"
 #if defined(HAS_UNIFORM_u_opacity)
     const float opacity = props.opacity;
 #else
@@ -777,30 +750,56 @@ FragmentStage vertex vertexMain(uint vertex_id [[vertex_id]], uint instance_id [
 #endif
 
     const float4 position = projectTileFor3D(at, z, projection);
-",
-        unified_plain_finish_msl!("feature", "pos_x == 0u ? wallHeights[2u * idx + 1u] : wallHeights[2u * idx + 3u]"),
-        r"
-}
 "
-    ),
+        ),
+        UNIFIED_PLAIN_FINISH_HEAD,
+        mln_gfx::minify_msl!(
+            "out.wall_height = z - (pos_x == 0u ? wallHeights[2u * idx + 1u] : wallHeights[2u * idx + 3u]);"
+        ),
+        UNIFIED_PLAIN_FINISH_TAIL,
+    ],
     fast_math: true,
-});
+};
 
 // Unified flat-roof + wall mesh with compact per-vertex attributes.
-pub(crate) const FILL_EXTRUSION_UNIFIED: MslSource = mln_gfx::minify_msl_source!(MslSource {
-    vertex_main_function: r"vertexMain",
-    fragment_main_function: r"fragmentMain",
-    source: concat!(
-        unified_plain_stage!(),
-        r"
+pub(crate) const FILL_EXTRUSION_UNIFIED: MslSource = MslSource {
+    vertex_main_function: "vertexMain",
+    fragment_main_function: "fragmentMain",
+    source: &[
+        IFDEF_DEPTH_ONLY,
+        DEPTH_ONLY_STAGE_DECLS,
+        ELSE,
+        LIGHT_AT,
+        SURFACE_LIGHTING,
+        WALL_OCCLUSION,
+        IFDEF_SHADOWS,
+        SHADOW_PROJECT,
+        SHADOW_SAMPLE,
+        ENDIF,
+        PLAIN_STAGE_DECLS,
+        ENDIF,
+        PLAIN_FRAGMENT_FN_HEAD,
+        IFDEF_DEPTH_ONLY,
+        IFDEF_PARTIAL_TILE,
+        CLIP_MSL,
+        UNIFIED_FRAGMENT_DEPTH_BODY,
+        PLAIN_FRAGMENT_HEAD,
+        CLIP_MSL,
+        PLAIN_FRAGMENT_ELEV_UNIFIED,
+        PLAIN_FRAGMENT_TAIL,
+        UNIFIED_FRAGMENT_CLOSE,
+        mln_gfx::minify_msl!(
+            r"
 FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_VERTEX_BINDINGS) {
     device const FillExtrusionDrawableUBO& drawable = drawableVector[uboIndex];
     device const ProjectionUBO& projection = projectionVector[uboIndex];
     const uint packed_normal = uint(vertx.normal_t.x);
     const uint feature = uint(vertx.normal_t.y);
-",
-        coalesced_base_and_height_msl!("feature"),
-        r"
+"
+        ),
+        COALESCED_BASE_AND_HEIGHT,
+        mln_gfx::minify_msl!(
+            r"
 #if defined(HAS_UNIFORM_u_opacity)
     const float opacity = props.opacity;
 #else
@@ -828,28 +827,17 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_
 
     const float2 at = float2(vertx.pos);
     const float4 position = opacity > 0.0 ? projectTileFor3D(at, z, projection) : float4(0.0);
-",
-        unified_plain_finish_msl!("feature", "vertx.ground_height.y"),
-        r"
-}
 "
-    ),
+        ),
+        UNIFIED_PLAIN_FINISH_HEAD,
+        mln_gfx::minify_msl!("out.wall_height = z - (vertx.ground_height.y);"),
+        UNIFIED_PLAIN_FINISH_TAIL,
+    ],
     fast_math: true,
-});
+};
 
-pub(crate) const FILL_EXTRUSION_PATTERN_INSTANCED: MslSource = mln_gfx::minify_msl_source!(MslSource {
-    vertex_main_function: r"vertexMain",
-    fragment_main_function: r"fragmentMain",
-    source: concat!(
-        pattern_pos!(),
-        light_at!(),
-        surface_lighting!(),
-        wall_occlusion!(),
-        wall_normal!(),
-        shadow_project!(),
-        shadow_sample!(),
-        r"
-
+const PATTERN_STAGE_DECLS: &str = mln_gfx::minify_msl!(
+    r"
 struct FragmentStage {
     float4 position [[position, invariant]];
 #ifdef PARTIAL_TILE
@@ -880,71 +868,11 @@ struct FragmentOutput {
     half4 color [[color(0)]];
     //float depth [[depth(less)]]; // Write depth value if it's less than what's already there
 };
+"
+);
 
-FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_VERTEX_BINDINGS) {
-
-    bool isDiscarded = glMod(float(vertx.decimals_ed.x), 2.0) > 0.0;
-    if (isDiscarded) {
-        return {
-            .position       = float4(0.0),
-            .lighting       = float4(0.0),
-            .pos_a          = float2(0.0),
-            .pos_b          = float2(0.0),
-
-#if !defined(HAS_UNIFORM_u_pattern_from)
-            .pattern_from   = float4(0.0),
-#endif
-#if !defined(HAS_UNIFORM_u_pattern_to)
-            .pattern_to     = float4(0.0),
-#endif
-        };
-    }
-
-    device const FillExtrusionDrawableUBO& drawable = drawableVector[uboIndex];
-    device const FillExtrusionTilePropsUBO& tileProps = tilePropsVector[uboIndex];
-
-#if defined(HAS_UNIFORM_u_base)
-    const auto base   = props.base;
-#else
-    const auto base   = row_number(ROW_DATA, vertx.feature, drawable.row_layout, 4u, drawable.base_t);
-#endif
-#if defined(HAS_UNIFORM_u_height)
-    const auto height = max(props.height, base);
-#else
-    const auto height = max(row_number(ROW_DATA, vertx.feature, drawable.row_layout, 8u, drawable.height_t), base);
-#endif
-#if defined(HAS_UNIFORM_u_opacity)
-    const float opacity = props.opacity;
-#else
-    const float opacity = clamp(row_number(ROW_DATA, vertx.feature, drawable.row_layout, 12u, drawable.opacity_t), 0.0, 1.0) * props.opacity;
-#endif
-
-    const float2 p1 = float2(vertx.outline_pos);
-    const float2 p2 = float2(vertx.next_outline_pos);
-    const float2 edgevector = normalize(p2 - p1);
-    const float2 own = float2(-edgevector.y, edgevector.x);
-
-    const float3 normal = float3(vertx.pos.x == 0 ? wall_normal(vertx.decimals_ed.x, own) : wall_normal(vertx.next_decimals_ed.x, own), 0.0);
-    const float edgedistance = vertx.pos.x == 0 ? vertx.next_decimals_ed.y : vertx.decimals_ed.y;
-    const float t = float(vertx.pos.y);
-",
-        wall_top!(),
-        r"
-    // Over terrain, the extrusion stands on the ground under its polygon's
-    // centroid, its base 10 m lower where it is at the ground, so that it
-    // meets a slope.
-#if defined(TERRAIN)
-    const float ele = vertx.ground_height.x;
-    const float z = (t != 0.0) ? top + ele : base + ele - (base != 0.0 ? 0.0 : 10.0);
-#else
-    const float ele = 0.0;
-    const float z = (t != 0.0) ? top : base;
-#endif
-
-    // An extrusion at 0 draws nothing, so it hides nothing behind it.
-    const float2 at = vertx.pos.x == 0.0 ? p1 : p2;
-    const float4 position = opacity > 0.0 ? projectTileFor3D(at, z, projectionVector[uboIndex]) : float4(0.0);
-
+const PATTERN_VERTEX_READ_AND_LIGHT: &str = mln_gfx::minify_msl!(
+    r"
 #if defined(HAS_UNIFORM_u_pattern_from)
     const auto pattern_from = tileProps.pattern_from;
 #else
@@ -974,8 +902,6 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_
 
     const float2 display_size_a = (pattern_br_a - pattern_tl_a) / pixel_ratio_a;
     const float2 display_size_b = (pattern_br_b - pattern_tl_b) / pixel_ratio_b;
-
-    const float2 pos = float2(edgedistance, z * drawable.height_factor); // extrusion side
 
     const float ndotl = clamp(dot(normal, light_at(at, projectionVector[uboIndex], props)), 0.0, 1.0);
     const float peak = max(0.5 + props.light_intensity, 1.0);
@@ -1008,7 +934,149 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_
         projectionVector[uboIndex]
     );
 #endif
+"
+);
 
+const PATTERN_FRAGMENT_HEAD: &str = mln_gfx::minify_msl!(
+    r"
+fragment FragmentOutput fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS) {
+#if defined(SHADOWS)
+    const float shadow_weight = props.shadow_params.x * shadow_occluded(in.shadow_coord.xyz, props.shadow_params.y, props.shadow_params.z, in.shadow_coord.w > 0.0, true, shadow_map, shadow_map_sampler);
+#endif
+#ifdef PARTIAL_TILE
+"
+);
+
+const PATTERN_FRAGMENT_TAIL: &str = mln_gfx::minify_msl!(
+    r"
+#endif
+    device const FillExtrusionTilePropsUBO& tileProps = tilePropsVector[uboIndex];
+
+#if defined(HAS_UNIFORM_u_pattern_from)
+    const auto pattern_from = float4(tileProps.pattern_from);
+#else
+    const auto pattern_from = float4(in.pattern_from);
+#endif
+#if defined(HAS_UNIFORM_u_pattern_to)
+    const auto pattern_to = float4(tileProps.pattern_to);
+#else
+    const auto pattern_to = float4(in.pattern_to);
+#endif
+
+    const float2 pattern_tl_a = pattern_from.xy;
+    const float2 pattern_br_a = pattern_from.zw;
+    const float2 pattern_tl_b = pattern_to.xy;
+    const float2 pattern_br_b = pattern_to.zw;
+
+    // A crossfade at 0 or 1 shows one pattern, so skip the other.
+    float4 color1 = float4(0.0);
+    if (props.fade < 1.0) {
+        const float2 imagecoord = glMod(in.pos_a, 1.0);
+        const float2 pos = atlas_pos(pattern_tl_a / tileProps.texsize, (pattern_br_a - pattern_tl_a) / tileProps.texsize * imagecoord);
+        color1 = image.sample(image_sampler, pos);
+    }
+    float4 color2 = float4(0.0);
+    if (props.fade > 0.0) {
+        const float2 imagecoord_b = glMod(in.pos_b, 1.0);
+        const float2 pos2 = atlas_pos(pattern_tl_b / tileProps.texsize, (pattern_br_b - pattern_tl_b) / tileProps.texsize * imagecoord_b);
+        color2 = image.sample(image_sampler, pos2);
+    }
+
+    float4 lighting = in.lighting;
+#if defined(SHADOWS)
+#if defined(WALL_OCCLUSION)
+    lighting.x *= 1.0 - shadow_weight;
+#else
+    lighting = mix(lighting, in.shadow_lighting, shadow_weight);
+#endif
+#endif
+#if defined(WALL_OCCLUSION)
+    const float3 lit = lit_color(float3(1.0), lighting.z, lighting.x, lighting.y, wall_occlusion(in.wall_height, props), props);
+    lighting = float4(lit, 1.0) * lighting.w;
+#endif
+    float4 color = mix(color1, color2, props.fade) * lighting;
+    return { half4(mln_fog_at(color, in.position.w, in.position.xy, paintParams)) };
+}
+"
+);
+
+pub(crate) const FILL_EXTRUSION_PATTERN_INSTANCED: MslSource = MslSource {
+    vertex_main_function: "vertexMain",
+    fragment_main_function: "fragmentMain",
+    source: &[
+        MSL_PATTERN_POS,
+        LIGHT_AT,
+        SURFACE_LIGHTING,
+        WALL_OCCLUSION,
+        WALL_NORMAL,
+        IFDEF_SHADOWS,
+        SHADOW_PROJECT,
+        SHADOW_SAMPLE,
+        ENDIF,
+        PATTERN_STAGE_DECLS,
+        mln_gfx::minify_msl!(
+            r"
+FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_VERTEX_BINDINGS) {
+
+    bool isDiscarded = glMod(float(vertx.decimals_ed.x), 2.0) > 0.0;
+    if (isDiscarded) {
+        return {
+            .position       = float4(0.0),
+            .lighting       = float4(0.0),
+            .pos_a          = float2(0.0),
+            .pos_b          = float2(0.0),
+
+#if !defined(HAS_UNIFORM_u_pattern_from)
+            .pattern_from   = float4(0.0),
+#endif
+#if !defined(HAS_UNIFORM_u_pattern_to)
+            .pattern_to     = float4(0.0),
+#endif
+        };
+    }
+
+    device const FillExtrusionDrawableUBO& drawable = drawableVector[uboIndex];
+    device const FillExtrusionTilePropsUBO& tileProps = tilePropsVector[uboIndex];
+"
+        ),
+        BASE_HEIGHT_OPACITY_MSL,
+        mln_gfx::minify_msl!(
+            r"
+    const float2 p1 = float2(vertx.outline_pos);
+    const float2 p2 = float2(vertx.next_outline_pos);
+    const float2 edgevector = normalize(p2 - p1);
+    const float2 own = float2(-edgevector.y, edgevector.x);
+
+    const float3 normal = float3(vertx.pos.x == 0 ? wall_normal(vertx.decimals_ed.x, own) : wall_normal(vertx.next_decimals_ed.x, own), 0.0);
+    const float edgedistance = vertx.pos.x == 0 ? vertx.next_decimals_ed.y : vertx.decimals_ed.y;
+    const float t = float(vertx.pos.y);
+"
+        ),
+        IFDEF_PITCHED_ROOFS,
+        ROOF_HEIGHT,
+        WALL_TOP_TAIL,
+        mln_gfx::minify_msl!(
+            r"
+    // Over terrain, the extrusion stands on the ground under its polygon's
+    // centroid, its base 10 m lower where it is at the ground, so that it
+    // meets a slope.
+#if defined(TERRAIN)
+    const float ele = vertx.ground_height.x;
+    const float z = (t != 0.0) ? top + ele : base + ele - (base != 0.0 ? 0.0 : 10.0);
+#else
+    const float ele = 0.0;
+    const float z = (t != 0.0) ? top : base;
+#endif
+
+    // An extrusion at 0 draws nothing, so it hides nothing behind it.
+    const float2 at = vertx.pos.x == 0.0 ? p1 : p2;
+    const float4 position = opacity > 0.0 ? projectTileFor3D(at, z, projectionVector[uboIndex]) : float4(0.0);
+    const float2 pos = float2(edgedistance, z * drawable.height_factor); // extrusion side
+"
+        ),
+        PATTERN_VERTEX_READ_AND_LIGHT,
+        mln_gfx::minify_msl!(
+            r"
     return {
         .position       = position,
 #ifdef PARTIAL_TILE
@@ -1037,133 +1105,42 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_
 #endif
     };
 }
-
-fragment FragmentOutput fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS) {
-#if defined(SHADOWS)
-    const float shadow_weight = props.shadow_params.x * shadow_occluded(in.shadow_coord.xyz, props.shadow_params.y, props.shadow_params.z, in.shadow_coord.w > 0.0, true, shadow_map, shadow_map_sampler);
-#endif
-#ifdef PARTIAL_TILE",
-        crate::layers::tile_coverage::clip_msl!(),
-        r"
-#endif
-    device const FillExtrusionTilePropsUBO& tileProps = tilePropsVector[uboIndex];
-
-#if defined(HAS_UNIFORM_u_pattern_from)
-    const auto pattern_from = float4(tileProps.pattern_from);
-#else
-    const auto pattern_from = float4(in.pattern_from);
-#endif
-#if defined(HAS_UNIFORM_u_pattern_to)
-    const auto pattern_to = float4(tileProps.pattern_to);
-#else
-    const auto pattern_to = float4(in.pattern_to);
-#endif
-
-    const float2 pattern_tl_a = pattern_from.xy;
-    const float2 pattern_br_a = pattern_from.zw;
-    const float2 pattern_tl_b = pattern_to.xy;
-    const float2 pattern_br_b = pattern_to.zw;
-
-    // A crossfade at 0 or 1 shows one pattern, so skip the other.
-    float4 color1 = float4(0.0);
-    if (props.fade < 1.0) {
-        const float2 imagecoord = glMod(in.pos_a, 1.0);
-        const float2 pos = atlas_pos(pattern_tl_a / tileProps.texsize, (pattern_br_a - pattern_tl_a) / tileProps.texsize * imagecoord);
-        color1 = image.sample(image_sampler, pos);
-    }
-    float4 color2 = float4(0.0);
-    if (props.fade > 0.0) {
-        const float2 imagecoord_b = glMod(in.pos_b, 1.0);
-        const float2 pos2 = atlas_pos(pattern_tl_b / tileProps.texsize, (pattern_br_b - pattern_tl_b) / tileProps.texsize * imagecoord_b);
-        color2 = image.sample(image_sampler, pos2);
-    }
-
-    float4 lighting = in.lighting;
-#if defined(SHADOWS)
-#if defined(WALL_OCCLUSION)
-    lighting.x *= 1.0 - shadow_weight;
-#else
-    lighting = mix(lighting, in.shadow_lighting, shadow_weight);
-#endif
-#endif
-#if defined(WALL_OCCLUSION)
-    const float3 lit = lit_color(float3(1.0), lighting.z, lighting.x, lighting.y, wall_occlusion(in.wall_height, props), props);
-    lighting = float4(lit, 1.0) * lighting.w;
-#endif
-    float4 color = mix(color1, color2, props.fade) * lighting;
-    return { half4(mln_fog_at(color, in.position.w, in.position.xy, paintParams)) };
-}
-",
-    ),
+"
+        ),
+        PATTERN_FRAGMENT_HEAD,
+        CLIP_MSL,
+        PATTERN_FRAGMENT_TAIL,
+    ],
     fast_math: true,
-});
-
-pub(crate) const FILL_EXTRUSION_PATTERN: MslSource = mln_gfx::minify_msl_source!(MslSource {
-    vertex_main_function: r"vertexMain",
-    fragment_main_function: r"fragmentMain",
-    source: concat!(
-        pattern_pos!(),
-        light_at!(),
-        surface_lighting!(),
-        wall_occlusion!(),
-        shadow_project!(),
-        shadow_sample!(),
-        r"
-
-struct FragmentStage {
-    float4 position [[position, invariant]];
-#ifdef PARTIAL_TILE
-    float2 tile_at;
-#endif
-    float4 lighting;
-    float2 pos_a;
-    float2 pos_b;
-
-#if !defined(HAS_UNIFORM_u_pattern_from)
-    float4 pattern_from [[flat]];
-#endif
-#if !defined(HAS_UNIFORM_u_pattern_to)
-    float4 pattern_to [[flat]];
-#endif
-#if defined(WALL_OCCLUSION)
-    float wall_height;
-#endif
-#if defined(SHADOWS)
-#ifndef WALL_OCCLUSION
-    float4 shadow_lighting;
-#endif
-    float4 shadow_coord;
-#endif
 };
 
-struct FragmentOutput {
-    half4 color [[color(0)]];
-    //float depth [[depth(less)]]; // Write depth value if it's less than what's already there
-};
-
+pub(crate) const FILL_EXTRUSION_PATTERN: MslSource = MslSource {
+    vertex_main_function: "vertexMain",
+    fragment_main_function: "fragmentMain",
+    source: &[
+        MSL_PATTERN_POS,
+        LIGHT_AT,
+        SURFACE_LIGHTING,
+        WALL_OCCLUSION,
+        IFDEF_SHADOWS,
+        SHADOW_PROJECT,
+        SHADOW_SAMPLE,
+        ENDIF,
+        PATTERN_STAGE_DECLS,
+        mln_gfx::minify_msl!(
+            r"
 FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_VERTEX_BINDINGS) {
 
     device const FillExtrusionDrawableUBO& drawable = drawableVector[uboIndex];
     device const FillExtrusionTilePropsUBO& tileProps = tilePropsVector[uboIndex];
-
-#if defined(HAS_UNIFORM_u_base)
-    const auto base   = props.base;
-#else
-    const auto base   = row_number(ROW_DATA, vertx.feature, drawable.row_layout, 4u, drawable.base_t);
-#endif
-#if defined(HAS_UNIFORM_u_height)
-    const auto height = max(props.height, base);
-#else
-    const auto height = max(row_number(ROW_DATA, vertx.feature, drawable.row_layout, 8u, drawable.height_t), base);
-#endif
-#if defined(HAS_UNIFORM_u_opacity)
-    const float opacity = props.opacity;
-#else
-    const float opacity = clamp(row_number(ROW_DATA, vertx.feature, drawable.row_layout, 12u, drawable.opacity_t), 0.0, 1.0) * props.opacity;
-#endif
-",
-        roof_surface!(),
-        r"
+"
+        ),
+        BASE_HEIGHT_OPACITY_MSL,
+        ROOF_SURFACE_HEAD,
+        ROOF_HEIGHT,
+        ROOF_SURFACE_TAIL,
+        mln_gfx::minify_msl!(
+            r"
     const float t = 1.0;
     // Over terrain, the extrusion stands on the ground under its polygon's
     // centroid.
@@ -1174,72 +1151,14 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_
 #endif
     const float z = top + ele;
     // An extrusion at 0 draws nothing, so it hides nothing behind it.
-    const float4 position = opacity > 0.0 ? projectTileFor3D(roof_pos, z, projectionVector[uboIndex]) : float4(0.0);
-
-#if defined(HAS_UNIFORM_u_pattern_from)
-    const auto pattern_from = tileProps.pattern_from;
-#else
-    const auto pattern_from = row_block(ROW_DATA, vertx.feature, drawable.row_layout, 20u);
-#endif
-#if defined(HAS_UNIFORM_u_pattern_to)
-    const auto pattern_to   = tileProps.pattern_to;
-#else
-    const auto pattern_to   = row_block(ROW_DATA, vertx.feature, drawable.row_layout, 20u);
-#endif
-
-    const float2 pattern_tl_a = pattern_from.xy;
-    const float2 pattern_br_a = pattern_from.zw;
-    const float2 pattern_tl_b = pattern_to.xy;
-    const float2 pattern_br_b = pattern_to.zw;
-
-#if defined(HAS_UNIFORM_u_pattern_pixel_ratio)
-    const float pixel_ratio_a = tileProps.pixel_ratio_from;
-    const float pixel_ratio_b = tileProps.pixel_ratio_to;
-#else
-    const float pixel_ratio_a = row_block(ROW_DATA, vertx.feature, drawable.row_layout, 24u).x;
-    const float pixel_ratio_b = row_block(ROW_DATA, vertx.feature, drawable.row_layout, 24u).x;
-#endif
-    const float tileZoomRatio = drawable.tile_ratio;
-    const float fromScale = props.from_scale;
-    const float toScale = props.to_scale;
-
-    const float2 display_size_a = (pattern_br_a - pattern_tl_a) / pixel_ratio_a;
-    const float2 display_size_b = (pattern_br_b - pattern_tl_b) / pixel_ratio_b;
-
+    const float2 at = roof_pos;
     const float2 pos = roof_pos; // extrusion top
-
-    const float ndotl = clamp(dot(normal, light_at(pos, projectionVector[uboIndex], props)), 0.0, 1.0);
-    const float peak = max(0.5 + props.light_intensity, 1.0);
-    float gradient = 1.0;
-
-    if (normal.z == 0.0) {
-        const float fMin = mix(0.7, 0.98, 1.0 - props.light_intensity);
-        const float factor = clamp((t + max(base, 0.0)) * sqrt(max(height, 0.0) / 150.0), fMin, 1.0);
-        gradient = (1.0 - props.vertical_gradient) + (props.vertical_gradient * factor);
-    }
-
-#if defined(WALL_OCCLUSION)
-    const float4 lighting = float4(ndotl, gradient, peak, opacity);
-#else
-    const float4 lighting = float4(lit_color(float3(1.0), peak, ndotl, gradient, 1.0, props), 1.0) * opacity;
-#if defined(SHADOWS)
-    const float4 shadow_lighting = float4(lit_color(float3(1.0), peak, 0.0, gradient, 1.0, props), 1.0) * opacity;
-#endif
-#endif
-#if defined(SHADOWS)
-    const float3 shadow_uvw = shadow_coord_3d(
-        pos,
-        z,
-        drawable.shadow_flat,
-        props.shadow_flat_z,
-        drawable.shadow_globe.xyz,
-        props.shadow_globe_row0.xyz,
-        props.shadow_globe_row1.xyz,
-        props.shadow_globe_row2.xyz,
-        projectionVector[uboIndex]
-    );
-#endif
-
+    const float4 position = opacity > 0.0 ? projectTileFor3D(roof_pos, z, projectionVector[uboIndex]) : float4(0.0);
+"
+        ),
+        PATTERN_VERTEX_READ_AND_LIGHT,
+        mln_gfx::minify_msl!(
+            r"
     return {
         .position       = position,
 #ifdef PARTIAL_TILE
@@ -1265,95 +1184,47 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_
 #endif
     };
 }
-
-fragment FragmentOutput fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS) {
-#if defined(SHADOWS)
-    const float shadow_weight = props.shadow_params.x * shadow_occluded(in.shadow_coord.xyz, props.shadow_params.y, props.shadow_params.z, in.shadow_coord.w > 0.0, true, shadow_map, shadow_map_sampler);
-#endif
-#ifdef PARTIAL_TILE",
-        crate::layers::tile_coverage::clip_msl!(),
-        r"
-#endif
-    device const FillExtrusionTilePropsUBO& tileProps = tilePropsVector[uboIndex];
-
-#if defined(HAS_UNIFORM_u_pattern_from)
-    const auto pattern_from = float4(tileProps.pattern_from);
-#else
-    const auto pattern_from = float4(in.pattern_from);
-#endif
-#if defined(HAS_UNIFORM_u_pattern_to)
-    const auto pattern_to = float4(tileProps.pattern_to);
-#else
-    const auto pattern_to = float4(in.pattern_to);
-#endif
-
-    const float2 pattern_tl_a = pattern_from.xy;
-    const float2 pattern_br_a = pattern_from.zw;
-    const float2 pattern_tl_b = pattern_to.xy;
-    const float2 pattern_br_b = pattern_to.zw;
-
-    // A crossfade at 0 or 1 shows one pattern, so skip the other.
-    float4 color1 = float4(0.0);
-    if (props.fade < 1.0) {
-        const float2 imagecoord = glMod(in.pos_a, 1.0);
-        const float2 pos = atlas_pos(pattern_tl_a / tileProps.texsize, (pattern_br_a - pattern_tl_a) / tileProps.texsize * imagecoord);
-        color1 = image.sample(image_sampler, pos);
-    }
-    float4 color2 = float4(0.0);
-    if (props.fade > 0.0) {
-        const float2 imagecoord_b = glMod(in.pos_b, 1.0);
-        const float2 pos2 = atlas_pos(pattern_tl_b / tileProps.texsize, (pattern_br_b - pattern_tl_b) / tileProps.texsize * imagecoord_b);
-        color2 = image.sample(image_sampler, pos2);
-    }
-
-    float4 lighting = in.lighting;
-#if defined(SHADOWS)
-#if defined(WALL_OCCLUSION)
-    lighting.x *= 1.0 - shadow_weight;
-#else
-    lighting = mix(lighting, in.shadow_lighting, shadow_weight);
-#endif
-#endif
-#if defined(WALL_OCCLUSION)
-    const float3 lit = lit_color(float3(1.0), lighting.z, lighting.x, lighting.y, wall_occlusion(in.wall_height, props), props);
-    lighting = float4(lit, 1.0) * lighting.w;
-#endif
-    float4 color = mix(color1, color2, props.fade) * lighting;
-    return { half4(mln_fog_at(color, in.position.w, in.position.xy, paintParams)) };
-}
-",
-    ),
+"
+        ),
+        PATTERN_FRAGMENT_HEAD,
+        CLIP_MSL,
+        PATTERN_FRAGMENT_TAIL,
+    ],
     fast_math: true,
-});
+};
 
-pub(crate) const FILL_EXTRUSION: MslSource = mln_gfx::minify_msl_source!(MslSource {
-    vertex_main_function: r"vertexMain",
-    fragment_main_function: r"fragmentMain",
-    source: concat!(
-        plain_stage!(),
-        r"
+pub(crate) const FILL_EXTRUSION: MslSource = MslSource {
+    vertex_main_function: "vertexMain",
+    fragment_main_function: "fragmentMain",
+    source: &[
+        LIGHT_AT,
+        SURFACE_LIGHTING,
+        WALL_OCCLUSION,
+        IFDEF_SHADOWS,
+        SHADOW_PROJECT,
+        SHADOW_SAMPLE,
+        ENDIF,
+        PLAIN_STAGE_DECLS,
+        PLAIN_FRAGMENT_FN_HEAD,
+        PLAIN_FRAGMENT_HEAD,
+        CLIP_MSL,
+        PLAIN_FRAGMENT_ELEV_PLAIN,
+        PLAIN_FRAGMENT_TAIL,
+        mln_gfx::minify_msl!(
+            r"
+}
+
 FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_VERTEX_BINDINGS) {
 
     device const FillExtrusionDrawableUBO& drawable = drawableVector[uboIndex];
-
-#if defined(HAS_UNIFORM_u_base)
-    const auto base   = props.base;
-#else
-    const auto base   = row_number(ROW_DATA, vertx.feature, drawable.row_layout, 4u, drawable.base_t);
-#endif
-#if defined(HAS_UNIFORM_u_height)
-    const auto height = max(props.height, base);
-#else
-    const auto height = max(row_number(ROW_DATA, vertx.feature, drawable.row_layout, 8u, drawable.height_t), base);
-#endif
-#if defined(HAS_UNIFORM_u_opacity)
-    const float opacity = props.opacity;
-#else
-    const float opacity = clamp(row_number(ROW_DATA, vertx.feature, drawable.row_layout, 12u, drawable.opacity_t), 0.0, 1.0) * props.opacity;
-#endif
-",
-        roof_surface!(),
-        r"
+"
+        ),
+        BASE_HEIGHT_OPACITY_MSL,
+        ROOF_SURFACE_HEAD,
+        ROOF_HEIGHT,
+        ROOF_SURFACE_TAIL,
+        mln_gfx::minify_msl!(
+            r"
     const float t = 1.0;
     // Over terrain, the extrusion stands on the ground under its polygon's
     // centroid.
@@ -1406,20 +1277,21 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_
 #endif
     return out;
 }
-",
-    ),
+"
+        ),
+    ],
     fast_math: true,
-});
+};
 
 // An instance is a wall, as the instanced walls', and draws a quad on the
 // ground around it. The resolve variant draws the quads onto the frame,
 // which darkens by what the other drew into the layer's target.
-pub(crate) const FILL_EXTRUSION_GROUND_OCCLUSION: MslSource = mln_gfx::minify_msl_source!(MslSource {
-    vertex_main_function: r"vertexMain",
-    fragment_main_function: r"fragmentMain",
-    source: concat!(
-        r"
-
+pub(crate) const FILL_EXTRUSION_GROUND_OCCLUSION: MslSource = MslSource {
+    vertex_main_function: "vertexMain",
+    fragment_main_function: "fragmentMain",
+    source: &[
+        mln_gfx::minify_msl!(
+            r"
 struct FragmentStage {
     float4 position [[position]];
 #ifdef PARTIAL_TILE
@@ -1490,10 +1362,13 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_
 }
 
 half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS) {
-#ifdef PARTIAL_TILE",
-        crate::layers::tile_coverage::clip_msl!(),
-        r"
-#endif
+"
+        ),
+        IFDEF_PARTIAL_TILE,
+        CLIP_MSL,
+        ENDIF,
+        mln_gfx::minify_msl!(
+            r"
 #if defined(OCCLUSION_RESOLVE)
     const float occluded = ground_occlusion.sample(ground_occlusion_sampler, in.position.xy / paintParams.world_size).r;
     return half4(0.0, 0.0, 0.0, occluded);
@@ -1505,6 +1380,7 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS)
 #endif
 }
 "
-    ),
+        ),
+    ],
     fast_math: true,
-});
+};

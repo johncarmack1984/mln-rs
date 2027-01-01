@@ -2,12 +2,13 @@
 
 use mln_gfx::shaders::source::WgslSource;
 
-use crate::layers::pattern::wgsl::pattern_pos;
+use crate::layers::pattern::WGSL_PATTERN_POS;
 
-pub(crate) const BACKGROUND_PATTERN: WgslSource = mln_gfx::minify_wgsl_source!(WgslSource {
-    vertex: Some(concat!(
-        pattern_pos!(),
-        r"
+pub(crate) const BACKGROUND_PATTERN: WgslSource = WgslSource {
+    vertex: &[
+        WGSL_PATTERN_POS,
+        mln_gfx::minify_wgsl!(
+            r"
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
     @location(0) pos_a: vec2<f32>,
@@ -50,9 +51,10 @@ fn main(in: VertexInput) -> VertexOutput {
 #endif
     return out;
 }
-",
-    )),
-    fragment: Some(
+"
+        ),
+    ],
+    fragment: &[mln_gfx::minify_wgsl!(
         r"
 struct FragmentInput {
     @builtin(position) position: vec4<f32>,
@@ -90,13 +92,13 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
     // Mix patterns and apply opacity
     return mln_fog_at(mln_light(mix(color_a, color_b, props.mix) * props.opacity, ndotl, props.lighting_mix), in.position.w, in.position.xy);
 }
-",
-    ),
-    prelude: None,
-});
+"
+    )],
+    prelude: &[],
+};
 
-pub(crate) const BACKGROUND: WgslSource = mln_gfx::minify_wgsl_source!(WgslSource {
-    vertex: Some(
+pub(crate) const BACKGROUND: WgslSource = WgslSource {
+    vertex: &[mln_gfx::minify_wgsl!(
         r"
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
@@ -117,9 +119,9 @@ fn main(in: VertexInput) -> VertexOutput {
 #endif
     return out;
 }
-",
-    ),
-    fragment: Some(
+"
+    )],
+    fragment: &[mln_gfx::minify_wgsl!(
         r"
 struct FragmentInput {
     @builtin(position) position: vec4<f32>,
@@ -137,7 +139,7 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
 #endif
     return mln_fog_at(mln_light(props.color * props.opacity, ndotl, props.lighting_mix), in.position.w, in.position.xy);
 }
-",
-    ),
-    prelude: None,
-});
+"
+    )],
+    prelude: &[],
+};

@@ -661,25 +661,21 @@ fn gpu_sub_rect_frames_copy_icons_and_wrapped_patterns_into_the_atlas() {
     use crate::image::{GpuImage, ImageFrame, ImageFrames};
 
     const BLIT_WGSL: WgslSource = WgslSource {
-        vertex: Some(
-            r"
+        vertex: &[r"
 @vertex
 fn main(@builtin(vertex_index) id: u32) -> @builtin(position) vec4<f32> {
     let x = f32((id << 1u) & 2u) * 2.0 - 1.0;
     let y = f32(id & 2u) * 2.0 - 1.0;
     return vec4<f32>(x, -y, 0.0, 1.0);
 }
-",
-        ),
-        fragment: Some(
-            r"
+"],
+        fragment: &[r"
 @fragment
 fn main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     return textureLoad(atlas, vec2<i32>(pos.xy), 0);
 }
-",
-        ),
-        prelude: None,
+"],
+        prelude: &[],
     };
 
     static ATLAS_BLIT: Program = Program {

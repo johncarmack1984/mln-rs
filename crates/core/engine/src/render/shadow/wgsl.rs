@@ -2,16 +2,12 @@
 //! rendering.
 
 use mln_gfx::shaders::source::WgslSource;
-use mln_plugin::shadow_sample_wgsl_body;
 
 /// Unconditional vertex-stage WGSL helper `shadow_coord_3d` projecting a
 /// tile-space point `(pos, elevation)` into shadow-map `(u, v, depth)`
 /// coordinates using the compact per-tile + per-frame affine representation.
-#[doc(hidden)]
-#[macro_export]
-macro_rules! shadow_wgsl_project_body {
-    () => {
-        r"
+pub const SHADOW_PROJECT: &str = mln_gfx::minify_wgsl!(
+    r"
 fn shadow_coord_3d(
     pos: vec2<f32>,
     elevation: f32,
@@ -49,32 +45,17 @@ fn shadow_coord_3d(
 #endif
 }
 "
-    };
-}
+);
 
-/// Vertex-stage WGSL helper `shadow_coord_3d` guarded by `#ifdef SHADOWS`.
-#[doc(hidden)]
-#[macro_export]
-macro_rules! shadow_wgsl_project {
-    () => {
-        concat!("\n#ifdef SHADOWS", $crate::shadow_wgsl_project_body!(), "#endif\n")
-    };
-}
-
-/// Fragment-stage WGSL helper `shadow_occluded` guarded by `#ifdef SHADOWS`.
-#[doc(hidden)]
-#[macro_export]
-macro_rules! shadow_wgsl_sample {
-    () => {
-        concat!("\n#ifdef SHADOWS", $crate::__private::mln_plugin::shadow_sample_wgsl_body!(), "#endif\n")
-    };
-}
+/// Fragment-stage WGSL helper `shadow_occluded`.
+pub const SHADOW_SAMPLE: &str = mln_gfx::minify_wgsl!(mln_plugin::shadow_sample_wgsl_body!());
 
 /// Engine ground-shadow pass over flat Mercator and globe surfaces.
-pub(crate) const GROUND_SHADOW: WgslSource = mln_gfx::minify_wgsl_source!(WgslSource {
-    vertex: Some(concat!(
-        crate::shadow_wgsl_project_body!(),
-        r"
+pub(crate) const GROUND_SHADOW: WgslSource = WgslSource {
+    vertex: &[
+        SHADOW_PROJECT,
+        mln_gfx::minify_wgsl!(
+            r"
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
     @location(0) shadow_coord: vec3<f32>,
@@ -107,10 +88,12 @@ fn main(in: VertexInput) -> VertexOutput {
     return out;
 }
 "
-    )),
-    fragment: Some(concat!(
-        shadow_sample_wgsl_body!(),
-        r"
+        ),
+    ],
+    fragment: &[
+        SHADOW_SAMPLE,
+        mln_gfx::minify_wgsl!(
+            r"
 struct FragmentInput {
     @location(0) shadow_coord: vec3<f32>,
 #ifdef PROJECTION_GLOBE
@@ -130,6 +113,7 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
     return vec4<f32>(factor, 1.0);
 }
 "
-    )),
-    prelude: None,
-});
+        ),
+    ],
+    prelude: &[],
+};

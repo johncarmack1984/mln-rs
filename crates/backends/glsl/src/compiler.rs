@@ -8,7 +8,7 @@ use std::process::Command;
 
 use mln_gfx::gpu::ShaderKey;
 use mln_gfx::shaders::program::{Program, Stage, UNIFORM_DEFINE_PREFIX};
-use mln_gfx::shaders::source::GlslSource;
+use mln_gfx::shaders::source::{GlslSection, GlslSource};
 use mln_gfx::shaders::spirv;
 
 use crate::vulkan;
@@ -44,8 +44,8 @@ pub fn plugin_program(
     fragment: &str,
 ) -> mln_plugin::Result<&'static Program> {
     let source = Box::leak(Box::new(GlslSource {
-        vertex: String::from(vertex).leak(),
-        fragment: String::from(fragment).leak(),
+        vertex: Box::leak(Box::new([GlslSection::from_glsl(String::from(vertex).leak())])),
+        fragment: Box::leak(Box::new([GlslSection::from_glsl(String::from(fragment).leak())])),
     }));
     mln_engine::plugin::program_with_source(desc, Some(source))
 }

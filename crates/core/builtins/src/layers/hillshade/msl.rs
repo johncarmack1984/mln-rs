@@ -2,9 +2,8 @@
 
 use mln_gfx::shaders::source::MslSource;
 
-macro_rules! hillshade_common {
-    () => {
-        r"
+const HILLSHADE_COMMON: &str = mln_gfx::minify_msl!(
+    r"
 #define PI 3.141592653589793
 #define STANDARD 0
 #define COMBINED 1
@@ -57,12 +56,10 @@ void standard_hillshade(float2 deriv, device const HillshadeEvaluatedPropsUBO& p
     fragColor = half4(props.accent * accent_weight + shade_color);
 }
 "
-    };
-}
+);
 
-macro_rules! hillshade_all_methods {
-    () => {
-        r"
+const HILLSHADE_ALL_METHODS: &str = mln_gfx::minify_msl!(
+    r"
 // Basic directional hillshade (Method 4: BASIC)
 void basic_hillshade(float2 deriv, device const HillshadeEvaluatedPropsUBO& props, thread half4& fragColor) {
     deriv = deriv * props.exaggeration * 2.0;
@@ -171,37 +168,13 @@ static half4 hillshade_color(float2 deriv, device const HillshadeEvaluatedPropsU
     return fragColor;
 }
 "
-    };
-}
+);
 
-macro_rules! hillshade_shading {
-    () => {
-        concat!(hillshade_common!(), hillshade_all_methods!())
-    };
-    (specialize_standard) => {
-        concat!(
-            hillshade_common!(),
-            r"
-#if defined(HILLSHADE_STANDARD)
-static half4 hillshade_color(float2 deriv, device const HillshadeEvaluatedPropsUBO& props) {
-    thread half4 fragColor;
-    standard_hillshade(deriv, props, fragColor);
-    return fragColor;
-}
-#else
-",
-            hillshade_all_methods!(),
-            r"
-#endif
-"
-        )
-    };
-}
-
-pub(crate) const HILLSHADE_PREPARE: MslSource = mln_gfx::minify_msl_source!(MslSource {
+pub(crate) const HILLSHADE_PREPARE: MslSource = MslSource {
     vertex_main_function: r"vertexMain",
     fragment_main_function: r"fragmentMain",
-    source: r"
+    source: &[mln_gfx::minify_msl!(
+        r"
 
 struct FragmentStage {
     float4 position [[position, invariant]];
@@ -286,16 +259,19 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS)
 
     return half4(color);
 }
-",
+"
+    )],
     fast_math: true,
-});
+};
 
-pub(crate) const HILLSHADE: MslSource = mln_gfx::minify_msl_source!(MslSource {
+pub(crate) const HILLSHADE: MslSource = MslSource {
     vertex_main_function: r"vertexMain",
     fragment_main_function: r"fragmentMain",
-    source: concat!(
-        hillshade_shading!(),
-        r"
+    source: &[
+        HILLSHADE_COMMON,
+        HILLSHADE_ALL_METHODS,
+        mln_gfx::minify_msl!(
+            r"
 
 struct FragmentStage {
     float4 position [[position, invariant]];
@@ -373,17 +349,17 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS)
     return half4(mln_fog_at(mln_light(float4(hillshade_color(deriv, props)), ndotl, props.lighting_mix, paintParams), in.position.w, in.position.xy, paintParams));
 }
 "
-    ),
+        ),
+    ],
     fast_math: true,
-});
+};
 
-pub(crate) const TERRAIN_HILLSHADE: MslSource = mln_gfx::minify_msl_source!(
-    mln_engine::shaders::terrain::msl::surface!(
-        r"
+pub(crate) const TERRAIN_HILLSHADE: MslSource = mln_engine::shaders::terrain::msl::surface!(
+    r"
     float3 stretch_cap;
     float4 neighbors;
 ",
-        r"
+    r"
     device const HillshadeTilePropsUBO& light = lightVector[uboIndex];
     const float2 top = light.ground_frames[0].zw + (light.ground_frames[1].zw - light.ground_frames[0].zw) * tile_pos.x;
     const float2 bottom = light.ground_frames[2].zw + (light.ground_frames[3].zw - light.ground_frames[2].zw) * tile_pos.x;
@@ -396,8 +372,23 @@ pub(crate) const TERRAIN_HILLSHADE: MslSource = mln_gfx::minify_msl_source!(
         tile_pos * light.above_coords.x + light.above_coords.yz
     );
 ",
-        hillshade_shading!(specialize_standard),
-        r"
+    [
+        HILLSHADE_COMMON,
+        mln_gfx::minify_msl!(
+            r"
+#if defined(HILLSHADE_STANDARD)
+static half4 hillshade_color(float2 deriv, device const HillshadeEvaluatedPropsUBO& props) {
+    thread half4 fragColor;
+    standard_hillshade(deriv, props, fragColor);
+    return fragColor;
+}
+#else
+"
+        ),
+        HILLSHADE_ALL_METHODS,
+        mln_gfx::minify_msl!("#endif\n"),
+    ],
+    r"
     const float4 color = drape.sample(drape_sampler, in.drape_pos);
     float4 below = float4(0.0);
     if (props.has_below != 0) {
@@ -421,5 +412,4 @@ pub(crate) const TERRAIN_HILLSHADE: MslSource = mln_gfx::minify_msl_source!(
         shaded = above + shaded * (1.0 - above.a);
     }
 "
-    )
 );

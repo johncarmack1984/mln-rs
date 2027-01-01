@@ -1,17 +1,19 @@
 //! GLSL (Vulkan, OpenGL, and OpenGL ES) snippets and shaders for shadow
 //! projection, sampling, and ground shadow rendering.
 
-use mln_gfx::shaders::source::{GlslEsDeclarations, GlslEsSource, GlslSource};
-use mln_plugin::shadow_sample_glsl_body;
+use mln_gfx::shaders::source::{GlslEsDeclarations, GlslEsSource, GlslSection, GlslSource};
+
+/// `#ifdef SHADOWS` guard prefix matching the historical macro expansion.
+pub const IFDEF_SHADOWS: GlslSection = mln_gfx::glsl_section!("\n#ifdef SHADOWS");
+
+/// `#endif` guard suffix matching the historical macro expansion.
+pub const ENDIF: GlslSection = mln_gfx::glsl_section!("#endif\n");
 
 /// Unconditional vertex-stage GLSL helper `shadow_coord_3d` projecting a
 /// tile-space point `(pos, elevation)` into shadow-map `(u, v, depth)`
 /// coordinates using the compact per-tile + per-frame affine representation.
-#[doc(hidden)]
-#[macro_export]
-macro_rules! shadow_glsl_project_body {
-    () => {
-        r"
+pub const SHADOW_PROJECT: GlslSection = mln_gfx::glsl_section!(
+    r"
 highp vec3 shadow_coord_3d(
     highp vec2 pos,
     highp float elevation,
@@ -48,32 +50,17 @@ highp vec3 shadow_coord_3d(
 #endif
 }
 "
-    };
-}
+);
 
-/// Vertex-stage GLSL helper `shadow_coord_3d` guarded by `#ifdef SHADOWS`.
-#[doc(hidden)]
-#[macro_export]
-macro_rules! shadow_glsl_project {
-    () => {
-        concat!("\n#ifdef SHADOWS", $crate::shadow_glsl_project_body!(), "#endif\n")
-    };
-}
-
-/// Fragment-stage GLSL helper `shadow_occluded` guarded by `#ifdef SHADOWS`.
-#[doc(hidden)]
-#[macro_export]
-macro_rules! shadow_glsl_sample {
-    () => {
-        concat!("\n#ifdef SHADOWS", $crate::__private::mln_plugin::shadow_sample_glsl_body!(), "#endif\n")
-    };
-}
+/// Fragment-stage GLSL helper `shadow_occluded`.
+pub const SHADOW_SAMPLE: GlslSection = mln_gfx::glsl_section!(mln_plugin::shadow_sample_glsl_body!());
 
 /// Engine ground-shadow pass over flat Mercator and globe surfaces.
 pub(crate) const GROUND_SHADOW: GlslSource = GlslSource {
-    vertex: concat!(
-        crate::shadow_glsl_project_body!(),
-        r"
+    vertex: &[
+        SHADOW_PROJECT,
+        mln_gfx::glsl_section!(
+            r"
 MLN_LOC(0) out highp vec3 v_shadow_coord;
 #ifdef PROJECTION_GLOBE
 MLN_LOC(1) out highp vec3 v_globe_normal;
@@ -97,10 +84,12 @@ void main() {
     );
 }
 "
-    ),
-    fragment: concat!(
-        shadow_sample_glsl_body!(),
-        r"
+        ),
+    ],
+    fragment: &[
+        SHADOW_SAMPLE,
+        mln_gfx::glsl_section!(
+            r"
 MLN_LOC(0) in highp vec3 v_shadow_coord;
 #ifdef PROJECTION_GLOBE
 MLN_LOC(1) in highp vec3 v_globe_normal;
@@ -117,7 +106,8 @@ void main() {
     fragColor = vec4(factor, 1.0);
 }
 "
-    ),
+        ),
+    ],
 };
 
-pub(crate) const GROUND_SHADOW_ES: GlslEsSource = mln_gfx::glsl_es_source!(GROUND_SHADOW, &GlslEsDeclarations::DEFAULT);
+pub(crate) const GROUND_SHADOW_ES: GlslEsSource = GROUND_SHADOW.es(&GlslEsDeclarations::DEFAULT);

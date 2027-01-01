@@ -13,7 +13,7 @@ use crate::prelude;
 /// [`ProgramBuffer`](mln_gfx::shaders::program::ProgramBuffer) constructors
 /// give none.
 pub fn compose(source: &GlslSource, program: &Program, stage: Stage, defines: &str) -> Result<String, String> {
-    let text = match stage {
+    let sections = match stage {
         Stage::Vertex => source.vertex,
         Stage::Fragment => source.fragment,
     };
@@ -27,5 +27,9 @@ pub fn compose(source: &GlslSource, program: &Program, stage: Stage, defines: &s
         }
     };
     let vertex = if stage == Stage::Vertex { program.sources.vertex_prelude.glsl } else { "" };
-    Ok(format!("#version 450\n{defines}\n{engine}{declarations}{prefix}{helpers}{extra}\n{vertex}{text}"))
+    let mut out = format!("#version 450\n{defines}\n{engine}{declarations}{prefix}{helpers}{extra}\n{vertex}");
+    for section in sections {
+        out.push_str(section.glsl());
+    }
+    Ok(out)
 }

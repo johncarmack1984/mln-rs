@@ -2,6 +2,12 @@ use mln_engine::draw::shadow::hlsl::{SHADOW_PROJECT, SHADOW_SAMPLE};
 use mln_gfx::shaders::source::HlslSource;
 
 use crate::layers::pattern::HLSL_PATTERN_POS;
+use crate::layers::tile_coverage::CLIP_HLSL;
+
+const IFDEF_SHADOWS: &str = "#ifdef SHADOWS\n";
+const IFNDEF_DEPTH_ONLY: &str = "#ifndef DEPTH_ONLY\n";
+const IFDEF_PITCHED_ROOFS: &str = "#ifdef PITCHED_ROOFS\n";
+const ENDIF: &str = "#endif\n";
 
 const WALL_NORMAL: &str = mln_gfx::minify_hlsl!(
     r"
@@ -141,10 +147,8 @@ float wall_occlusion(float height) {
 "
 );
 
-macro_rules! plain_fragment_hlsl {
-    ($elev_base:expr) => {
-        concat!(
-            r"
+const PLAIN_FRAGMENT_HEAD: &str = mln_gfx::minify_hlsl!(
+    r"
 #ifdef ELEVATION_COLOR
 // The texel `index` of the runs, whose rows follow on from each other.
 float4 elevation_texel(uint index) {
@@ -184,15 +188,12 @@ float4 main(Varyings input) : SV_Target {
 #ifdef SHADOWS
     float shadow_weight = props.shadow_params.x * shadow_occluded(input.shadow_coord.xyz, props.shadow_params.y, props.shadow_params.z, input.shadow_coord.w > 0.0, true);
 #endif
-#ifdef PARTIAL_TILE",
-            crate::layers::tile_coverage::clip_hlsl!(),
-            r"
-#endif
-#ifdef WALL_OCCLUSION
-#ifdef ELEVATION_COLOR
-    float4 base_color = ",
-            $elev_base,
-            r";
+#ifdef PARTIAL_TILE
+"
+);
+
+const PLAIN_FRAGMENT_TAIL: &str = mln_gfx::minify_hlsl!(
+    r"
 #else
     float4 base_color = input.color;
 #endif
@@ -221,9 +222,81 @@ float4 main(Varyings input) : SV_Target {
     return mln_fog(color, input.position);
 }
 "
-        )
-    };
-}
+);
+
+const BASE_HEIGHT_OPACITY_HLSL: &str = mln_gfx::minify_hlsl!(
+    r"
+#if defined(HAS_UNIFORM_u_base)
+    float base = props.base;
+#else
+    float base = row_number(ROW_DATA, input.a_feature, drawableVector[ubo_index].row_layout, 4u, drawableVector[ubo_index].base_t);
+#endif
+
+#if defined(HAS_UNIFORM_u_height)
+    float height = max(props.height, base);
+#else
+    float height = max(row_number(ROW_DATA, input.a_feature, drawableVector[ubo_index].row_layout, 8u, drawableVector[ubo_index].height_t), base);
+#endif
+
+#if defined(HAS_UNIFORM_u_opacity)
+    float opacity = props.opacity;
+#else
+    float opacity = clamp(row_number(ROW_DATA, input.a_feature, drawableVector[ubo_index].row_layout, 12u, drawableVector[ubo_index].opacity_t), 0.0, 1.0) * props.opacity;
+    // An extrusion at 0 draws nothing, so it hides nothing behind it.
+    if (opacity <= 0.0) {
+        output.position = (float4)0.0;
+        return output;
+    }
+#endif
+"
+);
+
+const ROOF_HEIGHT_HLSL: &str = mln_gfx::minify_hlsl!(
+    r"
+#if defined(HAS_UNIFORM_u_roof_height)
+    float roof_height = props.roof_height;
+#else
+    // The feature's heights at the zooms its height is mixed from: it has
+    // none where either is negative.
+    float roof_height_t = drawableVector[ubo_index].roof_height_t;
+    float2 roof_heights = row_stops(ROW_DATA, input.a_feature, drawableVector[ubo_index].row_layout, 16u);
+    float roof_height_low = roof_height_t >= 1.0 ? roof_heights.y : roof_heights.x;
+    float roof_height_high = roof_height_t <= 0.0 ? roof_heights.x : roof_heights.y;
+    float roof_height =
+        min(roof_height_low, roof_height_high) < 0.0 ? -1.0 : lerp(roof_height_low, roof_height_high, roof_height_t);
+#endif
+    float roof_pitch_height = float(input.a_roof.y) / 16.0;
+    roof_height = min(roof_height < 0.0 ? roof_pitch_height : roof_height, roof_pitch_height == 0.0 ? 0.0 : max(height - base, 0.0));
+"
+);
+
+const ROOF_SURFACE_HEAD_HLSL: &str = mln_gfx::minify_hlsl!(
+    r"
+    float top = height;
+    float2 roof_pos = float2(input.a_pos);
+    float3 normal = float3(0.0, 0.0, 1.0);
+#ifdef PITCHED_ROOFS
+"
+);
+
+const ROOF_SURFACE_TAIL_HLSL: &str = mln_gfx::minify_hlsl!(
+    r"
+    top -= roof_height * (1.0 - float(input.a_roof.x) / 65535.0);
+    bool down = (input.a_decimals_ed.x & 16u) != 0u && roof_height > 0.0;
+    normal = normalize(float3((float2(input.a_roof.zw) - 32768.0) * (roof_height / (1024.0 * max(roof_pitch_height, 0.0625))), 1.0)) * (down ? -1.0 : 1.0);
+    if (roof_pitch_height > 0.0 && (input.a_decimals_ed.x & (roof_height == 0.0 ? 8u : 4u)) != 0u) {
+        roof_pos = float2(0.0, 0.0);
+    }
+#endif
+"
+);
+
+const WALL_TOP_TAIL_HLSL: &str = mln_gfx::minify_hlsl!(
+    r"
+    top -= roof_height * (1.0 - float(pos_xy.x == 0.0 ? input.a_roof.x : input.a_roof.z) / 65535.0);
+#endif
+"
+);
 
 pub(crate) const FILL_EXTRUSION: HlslSource = HlslSource {
     shared: mln_gfx::minify_hlsl!(
@@ -256,45 +329,19 @@ struct Varyings {
     vertex: &[
         SHADE,
         LIGHT_AT,
-        mln_gfx::minify_hlsl!(
-            r"
-#ifdef SHADOWS
-"
-        ),
+        IFDEF_SHADOWS,
         SHADOW_PROJECT,
-        mln_gfx::minify_hlsl!(
-            r"
-#endif
-"
-        ),
+        ENDIF,
         PLAIN_COLOR,
         mln_gfx::minify_hlsl!(
             r"
 Varyings main(VertexInput input) {
     Varyings output = (Varyings)0;
-#if defined(HAS_UNIFORM_u_base)
-    float base = props.base;
-#else
-    float base = row_number(ROW_DATA, input.a_feature, drawableVector[ubo_index].row_layout, 4u, drawableVector[ubo_index].base_t);
-#endif
-
-#if defined(HAS_UNIFORM_u_height)
-    float height = max(props.height, base);
-#else
-    float height = max(row_number(ROW_DATA, input.a_feature, drawableVector[ubo_index].row_layout, 8u, drawableVector[ubo_index].height_t), base);
-#endif
-
-#if defined(HAS_UNIFORM_u_opacity)
-    float opacity = props.opacity;
-#else
-    float opacity = clamp(row_number(ROW_DATA, input.a_feature, drawableVector[ubo_index].row_layout, 12u, drawableVector[ubo_index].opacity_t), 0.0, 1.0) * props.opacity;
-    // An extrusion at 0 draws nothing, so it hides nothing behind it.
-    if (opacity <= 0.0) {
-        output.position = (float4)0.0;
-        return output;
-    }
-#endif
-
+"
+        ),
+        BASE_HEIGHT_OPACITY_HLSL,
+        mln_gfx::minify_hlsl!(
+            r"
     // The walls' color, which a roof without one of its own has.
 #if defined(ELEVATION_COLOR) && !defined(HAS_UNIFORM_u_color)
     float4 color = row_block(ROW_DATA, input.a_feature, drawableVector[ubo_index].row_layout, 20u);
@@ -319,35 +366,13 @@ Varyings main(VertexInput input) {
         color = roof_color;
     }
 #endif
-
-    float top = height;
-    float2 roof_pos = float2(input.a_pos);
-    float3 normal = float3(0.0, 0.0, 1.0);
-#ifdef PITCHED_ROOFS
-
-#if defined(HAS_UNIFORM_u_roof_height)
-    float roof_height = props.roof_height;
-#else
-    // The feature's heights at the zooms its height is mixed from: it has
-    // none where either is negative.
-    float roof_height_t = drawableVector[ubo_index].roof_height_t;
-    float2 roof_heights = row_stops(ROW_DATA, input.a_feature, drawableVector[ubo_index].row_layout, 16u);
-    float roof_height_low = roof_height_t >= 1.0 ? roof_heights.y : roof_heights.x;
-    float roof_height_high = roof_height_t <= 0.0 ? roof_heights.x : roof_heights.y;
-    float roof_height =
-        min(roof_height_low, roof_height_high) < 0.0 ? -1.0 : lerp(roof_height_low, roof_height_high, roof_height_t);
-#endif
-    float roof_pitch_height = float(input.a_roof.y) / 16.0;
-    roof_height = min(roof_height < 0.0 ? roof_pitch_height : roof_height, roof_pitch_height == 0.0 ? 0.0 : max(height - base, 0.0));
-
-    top -= roof_height * (1.0 - float(input.a_roof.x) / 65535.0);
-    bool down = (input.a_decimals_ed.x & 16u) != 0u && roof_height > 0.0;
-    normal = normalize(float3((float2(input.a_roof.zw) - 32768.0) * (roof_height / (1024.0 * max(roof_pitch_height, 0.0625))), 1.0)) * (down ? -1.0 : 1.0);
-    if (roof_pitch_height > 0.0 && (input.a_decimals_ed.x & (roof_height == 0.0 ? 8u : 4u)) != 0u) {
-        roof_pos = float2(0.0, 0.0);
-    }
-#endif
-
+"
+        ),
+        ROOF_SURFACE_HEAD_HLSL,
+        ROOF_HEIGHT_HLSL,
+        ROOF_SURFACE_TAIL_HLSL,
+        mln_gfx::minify_hlsl!(
+            r"
     float t = 1.0;
     // Over terrain, the extrusion stands on the ground under its polygon's
     // centroid.
@@ -383,18 +408,20 @@ Varyings main(VertexInput input) {
     fragment: &[
         SHADE,
         WALL_OCCLUSION,
-        mln_gfx::minify_hlsl!(
-            r"
-#ifdef SHADOWS
-"
-        ),
+        IFDEF_SHADOWS,
         SHADOW_SAMPLE,
+        ENDIF,
+        PLAIN_FRAGMENT_HEAD,
+        CLIP_HLSL,
         mln_gfx::minify_hlsl!(
             r"
 #endif
+#ifdef WALL_OCCLUSION
+#ifdef ELEVATION_COLOR
+    float4 base_color = elevation_color(input.elevation, input.run);
 "
         ),
-        mln_gfx::minify_hlsl!(plain_fragment_hlsl!("elevation_color(input.elevation, input.run)")),
+        PLAIN_FRAGMENT_TAIL,
     ],
 };
 
@@ -404,17 +431,9 @@ pub(crate) const FILL_EXTRUSION_INSTANCED: HlslSource = HlslSource {
         WALL_NORMAL,
         SHADE,
         LIGHT_AT,
-        mln_gfx::minify_hlsl!(
-            r"
-#ifdef SHADOWS
-"
-        ),
+        IFDEF_SHADOWS,
         SHADOW_PROJECT,
-        mln_gfx::minify_hlsl!(
-            r"
-#endif
-"
-        ),
+        ENDIF,
         PLAIN_COLOR,
         mln_gfx::minify_hlsl!(
             r"
@@ -423,30 +442,11 @@ Varyings main(VertexInput input) {
 
     float2 instancePos = float2(input.a_outline_pos);
     float2 instanceDecimalsEd = float2(input.a_decimals_ed);
-
-#if defined(HAS_UNIFORM_u_base)
-    float base = props.base;
-#else
-    float base = row_number(ROW_DATA, input.a_feature, drawableVector[ubo_index].row_layout, 4u, drawableVector[ubo_index].base_t);
-#endif
-
-#if defined(HAS_UNIFORM_u_height)
-    float height = max(props.height, base);
-#else
-    float height = max(row_number(ROW_DATA, input.a_feature, drawableVector[ubo_index].row_layout, 8u, drawableVector[ubo_index].height_t), base);
-#endif
-
-#if defined(HAS_UNIFORM_u_opacity)
-    float opacity = props.opacity;
-#else
-    float opacity = clamp(row_number(ROW_DATA, input.a_feature, drawableVector[ubo_index].row_layout, 12u, drawableVector[ubo_index].opacity_t), 0.0, 1.0) * props.opacity;
-    // An extrusion at 0 draws nothing, so it hides nothing behind it.
-    if (opacity <= 0.0) {
-        output.position = (float4)0.0;
-        return output;
-    }
-#endif
-
+"
+        ),
+        BASE_HEIGHT_OPACITY_HLSL,
+        mln_gfx::minify_hlsl!(
+            r"
 #if defined(ELEVATION_COLOR) && !defined(HAS_UNIFORM_u_color)
     float4 color = row_block(ROW_DATA, input.a_feature, drawableVector[ubo_index].row_layout, 20u);
 #elif defined(HAS_UNIFORM_u_color)
@@ -472,26 +472,13 @@ Varyings main(VertexInput input) {
     float t = pos_xy.y;
 
     float top = height;
-#ifdef PITCHED_ROOFS
-
-#if defined(HAS_UNIFORM_u_roof_height)
-    float roof_height = props.roof_height;
-#else
-    // The feature's heights at the zooms its height is mixed from: it has
-    // none where either is negative.
-    float roof_height_t = drawableVector[ubo_index].roof_height_t;
-    float2 roof_heights = row_stops(ROW_DATA, input.a_feature, drawableVector[ubo_index].row_layout, 16u);
-    float roof_height_low = roof_height_t >= 1.0 ? roof_heights.y : roof_heights.x;
-    float roof_height_high = roof_height_t <= 0.0 ? roof_heights.x : roof_heights.y;
-    float roof_height =
-        min(roof_height_low, roof_height_high) < 0.0 ? -1.0 : lerp(roof_height_low, roof_height_high, roof_height_t);
-#endif
-    float roof_pitch_height = float(input.a_roof.y) / 16.0;
-    roof_height = min(roof_height < 0.0 ? roof_pitch_height : roof_height, roof_pitch_height == 0.0 ? 0.0 : max(height - base, 0.0));
-
-    top -= roof_height * (1.0 - float(pos_xy.x == 0.0 ? input.a_roof.x : input.a_roof.z) / 65535.0);
-#endif
-
+"
+        ),
+        IFDEF_PITCHED_ROOFS,
+        ROOF_HEIGHT_HLSL,
+        WALL_TOP_TAIL_HLSL,
+        mln_gfx::minify_hlsl!(
+            r"
     // Over terrain, the extrusion stands on the ground under its polygon's
     // centroid, its base 10 m lower where it is at the ground, so that it
     // meets a slope.
@@ -525,16 +512,12 @@ Varyings main(VertexInput input) {
     fragment: FILL_EXTRUSION.fragment,
 };
 
-macro_rules! coalesced_base_and_height_hlsl {
-    ($feature:expr) => {
-        concat!(
-            r"
+const COALESCED_BASE_AND_HEIGHT: &str = mln_gfx::minify_hlsl!(
+    r"
 #if !defined(HAS_UNIFORM_u_base) && !defined(HAS_UNIFORM_u_height) && defined(SOURCE_ROWS)
     uint base_off = (drawableVector[ubo_index].row_layout >> 4u) & 15u;
     uint height_off = (drawableVector[ubo_index].row_layout >> 8u) & 15u;
-    uint row_base = ",
-            $feature,
-            r" * (drawableVector[ubo_index].row_layout & 15u);
+    uint row_base = feature * (drawableVector[ubo_index].row_layout & 15u);
     float4 base_quad = row_quad(ROW_DATA, row_base + (base_off >> 2u));
     float base = base_quad[base_off & 3u];
     float4 height_quad;
@@ -548,28 +531,30 @@ macro_rules! coalesced_base_and_height_hlsl {
 #if defined(HAS_UNIFORM_u_base)
     float base = props.base;
 #else
-    float base = row_number(ROW_DATA, ",
-            $feature,
-            r", drawableVector[ubo_index].row_layout, 4u, drawableVector[ubo_index].base_t);
+    float base = row_number(ROW_DATA, feature, drawableVector[ubo_index].row_layout, 4u, drawableVector[ubo_index].base_t);
 #endif
 
 #if defined(HAS_UNIFORM_u_height)
     float height = max(props.height, base);
 #else
-    float height = max(row_number(ROW_DATA, ",
-            $feature,
-            r", drawableVector[ubo_index].row_layout, 8u, drawableVector[ubo_index].height_t), base);
+    float height = max(row_number(ROW_DATA, feature, drawableVector[ubo_index].row_layout, 8u, drawableVector[ubo_index].height_t), base);
 #endif
+#endif
+
+#if defined(HAS_UNIFORM_u_opacity)
+    float opacity = props.opacity;
+#else
+    float opacity = clamp(row_number(ROW_DATA, feature, drawableVector[ubo_index].row_layout, 12u, drawableVector[ubo_index].opacity_t), 0.0, 1.0) * props.opacity;
+    if (opacity <= 0.0) {
+        output.position = (float4)0.0;
+        return output;
+    }
 #endif
 "
-        )
-    };
-}
+);
 
-macro_rules! unified_plain_finish_hlsl {
-    ($feature:expr, $local_ground:expr) => {
-        concat!(
-            r"
+const UNIFIED_PLAIN_FINISH_HEAD: &str = mln_gfx::minify_hlsl!(
+    r"
 #ifdef PARTIAL_TILE
     output.tile_at = (at - drawableVector[ubo_index].tile_part.xy) * drawableVector[ubo_index].tile_part.zw;
 #endif
@@ -582,9 +567,11 @@ macro_rules! unified_plain_finish_hlsl {
     if (is_roof) {
         output.wall_height = 1.0e9;
     } else {
-        output.wall_height = z - (",
-            $local_ground,
-            r");
+"
+);
+
+const UNIFIED_PLAIN_FINISH_TAIL: &str = mln_gfx::minify_hlsl!(
+    r"
     }
 #else
     output.wall_height = is_roof ? 1.0e9 : z;
@@ -592,15 +579,11 @@ macro_rules! unified_plain_finish_hlsl {
 #endif
 
 #if defined(ELEVATION_COLOR) && !defined(HAS_UNIFORM_u_color)
-    float4 color = row_block(ROW_DATA, ",
-            $feature,
-            r", drawableVector[ubo_index].row_layout, 20u);
+    float4 color = row_block(ROW_DATA, feature, drawableVector[ubo_index].row_layout, 20u);
 #elif defined(HAS_UNIFORM_u_color)
     float4 color = props.color;
 #else
-    float4 color = row_color(ROW_DATA, ",
-            $feature,
-            r", drawableVector[ubo_index].row_layout, 20u, drawableVector[ubo_index].color_t);
+    float4 color = row_color(ROW_DATA, feature, drawableVector[ubo_index].row_layout, 20u, drawableVector[ubo_index].color_t);
 #endif
 
     bool roofed = false;
@@ -611,9 +594,7 @@ macro_rules! unified_plain_finish_hlsl {
         roof_color = props.roof_color;
 #else
         float roof_color_t = drawableVector[ubo_index].roof_color_t;
-        float4 roof_colors = row_color_stops(ROW_DATA, ",
-            $feature,
-            r", drawableVector[ubo_index].row_layout, 24u);
+        float4 roof_colors = row_color_stops(ROW_DATA, feature, drawableVector[ubo_index].row_layout, 24u);
         roofed = (roof_color_t >= 1.0 || roof_colors.x >= 0.0) && (roof_color_t <= 0.0 || roof_colors.z >= 0.0);
         roof_color = unpack_mix_color(roof_colors, roof_color_t);
 #endif
@@ -640,10 +621,9 @@ macro_rules! unified_plain_finish_hlsl {
 #endif
     return output;
 #endif
-"
-        )
-    };
 }
+"
+);
 
 const UNIFIED_SHARED: &str = mln_gfx::minify_hlsl!(
     r"
@@ -687,9 +667,10 @@ const UNIFIED_FRAGMENT: &[&str] = &[
         r"
 #ifdef DEPTH_ONLY
 float4 main(Varyings input) : SV_Target {
-#ifdef PARTIAL_TILE"
+#ifdef PARTIAL_TILE
+"
     ),
-    mln_gfx::minify_hlsl!(crate::layers::tile_coverage::clip_hlsl!()),
+    CLIP_HLSL,
     mln_gfx::minify_hlsl!(
         r"
 #endif
@@ -700,54 +681,37 @@ float4 main(Varyings input) : SV_Target {
     ),
     SHADE,
     WALL_OCCLUSION,
-    mln_gfx::minify_hlsl!(
-        r"
-#ifdef SHADOWS
-"
-    ),
+    IFDEF_SHADOWS,
     SHADOW_SAMPLE,
+    ENDIF,
+    PLAIN_FRAGMENT_HEAD,
+    CLIP_HLSL,
     mln_gfx::minify_hlsl!(
         r"
 #endif
+#ifdef WALL_OCCLUSION
+#ifdef ELEVATION_COLOR
+    float4 base_color = input.color.a > 0.0 ? input.color : elevation_color(input.elevation, input.run);
 "
     ),
-    mln_gfx::minify_hlsl!(plain_fragment_hlsl!(
-        "input.color.a > 0.0 ? input.color : elevation_color(input.elevation, input.run)"
-    )),
-    mln_gfx::minify_hlsl!(
-        r"
-#endif
-"
-    ),
+    PLAIN_FRAGMENT_TAIL,
+    ENDIF,
 ];
 
 pub(crate) const FILL_EXTRUSION_PULLED: HlslSource = HlslSource {
     shared: UNIFIED_SHARED,
     vertex: &[
-        mln_gfx::minify_hlsl!(
-            r"
-#ifndef DEPTH_ONLY
-"
-        ),
+        IFNDEF_DEPTH_ONLY,
         WALL_NORMAL,
         SHADE,
         LIGHT_AT,
-        mln_gfx::minify_hlsl!(
-            r"
-#ifdef SHADOWS
-"
-        ),
+        IFDEF_SHADOWS,
         SHADOW_PROJECT,
-        mln_gfx::minify_hlsl!(
-            r"
-#endif
-"
-        ),
+        ENDIF,
         PLAIN_COLOR,
+        ENDIF,
         mln_gfx::minify_hlsl!(
             r"
-#endif
-
 Varyings main(uint vertex_id : SV_VertexID, uint instance_id : SV_InstanceID) {
     Varyings output = (Varyings)0;
     // Each bucket vertex occupies 5 contiguous indices (`5 * local + slot`):
@@ -775,25 +739,15 @@ Varyings main(uint vertex_id : SV_VertexID, uint instance_id : SV_InstanceID) {
     const float2 p1 = float2(float(int(pos_word << 16u) >> 16), float(int(pos_word) >> 16));
     const uint dec1 = decimals_ed_word & 0xffffu;
 #if !defined(HAS_UNIFORM_u_base) || !defined(HAS_UNIFORM_u_color) || !defined(HAS_UNIFORM_u_height) || !defined(HAS_UNIFORM_u_opacity) || !defined(HAS_UNIFORM_u_roof_color)
-    const uint a_feature = wallVertices[vertex_at + 2u];
+    const uint feature = wallVertices[vertex_at + 2u];
 #else
-    const uint a_feature = 0u;
+    const uint feature = 0u;
 #endif
 "
         ),
-        mln_gfx::minify_hlsl!(coalesced_base_and_height_hlsl!("a_feature")),
+        COALESCED_BASE_AND_HEIGHT,
         mln_gfx::minify_hlsl!(
             r"
-#if defined(HAS_UNIFORM_u_opacity)
-    float opacity = props.opacity;
-#else
-    float opacity = clamp(row_number(ROW_DATA, a_feature, drawableVector[ubo_index].row_layout, 12u, drawableVector[ubo_index].opacity_t), 0.0, 1.0) * props.opacity;
-    if (opacity <= 0.0) {
-        output.position = (float4)0.0;
-        return output;
-    }
-#endif
-
     float2 at;
     float t;
 #ifndef DEPTH_ONLY
@@ -838,15 +792,11 @@ Varyings main(uint vertex_id : SV_VertexID, uint instance_id : SV_InstanceID) {
 #endif
 "
         ),
-        mln_gfx::minify_hlsl!(unified_plain_finish_hlsl!(
-            "a_feature",
-            "pos_x == 0u ? wallHeights[2u * idx + 1u] : wallHeights[2u * idx + 3u]"
-        )),
+        UNIFIED_PLAIN_FINISH_HEAD,
         mln_gfx::minify_hlsl!(
-            r"
-}
-"
+            "output.wall_height = z - (pos_x == 0u ? wallHeights[2u * idx + 1u] : wallHeights[2u * idx + 3u]);"
         ),
+        UNIFIED_PLAIN_FINISH_TAIL,
     ],
     fragment: UNIFIED_FRAGMENT,
 };
@@ -854,48 +804,25 @@ Varyings main(uint vertex_id : SV_VertexID, uint instance_id : SV_InstanceID) {
 pub(crate) const FILL_EXTRUSION_UNIFIED: HlslSource = HlslSource {
     shared: UNIFIED_SHARED,
     vertex: &[
-        mln_gfx::minify_hlsl!(
-            r"
-#ifndef DEPTH_ONLY
-"
-        ),
+        IFNDEF_DEPTH_ONLY,
         SHADE,
         LIGHT_AT,
-        mln_gfx::minify_hlsl!(
-            r"
-#ifdef SHADOWS
-"
-        ),
+        IFDEF_SHADOWS,
         SHADOW_PROJECT,
-        mln_gfx::minify_hlsl!(
-            r"
-#endif
-"
-        ),
+        ENDIF,
         PLAIN_COLOR,
+        ENDIF,
         mln_gfx::minify_hlsl!(
             r"
-#endif
-
 Varyings main(VertexInput input) {
     Varyings output = (Varyings)0;
     uint packed_normal = uint(input.a_normal_t.x);
     uint feature = uint(input.a_normal_t.y);
 "
         ),
-        mln_gfx::minify_hlsl!(coalesced_base_and_height_hlsl!("feature")),
+        COALESCED_BASE_AND_HEIGHT,
         mln_gfx::minify_hlsl!(
             r"
-#if defined(HAS_UNIFORM_u_opacity)
-    float opacity = props.opacity;
-#else
-    float opacity = clamp(row_number(ROW_DATA, feature, drawableVector[ubo_index].row_layout, 12u, drawableVector[ubo_index].opacity_t), 0.0, 1.0) * props.opacity;
-    if (opacity <= 0.0) {
-        output.position = (float4)0.0;
-        return output;
-    }
-#endif
-
     bool is_roof = packed_normal == 0u;
     float t = is_roof ? 1.0 : float(packed_normal & 1u);
 #ifndef DEPTH_ONLY
@@ -918,15 +845,87 @@ Varyings main(VertexInput input) {
     float2 at = float2(input.a_pos);
 "
         ),
-        mln_gfx::minify_hlsl!(unified_plain_finish_hlsl!("feature", "input.a_ground_height.y")),
-        mln_gfx::minify_hlsl!(
-            r"
-}
-"
-        ),
+        UNIFIED_PLAIN_FINISH_HEAD,
+        mln_gfx::minify_hlsl!("output.wall_height = z - (input.a_ground_height.y);"),
+        UNIFIED_PLAIN_FINISH_TAIL,
     ],
     fragment: UNIFIED_FRAGMENT,
 };
+
+const PATTERN_VERTEX_TAIL_HLSL: &str = mln_gfx::minify_hlsl!(
+    r"
+#if defined(HAS_UNIFORM_u_pattern_from)
+    float4 pattern_from = tilePropsVector[ubo_index].pattern_from;
+#else
+    float4 pattern_from = row_block(ROW_DATA, input.a_feature, drawableVector[ubo_index].row_layout, 20u);
+    output.pattern_from = pattern_from;
+#endif
+
+#if defined(HAS_UNIFORM_u_pattern_to)
+    float4 pattern_to = tilePropsVector[ubo_index].pattern_to;
+#else
+    float4 pattern_to = row_block(ROW_DATA, input.a_feature, drawableVector[ubo_index].row_layout, 20u);
+    output.pattern_to = pattern_to;
+#endif
+
+    float2 pattern_tl_a = pattern_from.xy;
+    float2 pattern_br_a = pattern_from.zw;
+    float2 pattern_tl_b = pattern_to.xy;
+    float2 pattern_br_b = pattern_to.zw;
+
+#if defined(HAS_UNIFORM_u_pattern_pixel_ratio)
+    float pixel_ratio_a = tilePropsVector[ubo_index].pixel_ratio_from;
+    float pixel_ratio_b = tilePropsVector[ubo_index].pixel_ratio_to;
+#else
+    float pixel_ratio_a = row_block(ROW_DATA, input.a_feature, drawableVector[ubo_index].row_layout, 24u).x;
+    float pixel_ratio_b = row_block(ROW_DATA, input.a_feature, drawableVector[ubo_index].row_layout, 24u).x;
+#endif
+    float tileZoomRatio = drawableVector[ubo_index].tile_ratio;
+    float fromScale = props.from_scale;
+    float toScale = props.to_scale;
+
+    float2 display_size_a = (pattern_br_a - pattern_tl_a) / pixel_ratio_a;
+    float2 display_size_b = (pattern_br_b - pattern_tl_b) / pixel_ratio_b;
+
+    float ndotl = clamp(dot(normal, light_at(at)), 0.0, 1.0);
+    float peak = max(0.5 + props.light_intensity, 1.0);
+    float gradient = 1.0;
+
+    if (normal.z == 0.0) {
+        float fMin = lerp(0.7, 0.98, 1.0 - props.light_intensity);
+        float factor = clamp((t + max(base, 0.0)) * sqrt(max(height, 0.0) / 150.0), fMin, 1.0);
+        gradient = (1.0 - props.vertical_gradient) + (props.vertical_gradient * factor);
+    }
+
+#ifdef WALL_OCCLUSION
+    output.lighting = float4(ndotl, gradient, peak, opacity);
+#else
+    output.lighting = float4(lit_color((float3)1.0, peak, ndotl, gradient, 1.0), 1.0) * opacity;
+#ifdef SHADOWS
+    output.shadow_lighting = float4(lit_color((float3)1.0, peak, 0.0, gradient, 1.0), 1.0) * opacity;
+#endif
+#endif
+#ifdef SHADOWS
+    output.shadow_coord = float4(
+        shadow_coord_3d(
+            at,
+            z,
+            drawableVector[ubo_index].shadow_flat,
+            props.shadow_flat_z,
+            drawableVector[ubo_index].shadow_globe.xyz,
+            props.shadow_globe_row0.xyz,
+            props.shadow_globe_row1.xyz,
+            props.shadow_globe_row2.xyz
+        ),
+        ndotl
+    );
+#endif
+    output.pos_a = get_pattern_pos(drawableVector[ubo_index].pixel_coord_upper, drawableVector[ubo_index].pixel_coord_lower, fromScale * display_size_a, tileZoomRatio, pos);
+    output.pos_b = get_pattern_pos(drawableVector[ubo_index].pixel_coord_upper, drawableVector[ubo_index].pixel_coord_lower, toScale * display_size_b, tileZoomRatio, pos);
+    return output;
+}
+"
+);
 
 pub(crate) const FILL_EXTRUSION_PATTERN: HlslSource = HlslSource {
     shared: mln_gfx::minify_hlsl!(
@@ -961,69 +960,21 @@ struct Varyings {
         HLSL_PATTERN_POS,
         LIGHT_AT,
         SHADE,
-        mln_gfx::minify_hlsl!(
-            r"
-#ifdef SHADOWS
-"
-        ),
+        IFDEF_SHADOWS,
         SHADOW_PROJECT,
+        ENDIF,
         mln_gfx::minify_hlsl!(
             r"
-#endif
-
 Varyings main(VertexInput input) {
     Varyings output = (Varyings)0;
-#if defined(HAS_UNIFORM_u_base)
-    float base = props.base;
-#else
-    float base = row_number(ROW_DATA, input.a_feature, drawableVector[ubo_index].row_layout, 4u, drawableVector[ubo_index].base_t);
-#endif
-
-#if defined(HAS_UNIFORM_u_height)
-    float height = max(props.height, base);
-#else
-    float height = max(row_number(ROW_DATA, input.a_feature, drawableVector[ubo_index].row_layout, 8u, drawableVector[ubo_index].height_t), base);
-#endif
-
-#if defined(HAS_UNIFORM_u_opacity)
-    float opacity = props.opacity;
-#else
-    float opacity = clamp(row_number(ROW_DATA, input.a_feature, drawableVector[ubo_index].row_layout, 12u, drawableVector[ubo_index].opacity_t), 0.0, 1.0) * props.opacity;
-    // An extrusion at 0 draws nothing, so it hides nothing behind it.
-    if (opacity <= 0.0) {
-        output.position = (float4)0.0;
-        return output;
-    }
-#endif
-
-    float top = height;
-    float2 roof_pos = float2(input.a_pos);
-    float3 normal = float3(0.0, 0.0, 1.0);
-#ifdef PITCHED_ROOFS
-
-#if defined(HAS_UNIFORM_u_roof_height)
-    float roof_height = props.roof_height;
-#else
-    // The feature's heights at the zooms its height is mixed from: it has
-    // none where either is negative.
-    float roof_height_t = drawableVector[ubo_index].roof_height_t;
-    float2 roof_heights = row_stops(ROW_DATA, input.a_feature, drawableVector[ubo_index].row_layout, 16u);
-    float roof_height_low = roof_height_t >= 1.0 ? roof_heights.y : roof_heights.x;
-    float roof_height_high = roof_height_t <= 0.0 ? roof_heights.x : roof_heights.y;
-    float roof_height =
-        min(roof_height_low, roof_height_high) < 0.0 ? -1.0 : lerp(roof_height_low, roof_height_high, roof_height_t);
-#endif
-    float roof_pitch_height = float(input.a_roof.y) / 16.0;
-    roof_height = min(roof_height < 0.0 ? roof_pitch_height : roof_height, roof_pitch_height == 0.0 ? 0.0 : max(height - base, 0.0));
-
-    top -= roof_height * (1.0 - float(input.a_roof.x) / 65535.0);
-    bool down = (input.a_decimals_ed.x & 16u) != 0u && roof_height > 0.0;
-    normal = normalize(float3((float2(input.a_roof.zw) - 32768.0) * (roof_height / (1024.0 * max(roof_pitch_height, 0.0625))), 1.0)) * (down ? -1.0 : 1.0);
-    if (roof_pitch_height > 0.0 && (input.a_decimals_ed.x & (roof_height == 0.0 ? 8u : 4u)) != 0u) {
-        roof_pos = float2(0.0, 0.0);
-    }
-#endif
-
+"
+        ),
+        BASE_HEIGHT_OPACITY_HLSL,
+        ROOF_SURFACE_HEAD_HLSL,
+        ROOF_HEIGHT_HLSL,
+        ROOF_SURFACE_TAIL_HLSL,
+        mln_gfx::minify_hlsl!(
+            r"
     float t = 1.0;
     // Over terrain, the extrusion stands on the ground under its polygon's
     // centroid.
@@ -1040,102 +991,28 @@ Varyings main(VertexInput input) {
 #ifdef WALL_OCCLUSION
     output.wall_height = 1.0e9;
 #endif
-
-#if defined(HAS_UNIFORM_u_pattern_from)
-    float4 pattern_from = tilePropsVector[ubo_index].pattern_from;
-#else
-    float4 pattern_from = row_block(ROW_DATA, input.a_feature, drawableVector[ubo_index].row_layout, 20u);
-    output.pattern_from = pattern_from;
-#endif
-
-#if defined(HAS_UNIFORM_u_pattern_to)
-    float4 pattern_to = tilePropsVector[ubo_index].pattern_to;
-#else
-    float4 pattern_to = row_block(ROW_DATA, input.a_feature, drawableVector[ubo_index].row_layout, 20u);
-    output.pattern_to = pattern_to;
-#endif
-
-    float2 pattern_tl_a = pattern_from.xy;
-    float2 pattern_br_a = pattern_from.zw;
-    float2 pattern_tl_b = pattern_to.xy;
-    float2 pattern_br_b = pattern_to.zw;
-
-#if defined(HAS_UNIFORM_u_pattern_pixel_ratio)
-    float pixel_ratio_a = tilePropsVector[ubo_index].pixel_ratio_from;
-    float pixel_ratio_b = tilePropsVector[ubo_index].pixel_ratio_to;
-#else
-    float pixel_ratio_a = row_block(ROW_DATA, input.a_feature, drawableVector[ubo_index].row_layout, 24u).x;
-    float pixel_ratio_b = row_block(ROW_DATA, input.a_feature, drawableVector[ubo_index].row_layout, 24u).x;
-#endif
-    float tileZoomRatio = drawableVector[ubo_index].tile_ratio;
-    float fromScale = props.from_scale;
-    float toScale = props.to_scale;
-
-    float2 display_size_a = (pattern_br_a - pattern_tl_a) / pixel_ratio_a;
-    float2 display_size_b = (pattern_br_b - pattern_tl_b) / pixel_ratio_b;
-
+    float2 at = roof_pos;
     float2 pos = roof_pos; // extrusion top
-
-    float ndotl = clamp(dot(normal, light_at(pos)), 0.0, 1.0);
-    float peak = max(0.5 + props.light_intensity, 1.0);
-    float gradient = 1.0;
-
-    if (normal.z == 0.0) {
-        float fMin = lerp(0.7, 0.98, 1.0 - props.light_intensity);
-        float factor = clamp((t + max(base, 0.0)) * sqrt(max(height, 0.0) / 150.0), fMin, 1.0);
-        gradient = (1.0 - props.vertical_gradient) + (props.vertical_gradient * factor);
-    }
-
-#ifdef WALL_OCCLUSION
-    output.lighting = float4(ndotl, gradient, peak, opacity);
-#else
-    output.lighting = float4(lit_color((float3)1.0, peak, ndotl, gradient, 1.0), 1.0) * opacity;
-#ifdef SHADOWS
-    output.shadow_lighting = float4(lit_color((float3)1.0, peak, 0.0, gradient, 1.0), 1.0) * opacity;
-#endif
-#endif
-#ifdef SHADOWS
-    output.shadow_coord = float4(
-        shadow_coord_3d(
-            pos,
-            z,
-            drawableVector[ubo_index].shadow_flat,
-            props.shadow_flat_z,
-            drawableVector[ubo_index].shadow_globe.xyz,
-            props.shadow_globe_row0.xyz,
-            props.shadow_globe_row1.xyz,
-            props.shadow_globe_row2.xyz
-        ),
-        ndotl
-    );
-#endif
-    output.pos_a = get_pattern_pos(drawableVector[ubo_index].pixel_coord_upper, drawableVector[ubo_index].pixel_coord_lower, fromScale * display_size_a, tileZoomRatio, pos);
-    output.pos_b = get_pattern_pos(drawableVector[ubo_index].pixel_coord_upper, drawableVector[ubo_index].pixel_coord_lower, toScale * display_size_b, tileZoomRatio, pos);
-    return output;
-}
 "
         ),
+        PATTERN_VERTEX_TAIL_HLSL,
     ],
     fragment: &[
         SHADE,
         WALL_OCCLUSION,
-        mln_gfx::minify_hlsl!(
-            r"
-#ifdef SHADOWS
-"
-        ),
+        IFDEF_SHADOWS,
         SHADOW_SAMPLE,
+        ENDIF,
         mln_gfx::minify_hlsl!(
             r"
-#endif
-
 float4 main(Varyings input) : SV_Target {
 #ifdef SHADOWS
     float shadow_weight = props.shadow_params.x * shadow_occluded(input.shadow_coord.xyz, props.shadow_params.y, props.shadow_params.z, input.shadow_coord.w > 0.0, true);
 #endif
-#ifdef PARTIAL_TILE"
+#ifdef PARTIAL_TILE
+"
         ),
-        mln_gfx::minify_hlsl!(crate::layers::tile_coverage::clip_hlsl!()),
+        CLIP_HLSL,
         mln_gfx::minify_hlsl!(
             r"
 #endif
@@ -1197,43 +1074,20 @@ pub(crate) const FILL_EXTRUSION_PATTERN_INSTANCED: HlslSource = HlslSource {
         WALL_NORMAL,
         LIGHT_AT,
         SHADE,
-        mln_gfx::minify_hlsl!(
-            r"
-#ifdef SHADOWS
-"
-        ),
+        IFDEF_SHADOWS,
         SHADOW_PROJECT,
+        ENDIF,
         mln_gfx::minify_hlsl!(
             r"
-#endif
-
 Varyings main(VertexInput input) {
     Varyings output = (Varyings)0;
     float2 instancePos = float2(input.a_outline_pos);
     float2 instanceDecimalsEd = float2(input.a_decimals_ed);
-
-#if defined(HAS_UNIFORM_u_base)
-    float base = props.base;
-#else
-    float base = row_number(ROW_DATA, input.a_feature, drawableVector[ubo_index].row_layout, 4u, drawableVector[ubo_index].base_t);
-#endif
-
-#if defined(HAS_UNIFORM_u_height)
-    float height = max(props.height, base);
-#else
-    float height = max(row_number(ROW_DATA, input.a_feature, drawableVector[ubo_index].row_layout, 8u, drawableVector[ubo_index].height_t), base);
-#endif
-
-#if defined(HAS_UNIFORM_u_opacity)
-    float opacity = props.opacity;
-#else
-    float opacity = clamp(row_number(ROW_DATA, input.a_feature, drawableVector[ubo_index].row_layout, 12u, drawableVector[ubo_index].opacity_t), 0.0, 1.0) * props.opacity;
-    // An extrusion at 0 draws nothing, so it hides nothing behind it.
-    if (opacity <= 0.0) {
-        output.position = (float4)0.0;
-        return output;
-    }
-#endif
+"
+        ),
+        BASE_HEIGHT_OPACITY_HLSL,
+        mln_gfx::minify_hlsl!(
+            r"
     bool isDiscarded = modulo(instanceDecimalsEd.x, 2.0) > 0.0;
     if (isDiscarded) {
         output.position = (float4)0.0;
@@ -1254,26 +1108,13 @@ Varyings main(VertexInput input) {
     float t = pos_xy.y;
 
     float top = height;
-#ifdef PITCHED_ROOFS
-
-#if defined(HAS_UNIFORM_u_roof_height)
-    float roof_height = props.roof_height;
-#else
-    // The feature's heights at the zooms its height is mixed from: it has
-    // none where either is negative.
-    float roof_height_t = drawableVector[ubo_index].roof_height_t;
-    float2 roof_heights = row_stops(ROW_DATA, input.a_feature, drawableVector[ubo_index].row_layout, 16u);
-    float roof_height_low = roof_height_t >= 1.0 ? roof_heights.y : roof_heights.x;
-    float roof_height_high = roof_height_t <= 0.0 ? roof_heights.x : roof_heights.y;
-    float roof_height =
-        min(roof_height_low, roof_height_high) < 0.0 ? -1.0 : lerp(roof_height_low, roof_height_high, roof_height_t);
-#endif
-    float roof_pitch_height = float(input.a_roof.y) / 16.0;
-    roof_height = min(roof_height < 0.0 ? roof_pitch_height : roof_height, roof_pitch_height == 0.0 ? 0.0 : max(height - base, 0.0));
-
-    top -= roof_height * (1.0 - float(pos_xy.x == 0.0 ? input.a_roof.x : input.a_roof.z) / 65535.0);
-#endif
-
+"
+        ),
+        IFDEF_PITCHED_ROOFS,
+        ROOF_HEIGHT_HLSL,
+        WALL_TOP_TAIL_HLSL,
+        mln_gfx::minify_hlsl!(
+            r"
     // Over terrain, the extrusion stands on the ground under its polygon's
     // centroid, its base 10 m lower where it is at the ground, so that it
     // meets a slope.
@@ -1297,81 +1138,10 @@ Varyings main(VertexInput input) {
     output.wall_height = z;
 #endif
 #endif
-
-#if defined(HAS_UNIFORM_u_pattern_from)
-    float4 pattern_from = tilePropsVector[ubo_index].pattern_from;
-#else
-    float4 pattern_from = row_block(ROW_DATA, input.a_feature, drawableVector[ubo_index].row_layout, 20u);
-    output.pattern_from = pattern_from;
-#endif
-
-#if defined(HAS_UNIFORM_u_pattern_to)
-    float4 pattern_to = tilePropsVector[ubo_index].pattern_to;
-#else
-    float4 pattern_to = row_block(ROW_DATA, input.a_feature, drawableVector[ubo_index].row_layout, 20u);
-    output.pattern_to = pattern_to;
-#endif
-
-    float2 pattern_tl_a = pattern_from.xy;
-    float2 pattern_br_a = pattern_from.zw;
-    float2 pattern_tl_b = pattern_to.xy;
-    float2 pattern_br_b = pattern_to.zw;
-
-#if defined(HAS_UNIFORM_u_pattern_pixel_ratio)
-    float pixel_ratio_a = tilePropsVector[ubo_index].pixel_ratio_from;
-    float pixel_ratio_b = tilePropsVector[ubo_index].pixel_ratio_to;
-#else
-    float pixel_ratio_a = row_block(ROW_DATA, input.a_feature, drawableVector[ubo_index].row_layout, 24u).x;
-    float pixel_ratio_b = row_block(ROW_DATA, input.a_feature, drawableVector[ubo_index].row_layout, 24u).x;
-#endif
-    float tileZoomRatio = drawableVector[ubo_index].tile_ratio;
-    float fromScale = props.from_scale;
-    float toScale = props.to_scale;
-
-    float2 display_size_a = (pattern_br_a - pattern_tl_a) / pixel_ratio_a;
-    float2 display_size_b = (pattern_br_b - pattern_tl_b) / pixel_ratio_b;
-
     float2 pos = float2(edgedistance, z * drawableVector[ubo_index].height_factor); // extrusion side
-
-    float ndotl = clamp(dot(normal, light_at(at)), 0.0, 1.0);
-    float peak = max(0.5 + props.light_intensity, 1.0);
-    float gradient = 1.0;
-
-    if (normal.z == 0.0) {
-        float fMin = lerp(0.7, 0.98, 1.0 - props.light_intensity);
-        float factor = clamp((t + max(base, 0.0)) * sqrt(max(height, 0.0) / 150.0), fMin, 1.0);
-        gradient = (1.0 - props.vertical_gradient) + (props.vertical_gradient * factor);
-    }
-
-#ifdef WALL_OCCLUSION
-    output.lighting = float4(ndotl, gradient, peak, opacity);
-#else
-    output.lighting = float4(lit_color((float3)1.0, peak, ndotl, gradient, 1.0), 1.0) * opacity;
-#ifdef SHADOWS
-    output.shadow_lighting = float4(lit_color((float3)1.0, peak, 0.0, gradient, 1.0), 1.0) * opacity;
-#endif
-#endif
-#ifdef SHADOWS
-    output.shadow_coord = float4(
-        shadow_coord_3d(
-            at,
-            z,
-            drawableVector[ubo_index].shadow_flat,
-            props.shadow_flat_z,
-            drawableVector[ubo_index].shadow_globe.xyz,
-            props.shadow_globe_row0.xyz,
-            props.shadow_globe_row1.xyz,
-            props.shadow_globe_row2.xyz
-        ),
-        ndotl
-    );
-#endif
-    output.pos_a = get_pattern_pos(drawableVector[ubo_index].pixel_coord_upper, drawableVector[ubo_index].pixel_coord_lower, fromScale * display_size_a, tileZoomRatio, pos);
-    output.pos_b = get_pattern_pos(drawableVector[ubo_index].pixel_coord_upper, drawableVector[ubo_index].pixel_coord_lower, toScale * display_size_b, tileZoomRatio, pos);
-    return output;
-}
 "
         ),
+        PATTERN_VERTEX_TAIL_HLSL,
     ],
     fragment: FILL_EXTRUSION_PATTERN.fragment,
 };
@@ -1463,9 +1233,10 @@ Varyings main(VertexInput input) {
         mln_gfx::minify_hlsl!(
             r"
 float4 main(Varyings input) : SV_Target {
-#ifdef PARTIAL_TILE"
+#ifdef PARTIAL_TILE
+"
         ),
-        mln_gfx::minify_hlsl!(crate::layers::tile_coverage::clip_hlsl!()),
+        CLIP_HLSL,
         mln_gfx::minify_hlsl!(
             r"
 #endif

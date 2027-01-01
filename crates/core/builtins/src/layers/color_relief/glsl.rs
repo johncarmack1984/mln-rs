@@ -9,7 +9,8 @@ const COLOR_RELIEF_DECLARATIONS: GlslEsDeclarations =
     GlslEsDeclarations { highp_samplers: &["image", "elevation_stops"], ..GlslEsDeclarations::DEFAULT };
 
 pub(crate) const COLOR_RELIEF: GlslSource = GlslSource {
-    vertex: r"
+    vertex: &[mln_gfx::glsl_section!(
+        r"
 
 MLN_LOC(0) out vec2 v_pos;
 #ifdef PROJECTION_GLOBE
@@ -31,8 +32,10 @@ void main() {
     if (float(a_pos.y) < -32767.5) v_pos.y = 0.0;
     if (float(a_pos.y) > 32766.5) v_pos.y = 1.0;
 }
-",
-    fragment: r"#ifdef GL_ES
+"
+    )],
+    fragment: &[mln_gfx::glsl_section!(
+        r"#ifdef GL_ES
 precision highp float;
 #endif
 
@@ -122,7 +125,8 @@ void main() {
 #endif
     fragColor = mln_fog(mln_light(props.opacity * color, ndotl, props.lighting_mix), gl_FragCoord.w);
 }
-",
+"
+    )],
 };
 
-pub(crate) const COLOR_RELIEF_ES: GlslEsSource = mln_gfx::glsl_es_source!(COLOR_RELIEF, &COLOR_RELIEF_DECLARATIONS);
+pub(crate) const COLOR_RELIEF_ES: GlslEsSource = COLOR_RELIEF.es(&COLOR_RELIEF_DECLARATIONS);

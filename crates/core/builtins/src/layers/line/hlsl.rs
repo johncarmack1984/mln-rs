@@ -1,6 +1,12 @@
 use mln_engine::draw::shadow::hlsl::{SHADOW_PROJECT, SHADOW_SAMPLE};
 use mln_gfx::shaders::source::HlslSource;
 
+use crate::layers::tile_coverage::CLIP_HLSL;
+
+const IFDEF_SHADOWS: &str = "#ifdef SHADOWS\n";
+const IFDEF_LINE_HEIGHT: &str = "#ifdef LINE_HEIGHT\n";
+const ENDIF: &str = "#endif\n";
+
 /// Receiver derivatives must precede tile/antimeridian/depth discards.
 const SAMPLE_LINE_SHADOW: &str = mln_gfx::minify_hlsl!(
     r"
@@ -16,10 +22,7 @@ const SAMPLE_LINE_SHADOW: &str = mln_gfx::minify_hlsl!(
 );
 
 /// Depth needs paint and coverage only. Shade surviving color fragments.
-const FINISH_RAISED_LINE: &str = mln_gfx::minify_hlsl!(concat!(
-    r"
-#ifdef LINE_HEIGHT",
-    crate::layers::tile_coverage::clip_hlsl!(),
+const FINISH_RAISED_LINE: &str = mln_gfx::minify_hlsl!(
     r"
     // Depth is binary. Keep opaque paint inside the half-coverage
     // contour, including dash edges.
@@ -44,12 +47,10 @@ const FINISH_RAISED_LINE: &str = mln_gfx::minify_hlsl!(concat!(
     return drawn;
 }
 "
-));
+);
 
-macro_rules! line_geometry {
-    (Map, helpers) => { "" };
-    (Viewport, helpers) => {
-        r"
+const LINE_RIGHT: &str = mln_gfx::minify_hlsl!(
+    r"
 // Project the incoming and outgoing tangents before choosing a join.
 // Homogeneous differences preserve direction across the camera plane.
 float3 line_right(float4 at, float4 before, float4 after, float2 units, float side, float turn, float min_cos, float2 lengths, float focal) {
@@ -79,15 +80,39 @@ float3 line_right(float4 at, float4 before, float4 after, float2 units, float si
     return float3(right, along);
 }
 "
-    };
-    (Map, distance) => {
-        "    float linesofar = path.x - offset * path.y * adjustedThickness / ratio;\n"
-    };
-    (Viewport, distance) => {
-        "    float linesofar = path.x + (-normal.y * outset - offset) * sideways.z;\n"
-    };
-    (Map, project) => {
-        r"
+);
+
+const PROJECT_LINE_HEAD: &str = mln_gfx::minify_hlsl!(
+    r"
+// The maximum allowed miter limit is 2.0 at the moment. The extrude normal is stored
+// in a byte (-128..127). We scale regular normals up to length 63, but there are also
+// 'special' normals that have a bigger length (of up to 126 in this case).
+#define LINE_NORMAL_SCALE (1.0 / 63.0)
+
+float project_line(VertexInput input, inout Varyings output, float gapwidth, float offset, float width, float2 path) {
+    // the distance over which the line edge fades out.
+    // Retina devices need a smaller distance to avoid aliasing.
+    float ANTIALIASING = 1.0 / paintParams.pixel_ratio / 2.0;
+
+    float2 pos_normal = float2(input.a_pos_normal);
+    float2 pos = floor(pos_normal * 0.5);
+
+    // x is 1 if it's a round cap, 0 otherwise
+    // y is 1 if the normal points up, and -1 if it points down
+    // We store these in the least significant bit of input.a_pos_normal
+    float2 normal = pos_normal - 2.0 * pos;
+    normal.y = normal.y * 2.0 - 1.0;
+    output.normal = normal;
+
+    float halfwidth = width / 2.0;
+
+    float inset = gapwidth + (gapwidth > 0.0 ? ANTIALIASING : 0.0);
+    float outset = gapwidth + halfwidth * (gapwidth > 0.0 ? 2.0 : 1.0) + (halfwidth == 0.0 ? 0.0 : ANTIALIASING);
+"
+);
+
+const PROJECT_MAP: &str = mln_gfx::minify_hlsl!(
+    r"
     float2 a_extrude = float2(input.a_data.xy);
     // Scale the extrusion vector down to a normal and then up by the line width
     // of this vertex.
@@ -121,10 +146,12 @@ float3 line_right(float4 at, float4 before, float4 after, float2 units, float si
     output.position = applyLayerDepth(mul(MLN_PROJECTION.matrix, float4(pos + offset2 / ratio, 0.0, 1.0)) + projected_extrude);
 #endif
 #endif
+    float linesofar = path.x - offset * path.y * adjustedThickness / ratio;
 "
-    };
-    (Viewport, project) => {
-        r"
+);
+
+const PROJECT_VIEWPORT: &str = mln_gfx::minify_hlsl!(
+    r"
     float4 center = projectTileFor3D(pos, input.a_heights.y);
     float4 before = projectTileFor3D(float2(input.a_neighbors.xy), input.a_heights.x);
     float4 after = projectTileFor3D(float2(input.a_neighbors.zw), input.a_heights.z);
@@ -142,42 +169,12 @@ float3 line_right(float4 at, float4 before, float4 after, float2 units, float si
     output.tile_x = antimeridianClipX(pos);
     output.globe_normal = globeSurfaceNormal(pos, float2(0.0, 0.0));
 #endif
+    float linesofar = path.x + (-normal.y * outset - offset) * sideways.z;
 "
-    };
-}
+);
 
-macro_rules! project_line {
-    ($kind:ident) => {
-        concat!(line_geometry!($kind, helpers), r"
-// The maximum allowed miter limit is 2.0 at the moment. The extrude normal is stored
-// in a byte (-128..127). We scale regular normals up to length 63, but there are also
-// 'special' normals that have a bigger length (of up to 126 in this case).
-#define LINE_NORMAL_SCALE (1.0 / 63.0)
-
-float project_line(VertexInput input, inout Varyings output, float gapwidth, float offset, float width, float2 path) {
-    // the distance over which the line edge fades out.
-    // Retina devices need a smaller distance to avoid aliasing.
-    float ANTIALIASING = 1.0 / paintParams.pixel_ratio / 2.0;
-
-    float2 pos_normal = float2(input.a_pos_normal);
-    float2 pos = floor(pos_normal * 0.5);
-
-    // x is 1 if it's a round cap, 0 otherwise
-    // y is 1 if the normal points up, and -1 if it points down
-    // We store these in the least significant bit of input.a_pos_normal
-    float2 normal = pos_normal - 2.0 * pos;
-    normal.y = normal.y * 2.0 - 1.0;
-    output.normal = normal;
-
-    float halfwidth = width / 2.0;
-
-    float inset = gapwidth + (gapwidth > 0.0 ? ANTIALIASING : 0.0);
-    float outset = gapwidth + halfwidth * (gapwidth > 0.0 ? 2.0 : 1.0) + (halfwidth == 0.0 ? 0.0 : ANTIALIASING);
-
-",
-            line_geometry!($kind, project),
-            line_geometry!($kind, distance),
-            r"
+const PROJECT_LINE_TAIL: &str = mln_gfx::minify_hlsl!(
+    r"
 #ifdef LINE_HEIGHT
     output.tile_at = (extrudedPos - drawableVector[ubo_index].tile_part.xy) * drawableVector[ubo_index].tile_part.zw;
 #ifdef PROJECTION_GLOBE
@@ -210,14 +207,11 @@ float project_line(VertexInput input, inout Varyings output, float gapwidth, flo
     output.width2 = float2(outset, inset);
     return linesofar;
 }
-")
-    };
-}
+"
+);
 
-macro_rules! line_source {
-    ($kind:ident) => {
-        HlslSource {
-            shared: mln_gfx::minify_hlsl!(r"
+const LINE_SHARED: &str = mln_gfx::minify_hlsl!(
+    r"
 struct Varyings {
     float4 position : SV_Position;
     float2 normal : TEXCOORD0;
@@ -245,13 +239,11 @@ struct Varyings {
     float3 shadow_coord : TEXCOORD9;
 #endif
 };
-"),
-            vertex: &[
-                mln_gfx::minify_hlsl!("#ifdef SHADOWS\n"),
-                SHADOW_PROJECT,
-                mln_gfx::minify_hlsl!("#endif\n"),
-                mln_gfx::minify_hlsl!(project_line!($kind)),
-                mln_gfx::minify_hlsl!(r"
+"
+);
+
+const LINE_VERTEX_MAIN: &str = mln_gfx::minify_hlsl!(
+    r"
 Varyings main(VertexInput input) {
     Varyings output = (Varyings)0;
 #ifdef LINE_GRADIENT
@@ -290,16 +282,17 @@ Varyings main(VertexInput input) {
     project_line(input, output, gapwidth, offset, width, float2(0.0, 0.0));
     return output;
 }
-"),
-            ],
-            fragment: &[
-                mln_gfx::minify_hlsl!("#ifdef SHADOWS\n"),
-                SHADOW_SAMPLE,
-                mln_gfx::minify_hlsl!("#endif\n"),
-                mln_gfx::minify_hlsl!(r"
-float4 main(Varyings input) : SV_Target {"),
-                SAMPLE_LINE_SHADOW,
-                mln_gfx::minify_hlsl!(r"
+"
+);
+
+const LINE_FRAGMENT: &[&str] = &[
+    IFDEF_SHADOWS,
+    SHADOW_SAMPLE,
+    ENDIF,
+    mln_gfx::minify_hlsl!("float4 main(Varyings input) : SV_Target {"),
+    SAMPLE_LINE_SHADOW,
+    mln_gfx::minify_hlsl!(
+        r"
 #ifdef PROJECTION_GLOBE
     if (clippedAtAntimeridian(input.tile_x)) {
         discard;
@@ -334,16 +327,41 @@ float4 main(Varyings input) : SV_Target {"),
     // (input.width2.x)
     float blur2 = (blur + 1.0 / paintParams.pixel_ratio) * input.gamma_scale;
     float alpha = clamp(min(dist - (input.width2.y - blur2), input.width2.x - dist) / blur2, 0.0, 1.0);
+"
+    ),
+    IFDEF_LINE_HEIGHT,
+    CLIP_HLSL,
+    FINISH_RAISED_LINE,
+];
 
-"),
-                FINISH_RAISED_LINE,
-            ],
-        }
-    };
-}
+pub(crate) const LINE: HlslSource = HlslSource {
+    shared: LINE_SHARED,
+    vertex: &[
+        IFDEF_SHADOWS,
+        SHADOW_PROJECT,
+        ENDIF,
+        PROJECT_LINE_HEAD,
+        PROJECT_MAP,
+        PROJECT_LINE_TAIL,
+        LINE_VERTEX_MAIN,
+    ],
+    fragment: LINE_FRAGMENT,
+};
 
-pub(crate) const LINE: HlslSource = line_source!(Map);
-pub(crate) const LINE_VIEWPORT: HlslSource = line_source!(Viewport);
+pub(crate) const LINE_VIEWPORT: HlslSource = HlslSource {
+    shared: LINE_SHARED,
+    vertex: &[
+        IFDEF_SHADOWS,
+        SHADOW_PROJECT,
+        ENDIF,
+        LINE_RIGHT,
+        PROJECT_LINE_HEAD,
+        PROJECT_VIEWPORT,
+        PROJECT_LINE_TAIL,
+        LINE_VERTEX_MAIN,
+    ],
+    fragment: LINE_FRAGMENT,
+};
 
 const LINE_PHASE: &str = mln_gfx::minify_hlsl!(
     r"
@@ -357,10 +375,8 @@ float line_phase(float blocks, float period) {
 "
 );
 
-macro_rules! line_pattern_source {
-    ($kind:ident) => {
-        HlslSource {
-            shared: mln_gfx::minify_hlsl!(r"
+const LINE_PATTERN_SHARED: &str = mln_gfx::minify_hlsl!(
+    r"
 struct Varyings {
     float4 position : SV_Position;
     float2 normal : TEXCOORD0;
@@ -394,13 +410,11 @@ struct Varyings {
     float3 shadow_coord : TEXCOORD12;
 #endif
 };
-"),
-            vertex: &[
-                mln_gfx::minify_hlsl!("#ifdef SHADOWS\n"),
-                SHADOW_PROJECT,
-                mln_gfx::minify_hlsl!("#endif\n"),
-                mln_gfx::minify_hlsl!(project_line!($kind)),
-                mln_gfx::minify_hlsl!(r"
+"
+);
+
+const LINE_PATTERN_VERTEX_MAIN: &str = mln_gfx::minify_hlsl!(
+    r"
 Varyings main(VertexInput input) {
     Varyings output = (Varyings)0;
 #ifndef HAS_UNIFORM_u_blur
@@ -444,17 +458,18 @@ Varyings main(VertexInput input) {
     output.blocks = input.a_path.z;
     return output;
 }
-"),
-            ],
-            fragment: &[
-                LINE_PHASE,
-                mln_gfx::minify_hlsl!("#ifdef SHADOWS\n"),
-                SHADOW_SAMPLE,
-                mln_gfx::minify_hlsl!("#endif\n"),
-                mln_gfx::minify_hlsl!(r"
-float4 main(Varyings input) : SV_Target {"),
-                SAMPLE_LINE_SHADOW,
-                mln_gfx::minify_hlsl!(r"
+"
+);
+
+const LINE_PATTERN_FRAGMENT: &[&str] = &[
+    LINE_PHASE,
+    IFDEF_SHADOWS,
+    SHADOW_SAMPLE,
+    ENDIF,
+    mln_gfx::minify_hlsl!("float4 main(Varyings input) : SV_Target {"),
+    SAMPLE_LINE_SHADOW,
+    mln_gfx::minify_hlsl!(
+        r"
 #ifdef PROJECTION_GLOBE
     if (clippedAtAntimeridian(input.tile_x)) {
         discard;
@@ -544,21 +559,44 @@ float4 main(Varyings input) : SV_Target {"),
     }
 
     float4 color = lerp(color_a, color_b, fade);
+"
+    ),
+    IFDEF_LINE_HEIGHT,
+    CLIP_HLSL,
+    FINISH_RAISED_LINE,
+];
 
-"),
-                FINISH_RAISED_LINE,
-            ],
-        }
-    };
-}
+pub(crate) const LINE_PATTERN: HlslSource = HlslSource {
+    shared: LINE_PATTERN_SHARED,
+    vertex: &[
+        IFDEF_SHADOWS,
+        SHADOW_PROJECT,
+        ENDIF,
+        PROJECT_LINE_HEAD,
+        PROJECT_MAP,
+        PROJECT_LINE_TAIL,
+        LINE_PATTERN_VERTEX_MAIN,
+    ],
+    fragment: LINE_PATTERN_FRAGMENT,
+};
 
-pub(crate) const LINE_PATTERN: HlslSource = line_pattern_source!(Map);
-pub(crate) const LINE_PATTERN_VIEWPORT: HlslSource = line_pattern_source!(Viewport);
+pub(crate) const LINE_PATTERN_VIEWPORT: HlslSource = HlslSource {
+    shared: LINE_PATTERN_SHARED,
+    vertex: &[
+        IFDEF_SHADOWS,
+        SHADOW_PROJECT,
+        ENDIF,
+        LINE_RIGHT,
+        PROJECT_LINE_HEAD,
+        PROJECT_VIEWPORT,
+        PROJECT_LINE_TAIL,
+        LINE_PATTERN_VERTEX_MAIN,
+    ],
+    fragment: LINE_PATTERN_FRAGMENT,
+};
 
-macro_rules! line_sdf_source {
-    ($kind:ident) => {
-        HlslSource {
-            shared: mln_gfx::minify_hlsl!(r"
+const LINE_SDF_SHARED: &str = mln_gfx::minify_hlsl!(
+    r"
 struct Varyings {
     float4 position : SV_Position;
     float2 normal : TEXCOORD0;
@@ -594,14 +632,11 @@ struct Varyings {
     float3 shadow_coord : TEXCOORD13;
 #endif
 };
-"),
-            vertex: &[
-                LINE_PHASE,
-                mln_gfx::minify_hlsl!("#ifdef SHADOWS\n"),
-                SHADOW_PROJECT,
-                mln_gfx::minify_hlsl!("#endif\n"),
-                mln_gfx::minify_hlsl!(project_line!($kind)),
-                mln_gfx::minify_hlsl!(r"
+"
+);
+
+const LINE_SDF_VERTEX_MAIN: &str = mln_gfx::minify_hlsl!(
+    r"
 Varyings main(VertexInput input) {
     Varyings output = (Varyings)0;
 #ifdef LINE_GRADIENT
@@ -666,16 +701,17 @@ Varyings main(VertexInput input) {
     output.tex_b.x += line_phase(input.a_path.z, floorwidth / patternscale_b.x);
     return output;
 }
-"),
-            ],
-            fragment: &[
-                mln_gfx::minify_hlsl!("#ifdef SHADOWS\n"),
-                SHADOW_SAMPLE,
-                mln_gfx::minify_hlsl!("#endif\n"),
-                mln_gfx::minify_hlsl!(r"
-float4 main(Varyings input) : SV_Target {"),
-                SAMPLE_LINE_SHADOW,
-                mln_gfx::minify_hlsl!(r"
+"
+);
+
+const LINE_SDF_FRAGMENT: &[&str] = &[
+    IFDEF_SHADOWS,
+    SHADOW_SAMPLE,
+    ENDIF,
+    mln_gfx::minify_hlsl!("float4 main(Varyings input) : SV_Target {"),
+    SAMPLE_LINE_SHADOW,
+    mln_gfx::minify_hlsl!(
+        r"
 #ifdef PROJECTION_GLOBE
     if (clippedAtAntimeridian(input.tile_x)) {
         discard;
@@ -733,13 +769,40 @@ float4 main(Varyings input) : SV_Target {"),
 #endif
     float alpha = clamp(min(dist - (input.width2.y - blur2), input.width2.x - dist) / blur2, 0.0, 1.0) *
                   smoothstep(0.5 - sdfgamma / floorwidth, 0.5 + sdfgamma / floorwidth, sdfdist);
+"
+    ),
+    IFDEF_LINE_HEIGHT,
+    CLIP_HLSL,
+    FINISH_RAISED_LINE,
+];
 
-"),
-                FINISH_RAISED_LINE,
-            ],
-        }
-    };
-}
+pub(crate) const LINE_SDF: HlslSource = HlslSource {
+    shared: LINE_SDF_SHARED,
+    vertex: &[
+        LINE_PHASE,
+        IFDEF_SHADOWS,
+        SHADOW_PROJECT,
+        ENDIF,
+        PROJECT_LINE_HEAD,
+        PROJECT_MAP,
+        PROJECT_LINE_TAIL,
+        LINE_SDF_VERTEX_MAIN,
+    ],
+    fragment: LINE_SDF_FRAGMENT,
+};
 
-pub(crate) const LINE_SDF: HlslSource = line_sdf_source!(Map);
-pub(crate) const LINE_SDF_VIEWPORT: HlslSource = line_sdf_source!(Viewport);
+pub(crate) const LINE_SDF_VIEWPORT: HlslSource = HlslSource {
+    shared: LINE_SDF_SHARED,
+    vertex: &[
+        LINE_PHASE,
+        IFDEF_SHADOWS,
+        SHADOW_PROJECT,
+        ENDIF,
+        LINE_RIGHT,
+        PROJECT_LINE_HEAD,
+        PROJECT_VIEWPORT,
+        PROJECT_LINE_TAIL,
+        LINE_SDF_VERTEX_MAIN,
+    ],
+    fragment: LINE_SDF_FRAGMENT,
+};

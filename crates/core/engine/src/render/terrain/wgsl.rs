@@ -3,15 +3,11 @@
 
 use mln_gfx::shaders::source::WgslSource;
 
-pub(crate) use crate::terrain_wgsl_ground_height as ground_height;
-
 /// The height rule of `crate::tile::dem`, over the DEM tile a draw reads: its
-/// RGBA8 texels behind a two-texel border, decoded by a `TerrainSurfaceUBO`.
-#[doc(hidden)]
-#[macro_export]
-macro_rules! terrain_wgsl_ground_height {
-    () => {
-        r"
+/// RGBA8 texels behind a two-texel border, decoded by a `TerrainSurfaceUBO`,
+/// plus `surface_height` (sea level at a pole).
+pub const TERRAIN_PRELUDE: &str = mln_gfx::minify_wgsl!(
+    r"
 // The height in meters of the DEM's bordered texel at `texel`, clamped to
 // the texture, decoded by `terrain`.
 fn ground_texel_height(texel: vec2<i32>) -> f32 {
@@ -41,30 +37,21 @@ fn ground_height(pos: vec2<f32>, dem_coords: vec4<f32>) -> f32 {
     let bottom = bl * (1.0 - f.x) + br * f.x;
     return (top * (1.0 - f.y) + bottom * f.y) * terrain.exaggeration;
 }
-"
-    };
-}
 
-/// Builds a WGSL terrain surface shader ([`WgslSource`]): with no arguments for
-/// plain drapes, or with `($extra_varyings, $vertex_extra, $defs, $shade)` to
-/// inject extra varyings, vertex computations (`pos`, `tile_pos`, `out`),
-/// fragment helpers, and shading that defines `var shaded: vec4<f32>`.
+// The height of the surface's vertex at `pos`, in tile units of a tile that
+// reads its DEM at `dem_coords`: the ground's, or sea level at a pole.
+fn surface_height(pos: vec2<f32>, dem_coords: vec4<f32>) -> f32 {
+    if (pos.y < GLOBE_POLE_NORTH_Y || pos.y > GLOBE_POLE_SOUTH_Y) {
+        return 0.0;
+    }
+    return ground_height(pos, dem_coords);
+}
+"
+);
+
 #[doc(hidden)]
-#[macro_export]
-macro_rules! terrain_wgsl_surface {
-    () => {
-        $crate::terrain_wgsl_surface!(
-            "",
-            "",
-            "",
-            "    var shaded = textureSample(drape, drape_sampler, in.drape_pos);\n"
-        )
-    };
-    ($extra_varyings:expr, $vertex_extra:expr, $defs:expr, $shade:expr) => {
-        mln_gfx::shaders::source::WgslSource {
-            vertex: Some(concat!(
-                $crate::shadow_wgsl_project!(),
-                r"
+pub const SURFACE_SLOPE: &str = mln_gfx::minify_wgsl!(
+    r"
 #ifdef LIGHTING
 // Surface slope `(dz/dx, dz/dy)` from the 12-texel cross
 // centered on `pos`, strictly inside the DEM's two-texel border.
@@ -104,23 +91,12 @@ fn surface_slope(pos: vec2<f32>, dem_coords: vec4<f32>, dem_scale: vec4<f32>, ti
     return vec2<f32>(slope_x, slope_y);
 }
 #endif
+"
+);
 
-struct VertexOutput {
-    @builtin(position) position: vec4<f32>,
-    // Where in the drape texture, its north-west corner at 0 and its rows from
-    // the north, as they are drawn.
-    @location(0) drape_pos: vec2<f32>,
-#ifdef SHADOWS
-    @location(1) shadow_coord: vec4<f32>,
-#endif
-#ifdef LIGHTING
-    @location(2) ndotl: f32,
-#endif
-",
-                $extra_varyings,
-                r"
-};
-
+#[doc(hidden)]
+pub const SURFACE_VERTEX_HEAD: &str = mln_gfx::minify_wgsl!(
+    r"
 @vertex
 fn main(in: VertexInput) -> VertexOutput {
     let drawable = drawableVector[globalIndex.value];
@@ -137,9 +113,12 @@ fn main(in: VertexInput) -> VertexOutput {
     var out: VertexOutput;
     out.position = projectTileFor3D(pos, elev, projection);
     out.drape_pos = tile_pos * drawable.drape_coords.x + drawable.drape_coords.yz;
-",
-                $vertex_extra,
-                r"
+"
+);
+
+#[doc(hidden)]
+pub const SURFACE_VERTEX_TAIL: &str = mln_gfx::minify_wgsl!(
+    r"
 #ifdef SHADOWS
 #ifdef PROJECTION_GLOBE
     let radial = normalize(projection.anchor.xyz + projectToSphere(pos + projection.translate, pos, projection));
@@ -179,30 +158,11 @@ fn main(in: VertexInput) -> VertexOutput {
     return out;
 }
 "
-            )),
-            fragment: Some(concat!(
-                $defs,
-                $crate::shadow_wgsl_sample!(),
-                r"
-struct FragmentInput {
-    @builtin(position) position: vec4<f32>,
-    @location(0) drape_pos: vec2<f32>,
-#ifdef SHADOWS
-    @location(1) shadow_coord: vec4<f32>,
-#endif
-#ifdef LIGHTING
-    @location(2) ndotl: f32,
-#endif
-",
-                $extra_varyings,
-                r"
-};
+);
 
-@fragment
-fn main(in: FragmentInput) -> @location(0) vec4<f32> {
-",
-                $shade,
-                r"
+#[doc(hidden)]
+pub const SURFACE_LIGHTING: &str = mln_gfx::minify_wgsl!(
+    r"
 #ifdef SHADOWS
     let daylight = in.shadow_coord.w;
     let occluded = shadow_occluded(in.shadow_coord.xyz, terrain.light_direct.w, terrain.shadow_filter.x, daylight > 0.0, true) * daylight;
@@ -225,8 +185,82 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
     return mln_fog_at(shaded, in.position.w, in.position.xy);
 }
 "
-            )),
-            prelude: Some($crate::shaders::terrain::wgsl::TERRAIN_PRELUDE),
+);
+
+/// Builds a WGSL terrain surface shader ([`WgslSource`]): with no arguments for
+/// plain drapes, or with `($extra_varyings, $vertex_extra, [$defs...], $shade)`
+/// to inject extra varyings, vertex computations (`pos`, `tile_pos`, `out`),
+/// fragment helper sections, and shading that defines `var shaded: vec4<f32>`.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! terrain_wgsl_surface {
+    () => {
+        $crate::terrain_wgsl_surface!(
+            "",
+            "",
+            [],
+            "    var shaded = textureSample(drape, drape_sampler, in.drape_pos);\n"
+        )
+    };
+    ($extra_varyings:expr, $vertex_extra:expr, [$($def:expr),* $(,)?], $shade:expr) => {
+        mln_gfx::shaders::source::WgslSource {
+            vertex: &[
+                mln_gfx::minify_wgsl!("#ifdef SHADOWS\n"),
+                $crate::draw::shadow::wgsl::SHADOW_PROJECT,
+                mln_gfx::minify_wgsl!("#endif\n"),
+                $crate::shaders::terrain::wgsl::SURFACE_SLOPE,
+                mln_gfx::minify_wgsl!(concat!(
+                    r"
+struct VertexOutput {
+    @builtin(position) position: vec4<f32>,
+    // Where in the drape texture, its north-west corner at 0 and its rows from
+    // the north, as they are drawn.
+    @location(0) drape_pos: vec2<f32>,
+#ifdef SHADOWS
+    @location(1) shadow_coord: vec4<f32>,
+#endif
+#ifdef LIGHTING
+    @location(2) ndotl: f32,
+#endif
+",
+                    $extra_varyings,
+                    r"
+};
+"
+                )),
+                $crate::shaders::terrain::wgsl::SURFACE_VERTEX_HEAD,
+                mln_gfx::minify_wgsl!($vertex_extra),
+                $crate::shaders::terrain::wgsl::SURFACE_VERTEX_TAIL,
+            ],
+            fragment: &[
+                $($def,)*
+                mln_gfx::minify_wgsl!("#ifdef SHADOWS\n"),
+                $crate::draw::shadow::wgsl::SHADOW_SAMPLE,
+                mln_gfx::minify_wgsl!("#endif\n"),
+                mln_gfx::minify_wgsl!(concat!(
+                    r"
+struct FragmentInput {
+    @builtin(position) position: vec4<f32>,
+    @location(0) drape_pos: vec2<f32>,
+#ifdef SHADOWS
+    @location(1) shadow_coord: vec4<f32>,
+#endif
+#ifdef LIGHTING
+    @location(2) ndotl: f32,
+#endif
+",
+                    $extra_varyings,
+                    r"
+};
+
+@fragment
+fn main(in: FragmentInput) -> @location(0) vec4<f32> {
+",
+                    $shade
+                )),
+                $crate::shaders::terrain::wgsl::SURFACE_LIGHTING,
+            ],
+            prelude: &[$crate::shaders::terrain::wgsl::TERRAIN_PRELUDE],
         }
     };
 }
@@ -235,13 +269,13 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
 /// DEM with its skirts lowered and projected through the tile's entry of
 /// `projectionVector`, in the colors of the tile's drape. A pole's vertices
 /// stand at sea level.
-pub(crate) const TERRAIN: WgslSource = mln_gfx::minify_wgsl_source!(terrain_wgsl_surface!());
+pub(crate) const TERRAIN: WgslSource = terrain_wgsl_surface!();
 
 /// The ground's depth: the surface's grid, raised and projected as
 /// `TERRAIN` does, writing each pixel's eye distance, an `f32`'s bits,
 /// least significant byte first, as the texel's channels.
-pub(crate) const TERRAIN_DEPTH: WgslSource = mln_gfx::minify_wgsl_source!(WgslSource {
-    vertex: Some(
+pub(crate) const TERRAIN_DEPTH: WgslSource = WgslSource {
+    vertex: &[mln_gfx::minify_wgsl!(
         r"
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
@@ -261,9 +295,9 @@ fn main(in: VertexInput) -> VertexOutput {
     out.distance = out.position.w;
     return out;
 }
-",
-    ),
-    fragment: Some(
+"
+    )],
+    fragment: &[mln_gfx::minify_wgsl!(
         r"
 @fragment
 fn main(@location(0) distance: f32) -> @location(0) vec4<f32> {
@@ -271,24 +305,7 @@ fn main(@location(0) distance: f32) -> @location(0) vec4<f32> {
     let bytes = vec4<u32>(bits, bits >> 8u, bits >> 16u, bits >> 24u) & vec4<u32>(255u);
     return vec4<f32>(bytes) / 255.0;
 }
-",
-    ),
-    prelude: Some(TERRAIN_PRELUDE),
-});
-
-/// The surface's and the probe's prelude: the height rule, which the
-/// terrain's uniform block decodes, and the height of the surface's
-/// vertices.
-pub const TERRAIN_PRELUDE: &str = mln_gfx::minify_wgsl!(concat!(
-    ground_height!(),
-    r"
-// The height of the surface's vertex at `pos`, in tile units of a tile that
-// reads its DEM at `dem_coords`: the ground's, or sea level at a pole.
-fn surface_height(pos: vec2<f32>, dem_coords: vec4<f32>) -> f32 {
-    if (pos.y < GLOBE_POLE_NORTH_Y || pos.y > GLOBE_POLE_SOUTH_Y) {
-        return 0.0;
-    }
-    return ground_height(pos, dem_coords);
-}
 "
-));
+    )],
+    prelude: &[TERRAIN_PRELUDE],
+};

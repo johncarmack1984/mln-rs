@@ -67,7 +67,7 @@ pub(crate) fn compose(
     header: &str,
     windows: StorageWindows,
 ) -> Result<String, String> {
-    let (prefix, helpers, text) = match stage {
+    let (prefix, helpers, sections) = match stage {
         Stage::Vertex => (prelude::VERTEX, GLSL_VERTEX, source.vertex),
         Stage::Fragment => (prelude::FRAGMENT, GLSL_FRAGMENT, source.fragment),
     };
@@ -84,7 +84,15 @@ pub(crate) fn compose(
     let extension = if samples_external { EXTERNAL_EXTENSION } else { "" };
     let vertex = if stage == Stage::Vertex { program.sources.vertex_prelude.glsl_es } else { "" };
     let fog = if stage == Stage::Fragment && program.fragment_reads_paint_params() { GLSL_FOG } else { "" };
-    Ok([header, extension, &engine, prefix, helpers, &declarations, vertex, fog, text].concat())
+    let mut out = [header, extension, &engine, prefix, helpers, &declarations, vertex, fog].concat();
+    if !out.ends_with('\n') {
+        out.push('\n');
+    }
+    for section in sections {
+        out.push_str(section.glsl_es());
+        out.push('\n');
+    }
+    Ok(out)
 }
 
 /// The extension that `samplerExternalOES` is GLSL ES 3.00's with.

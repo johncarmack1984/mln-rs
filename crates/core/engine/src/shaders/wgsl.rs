@@ -2,8 +2,8 @@
 
 use mln_gfx::shaders::source::WgslSource;
 
-pub(crate) const ATMOSPHERE: WgslSource = mln_gfx::minify_wgsl_source!(WgslSource {
-    vertex: Some(
+pub(crate) const ATMOSPHERE: WgslSource = WgslSource {
+    vertex: &[mln_gfx::minify_wgsl!(
         r"
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
@@ -21,9 +21,9 @@ fn main(in: VertexInput) -> VertexOutput {
     out.view_direction = view_position.xyz / view_position.w - atmosphere.camera_position.xyz;
     return out;
 }
-",
-    ),
-    fragment: Some(
+"
+    )],
+    fragment: &[mln_gfx::minify_wgsl!(
         r"
 struct FragmentInput {
     @location(0) view_direction: vec3<f32>,
@@ -169,13 +169,13 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
     let alpha = max(rayleigh.a + halo.a - rayleigh.a * halo.a, max(rgb.r, max(rgb.g, rgb.b)));
     return vec4<f32>(rgb, alpha);
 }
-",
-    ),
-    prelude: None,
-});
+"
+    )],
+    prelude: &[],
+};
 
-pub(crate) const CLIPPING_MASK: WgslSource = mln_gfx::minify_wgsl_source!(WgslSource {
-    vertex: Some(
+pub(crate) const CLIPPING_MASK: WgslSource = WgslSource {
+    vertex: &[mln_gfx::minify_wgsl!(
         r"
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
@@ -188,21 +188,21 @@ fn main(in: VertexInput) -> VertexOutput {
     out.position = projectTileWithPoles(pos, pos, projectionVector[globalIndex.value]);
     return out;
 }
-",
-    ),
-    fragment: Some(
+"
+    )],
+    fragment: &[mln_gfx::minify_wgsl!(
         r"
 @fragment
 fn main() -> @location(0) vec4<f32> {
     return vec4<f32>(0.0, 0.0, 0.0, 0.0);
 }
-",
-    ),
-    prelude: None,
-});
+"
+    )],
+    prelude: &[],
+};
 
-pub(crate) const GLOBE_DEPTH: WgslSource = mln_gfx::minify_wgsl_source!(WgslSource {
-    vertex: Some(
+pub(crate) const GLOBE_DEPTH: WgslSource = WgslSource {
+    vertex: &[mln_gfx::minify_wgsl!(
         r"
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
@@ -214,33 +214,33 @@ fn main(in: VertexInput) -> VertexOutput {
     out.position = projectTileFor3D(vec2<f32>(f32(in.pos.x), f32(in.pos.y)), 0.0, projectionVector[globalIndex.value]);
     return out;
 }
-",
-    ),
-    fragment: Some(
+"
+    )],
+    fragment: &[mln_gfx::minify_wgsl!(
         r"
 @fragment
 fn main() -> @location(0) vec4<f32> {
     return vec4<f32>(0.0);
 }
-",
-    ),
-    prelude: None,
-});
+"
+    )],
+    prelude: &[],
+};
 
 /// A layer's texture, the size of the frame, composited onto it
 /// texel for texel, with its opacity and, for the blend modes that no blend
 /// function expresses, against a copy of the frame (`backdrop_texture`).
-pub(crate) const LAYER_COMPOSITE: WgslSource = mln_gfx::minify_wgsl_source!(WgslSource {
-    vertex: Some(
+pub(crate) const LAYER_COMPOSITE: WgslSource = WgslSource {
+    vertex: &[mln_gfx::minify_wgsl!(
         r"
 @vertex
 fn main(in: VertexInput) -> @builtin(position) vec4<f32> {
     let pos = vec2<f32>(in.pos);
     return vec4<f32>(pos * 2.0 - 1.0, 0.0, 1.0);
 }
-",
-    ),
-    fragment: Some(
+"
+    )],
+    fragment: &[mln_gfx::minify_wgsl!(
         r"
 // The blend modes that no blend function expresses, of the W3C compositing
 // spec, on premultiplied colors.
@@ -359,13 +359,13 @@ fn main(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     }
     return composite(src, textureLoad(backdrop, texel, 0), props.blend);
 }
-",
-    ),
-    prelude: None,
-});
+"
+    )],
+    prelude: &[],
+};
 
-pub(crate) const SKY: WgslSource = mln_gfx::minify_wgsl_source!(WgslSource {
-    vertex: Some(
+pub(crate) const SKY: WgslSource = WgslSource {
+    vertex: &[mln_gfx::minify_wgsl!(
         r"
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
@@ -383,9 +383,9 @@ fn main(in: VertexInput) -> VertexOutput {
     out.view_direction = view_position.xyz / view_position.w;
     return out;
 }
-",
-    ),
-    fragment: Some(
+"
+    )],
+    fragment: &[mln_gfx::minify_wgsl!(
         r"
 struct FragmentInput {
     @location(0) pos: vec2<f32>,
@@ -429,25 +429,25 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
     }
     return color * mix(1.0, opacity, sky.sky_blend);
 }
-",
-    ),
-    prelude: None,
-});
+"
+    )],
+    prelude: &[],
+};
 
 /// A video frame's planes, drawn into a texture of the frame's size: each
 /// fragment samples the planes where its texel is, and turns a YUV sample
 /// into RGB.
-pub(crate) const VIDEO_FRAME: WgslSource = mln_gfx::minify_wgsl_source!(WgslSource {
-    vertex: Some(
+pub(crate) const VIDEO_FRAME: WgslSource = WgslSource {
+    vertex: &[mln_gfx::minify_wgsl!(
         r"
 @vertex
 fn main(in: VertexInput) -> @builtin(position) vec4<f32> {
     let pos = vec2<f32>(in.pos);
     return vec4<f32>(pos * 2.0 - 1.0, 0.0, 1.0);
 }
-",
-    ),
-    fragment: Some(
+"
+    )],
+    fragment: &[mln_gfx::minify_wgsl!(
         r"
 @fragment
 fn main(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
@@ -470,7 +470,7 @@ fn main(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     return vec4<f32>(channels, sample0.a);
 #endif
 }
-",
-    ),
-    prelude: None,
-});
+"
+    )],
+    prelude: &[],
+};

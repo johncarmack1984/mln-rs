@@ -1,10 +1,10 @@
 //! The GLSL (for Vulkan, OpenGL, and OpenGL ES) of the heatmaps'
 //! programs.
 
-use mln_engine::draw::ground::glsl::ground_visibility;
+use mln_engine::draw::ground::glsl::GROUND_VISIBILITY;
 use mln_gfx::shaders::block::UniformBlock;
 use mln_gfx::shaders::source::Precision::Low;
-use mln_gfx::shaders::source::{GlslEsDeclarations, GlslEsSource, GlslSource};
+use mln_gfx::shaders::source::{GlslEsDeclarations, GlslEsSource, GlslSection, GlslSource};
 
 use super::ubo::HeatmapDrawableUBO;
 
@@ -15,10 +15,8 @@ const HEATMAP_DECLARATIONS: GlslEsDeclarations = GlslEsDeclarations {
     ..GlslEsDeclarations::DEFAULT
 };
 
-macro_rules! heatmap_vertex {
-    ($extrude:literal) => {
-        concat!(
-            r#"
+const HEATMAP_VERTEX_HEAD: GlslSection = mln_gfx::glsl_section!(
+    r"
 
 // Overlapping points add up even in the tails. Keep the density at the
 // quad edge low enough to hide its square outline in dense clusters.
@@ -48,9 +46,11 @@ void main() {
 #endif
     radius = min(radius, 2048.0);
 
-"#,
-            $extrude,
-            r#"
+"
+);
+
+const HEATMAP_VERTEX_TAIL: GlslSection = mln_gfx::glsl_section!(
+    r"
 
     // This 'extrude' comes in ranging from [-1, -1], to [1, 1].  We'll use
     // it to produce the vertices of a square mesh framing the point feature
@@ -96,12 +96,11 @@ void main() {
 #endif
     v_extrude = extrude;
 }
-"#,
-        )
-    };
-}
+"
+);
 
-const HEATMAP_FRAGMENT: &str = r"
+const HEATMAP_FRAGMENT: GlslSection = mln_gfx::glsl_section!(
+    r"
 
 // Gaussian kernel coefficient: 1 / sqrt(2 * PI)
 #define GAUSS_COEF 0.3989422804014327
@@ -131,22 +130,34 @@ void main() {
         fragColor = vec4(val, 0.0, 0.0, 0.0);
     }
 }
-";
+"
+);
 
 pub(crate) const HEATMAP: GlslSource = GlslSource {
-    vertex: heatmap_vertex!("    vec2 unscaled_extrude = mod(vec2(a_pos), 2.0) * 2.0 - 1.0;"),
-    fragment: HEATMAP_FRAGMENT,
+    vertex: &[
+        HEATMAP_VERTEX_HEAD,
+        mln_gfx::glsl_section!("    vec2 unscaled_extrude = mod(vec2(a_pos), 2.0) * 2.0 - 1.0;"),
+        HEATMAP_VERTEX_TAIL,
+    ],
+    fragment: &[HEATMAP_FRAGMENT],
 };
 
-pub(crate) const HEATMAP_ES: GlslEsSource = mln_gfx::glsl_es_source!(HEATMAP, &HEATMAP_DECLARATIONS);
+pub(crate) const HEATMAP_ES: GlslEsSource = HEATMAP.es(&HEATMAP_DECLARATIONS);
 
-pub(crate) const HEATMAP_GRID: GlslSource =
-    GlslSource { vertex: heatmap_vertex!("    vec2 unscaled_extrude = a_extrude;"), fragment: HEATMAP_FRAGMENT };
+pub(crate) const HEATMAP_GRID: GlslSource = GlslSource {
+    vertex: &[
+        HEATMAP_VERTEX_HEAD,
+        mln_gfx::glsl_section!("    vec2 unscaled_extrude = a_extrude;"),
+        HEATMAP_VERTEX_TAIL,
+    ],
+    fragment: &[HEATMAP_FRAGMENT],
+};
 
-pub(crate) const HEATMAP_GRID_ES: GlslEsSource = mln_gfx::glsl_es_source!(HEATMAP_GRID, &HEATMAP_DECLARATIONS);
+pub(crate) const HEATMAP_GRID_ES: GlslEsSource = HEATMAP_GRID.es(&HEATMAP_DECLARATIONS);
 
 pub(crate) const HEATMAP_TEXTURE: GlslSource = GlslSource {
-    vertex: r"
+    vertex: &[mln_gfx::glsl_section!(
+        r"
 
 MLN_LOC(0) out highp vec2 v_pos;
 MLN_LOC(1) out highp vec3 v_ray;
@@ -162,15 +173,19 @@ void main() {
     v_pos = pos;
 #endif
 }
-",
-    fragment: concat!(
-        r"
+"
+    )],
+    fragment: &[
+        mln_gfx::glsl_section!(
+            r"
 
 MLN_LOC(0) in highp vec2 v_pos;
 MLN_LOC(1) in highp vec3 v_ray;
-",
-        ground_visibility!(),
-        r"
+"
+        ),
+        GROUND_VISIBILITY,
+        mln_gfx::glsl_section!(
+            r"
 
 void main() {
     highp vec4 heat = texture(u_image, v_pos);
@@ -218,19 +233,19 @@ void main() {
     fragColor = mln_fog(mln_light(color, ndotl, ubo.lighting_mix), inv_w);
 }
 "
-    ),
+        ),
+    ],
 };
 
 /// The ground's depth is the bits of `f32`s and the density target can be
 /// `Rgba16Float` with values past `lowp`'s `[-2, 2]` range and sub-`1/256`
 /// tails, so both samplers need `highp`.
-pub(crate) const HEATMAP_TEXTURE_ES: GlslEsSource = mln_gfx::glsl_es_source!(
-    HEATMAP_TEXTURE,
-    &GlslEsDeclarations { highp_samplers: &["image", "ground_depth"], ..GlslEsDeclarations::DEFAULT }
-);
+pub(crate) const HEATMAP_TEXTURE_ES: GlslEsSource = HEATMAP_TEXTURE
+    .es(&GlslEsDeclarations { highp_samplers: &["image", "ground_depth"], ..GlslEsDeclarations::DEFAULT });
 
 pub(crate) const HEATMAP_SHAPE: GlslSource = GlslSource {
-    vertex: r"
+    vertex: &[mln_gfx::glsl_section!(
+        r"
 MLN_LOC(0) out highp vec4 v_edge;
 #ifdef HEATMAP_POLYGON
 MLN_LOC(1) out highp float v_kind;
@@ -377,8 +392,10 @@ void main() {
     gl_Position = projectTileWithElevation(flatPos, ele);
 #endif
 }
-",
-    fragment: r"
+"
+    )],
+    fragment: &[mln_gfx::glsl_section!(
+        r"
 MLN_LOC(0) in highp vec4 v_edge;
 #ifdef HEATMAP_POLYGON
 MLN_LOC(1) in highp float v_kind;
@@ -428,7 +445,8 @@ void main() {
         fragColor = vec4(0.0, whole, density - whole, 0.0);
     }
 }
-",
+"
+    )],
 };
 
 /// The `R16Float` polygon integral table needs full sampler precision on GL ES
@@ -439,4 +457,4 @@ const HEATMAP_SHAPE_DECLARATIONS: GlslEsDeclarations = GlslEsDeclarations {
     ..GlslEsDeclarations::DEFAULT
 };
 
-pub(crate) const HEATMAP_SHAPE_ES: GlslEsSource = mln_gfx::glsl_es_source!(HEATMAP_SHAPE, &HEATMAP_SHAPE_DECLARATIONS);
+pub(crate) const HEATMAP_SHAPE_ES: GlslEsSource = HEATMAP_SHAPE.es(&HEATMAP_SHAPE_DECLARATIONS);

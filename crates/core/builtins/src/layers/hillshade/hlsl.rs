@@ -1,8 +1,7 @@
 use mln_gfx::shaders::source::HlslSource;
 
-macro_rules! hillshade_common {
-    () => {
-        r"
+const HILLSHADE_COMMON: &str = mln_gfx::minify_hlsl!(
+    r"
 #define STANDARD 0
 #define COMBINED 1
 #define IGOR 2
@@ -54,12 +53,10 @@ float4 standard_hillshade(float2 deriv) {
     return props.accent * accent_weight + shade_color;
 }
 "
-    };
-}
+);
 
-macro_rules! hillshade_all_methods {
-    () => {
-        r"
+const HILLSHADE_ALL_METHODS: &str = mln_gfx::minify_hlsl!(
+    r"
 // Basic directional hillshade (Method 4: BASIC)
 float4 basic_hillshade(float2 deriv) {
     deriv = deriv * props.exaggeration * 2.0;
@@ -164,30 +161,7 @@ float4 hillshade_color(float2 deriv) {
     }
 }
 "
-    };
-}
-
-macro_rules! hillshade_shading {
-    () => {
-        concat!(hillshade_common!(), hillshade_all_methods!())
-    };
-    (specialize_standard) => {
-        concat!(
-            hillshade_common!(),
-            r"
-#ifdef HILLSHADE_STANDARD
-float4 hillshade_color(float2 deriv) {
-    return standard_hillshade(deriv);
-}
-#else
-",
-            hillshade_all_methods!(),
-            r"
-#endif
-"
-        )
-    };
-}
+);
 
 pub(crate) const HILLSHADE: HlslSource = HlslSource {
     shared: mln_gfx::minify_hlsl!(
@@ -222,7 +196,8 @@ Varyings main(VertexInput input) {
 "
     )],
     fragment: &[
-        mln_gfx::minify_hlsl!(hillshade_shading!()),
+        HILLSHADE_COMMON,
+        HILLSHADE_ALL_METHODS,
         mln_gfx::minify_hlsl!(
             r"
 float4 main(Varyings input) : SV_Target {
@@ -395,7 +370,20 @@ pub(crate) const TERRAIN_HILLSHADE: HlslSource = mln_engine::shaders::terrain::h
         tile_pos * above_coords.x + above_coords.yz
     );
 ",
-    hillshade_shading!(specialize_standard),
+    [
+        HILLSHADE_COMMON,
+        mln_gfx::minify_hlsl!(
+            r"
+#ifdef HILLSHADE_STANDARD
+float4 hillshade_color(float2 deriv) {
+    return standard_hillshade(deriv);
+}
+#else
+"
+        ),
+        HILLSHADE_ALL_METHODS,
+        mln_gfx::minify_hlsl!("#endif\n"),
+    ],
     r"
     float4 color = drape_texture.Sample(drape_sampler, input.drape_pos);
     float4 below = (float4)0.0;

@@ -19,7 +19,11 @@ use super::prelude::{HEADER, PRELUDE};
 /// doesn't name the placeholder of each of its main functions once, or where
 /// the program declares what MSL can't read.
 pub(crate) fn compose(source: &MslSource, program: &Program) -> Result<String, GpuError> {
-    let mut text = source.source.to_owned();
+    let mut text = String::new();
+    for section in source.source {
+        text.push_str(section);
+        text.push('\n');
+    }
     let stages = [
         (source.vertex_main_function, VERTEX_BINDINGS, Stage::Vertex),
         (source.fragment_main_function, FRAGMENT_BINDINGS, Stage::Fragment),

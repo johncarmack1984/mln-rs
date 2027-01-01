@@ -136,9 +136,8 @@ pub(super) fn clip<V: Copy>(polygon: &mut SmallVec<[V; 8]>, side: impl Fn(V) -> 
 
 // Shift both edges by 0.01 pixel to break ties at seams, then test the
 // fragment's cell in the 16×16 bitmask without dynamic vector indexing.
-macro_rules! clip_wgsl {
-    () => {
-        r"
+pub(super) const CLIP_WGSL: &str = mln_gfx::minify_wgsl!(
+    r"
     {
         let tile_at = in.v_tile_at + fwidth(in.v_tile_at) * 0.01;
         if (any(tile_at < vec2<f32>(0.0)) || any(tile_at >= vec2<f32>(8192.0))) {
@@ -156,13 +155,10 @@ macro_rules! clip_wgsl {
         }
     }
 "
-    };
-}
-pub(super) use clip_wgsl;
+);
 
-macro_rules! clip_glsl {
-    () => {
-        r"
+pub(super) const CLIP_GLSL: mln_gfx::shaders::source::GlslSection = mln_gfx::glsl_section!(
+    r"
     {
         highp vec2 tile_at = v_tile_at + fwidth(v_tile_at) * 0.01;
         if (any(lessThan(tile_at, vec2(0.0))) || any(greaterThanEqual(tile_at, vec2(8192.0)))) {
@@ -179,13 +175,10 @@ macro_rules! clip_glsl {
         }
     }
 "
-    };
-}
-pub(super) use clip_glsl;
+);
 
-macro_rules! clip_msl {
-    () => {
-        r"
+pub(super) const CLIP_MSL: &str = mln_gfx::minify_msl!(
+    r"
     {
         const float2 tile_at = in.tile_at + fwidth(in.tile_at) * 0.01;
         if (any(tile_at < 0.0) || any(tile_at >= 8192.0)) {
@@ -202,13 +195,10 @@ macro_rules! clip_msl {
         }
     }
 "
-    };
-}
-pub(super) use clip_msl;
+);
 
-macro_rules! clip_hlsl {
-    () => {
-        r"
+pub(super) const CLIP_HLSL: &str = mln_gfx::minify_hlsl!(
+    r"
     {
         float2 tile_at = input.tile_at + fwidth(input.tile_at) * 0.01;
         if (any(tile_at < 0.0) || any(tile_at >= 8192.0)) {
@@ -225,9 +215,7 @@ macro_rules! clip_hlsl {
         }
     }
 "
-    };
-}
-pub(super) use clip_hlsl;
+);
 
 #[cfg(test)]
 mod tests {

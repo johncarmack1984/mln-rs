@@ -2,10 +2,11 @@
 
 use mln_gfx::shaders::source::MslSource;
 
-pub(crate) const RASTER: MslSource = mln_gfx::minify_msl_source!(MslSource {
+pub(crate) const RASTER: MslSource = MslSource {
     vertex_main_function: r"vertexMain",
     fragment_main_function: r"fragmentMain",
-    source: r"
+    source: &[mln_gfx::minify_msl!(
+        r"
 
 struct FragmentStage {
     float4 position [[position, invariant]];
@@ -109,6 +110,7 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS)
 #endif
     return half4(mln_fog_at(mln_light(out_color, ndotl, props.lighting_mix, paintParams), in.position.w, in.position.xy, paintParams));
 }
-",
+"
+    )],
     fast_math: true,
-});
+};

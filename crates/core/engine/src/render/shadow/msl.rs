@@ -2,16 +2,12 @@
 //! rendering.
 
 use mln_gfx::shaders::source::MslSource;
-use mln_plugin::shadow_sample_msl_body;
 
 /// Unconditional vertex-stage MSL helper `shadow_coord_3d` projecting a
 /// tile-space point `(pos, elevation)` into shadow-map `(u, v, depth)`
 /// coordinates using the compact per-tile + per-frame affine representation.
-#[doc(hidden)]
-#[macro_export]
-macro_rules! shadow_msl_project_body {
-    () => {
-        r"
+pub const SHADOW_PROJECT: &str = mln_gfx::minify_msl!(
+    r"
 static float3 shadow_coord_3d(
     float2 pos,
     float elevation,
@@ -49,35 +45,20 @@ static float3 shadow_coord_3d(
 #endif
 }
 "
-    };
-}
+);
 
-/// Vertex-stage MSL helper `shadow_coord_3d` guarded by `#if defined(SHADOWS)`.
-#[doc(hidden)]
-#[macro_export]
-macro_rules! shadow_msl_project {
-    () => {
-        concat!("\n#if defined(SHADOWS)", $crate::shadow_msl_project_body!(), "#endif\n")
-    };
-}
-
-/// Fragment-stage MSL helper `shadow_occluded` guarded by `#if defined(SHADOWS)`.
-#[doc(hidden)]
-#[macro_export]
-macro_rules! shadow_msl_sample {
-    () => {
-        concat!("\n#if defined(SHADOWS)", $crate::__private::mln_plugin::shadow_sample_msl_body!(), "#endif\n")
-    };
-}
+/// Fragment-stage MSL helper `shadow_occluded`.
+pub const SHADOW_SAMPLE: &str = mln_gfx::minify_msl!(mln_plugin::shadow_sample_msl_body!());
 
 /// Engine ground-shadow pass over flat Mercator and globe surfaces.
-pub(crate) const GROUND_SHADOW: MslSource = mln_gfx::minify_msl_source!(MslSource {
+pub(crate) const GROUND_SHADOW: MslSource = MslSource {
     vertex_main_function: "vertexMain",
     fragment_main_function: "fragmentMain",
-    source: concat!(
-        crate::shadow_msl_project_body!(),
-        shadow_sample_msl_body!(),
-        r"
+    source: &[
+        SHADOW_PROJECT,
+        SHADOW_SAMPLE,
+        mln_gfx::minify_msl!(
+            r"
 struct FragmentStage {
     float4 position [[position, invariant]];
     float3 shadow_coord;
@@ -120,6 +101,7 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS)
     return half4(half3(factor), 1.0h);
 }
 "
-    ),
+        ),
+    ],
     fast_math: true,
-});
+};

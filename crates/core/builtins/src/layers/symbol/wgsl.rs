@@ -1,18 +1,17 @@
 //! The WGSL of the symbols' programs.
 
+use mln_engine::draw::ground::wgsl::GROUND_VISIBILITY;
 use mln_gfx::shaders::source::WgslSource;
 
 /// `unpack_opacity`, a symbol's fade opacity from its packed attribute.
-macro_rules! unpack_opacity {
-    () => {
-        r"
+const UNPACK_OPACITY: &str = mln_gfx::minify_wgsl!(
+    r"
 fn unpack_opacity(packedOpacity: f32) -> vec2<f32> {
     let intOpacity = i32(packedOpacity) / 2;
     return vec2<f32>(f32(intOpacity) / 127.0, glMod(packedOpacity, 2.0));
 }
 "
-    };
-}
+);
 
 /// Shared varying fields for a symbol program's `VertexOutput` / `FragmentInput`.
 macro_rules! symbol_varyings {
@@ -53,38 +52,8 @@ macro_rules! symbol_varyings {
     };
 }
 
-/// Shared vertex stage for all three symbol programs.
-macro_rules! symbol_vertex {
-    (
-        varyings: $varyings:expr,
-        params: $params:expr,
-        early_cull: $early_cull:expr,
-        pos_offset: $pos_offset:expr,
-        texsize: $texsize:expr,
-        tail: $tail:expr,
-    ) => {
-        concat!(
-            unpack_opacity!(),
-            mln_engine::draw::ground::wgsl::ground_visibility!(),
-            r"
-struct VertexOutput {
-    @builtin(position) position: vec4<f32>,",
-            $varyings,
-            r"};
-
-@vertex
-fn main(",
-            $params,
-            r") -> VertexOutput {
-    var out: VertexOutput;
-
-    let drawable = drawableVector[globalIndex.value];
-    var a_tex = vec2<f32>(f32(in.data.x), f32(in.data.y));
-    let a_size = vec2<f32>(f32(in.data.z), f32(in.data.w));
-    let a_size_min = floor(a_size.x * 0.5);
-",
-            $early_cull,
-            r"
+const VERTEX_MAIN_BODY: &str = mln_gfx::minify_wgsl!(
+    r"
     let raw_fade_opacity = unpack_opacity(in.fade_opacity);
     let fade_change = select(-paintParams.symbol_fade_change, paintParams.symbol_fade_change, raw_fade_opacity.y > 0.5);
     let base_fade = clamp(raw_fade_opacity.x + fade_change, 0.0, 1.0);
@@ -218,9 +187,11 @@ fn main(",
         projectionScaling = mix(projectionScaling, 1.0 / circumferenceRatioAtTileY(anchor_pos_tile_y, projection) * drawable.pitched_scale, projection.projection_transition);
     }
 #endif
-",
-            $pos_offset,
-            r"
+"
+);
+
+const VERTEX_POST_OFFSET: &str = mln_gfx::minify_wgsl!(
+    r"
     var position = drawable.coord_matrix * vec4<f32>(projected_pos.xy / projected_pos.w + variable_shift + rotation_matrix * posOffset * projectionScaling, z, 1.0);
     if (drawable.pitch_with_map != 0) {
         position = projectTileWithElevation(position.xy, position.z, projection);
@@ -229,27 +200,13 @@ fn main(",
 
     out.position = applyLayerDepth(position, projection);
     let tex_origin = vec2<f32>(f32(in.tex_origin.x), f32(in.tex_origin.y));
-    let texsize = ",
-            $texsize,
-            r";
-    out.tex = (a_tex - tex_origin) / texsize;
-    out.tex_origin = tex_origin / texsize;
-    out.fade_opacity = final_opacity;
-",
-            $tail,
-            r"
-    return out;
-}
 "
-        )
-    };
-}
+);
 
 /// Leave one bilinear footprint beyond the visible edge. For pitched
 /// labels the far plane bounds clip w across the entire quad.
-macro_rules! symbol_sdf_offset {
-    () => {
-        r"
+const SYMBOL_SDF_OFFSET: &str = mln_gfx::minify_wgsl!(
+    r"
 #ifndef HAS_UNIFORM_u_halo_width
     let halo_width = row_number(in.feature, drawable.row_layout, 16u, drawable.halo_width_t);
 #else
@@ -274,14 +231,11 @@ macro_rules! symbol_sdf_offset {
         posOffset += offset.xy;
     }
 "
-    };
-}
+);
 
 /// Shared SDF vertex tail (`gamma_scaled`, `halo_edge`, `is_halo`, colors).
-macro_rules! symbol_sdf_vertex_tail {
-    ($($extra:expr)?) => {
-        concat!(
-            r"
+const SYMBOL_SDF_VERTEX_TAIL: &str = mln_gfx::minify_wgsl!(
+    r"
     out.flags = select(0u, 1u, is_halo) | select(0u, 2u, drawable.is_text_prop != 0);
     let halo_blur_gamma = select(0.0, halo_blur * 1.19 / SDF_PX, is_halo);
     out.gamma_scaled = (halo_blur_gamma + EDGE_GAMMA) / (sdf_scale * drawable.gamma_scale) * gamma_scale;
@@ -292,26 +246,11 @@ macro_rules! symbol_sdf_vertex_tail {
 #ifndef HAS_UNIFORM_u_halo_color
     out.halo_color = row_color(in.feature, drawable.row_layout, 8u, drawable.halo_color_t);
 #endif
-",
-            $($extra,)?
-        )
-    };
-}
+"
+);
 
-/// Shared fragment stage for `SYMBOL_SDF` and `SYMBOL_TEXT_AND_ICON`.
-macro_rules! symbol_sdf_fragment {
-    (
-        varyings: $varyings:expr,
-        icon_branch: $icon_branch:expr,
-        sample_sdf: $sample_sdf:expr,
-    ) => {
-        concat!(
-            r"
-struct FragmentInput {
-    @builtin(position) position: vec4<f32>,",
-            $varyings,
-            r"};
-
+const SDF_FRAGMENT_HEAD: &str = mln_gfx::minify_wgsl!(
+    r"
 @fragment
 fn main(in: FragmentInput) -> @location(0) vec4<f32> {
     let is_halo = (in.flags & 1u) != 0u;
@@ -332,9 +271,11 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
     let opacity = select(props.icon_opacity, props.text_opacity, is_text) * in.fade_opacity;
 #endif
     let uv = atlas_pos(in.tex_origin, in.tex);
-",
-            $icon_branch,
-            r"
+"
+);
+
+const SDF_FRAGMENT_MID: &str = mln_gfx::minify_wgsl!(
+    r"
     let color = select(fill_color, halo_color, is_halo);
     let gamma_scaled = in.gamma_scaled;
 
@@ -343,10 +284,11 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
     if (is_halo) {
         inner_edge = inner_edge + gamma_scaled;
     }
+"
+);
 
-",
-            $sample_sdf,
-            r"
+const SDF_FRAGMENT_TAIL: &str = mln_gfx::minify_wgsl!(
+    r"
     var alpha = smoothstep(inner_edge - gamma_scaled, inner_edge + gamma_scaled, dist);
 
     // When drawing halos, make the inside transparent so the fill can show through
@@ -365,23 +307,81 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
     return mln_fog_at(mln_light(vec4<f32>(color.rgb * coverage, outAlpha), ndotl, props.lighting_mix), in.anchor_inv_w, in.position.xy);
 }
 "
-        )
+);
+
+const PRELUDE_BASE: &str = mln_gfx::minify_wgsl!(
+    r"
+const c_offscreen_degenerate_triangle_location: f32 = -2.0;
+"
+);
+
+const PRELUDE_SDF: &str = mln_gfx::minify_wgsl!(
+    r"
+const SDF_PX: f32 = 8.0;
+"
+);
+
+/// Shared vertex stage sections for all three symbol programs.
+macro_rules! symbol_vertex {
+    (
+        varyings: $varyings:expr,
+        params: $params:expr,
+        early_cull: $early_cull:expr,
+        pos_offset: [$($pos_offset:expr),+ $(,)?],
+        texsize: $texsize:expr,
+        tail: [$($tail:expr),* $(,)?],
+    ) => {
+        &[
+            UNPACK_OPACITY,
+            GROUND_VISIBILITY,
+            mln_gfx::minify_wgsl!(concat!(
+                "struct VertexOutput {\n    @builtin(position) position: vec4<f32>,",
+                $varyings,
+                r"};
+@vertex
+fn main(",
+                $params,
+                r") -> VertexOutput {
+    var out: VertexOutput;
+
+    let drawable = drawableVector[globalIndex.value];
+    var a_tex = vec2<f32>(f32(in.data.x), f32(in.data.y));
+    let a_size = vec2<f32>(f32(in.data.z), f32(in.data.w));
+    let a_size_min = floor(a_size.x * 0.5);
+",
+                $early_cull
+            )),
+            VERTEX_MAIN_BODY,
+            $($pos_offset,)+
+            VERTEX_POST_OFFSET,
+            mln_gfx::minify_wgsl!(concat!(
+                "    let texsize = ",
+                $texsize,
+                r";
+    out.tex = (a_tex - tex_origin) / texsize;
+    out.tex_origin = tex_origin / texsize;
+    out.fade_opacity = final_opacity;
+"
+            )),
+            $($tail,)*
+            mln_gfx::minify_wgsl!("    return out;\n}\n"),
+        ]
     };
 }
 
-pub(crate) const SYMBOL_ICON: WgslSource = mln_gfx::minify_wgsl_source!(WgslSource {
-    vertex: Some(symbol_vertex! {
+pub(crate) const SYMBOL_ICON: WgslSource = WgslSource {
+    vertex: symbol_vertex! {
         varyings: symbol_varyings!(icon),
         params: "in: VertexInput",
         early_cull: "",
-        pos_offset: "    var posOffset = a_offset * max(vec2<f32>(f32(in.pixeloffset.z), f32(in.pixeloffset.w)) / 256.0, vec2<f32>(fontScale)) / 32.0 + vec2<f32>(f32(in.pixeloffset.x), f32(in.pixeloffset.y)) / 16.0;\n",
+        pos_offset: [mln_gfx::minify_wgsl!(
+            "    var posOffset = a_offset * max(vec2<f32>(f32(in.pixeloffset.z), f32(in.pixeloffset.w)) / 256.0, vec2<f32>(fontScale)) / 32.0 + vec2<f32>(f32(in.pixeloffset.x), f32(in.pixeloffset.y)) / 16.0;\n"
+        )],
         texsize: "drawable.texsize",
-        tail: "",
-    }),
-    fragment: Some(concat!(
-        r"
-struct FragmentInput {
-    @builtin(position) position: vec4<f32>,",
+        tail: [],
+    },
+    fragment: &[mln_gfx::minify_wgsl!(concat!(
+        "struct FragmentInput {\n    @builtin(position) position: vec4<f32>,",
         symbol_varyings!(icon),
         r"};
 
@@ -400,41 +400,59 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
 #endif
     return mln_fog_at(mln_light(textureSample(texture, texture_sampler, atlas_pos(in.tex_origin, in.tex)) * opacity, ndotl, props.lighting_mix), in.anchor_inv_w, in.position.xy);
 }
-",
-    )),
-    prelude: Some(
-        r"
-const c_offscreen_degenerate_triangle_location: f32 = -2.0;
-",
-    ),
-});
+"
+    ))],
+    prelude: &[PRELUDE_BASE],
+};
 
-pub(crate) const SYMBOL_SDF: WgslSource = mln_gfx::minify_wgsl_source!(WgslSource {
-    vertex: Some(symbol_vertex! {
+pub(crate) const SYMBOL_SDF: WgslSource = WgslSource {
+    vertex: symbol_vertex! {
         varyings: symbol_varyings!(sdf),
         params: "in: VertexInput, @builtin(instance_index) instance_index: u32",
         early_cull: "    let is_halo = drawable.draws_halo != 0 && instance_index == 0u;\n",
-        pos_offset: concat!(symbol_sdf_offset!(), "    let sdf_scale = fontScale;\n"),
+        pos_offset: [SYMBOL_SDF_OFFSET, mln_gfx::minify_wgsl!("    let sdf_scale = fontScale;\n")],
         texsize: "drawable.texsize",
-        tail: symbol_sdf_vertex_tail!(),
-    }),
-    fragment: Some(symbol_sdf_fragment! {
-        varyings: symbol_varyings!(sdf),
-        icon_branch: "",
-        sample_sdf: r"    let sample = textureSample(texture, texture_sampler, uv);
-    let dist = select(sample.a, sample.r, is_text);",
-    }),
-    prelude: Some(
-        r"
-const c_offscreen_degenerate_triangle_location: f32 = -2.0;
-const SDF_PX: f32 = 8.0;
-",
-    ),
-});
+        tail: [SYMBOL_SDF_VERTEX_TAIL],
+    },
+    fragment: &[
+        mln_gfx::minify_wgsl!(concat!(
+            "struct FragmentInput {\n    @builtin(position) position: vec4<f32>,",
+            symbol_varyings!(sdf),
+            "};\n"
+        )),
+        SDF_FRAGMENT_HEAD,
+        SDF_FRAGMENT_MID,
+        mln_gfx::minify_wgsl!(
+            r"    let sample = textureSample(texture, texture_sampler, uv);
+    let dist = select(sample.a, sample.r, is_text);
+"
+        ),
+        SDF_FRAGMENT_TAIL,
+    ],
+    prelude: &[PRELUDE_BASE, PRELUDE_SDF],
+};
 
-macro_rules! text_and_icon_cull {
+macro_rules! mixed_varyings {
     () => {
-        r"    let is_halo = drawable.draws_halo != 0 && instance_index == 0u;
+        symbol_varyings!(
+            sdf,
+            r"    @location(8) @interpolate(flat) planes: u32,
+    @location(6) @interpolate(flat) plane_step: f32,
+#ifndef HAS_UNIFORM_u_palette
+    @location(13) @interpolate(flat) palette_1: vec4<f32>,
+    @location(14) @interpolate(flat) palette_2: vec4<f32>,
+    @location(10) @interpolate(flat) palette_3: vec4<f32>,
+#endif
+"
+        )
+    };
+}
+
+pub(crate) const SYMBOL_TEXT_AND_ICON: WgslSource = WgslSource {
+    vertex: symbol_vertex! {
+        varyings: mixed_varyings!(),
+        params: "in: VertexInput, @builtin(instance_index) instance_index: u32",
+        early_cull: r"    let is_halo = drawable.draws_halo != 0 && instance_index == 0u;
     let is_icon = a_size.x - 2.0 * a_size_min == 0.0;
     let color_planes = select(0u, u32(in.pixeloffset.x) | (u32(in.pixeloffset.y) << 15u), is_icon);
     if (is_halo && color_planes != 0u) {
@@ -443,13 +461,44 @@ macro_rules! text_and_icon_cull {
                                  c_offscreen_degenerate_triangle_location, 1.0);
         return out;
     }
+",
+        pos_offset: [
+            SYMBOL_SDF_OFFSET,
+            mln_gfx::minify_wgsl!("    let sdf_scale = select(fontScale, fontScale * offset.z / 256.0, is_icon && color_planes == 0u);\n"),
+        ],
+        texsize: "select(drawable.texsize, drawable.texsize_icon, is_icon)",
+        tail: [
+            SYMBOL_SDF_VERTEX_TAIL,
+            mln_gfx::minify_wgsl!(
+                r"    out.planes = color_planes;
+    out.plane_step = select(0.0, offset.z / texsize.y, is_icon);
+#ifndef HAS_UNIFORM_u_palette
+    out.palette_1 = props.palette_1;
+    if (is_icon && (drawable.palette_layout & 65536u) != 0u) {
+        out.palette_1 = linear_paint(row_color(in.feature, drawable.palette_layout, 4u, drawable.palette_1_t));
+    }
+    out.palette_2 = props.palette_2;
+    if (is_icon && (drawable.palette_layout & 131072u) != 0u) {
+        out.palette_2 = linear_paint(row_color(in.feature, drawable.palette_layout, 8u, drawable.palette_2_t));
+    }
+    out.palette_3 = props.palette_3;
+    if (is_icon && (drawable.palette_layout & 262144u) != 0u) {
+        out.palette_3 = linear_paint(row_color(in.feature, drawable.palette_layout, 12u, drawable.palette_3_t));
+    }
+#endif
 "
-    };
-}
-
-macro_rules! text_and_icon_branch {
-    () => {
-        r"    if (in.planes != 0u) {
+            ),
+        ],
+    },
+    fragment: &[
+        mln_gfx::minify_wgsl!(concat!(
+            "struct FragmentInput {\n    @builtin(position) position: vec4<f32>,",
+            mixed_varyings!(),
+            "};\n"
+        )),
+        SDF_FRAGMENT_HEAD,
+        mln_gfx::minify_wgsl!(
+            r"    if (in.planes != 0u) {
         var texel = textureSampleLevel(texture_icon, texture_icon_sampler, uv, 0.0);
         var shaded = select(texel, fill_color * texel.a, in.planes == 2u);
         if (in.planes > 2u || (in.planes == 2u && (texel.r + texel.g + texel.b) > 0.0)) {
@@ -501,70 +550,30 @@ macro_rules! text_and_icon_branch {
         return mln_fog_at(mln_light(shaded, ndotl, props.lighting_mix), in.anchor_inv_w, in.position.xy);
     }
 "
-    };
-}
-
-macro_rules! mixed_varyings {
-    () => {
-        symbol_varyings!(
-            sdf,
-            r"    @location(8) @interpolate(flat) planes: u32,
-    @location(6) @interpolate(flat) plane_step: f32,
-#ifndef HAS_UNIFORM_u_palette
-    @location(13) @interpolate(flat) palette_1: vec4<f32>,
-    @location(14) @interpolate(flat) palette_2: vec4<f32>,
-    @location(10) @interpolate(flat) palette_3: vec4<f32>,
-#endif
-"
-        )
-    };
-}
-
-pub(crate) const SYMBOL_TEXT_AND_ICON: WgslSource = mln_gfx::minify_wgsl_source!(WgslSource {
-    vertex: Some(symbol_vertex! {
-        varyings: mixed_varyings!(),
-        params: "in: VertexInput, @builtin(instance_index) instance_index: u32",
-        early_cull: text_and_icon_cull!(),
-        pos_offset: concat!(symbol_sdf_offset!(), "    let sdf_scale = select(fontScale, fontScale * offset.z / 256.0, is_icon && color_planes == 0u);\n"),
-        texsize: "select(drawable.texsize, drawable.texsize_icon, is_icon)",
-        tail: symbol_sdf_vertex_tail!(r"    out.planes = color_planes;
-    out.plane_step = select(0.0, offset.z / texsize.y, is_icon);
-#ifndef HAS_UNIFORM_u_palette
-    out.palette_1 = props.palette_1;
-    if (is_icon && (drawable.palette_layout & 65536u) != 0u) {
-        out.palette_1 = linear_paint(row_color(in.feature, drawable.palette_layout, 4u, drawable.palette_1_t));
-    }
-    out.palette_2 = props.palette_2;
-    if (is_icon && (drawable.palette_layout & 131072u) != 0u) {
-        out.palette_2 = linear_paint(row_color(in.feature, drawable.palette_layout, 8u, drawable.palette_2_t));
-    }
-    out.palette_3 = props.palette_3;
-    if (is_icon && (drawable.palette_layout & 262144u) != 0u) {
-        out.palette_3 = linear_paint(row_color(in.feature, drawable.palette_layout, 12u, drawable.palette_3_t));
-    }
-#endif
-"),
-    }),
-    fragment: Some(symbol_sdf_fragment! {
-        varyings: mixed_varyings!(),
-        icon_branch: text_and_icon_branch!(),
-        sample_sdf: r"    var dist: f32;
+        ),
+        SDF_FRAGMENT_MID,
+        mln_gfx::minify_wgsl!(
+            r"    var dist: f32;
     if (in.plane_step > 0.0) {
         dist = textureSampleLevel(texture_icon, texture_icon_sampler, uv, 0.0).a;
     } else {
         dist = textureSampleLevel(texture, texture_sampler, uv, 0.0).r;
-    }",
-    }),
-    prelude: Some(
-        r"
-const c_offscreen_degenerate_triangle_location: f32 = -2.0;
-const SDF_PX: f32 = 8.0;
+    }
+"
+        ),
+        SDF_FRAGMENT_TAIL,
+    ],
+    prelude: &[
+        PRELUDE_BASE,
+        PRELUDE_SDF,
+        mln_gfx::minify_wgsl!(
+            r"
 fn linear_paint(color: vec4<f32>) -> vec4<f32> {
     let fg = color.rgb / max(color.a, 0.000001);
     let linear = select(fg / 12.92, pow(max((fg + 0.055) / 1.055, vec3<f32>(0.0)), vec3<f32>(2.4)), fg > vec3<f32>(0.04045));
     return vec4<f32>(linear * color.a, color.a);
 }
-
-",
-    ),
-});
+"
+        ),
+    ],
+};

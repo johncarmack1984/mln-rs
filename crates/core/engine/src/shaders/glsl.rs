@@ -4,47 +4,58 @@
 use mln_gfx::shaders::source::{GlslEsDeclarations, GlslEsSource, GlslSource};
 
 pub(crate) const CLIPPING_MASK: GlslSource = GlslSource {
-    vertex: r"
+    vertex: &[mln_gfx::glsl_section!(
+        r"
 void main() {
     gl_Position = projectTile(vec2(a_pos), vec2(a_pos));
 }
-",
-    fragment: r"
+"
+    )],
+    fragment: &[mln_gfx::glsl_section!(
+        r"
 void main() {
     fragColor = vec4(1.0);
 }
-",
+"
+    )],
 };
 
-pub(crate) const CLIPPING_MASK_ES: GlslEsSource = mln_gfx::glsl_es_source!(CLIPPING_MASK, &GlslEsDeclarations::DEFAULT);
+pub(crate) const CLIPPING_MASK_ES: GlslEsSource = CLIPPING_MASK.es(&GlslEsDeclarations::DEFAULT);
 
 pub(crate) const GLOBE_DEPTH: GlslSource = GlslSource {
-    vertex: r"
+    vertex: &[mln_gfx::glsl_section!(
+        r"
 
 void main() {
     gl_Position = projectTileFor3D(vec2(a_pos), 0.0);
 }
-",
-    fragment: r"
+"
+    )],
+    fragment: &[mln_gfx::glsl_section!(
+        r"
 void main() {
     fragColor = vec4(0.0);
 }
-",
+"
+    )],
 };
 
-pub(crate) const GLOBE_DEPTH_ES: GlslEsSource = mln_gfx::glsl_es_source!(GLOBE_DEPTH, &GlslEsDeclarations::DEFAULT);
+pub(crate) const GLOBE_DEPTH_ES: GlslEsSource = GLOBE_DEPTH.es(&GlslEsDeclarations::DEFAULT);
 
 /// A layer's texture, the size of the frame, composited onto it
 /// texel for texel, with its opacity and, for the blend modes that no blend
 /// function expresses, against a copy of the frame (`u_backdrop`).
 pub(crate) const LAYER_COMPOSITE: GlslSource = GlslSource {
-    vertex: r"
+    vertex: &[mln_gfx::glsl_section!(
+        r"
 
 void main() {
     gl_Position = vec4(vec2(a_pos) * 2.0 - 1.0, 0.0, 1.0);
 }
-",
-    fragment: r"
+"
+    )],
+    fragment: &[mln_gfx::glsl_section!(
+        r"
 
 // The blend modes that no blend function expresses, of the W3C compositing
 // spec, on premultiplied colors.
@@ -138,14 +149,15 @@ void main() {
         fragColor = composite(src, texelFetch(u_backdrop, texel, 0), props.blend);
     }
 }
-",
+"
+    )],
 };
 
-pub(crate) const LAYER_COMPOSITE_ES: GlslEsSource =
-    mln_gfx::glsl_es_source!(LAYER_COMPOSITE, &GlslEsDeclarations::DEFAULT);
+pub(crate) const LAYER_COMPOSITE_ES: GlslEsSource = LAYER_COMPOSITE.es(&GlslEsDeclarations::DEFAULT);
 
 pub(crate) const SKY: GlslSource = GlslSource {
-    vertex: r"
+    vertex: &[mln_gfx::glsl_section!(
+        r"
 MLN_LOC(0) out vec2 v_pos;
 MLN_LOC(1) out vec3 v_view_direction;
 
@@ -155,8 +167,10 @@ void main() {
     v_view_direction = view_position.xyz / view_position.w;
     gl_Position = vec4(v_pos, 1.0, 1.0);
 }
-",
-    fragment: r"#ifdef GL_ES
+"
+    )],
+    fragment: &[mln_gfx::glsl_section!(
+        r"#ifdef GL_ES
 precision highp float;
 #endif
 
@@ -199,13 +213,15 @@ void main() {
     }
     fragColor = color * mix(1.0, opacity, sky.sky_blend);
 }
-",
+"
+    )],
 };
 
-pub(crate) const SKY_ES: GlslEsSource = mln_gfx::glsl_es_source!(SKY, &GlslEsDeclarations::DEFAULT);
+pub(crate) const SKY_ES: GlslEsSource = SKY.es(&GlslEsDeclarations::DEFAULT);
 
 pub(crate) const ATMOSPHERE: GlslSource = GlslSource {
-    vertex: r"
+    vertex: &[mln_gfx::glsl_section!(
+        r"
 MLN_LOC(0) out vec3 v_view_direction;
 
 void main() {
@@ -220,8 +236,10 @@ void main() {
     gl_Position = vec4(pos, 0.5, 1.0);
 #endif
 }
-",
-    fragment: r"#ifdef GL_ES
+"
+    )],
+    fragment: &[mln_gfx::glsl_section!(
+        r"#ifdef GL_ES
 precision highp float;
 #endif
 
@@ -359,22 +377,26 @@ void main() {
     float alpha = max(rayleigh.a + halo.a - rayleigh.a * halo.a, max(rgb.r, max(rgb.g, rgb.b)));
     fragColor = vec4(rgb, alpha);
 }
-",
+"
+    )],
 };
 
-pub(crate) const ATMOSPHERE_ES: GlslEsSource = mln_gfx::glsl_es_source!(ATMOSPHERE, &GlslEsDeclarations::DEFAULT);
+pub(crate) const ATMOSPHERE_ES: GlslEsSource = ATMOSPHERE.es(&GlslEsDeclarations::DEFAULT);
 
 /// A video frame's planes, drawn into a texture of the frame's size: each
 /// fragment samples the planes where its texel is, and turns a YUV sample
 /// into RGB.
 pub(crate) const VIDEO_FRAME: GlslSource = GlslSource {
-    vertex: r"
+    vertex: &[mln_gfx::glsl_section!(
+        r"
 
 void main() {
     gl_Position = vec4(vec2(a_pos) * 2.0 - 1.0, 0.0, 1.0);
 }
-",
-    fragment: r"
+"
+    )],
+    fragment: &[mln_gfx::glsl_section!(
+        r"
 
 void main() {
     highp vec2 uv = gl_FragCoord.xy / props.size;
@@ -396,7 +418,8 @@ void main() {
     fragColor = vec4(channels, plane0.a);
 #endif
 }
-",
+"
+    )],
 };
 
-pub(crate) const VIDEO_FRAME_ES: GlslEsSource = mln_gfx::glsl_es_source!(VIDEO_FRAME, &GlslEsDeclarations::DEFAULT);
+pub(crate) const VIDEO_FRAME_ES: GlslEsSource = VIDEO_FRAME.es(&GlslEsDeclarations::DEFAULT);

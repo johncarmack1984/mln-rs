@@ -14,7 +14,7 @@ use mln_gfx::shaders::program::{
     TextureRead, Variants, VertexWord,
 };
 use mln_gfx::shaders::source::{
-    GlslEsDeclarations, GlslEsSource, GlslSource, HlslSource, MslSource, Precision, Sources, WgslSource,
+    GlslEsDeclarations, GlslEsSource, GlslSection, GlslSource, HlslSource, MslSource, Precision, Sources, WgslSource,
 };
 use mln_plugin::backend::ProgramHandle;
 use mln_plugin::{
@@ -384,12 +384,16 @@ fn buffer_kind_matches(a: BufferKind, b: &ValidatedBufferKind) -> bool {
     }
 }
 
+fn optional_section_matches(sections: &[&str], text: &str) -> bool {
+    if text.is_empty() { sections.is_empty() } else { sections == [text] }
+}
+
 fn sources_match(s: &Sources, desc: &ProgramDesc<'_>, source: Option<&'static GlslSource>) -> bool {
     let wgsl_ok = match (s.wgsl, Sources::WGSL_ENABLED.then_some(desc.wgsl).flatten()) {
         (Some(a), Some(b)) => {
-            a.vertex == (!b.vertex.is_empty()).then_some(b.vertex)
-                && a.fragment == (!b.fragment.is_empty()).then_some(b.fragment)
-                && a.prelude == (!b.prelude.is_empty()).then_some(b.prelude)
+            optional_section_matches(a.vertex, b.vertex)
+                && optional_section_matches(a.fragment, b.fragment)
+                && optional_section_matches(a.prelude, b.prelude)
         }
         (None, None) => true,
         _ => false,
@@ -398,7 +402,7 @@ fn sources_match(s: &Sources, desc: &ProgramDesc<'_>, source: Option<&'static Gl
         (Some(a), Some(b)) => {
             a.vertex_main_function == b.vertex_main_function
                 && a.fragment_main_function == b.fragment_main_function
-                && a.source == b.source
+                && a.source == [b.source]
                 && a.fast_math == b.fast_math
         }
         (None, None) => true,
@@ -417,8 +421,10 @@ fn sources_match(s: &Sources, desc: &ProgramDesc<'_>, source: Option<&'static Gl
     let spirv_ok = s.spirv == (source.is_none() && Sources::SPIRV_ENABLED).then_some(desc.spirv).flatten();
     let glsl_es_ok = match (s.glsl_es, Sources::GLSL_ES_ENABLED.then_some(desc.glsl_es).flatten()) {
         (Some(a), Some(b)) => {
-            a.vertex == b.vertex
-                && a.fragment == b.fragment
+            a.vertex.len() == 1
+                && a.vertex[0].glsl_es() == b.vertex
+                && a.fragment.len() == 1
+                && a.fragment[0].glsl_es() == b.fragment
                 && a.declarations.highp_samplers == b.highp_samplers
                 && a.declarations.members.len() == b.member_precisions.len()
                 && a.declarations.members.iter().zip(b.member_precisions).all(|((blk, prec, names), mp)| {
@@ -835,10 +841,13 @@ pub fn program_with_source(desc: &ProgramDesc<'_>, source: Option<&'static GlslS
     if Sources::WGSL_ENABLED
         && let Some(w) = desc.wgsl
     {
+        let leak_optional = |text: &str| {
+            if text.is_empty() { &[][..] } else { leak_slice(vec![leak_str(text.to_owned())]) }
+        };
         let leaked = Box::leak(Box::new(WgslSource {
-            vertex: (!w.vertex.is_empty()).then(|| leak_str(w.vertex.to_owned())),
-            fragment: (!w.fragment.is_empty()).then(|| leak_str(w.fragment.to_owned())),
-            prelude: (!w.prelude.is_empty()).then(|| leak_str(w.prelude.to_owned())),
+            vertex: leak_optional(w.vertex),
+            fragment: leak_optional(w.fragment),
+            prelude: leak_optional(w.prelude),
         }));
         sources = sources.wgsl(leaked);
     }
@@ -848,7 +857,7 @@ pub fn program_with_source(desc: &ProgramDesc<'_>, source: Option<&'static GlslS
         let leaked = Box::leak(Box::new(MslSource {
             vertex_main_function: leak_str(m.vertex_main_function.to_owned()),
             fragment_main_function: leak_str(m.fragment_main_function.to_owned()),
-            source: leak_str(m.source.to_owned()),
+            source: leak_slice(vec![leak_str(m.source.to_owned())]),
             fast_math: m.fast_math,
         }));
         sources = sources.msl(leaked);
@@ -896,8 +905,8 @@ pub fn program_with_source(desc: &ProgramDesc<'_>, source: Option<&'static GlslS
             highp_samplers: leak_slice(highp_samplers),
         }));
         let leaked = Box::leak(Box::new(GlslEsSource {
-            vertex: leak_str(es.vertex.to_owned()),
-            fragment: leak_str(es.fragment.to_owned()),
+            vertex: leak_slice(vec![GlslSection::from_es(leak_str(es.vertex.to_owned()))]),
+            fragment: leak_slice(vec![GlslSection::from_es(leak_str(es.fragment.to_owned()))]),
             declarations,
         }));
         sources = sources.glsl_es(leaked);

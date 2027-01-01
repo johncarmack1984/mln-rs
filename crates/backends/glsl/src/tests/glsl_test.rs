@@ -42,7 +42,8 @@ fn every_program_declares_the_properties_its_glsl_reads_from_uniforms() {
     const PREFIX: &str = "HAS_UNIFORM_u_";
     for (program, source) in programs() {
         let mut tested = BTreeSet::new();
-        for text in [source.vertex, source.fragment] {
+        for section in source.vertex.iter().chain(source.fragment) {
+            let text = section.glsl();
             for (start, _) in text.match_indices(PREFIX) {
                 let rest = &text[start + PREFIX.len()..];
                 let end = rest.find(|c: char| !c.is_ascii_alphanumeric() && c != '_').unwrap_or(rest.len());
@@ -605,7 +606,7 @@ fn properties_have_a_source_and_binding_names_are_unique() {
 #[test]
 fn no_stage_flips_y() {
     for (program, source) in programs() {
-        let text: String = source.vertex.chars().filter(|c| !c.is_whitespace()).collect();
+        let text: String = source.vertex.iter().flat_map(|s| s.glsl().chars()).filter(|c| !c.is_whitespace()).collect();
         assert!(!text.contains("gl_Position.y*=-1"), "{}", program.name);
         assert!(!text.contains("applySurfaceTransform"), "{}", program.name);
     }

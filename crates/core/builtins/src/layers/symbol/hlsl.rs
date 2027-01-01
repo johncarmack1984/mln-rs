@@ -41,30 +41,8 @@ struct Varyings {
     };
 }
 
-/// Shared vertex stage for all three symbol programs.
-macro_rules! symbol_vertex {
-    (
-        header: $header:expr,
-        params: $params:expr,
-        early_cull: $early_cull:expr,
-        pos_offset: $pos_offset:expr,
-        texsize: $texsize:expr,
-        tail: $tail:expr,
-    ) => {
-        concat!(
-            $header,
-            r"
-Varyings main(",
-            $params,
-            r") {
-    Varyings output = (Varyings)0;
-    float4 data = float4(input.a_data);
-    float2 a_tex = data.xy;
-    float2 a_size = data.zw;
-    float a_size_min = floor(a_size[0] * 0.5);
-",
-            $early_cull,
-            r"
+const VERTEX_MAIN_BODY: &str = mln_gfx::minify_hlsl!(
+    r"
     float2 raw_fade_opacity = unpack_opacity(input.a_fade_opacity);
     float fade_change = raw_fade_opacity[1] > 0.5 ? paintParams.symbol_fade_change : -paintParams.symbol_fade_change;
     float base_fade = clamp(raw_fade_opacity[0] + fade_change, 0.0, 1.0);
@@ -208,9 +186,11 @@ Varyings main(",
         projectionScaling = lerp(projectionScaling, 1.0 / circumferenceRatioAtTileY(anchor_pos_tile_y) * drawableVector[ubo_index].pitched_scale, MLN_PROJECTION.projection_transition);
     }
 #endif
-",
-            $pos_offset,
-            r"
+"
+);
+
+const VERTEX_POST_OFFSET: &str = mln_gfx::minify_hlsl!(
+    r"
     float4 pos = mul(drawableVector[ubo_index].coord_matrix, float4(projected_pos.xy / projected_pos.w + variable_shift + mul(rotation_matrix, posOffset) * projectionScaling, z, 1.0));
     if (pitch_with_map != 0) {
         pos = projectTileWithElevation(pos.xy, pos.z);
@@ -219,26 +199,13 @@ Varyings main(",
     output.position = pos;
 
     float2 tex_origin = float2(input.a_tex_origin);
-    float2 texsize = ",
-            $texsize,
-            r";
-    output.tex = (a_tex - tex_origin) / texsize;
-    output.tex_origin = tex_origin / texsize;
-    output.fade_opacity = final_opacity;
-",
-            $tail,
-            r"    return output;
-}
 "
-        )
-    };
-}
+);
 
 /// Leave one bilinear footprint beyond the visible edge. For pitched
 /// labels the far plane bounds clip w across the entire quad.
-macro_rules! symbol_sdf_offset {
-    () => {
-        r"
+const SYMBOL_SDF_OFFSET: &str = mln_gfx::minify_hlsl!(
+    r"
 #if defined(HAS_UNIFORM_u_halo_width)
     float halo_width = is_text_prop != 0 ? props.text_halo_width : props.icon_halo_width;
 #else
@@ -263,14 +230,11 @@ macro_rules! symbol_sdf_offset {
         posOffset += offset.xy;
     }
 "
-    };
-}
+);
 
 /// Shared SDF vertex tail (`gamma_scaled`, `halo_edge`, `is_halo`, colors).
-macro_rules! symbol_sdf_vertex_tail {
-    ($($extra:expr)?) => {
-        concat!(
-            r"
+const SYMBOL_SDF_VERTEX_TAIL: &str = mln_gfx::minify_hlsl!(
+    r"
     output.flags = (is_halo ? 1u : 0u) | (is_text_prop != 0 ? 2u : 0u);
     float haloBlurGamma = is_halo ? halo_blur * 1.19 / SDF_PX : 0.0;
     output.gamma_scaled = (haloBlurGamma + EDGE_GAMMA) / (sdf_scale * drawableVector[ubo_index].gamma_scale) * pos.w;
@@ -282,17 +246,11 @@ macro_rules! symbol_sdf_vertex_tail {
 #if !defined(HAS_UNIFORM_u_halo_color)
     output.halo_color = row_color(ROW_DATA, input.a_feature, drawableVector[ubo_index].row_layout, 8u, drawableVector[ubo_index].halo_color_t);
 #endif
-",
-            $($extra,)?
-        )
-    };
-}
+"
+);
 
-/// Shared fragment stage for `SYMBOL_SDF` and `SYMBOL_TEXT_AND_ICON`.
-macro_rules! symbol_sdf_fragment {
-    ($icon_branch:expr, $sample_sdf:expr) => {
-        concat!(
-            r"
+const SDF_FRAGMENT_HEAD: &str = mln_gfx::minify_hlsl!(
+    r"
 // The texture coordinate is relative to the quad's atlas origin, which
 // atlas_pos adds back.
 
@@ -317,17 +275,21 @@ float4 main(Varyings input) : SV_Target {
 #endif
 
     float2 uv = atlas_pos(input.tex_origin, input.tex);
-",
-            $icon_branch,
-            r"
+"
+);
+
+const SDF_FRAGMENT_MID: &str = mln_gfx::minify_hlsl!(
+    r"
     float gammaScaled = input.gamma_scaled;
     float4 color = is_halo ? halo_color : fill_color;
     // A halo's inner edge sits a gamma outside the fill's.
     float fillInnerEdge = (256.0 - 64.0) / 256.0;
     float innerEdge = is_halo ? fillInnerEdge + gammaScaled : fillInnerEdge;
-",
-            $sample_sdf,
-            r"
+"
+);
+
+const SDF_FRAGMENT_TAIL: &str = mln_gfx::minify_hlsl!(
+    r"
     float alpha = smoothstep(innerEdge - gammaScaled, innerEdge + gammaScaled, dist);
     if (is_halo) {
         // When drawing halos, if the fill is translucent we want
@@ -343,7 +305,49 @@ float4 main(Varyings input) : SV_Target {
     return mln_fog_at(mln_light(color * (alpha * opacity), ndotl, props.lighting_mix), input.anchor_inv_w, input.position.xy);
 }
 "
-        )
+);
+
+/// Shared vertex stage sections for all three symbol programs.
+macro_rules! symbol_vertex {
+    (
+        header: $header:expr,
+        params: $params:expr,
+        early_cull: $early_cull:expr,
+        pos_offset: [$($pos_offset:expr),+ $(,)?],
+        texsize: $texsize:expr,
+        tail: [$($tail:expr),* $(,)?],
+    ) => {
+        &[
+            UNPACK_OPACITY,
+            GROUND_VISIBILITY,
+            mln_gfx::minify_hlsl!(concat!(
+                $header,
+                "Varyings main(",
+                $params,
+                r") {
+    Varyings output = (Varyings)0;
+    float4 data = float4(input.a_data);
+    float2 a_tex = data.xy;
+    float2 a_size = data.zw;
+    float a_size_min = floor(a_size[0] * 0.5);
+",
+                $early_cull
+            )),
+            VERTEX_MAIN_BODY,
+            $($pos_offset,)+
+            VERTEX_POST_OFFSET,
+            mln_gfx::minify_hlsl!(concat!(
+                "    float2 texsize = ",
+                $texsize,
+                r";
+    output.tex = (a_tex - tex_origin) / texsize;
+    output.tex_origin = tex_origin / texsize;
+    output.fade_opacity = final_opacity;
+"
+            )),
+            $($tail,)*
+            mln_gfx::minify_hlsl!("    return output;\n}\n"),
+        ]
     };
 }
 
@@ -362,18 +366,16 @@ struct Varyings {
 };
 "
     ),
-    vertex: &[
-        UNPACK_OPACITY,
-        GROUND_VISIBILITY,
-        mln_gfx::minify_hlsl!(symbol_vertex! {
-            header: "",
-            params: "VertexInput input",
-            early_cull: "",
-            pos_offset: "    float2 posOffset = a_offset * max(float4(input.a_pixeloffset).zw / 256.0, fontScale) / 32.0 + float4(input.a_pixeloffset).xy / 16.0;\n",
-            texsize: "drawableVector[ubo_index].texsize",
-            tail: "",
-        }),
-    ],
+    vertex: symbol_vertex! {
+        header: "",
+        params: "VertexInput input",
+        early_cull: "",
+        pos_offset: [mln_gfx::minify_hlsl!(
+            "    float2 posOffset = a_offset * max(float4(input.a_pixeloffset).zw / 256.0, fontScale) / 32.0 + float4(input.a_pixeloffset).xy / 16.0;\n"
+        )],
+        texsize: "drawableVector[ubo_index].texsize",
+        tail: [],
+    },
     fragment: &[mln_gfx::minify_hlsl!(
         r"
 // The texture coordinate is relative to the quad's atlas origin, which
@@ -399,41 +401,82 @@ float4 main(Varyings input) : SV_Target {
 
 pub(crate) const SYMBOL_SDF: HlslSource = HlslSource {
     shared: mln_gfx::minify_hlsl!(symbol_sdf_varyings!()),
-    vertex: &[
-        UNPACK_OPACITY,
-        GROUND_VISIBILITY,
-        mln_gfx::minify_hlsl!(symbol_vertex! {
-            header: "#define SDF_PX 8.0\n",
-            params: "VertexInput input, uint instance_id : SV_InstanceID",
-            early_cull: "    bool is_halo = drawableVector[ubo_index].draws_halo != 0 && (instance_id + first_instance) == 0u;\n",
-            pos_offset: concat!(symbol_sdf_offset!(), "    float sdf_scale = fontScale;\n"),
-            texsize: "drawableVector[ubo_index].texsize",
-            tail: symbol_sdf_vertex_tail!(),
-        }),
+    vertex: symbol_vertex! {
+        header: "#define SDF_PX 8.0\n",
+        params: "VertexInput input, uint instance_id : SV_InstanceID",
+        early_cull: "    bool is_halo = drawableVector[ubo_index].draws_halo != 0 && (instance_id + first_instance) == 0u;\n",
+        pos_offset: [SYMBOL_SDF_OFFSET, mln_gfx::minify_hlsl!("    float sdf_scale = fontScale;\n")],
+        texsize: "drawableVector[ubo_index].texsize",
+        tail: [SYMBOL_SDF_VERTEX_TAIL],
+    },
+    fragment: &[
+        SDF_FRAGMENT_HEAD,
+        SDF_FRAGMENT_MID,
+        mln_gfx::minify_hlsl!(
+            r"    float4 texel = texture_texture.Sample(texture_sampler, uv);
+    float dist = is_text ? texel.r : texel.a;
+"
+        ),
+        SDF_FRAGMENT_TAIL,
     ],
-    fragment: &[mln_gfx::minify_hlsl!(symbol_sdf_fragment!(
-        "",
-        r"    float4 texel = texture_texture.Sample(texture_sampler, uv);
-    float dist = is_text ? texel.r : texel.a;"
-    ))],
 };
 
-macro_rules! text_and_icon_cull {
-    () => {
-        r"    bool is_halo = drawableVector[ubo_index].draws_halo != 0 && (instance_id + first_instance) == 0u;
+pub(crate) const SYMBOL_TEXT_AND_ICON: HlslSource = HlslSource {
+    shared: mln_gfx::minify_hlsl!(concat!(
+        r"float4 linear_paint(float4 color) {
+    float3 fg = float4(color).rgb / max(float(color.a), 0.000001);
+    float3 fgLinear = lerp(fg / 12.92, pow(max((fg + 0.055) / 1.055, 0.0), 2.4), step(0.04045, fg));
+    return float4(fgLinear * float(color.a), float(color.a));
+}
+",
+        symbol_sdf_varyings!(
+            r"    nointerpolation uint planes : TEXCOORD10;
+    nointerpolation float plane_step : TEXCOORD6;
+#ifndef HAS_UNIFORM_u_palette
+    nointerpolation float4 palette_1 : TEXCOORD13;
+    nointerpolation float4 palette_2 : TEXCOORD14;
+    nointerpolation float4 palette_3 : TEXCOORD15;
+#endif
+"
+        )
+    )),
+    vertex: symbol_vertex! {
+        header: "#define SDF_PX 8.0\n",
+        params: "VertexInput input, uint instance_id : SV_InstanceID",
+        early_cull: r"    bool is_halo = drawableVector[ubo_index].draws_halo != 0 && (instance_id + first_instance) == 0u;
     bool is_icon = a_size[0] - 2.0 * a_size_min == 0.0;
     uint color_planes = is_icon ? (uint(input.a_pixeloffset.x) | (uint(input.a_pixeloffset.y) << 15u)) : 0u;
     if (is_halo && color_planes != 0u) {
         output.position = float4(-2.0, -2.0, -2.0, 1.0);
         return output;
     }
+",
+        pos_offset: [
+            SYMBOL_SDF_OFFSET,
+            mln_gfx::minify_hlsl!("    float sdf_scale = is_icon && color_planes == 0u ? fontScale * offset.z / 256.0 : fontScale;\n"),
+        ],
+        texsize: "is_icon ? drawableVector[ubo_index].texsize_icon : drawableVector[ubo_index].texsize",
+        tail: [
+            SYMBOL_SDF_VERTEX_TAIL,
+            mln_gfx::minify_hlsl!(
+                r"    output.planes = color_planes;
+    output.plane_step = is_icon ? offset.z / texsize.y : 0.0;
+#ifndef HAS_UNIFORM_u_palette
+    output.palette_1 = (is_icon && (drawableVector[ubo_index].palette_layout & 65536u) != 0u)
+            ? linear_paint(row_color(ROW_DATA, input.a_feature, drawableVector[ubo_index].palette_layout, 4u, drawableVector[ubo_index].palette_1_t)) : props.palette_1;
+    output.palette_2 = (is_icon && (drawableVector[ubo_index].palette_layout & 131072u) != 0u)
+            ? linear_paint(row_color(ROW_DATA, input.a_feature, drawableVector[ubo_index].palette_layout, 8u, drawableVector[ubo_index].palette_2_t)) : props.palette_2;
+    output.palette_3 = (is_icon && (drawableVector[ubo_index].palette_layout & 262144u) != 0u)
+            ? linear_paint(row_color(ROW_DATA, input.a_feature, drawableVector[ubo_index].palette_layout, 12u, drawableVector[ubo_index].palette_3_t)) : props.palette_3;
+#endif
 "
-    };
-}
-
-macro_rules! text_and_icon_branch {
-    () => {
-        r"    if (input.planes != 0u) {
+            ),
+        ],
+    },
+    fragment: &[
+        SDF_FRAGMENT_HEAD,
+        mln_gfx::minify_hlsl!(
+            r"    if (input.planes != 0u) {
         float4 texel = texture_icon_texture.SampleLevel(texture_icon_sampler, uv, 0.0);
         float4 shaded = input.planes == 2u ? float4(fill_color) * texel.a : texel;
         if (input.planes > 2u || (input.planes == 2u && (texel.r + texel.g + texel.b) > 0.0)) {
@@ -485,52 +528,11 @@ macro_rules! text_and_icon_branch {
         return mln_fog_at(mln_light(shaded, ndotl, props.lighting_mix), input.anchor_inv_w, input.position.xy);
     }
 "
-    };
-}
-
-pub(crate) const SYMBOL_TEXT_AND_ICON: HlslSource = HlslSource {
-    shared: mln_gfx::minify_hlsl!(concat!(
-        r"float4 linear_paint(float4 color) {
-    float3 fg = float4(color).rgb / max(float(color.a), 0.000001);
-    float3 fgLinear = lerp(fg / 12.92, pow(max((fg + 0.055) / 1.055, 0.0), 2.4), step(0.04045, fg));
-    return float4(fgLinear * float(color.a), float(color.a));
-}
-",
-        symbol_sdf_varyings!(
-            r"    nointerpolation uint planes : TEXCOORD10;
-    nointerpolation float plane_step : TEXCOORD6;
-#ifndef HAS_UNIFORM_u_palette
-    nointerpolation float4 palette_1 : TEXCOORD13;
-    nointerpolation float4 palette_2 : TEXCOORD14;
-    nointerpolation float4 palette_3 : TEXCOORD15;
-#endif
-"
-        )
-    )),
-    vertex: &[
-        UNPACK_OPACITY,
-        GROUND_VISIBILITY,
-        mln_gfx::minify_hlsl!(symbol_vertex! {
-            header: "#define SDF_PX 8.0\n",
-            params: "VertexInput input, uint instance_id : SV_InstanceID",
-            early_cull: text_and_icon_cull!(),
-            pos_offset: concat!(symbol_sdf_offset!(), "    float sdf_scale = is_icon && color_planes == 0u ? fontScale * offset.z / 256.0 : fontScale;\n"),
-            texsize: "is_icon ? drawableVector[ubo_index].texsize_icon : drawableVector[ubo_index].texsize",
-            tail: symbol_sdf_vertex_tail!(r"    output.planes = color_planes;
-    output.plane_step = is_icon ? offset.z / texsize.y : 0.0;
-#ifndef HAS_UNIFORM_u_palette
-    output.palette_1 = (is_icon && (drawableVector[ubo_index].palette_layout & 65536u) != 0u)
-            ? linear_paint(row_color(ROW_DATA, input.a_feature, drawableVector[ubo_index].palette_layout, 4u, drawableVector[ubo_index].palette_1_t)) : props.palette_1;
-    output.palette_2 = (is_icon && (drawableVector[ubo_index].palette_layout & 131072u) != 0u)
-            ? linear_paint(row_color(ROW_DATA, input.a_feature, drawableVector[ubo_index].palette_layout, 8u, drawableVector[ubo_index].palette_2_t)) : props.palette_2;
-    output.palette_3 = (is_icon && (drawableVector[ubo_index].palette_layout & 262144u) != 0u)
-            ? linear_paint(row_color(ROW_DATA, input.a_feature, drawableVector[ubo_index].palette_layout, 12u, drawableVector[ubo_index].palette_3_t)) : props.palette_3;
-#endif
-"),
-        }),
+        ),
+        SDF_FRAGMENT_MID,
+        mln_gfx::minify_hlsl!(
+            "    float dist = input.plane_step > 0.0 ? texture_icon_texture.SampleLevel(texture_icon_sampler, uv, 0.0).a : texture_texture.SampleLevel(texture_sampler, uv, 0.0).r;\n"
+        ),
+        SDF_FRAGMENT_TAIL,
     ],
-    fragment: &[mln_gfx::minify_hlsl!(symbol_sdf_fragment!(
-        text_and_icon_branch!(),
-        "    float dist = input.plane_step > 0.0 ? texture_icon_texture.SampleLevel(texture_icon_sampler, uv, 0.0).a : texture_texture.SampleLevel(texture_sampler, uv, 0.0).r;"
-    ))],
 };

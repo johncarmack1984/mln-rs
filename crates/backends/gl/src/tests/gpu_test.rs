@@ -16,7 +16,7 @@ use mln_gfx::gpu::{
 use mln_gfx::shaders::bindings::{BufferBinding, PAINT_PARAMS_ID, PROJECTION_ID};
 use mln_gfx::shaders::layer_ubo::{GlobalPaintParamsUBO, ProjectionUBO};
 use mln_gfx::shaders::program::{Attribute, Program, ProgramBuffer, Projection, Stages, Variants};
-use mln_gfx::shaders::source::{GlslEsDeclarations, GlslEsSource, Sources};
+use mln_gfx::shaders::source::{GlslEsDeclarations, GlslEsSource, GlslSection, Sources};
 use mln_gfx::stencil_mode::StencilMode;
 use mln_gfx::types::CompareFunction;
 use mln_gfx::{Rgba, Size};
@@ -319,8 +319,10 @@ static OWN_PROJECTION: Program = Program {
     properties: &[],
     defines: &[],
     sources: Sources::NONE.glsl_es(&GlslEsSource {
-        vertex: "\nvoid main() { gl_Position = MLN_PROJECTION_matrix * vec4(a_pos, 0.0, 1.0); }\n",
-        fragment: "\nvoid main() { fragColor = vec4(1.0, 0.0, 0.0, 1.0); }\n",
+        vertex: &[GlslSection::from_es(
+            "\nvoid main() { gl_Position = MLN_PROJECTION_matrix * vec4(a_pos, 0.0, 1.0); }\n",
+        )],
+        fragment: &[GlslSection::from_es("\nvoid main() { fragColor = vec4(1.0, 0.0, 0.0, 1.0); }\n")],
         declarations: &GlslEsDeclarations::DEFAULT,
     }),
 };
@@ -437,12 +439,15 @@ static MIXED_STORAGE: Program = Program {
     properties: &[],
     defines: &[],
     sources: Sources::NONE.glsl_es(&GlslEsSource {
-        vertex: "
+        vertex: &[GlslSection::from_es(
+            "
 void main() {
     gl_Position = MLN_mixed_matrix * vec4(a_pos, 0.0, 1.0);
 }
 ",
-        fragment: "
+        )],
+        fragment: &[GlslSection::from_es(
+            "
 void main() {
     bool floats_ok =
         abs(MLN_mixed_matrix[2][2] - 0.5) < 0.001
@@ -463,6 +468,7 @@ void main() {
     }
 }
 ",
+        )],
         declarations: &GlslEsDeclarations::DEFAULT,
     }),
 };
@@ -736,22 +742,26 @@ const fn program(name: &'static str, source: &'static GlslEsSource) -> Program {
     }
 }
 
-const VERTEX: &str = "
+const VERTEX: GlslSection = GlslSection::from_es(
+    "
 void main() {
     gl_Position = vec4(0.0);
 }
-";
+",
+);
 
 /// A program whose fragment shader reads a name that nothing declares.
 static UNCOMPILED: Program = program(
     "UncompiledShader",
     &GlslEsSource {
-        vertex: VERTEX,
-        fragment: "
+        vertex: &[VERTEX],
+        fragment: &[GlslSection::from_es(
+            "
 void main() {
     fragColor = undeclared;
 }
 ",
+        )],
         declarations: &GlslEsDeclarations::DEFAULT,
     },
 );
@@ -761,7 +771,8 @@ void main() {
 static UNLINKED: Program = program(
     "UnlinkedShader",
     &GlslEsSource {
-        vertex: "
+        vertex: &[GlslSection::from_es(
+            "
 out vec2 v_mismatched;
 
 void main() {
@@ -769,13 +780,16 @@ void main() {
     gl_Position = vec4(0.0);
 }
 ",
-        fragment: "
+        )],
+        fragment: &[GlslSection::from_es(
+            "
 in vec3 v_mismatched;
 
 void main() {
     fragColor = vec4(v_mismatched, 1.0);
 }
 ",
+        )],
         declarations: &GlslEsDeclarations::DEFAULT,
     },
 );

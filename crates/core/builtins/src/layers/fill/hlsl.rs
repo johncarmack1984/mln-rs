@@ -97,9 +97,8 @@ struct Varyings {
 }
 
 /// Shared pattern paint-attribute and display-size setup in vertex stages.
-macro_rules! pattern_vertex_setup {
-    () => {
-        r"
+const PATTERN_VERTEX_SETUP: &str = mln_gfx::minify_hlsl!(
+    r"
 #if !defined(HAS_UNIFORM_u_color)
     output.color = row_color(ROW_DATA, input.a_feature, drawableVector[ubo_index].row_layout, 4u, drawableVector[ubo_index].color_t);
 #endif
@@ -132,28 +131,10 @@ macro_rules! pattern_vertex_setup {
     float2 display_size_a = (pattern_from.zw - pattern_from.xy) / pixel_ratio_a;
     float2 display_size_b = (pattern_to.zw - pattern_to.xy) / pixel_ratio_b;
 "
-    };
-}
+);
 
-/// Shared vertex and fragment shader for `FILL_PATTERN` and `FILL_OUTLINE_PATTERN`.
-macro_rules! fill_pattern_shader {
-    (
-        shared: mln_gfx::minify_hlsl!($shared:expr),
-        vertex_outline: $vertex_outline:expr,
-        fragment_alpha: $fragment_alpha:expr,
-        alpha_mul: $alpha_mul:expr,
-    ) => {
-        HlslSource {
-            shared: mln_gfx::minify_hlsl!($shared),
-            vertex: &[
-                HLSL_PATTERN_POS,
-                ROUND_CORNER,
-                mln_gfx::minify_hlsl!(concat!(
-                    r"
-Varyings main(VertexInput input) {
-    Varyings output = (Varyings)0;",
-                    pattern_vertex_setup!(),
-                    r"
+const PATTERN_VERTEX_PROJ: &str = mln_gfx::minify_hlsl!(
+    r"
 #ifndef ROUNDED_CORNERS
     float2 rounded_pos = float2(input.a_pos);
 #else
@@ -166,15 +147,11 @@ Varyings main(VertexInput input) {
 
     output.pos_a = get_pattern_pos(drawableVector[ubo_index].pixel_coord_upper, drawableVector[ubo_index].pixel_coord_lower, props.from_scale * display_size_a, drawableVector[ubo_index].tile_ratio, rounded_pos);
     output.pos_b = get_pattern_pos(drawableVector[ubo_index].pixel_coord_upper, drawableVector[ubo_index].pixel_coord_lower, props.to_scale * display_size_b, drawableVector[ubo_index].tile_ratio, rounded_pos);
-",
-                    $vertex_outline,
-                    r"    return output;
-}
-",
-                )),
-            ],
-            fragment: &[mln_gfx::minify_hlsl!(concat!(
-                r"
+"
+);
+
+const PATTERN_FRAGMENT_HEAD: &str = mln_gfx::minify_hlsl!(
+    r"
 float4 main(Varyings input) : SV_Target {
     float4 fragColor = 0;
 #if defined(HAS_UNIFORM_u_pattern_from)
@@ -220,9 +197,32 @@ float4 main(Varyings input) : SV_Target {
         float2 pos2 = atlas_pos(pattern_tl_b / texsize, (pattern_br_b - pattern_tl_b) / texsize * imagecoord_b);
         color2 = image_texture.Sample(image_sampler, pos2);
     }
-",
-                $fragment_alpha,
-                r"
+"
+);
+
+/// Shared vertex and fragment shader for `FILL_PATTERN` and `FILL_OUTLINE_PATTERN`.
+macro_rules! fill_pattern_shader {
+    (
+        shared: mln_gfx::minify_hlsl!($shared:expr),
+        vertex_outline: $vertex_outline:expr,
+        fragment_alpha: $fragment_alpha:expr,
+        alpha_mul: $alpha_mul:expr,
+    ) => {
+        HlslSource {
+            shared: mln_gfx::minify_hlsl!($shared),
+            vertex: &[
+                HLSL_PATTERN_POS,
+                ROUND_CORNER,
+                mln_gfx::minify_hlsl!("Varyings main(VertexInput input) {\n    Varyings output = (Varyings)0;\n"),
+                PATTERN_VERTEX_SETUP,
+                PATTERN_VERTEX_PROJ,
+                mln_gfx::minify_hlsl!(concat!($vertex_outline, "    return output;\n}\n")),
+            ],
+            fragment: &[
+                PATTERN_FRAGMENT_HEAD,
+                mln_gfx::minify_hlsl!(concat!(
+                    $fragment_alpha,
+                    r"
     if (tilePropsVector[ubo_index].sdf > 0.5) {
         float sdf_edge = (256.0 - 64.0) / 256.0;
         float sdf_gamma_a = max(fwidth(color1.a) * 0.5, 1.0 / 255.0 / 16.0);
@@ -230,12 +230,12 @@ float4 main(Varyings input) : SV_Target {
         float sdf_alpha_a = smoothstep(sdf_edge - sdf_gamma_a, sdf_edge + sdf_gamma_a, color1.a);
         float sdf_alpha_b = smoothstep(sdf_edge - sdf_gamma_b, sdf_edge + sdf_gamma_b, color2.a);
         fragColor = lerp(color * sdf_alpha_a, color * sdf_alpha_b, props.fade)",
-                $alpha_mul,
-                r" * opacity;
+                    $alpha_mul,
+                    r" * opacity;
     } else {
         fragColor = lerp(color1, color2, props.fade)",
-                $alpha_mul,
-                r" * opacity;
+                    $alpha_mul,
+                    r" * opacity;
     }
 #ifdef PROJECTION_GLOBE
     float ndotl = mln_globe_ndotl(input.globe_normal);
@@ -245,7 +245,8 @@ float4 main(Varyings input) : SV_Target {
     return mln_fog(mln_light(fragColor, ndotl, props.lighting_mix), input.position);
 }
 ",
-            ))],
+                )),
+            ],
         }
     };
 }
@@ -529,7 +530,7 @@ pub(crate) const FILL_OUTLINE_PATTERN_INSTANCED: HlslSource = HlslSource {
         HLSL_PATTERN_POS,
         OUTLINE_CORNER,
         ROUND_CORNER,
-        mln_gfx::minify_hlsl!(concat!(
+        mln_gfx::minify_hlsl!(
             r"
 Varyings main(VertexInput input) {
     Varyings output = (Varyings)0;
@@ -546,8 +547,10 @@ Varyings main(VertexInput input) {
     if (all(start == end)) {
         return output;
     }
-",
-            pattern_vertex_setup!(),
+"
+        ),
+        PATTERN_VERTEX_SETUP,
+        mln_gfx::minify_hlsl!(
             r"
     float2 pos;
     float t;
@@ -563,8 +566,8 @@ Varyings main(VertexInput input) {
     output.pos = float2(pos.x, paintParams.world_size.y - pos.y);
     return output;
 }
-",
-        )),
+"
+        ),
     ],
     fragment: FILL_OUTLINE_PATTERN.fragment,
 };

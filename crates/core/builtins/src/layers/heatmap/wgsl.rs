@@ -1,12 +1,10 @@
 //! The WGSL of the heatmaps' programs.
 
-use mln_engine::draw::ground::wgsl::ground_visibility;
+use mln_engine::draw::ground::wgsl::GROUND_VISIBILITY;
 use mln_gfx::shaders::source::WgslSource;
 
-macro_rules! heatmap_vertex {
-    ($extrude:literal) => {
-        concat!(
-            r"
+const HEATMAP_VERTEX_HEAD: &str = mln_gfx::minify_wgsl!(
+    r"
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
 #ifndef HAS_UNIFORM_u_weight
@@ -39,10 +37,11 @@ fn main(in: VertexInput) -> VertexOutput {
 #endif
 
     let pos = vec2<f32>(f32(in.pos.x), f32(in.pos.y));
-",
-            $extrude,
-            r"
+"
+);
 
+const HEATMAP_VERTEX_TAIL: &str = mln_gfx::minify_wgsl!(
+    r"
     let S = sqrt(max(-2.0 * log(ZERO / (max(weight, ZERO) * max(props.intensity, ZERO) * GAUSS_COEF)), 0.0)) / 3.0;
     let extrude = S * unscaled_extrude;
     let scaled_extrude = extrude * radius * drawable.extrude_scale;
@@ -71,12 +70,11 @@ fn main(in: VertexInput) -> VertexOutput {
 
     return out;
 }
-",
-        )
-    };
-}
+"
+);
 
-const HEATMAP_FRAGMENT: &str = r"
+const HEATMAP_FRAGMENT: &str = mln_gfx::minify_wgsl!(
+    r"
 struct FragmentInput {
 #ifndef HAS_UNIFORM_u_weight
     @location(0) weight: f32,
@@ -103,24 +101,33 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
     }
     return vec4<f32>(val, 0.0, 0.0, 0.0);
 }
-";
+"
+);
 
-pub(crate) const HEATMAP: WgslSource = mln_gfx::minify_wgsl_source!(WgslSource {
-    vertex: Some(heatmap_vertex!(
-        "    let unscaled_extrude = fma(vec2<f32>(f32(in.pos.x & 1), f32(in.pos.y & 1)), vec2<f32>(2.0, 2.0), vec2<f32>(-1.0, -1.0));"
-    )),
-    fragment: Some(HEATMAP_FRAGMENT),
-    prelude: None,
-});
+pub(crate) const HEATMAP: WgslSource = WgslSource {
+    vertex: &[
+        HEATMAP_VERTEX_HEAD,
+        mln_gfx::minify_wgsl!(
+            "    let unscaled_extrude = fma(vec2<f32>(f32(in.pos.x & 1), f32(in.pos.y & 1)), vec2<f32>(2.0, 2.0), vec2<f32>(-1.0, -1.0));"
+        ),
+        HEATMAP_VERTEX_TAIL,
+    ],
+    fragment: &[HEATMAP_FRAGMENT],
+    prelude: &[],
+};
 
-pub(crate) const HEATMAP_GRID: WgslSource = mln_gfx::minify_wgsl_source!(WgslSource {
-    vertex: Some(heatmap_vertex!("    let unscaled_extrude = in.extrude;")),
-    fragment: Some(HEATMAP_FRAGMENT),
-    prelude: None,
-});
+pub(crate) const HEATMAP_GRID: WgslSource = WgslSource {
+    vertex: &[
+        HEATMAP_VERTEX_HEAD,
+        mln_gfx::minify_wgsl!("    let unscaled_extrude = in.extrude;"),
+        HEATMAP_VERTEX_TAIL,
+    ],
+    fragment: &[HEATMAP_FRAGMENT],
+    prelude: &[],
+};
 
-pub(crate) const HEATMAP_TEXTURE: WgslSource = mln_gfx::minify_wgsl_source!(WgslSource {
-    vertex: Some(
+pub(crate) const HEATMAP_TEXTURE: WgslSource = WgslSource {
+    vertex: &[mln_gfx::minify_wgsl!(
         r"
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
@@ -139,18 +146,21 @@ fn main(in: VertexInput) -> VertexOutput {
 
     return out;
 }
-",
-    ),
-    fragment: Some(concat!(
-        r"
+"
+    )],
+    fragment: &[
+        mln_gfx::minify_wgsl!(
+            r"
 struct FragmentInput {
     @builtin(position) position: vec4<f32>,
     @location(0) tex_coord: vec2<f32>,
     @location(1) ray: vec3<f32>,
 };
-",
-        ground_visibility!(),
-        r"
+"
+        ),
+        GROUND_VISIBILITY,
+        mln_gfx::minify_wgsl!(
+            r"
 
 @fragment
 fn main(in: FragmentInput) -> @location(0) vec4<f32> {
@@ -194,12 +204,13 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
     return mln_fog_at(mln_light(color, ndotl, ubo.lighting_mix), inv_w, in.position.xy);
 }
 "
-    )),
-    prelude: None,
-});
+        ),
+    ],
+    prelude: &[],
+};
 
-pub(crate) const HEATMAP_SHAPE: WgslSource = mln_gfx::minify_wgsl_source!(WgslSource {
-    vertex: Some(
+pub(crate) const HEATMAP_SHAPE: WgslSource = WgslSource {
+    vertex: &[mln_gfx::minify_wgsl!(
         r"
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
@@ -351,9 +362,9 @@ fn main(in: VertexInput) -> VertexOutput {
 #endif
     return out;
 }
-",
-    ),
-    fragment: Some(
+"
+    )],
+    fragment: &[mln_gfx::minify_wgsl!(
         r"
 #ifdef HEATMAP_POLYGON
 fn mass(uv: vec2<f32>) -> f32 {
@@ -411,7 +422,7 @@ fn main(
     let whole = round(density * 256.0) / 256.0;
     return vec4<f32>(0.0, whole, density - whole, 0.0);
 }
-",
-    ),
-    prelude: None,
-});
+"
+    )],
+    prelude: &[],
+};

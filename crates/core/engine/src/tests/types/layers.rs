@@ -78,23 +78,19 @@ uniform_block! {
 }
 
 const TEST_WGSL: WgslSource = WgslSource {
-    vertex: Some(
-        r"
+    vertex: &[r"
 @vertex
 fn main(in: VertexInput) -> @builtin(position) vec4<f32> {
     return projectTileFor3D(vec2<f32>(f32(in.pos.x), f32(in.pos.y)), 0.0, projectionVector[globalIndex.value]);
 }
-",
-    ),
-    fragment: Some(
-        r"
+"],
+    fragment: &[r"
 @fragment
 fn main() -> @location(0) vec4<f32> {
     return props.color;
 }
-",
-    ),
-    prelude: None,
+"],
+    prelude: &[],
 };
 
 /// The tests' layers' program, of WebGPU alone: a mesh of tile positions in

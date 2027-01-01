@@ -4,15 +4,10 @@
 use mln_gfx::shaders::source::MslSource;
 
 /// The height rule of `crate::tile::dem`, over the DEM tile a draw reads: its
-/// RGBA8 texels behind a two-texel border, decoded by a `TerrainSurfaceUBO`.
-/// A macro, so that `concat!` puts it in the sources of the programs that
-/// read the DEM.
-#[doc(hidden)]
-#[macro_export]
-macro_rules! terrain_msl_ground_height {
-    () => {
-        r#"
-
+/// RGBA8 texels behind a two-texel border, decoded by a `TerrainSurfaceUBO`,
+/// plus `surface_height`.
+pub const GROUND_HEIGHT: &str = mln_gfx::minify_msl!(
+    r"
 // The height in meters of the DEM's bordered texel at `texel`, clamped to the
 // texture.
 static float ground_texel_height(texture2d<float, access::read> dem, int2 texel,
@@ -45,36 +40,6 @@ static float ground_height(float2 pos, float4 dem_coords, texture2d<float, acces
     return (top * (1.0 - f.y) + bottom * f.y) * props.exaggeration;
 }
 
-"#
-    };
-}
-pub(crate) use crate::terrain_msl_ground_height as ground_height;
-
-/// Builds an MSL terrain surface shader ([`MslSource`]): with no arguments for
-/// plain drapes, or with `($extra_varyings, $vertex_extra, $defs, $shade)` to
-/// inject extra varyings, vertex computations (`pos`, `tile_pos`, `out`),
-/// fragment helpers, and shading that defines `float4 shaded`.
-#[doc(hidden)]
-#[macro_export]
-macro_rules! terrain_msl_surface {
-    () => {
-        $crate::terrain_msl_surface!(
-            "",
-            "",
-            "",
-            "    float4 shaded = drape.sample(drape_sampler, in.drape_pos);\n"
-        )
-    };
-    ($extra_varyings:expr, $vertex_extra:expr, $defs:expr, $shade:expr) => {
-        mln_gfx::shaders::source::MslSource {
-            vertex_main_function: r"vertexMain",
-            fragment_main_function: r"fragmentMain",
-            source: concat!(
-                $crate::terrain_msl_ground_height!(),
-                $defs,
-                $crate::shadow_msl_project!(),
-                $crate::shadow_msl_sample!(),
-                r"
 // The height of the surface's vertex at `pos`, in tile units of a tile that
 // reads its DEM at `dem_coords`: the ground's, or sea level at a pole.
 static float surface_height(float2 pos, float4 dem_coords, texture2d<float, access::read> dem,
@@ -84,7 +49,12 @@ static float surface_height(float2 pos, float4 dem_coords, texture2d<float, acce
     }
     return ground_height(pos, dem_coords, dem, props);
 }
+"
+);
 
+#[doc(hidden)]
+pub const SURFACE_SLOPE: &str = mln_gfx::minify_msl!(
+    r"
 #if defined(LIGHTING)
 static float2 surface_slope(float2 pos, float4 dem_coords, float4 dem_scale, float tile_y,
                             texture2d<float, access::read> dem, device const TerrainSurfaceUBO& props) {
@@ -123,21 +93,12 @@ static float2 surface_slope(float2 pos, float4 dem_coords, float4 dem_scale, flo
     return float2(slope_x, slope_y);
 }
 #endif
+"
+);
 
-struct FragmentStage {
-    float4 position [[position, invariant]];
-    float2 drape_pos;
-#if defined(SHADOWS)
-    float4 shadow_coord;
-#endif
-#if defined(LIGHTING)
-    float ndotl;
-#endif
-",
-                $extra_varyings,
-                r"
-};
-
+#[doc(hidden)]
+pub const SURFACE_VERTEX_HEAD: &str = mln_gfx::minify_msl!(
+    r"
 FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_VERTEX_BINDINGS) {
     device const TerrainDrawableUBO& drawable = drawableVector[uboIndex];
     device const ProjectionUBO& projection = projectionVector[uboIndex];
@@ -154,9 +115,12 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_
     FragmentStage out;
     out.position = position;
     out.drape_pos = tile_pos * drawable.drape_coords.x + drawable.drape_coords.yz;
-",
-                $vertex_extra,
-                r"
+"
+);
+
+#[doc(hidden)]
+pub const SURFACE_VERTEX_TAIL: &str = mln_gfx::minify_msl!(
+    r"
 #if defined(SHADOWS)
 #if defined(PROJECTION_GLOBE)
     const float3 radial = normalize(projection.anchor.xyz + projectToSphere(pos + projection.translate, pos, projection));
@@ -197,9 +161,12 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_
 }
 
 half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS) {
-",
-                $shade,
-                r"
+"
+);
+
+#[doc(hidden)]
+pub const SURFACE_LIGHTING: &str = mln_gfx::minify_msl!(
+    r"
 #if defined(SHADOWS)
     const float daylight = in.shadow_coord.w;
     const float occluded = shadow_occluded(in.shadow_coord.xyz, terrain.light_direct.w, terrain.shadow_filter.x, daylight > 0.0, true, shadow_map, shadow_map_sampler) * daylight;
@@ -222,7 +189,58 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS)
     return half4(mln_fog_at(shaded, in.position.w, in.position.xy, paintParams));
 }
 "
-            ),
+);
+
+/// Builds an MSL terrain surface shader ([`MslSource`]): with no arguments for
+/// plain drapes, or with `($extra_varyings, $vertex_extra, [$defs...], $shade)`
+/// to inject extra varyings, vertex computations (`pos`, `tile_pos`, `out`),
+/// fragment helper sections, and shading that defines `float4 shaded`.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! terrain_msl_surface {
+    () => {
+        $crate::terrain_msl_surface!(
+            "",
+            "",
+            [],
+            "    float4 shaded = drape.sample(drape_sampler, in.drape_pos);\n"
+        )
+    };
+    ($extra_varyings:expr, $vertex_extra:expr, [$($def:expr),* $(,)?], $shade:expr) => {
+        mln_gfx::shaders::source::MslSource {
+            vertex_main_function: r"vertexMain",
+            fragment_main_function: r"fragmentMain",
+            source: &[
+                $crate::shaders::terrain::msl::GROUND_HEIGHT,
+                $($def,)*
+                mln_gfx::minify_msl!("#if defined(SHADOWS)\n"),
+                $crate::draw::shadow::msl::SHADOW_PROJECT,
+                $crate::draw::shadow::msl::SHADOW_SAMPLE,
+                mln_gfx::minify_msl!("#endif\n"),
+                $crate::shaders::terrain::msl::SURFACE_SLOPE,
+                mln_gfx::minify_msl!(concat!(
+                    r"
+struct FragmentStage {
+    float4 position [[position, invariant]];
+    float2 drape_pos;
+#if defined(SHADOWS)
+    float4 shadow_coord;
+#endif
+#if defined(LIGHTING)
+    float ndotl;
+#endif
+",
+                    $extra_varyings,
+                    r"
+};
+"
+                )),
+                $crate::shaders::terrain::msl::SURFACE_VERTEX_HEAD,
+                mln_gfx::minify_msl!($vertex_extra),
+                $crate::shaders::terrain::msl::SURFACE_VERTEX_TAIL,
+                mln_gfx::minify_msl!($shade),
+                $crate::shaders::terrain::msl::SURFACE_LIGHTING,
+            ],
             fast_math: false,
         }
     };
@@ -233,27 +251,18 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS)
 /// `projectionVector`, in the colors of the tile's drape. A pole's vertices
 /// stand at sea level. Rows of a pass's texture are stored north first, as
 /// the drape is read.
-pub(crate) const TERRAIN: MslSource = mln_gfx::minify_msl_source!(terrain_msl_surface!());
+pub(crate) const TERRAIN: MslSource = terrain_msl_surface!();
 
 /// The ground's depth: the surface's grid, raised and projected as
 /// `TERRAIN` does, writing each pixel's eye distance, an `f32`'s bits,
 /// least significant byte first, as the texel's channels.
-pub(crate) const TERRAIN_DEPTH: MslSource = mln_gfx::minify_msl_source!(MslSource {
+pub(crate) const TERRAIN_DEPTH: MslSource = MslSource {
     vertex_main_function: r"vertexMain",
     fragment_main_function: r"fragmentMain",
-    source: concat!(
-        ground_height!(),
-        r"
-// The height of the surface's vertex at `pos`, in tile units of a tile that
-// reads its DEM at `dem_coords`: the ground's, or sea level at a pole.
-static float surface_height(float2 pos, float4 dem_coords, texture2d<float, access::read> dem,
-                            device const TerrainSurfaceUBO& props) {
-    if (pos.y < GLOBE_POLE_NORTH_Y || pos.y > GLOBE_POLE_SOUTH_Y) {
-        return 0.0;
-    }
-    return ground_height(pos, dem_coords, dem, props);
-}
-
+    source: &[
+        GROUND_HEIGHT,
+        mln_gfx::minify_msl!(
+            r"
 struct FragmentStage {
     float4 position [[position, invariant]];
     // The eye distance, which interpolates exactly across a triangle.
@@ -279,9 +288,10 @@ float4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS
     return float4(bytes) / 255.0;
 }
 "
-    ),
+        ),
+    ],
     // Fast math would let the compiler fuse or reorder the f32 operations of
     // the terrain's height rule, which the CPU does one at a time, in order
     // (`crate::tile::dem`).
     fast_math: false,
-});
+};

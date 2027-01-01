@@ -1,25 +1,27 @@
 //! The MSL of the lines' programs.
 
-use mln_engine::draw::shadow::msl::shadow_sample;
+use mln_engine::draw::shadow::msl::{SHADOW_PROJECT, SHADOW_SAMPLE};
 use mln_gfx::shaders::source::MslSource;
 
+use crate::layers::tile_coverage::CLIP_MSL;
+
 /// The line programs' `LINE_NORMAL_SCALE`.
-macro_rules! line_constants {
-    () => {
-        r#"
+const LINE_CONSTANTS: &str = mln_gfx::minify_msl!(
+    r#"
 // The maximum allowed miter limit is 2.0 at the moment. the extrude normal is stored
 // in a byte (-128..127). We scale regular normals up to length 63, but there are also
 // "special" normals that have a bigger length (of up to 126 in this case).
 #define LINE_NORMAL_SCALE (1.0 / (127 / 2))
 
 "#
-    };
-}
+);
+
+const IFDEF_SHADOWS: &str = "#if defined(SHADOWS)\n";
+const ENDIF: &str = "#endif\n";
 
 /// Receiver derivatives must precede tile/antimeridian/depth discards.
-macro_rules! sample_line_shadow {
-    () => {
-        r"
+const SAMPLE_LINE_SHADOW: &str = mln_gfx::minify_msl!(
+    r"
 #if defined(PROJECTION_GLOBE)
     const float ndotl = mln_globe_ndotl(in.globe_normal, paintParams);
 #else
@@ -29,17 +31,13 @@ macro_rules! sample_line_shadow {
     const float shadow_occlusion = shadow_occluded(in.shadow_coord, shadow.depth_bias, shadow.penumbra, ndotl > 0.0, true, shadow_map, shadow_map_sampler);
 #endif
 "
-    };
-}
+);
+
+const IFDEF_LINE_HEIGHT: &str = "#if defined(LINE_HEIGHT)\n";
 
 /// Depth needs paint and coverage only. Shade surviving color fragments.
-macro_rules! finish_raised_line {
-    () => {
-        concat!(
-            r"
-#if defined(LINE_HEIGHT)",
-            crate::layers::tile_coverage::clip_msl!(),
-            r"
+const FINISH_RAISED_LINE: &str = mln_gfx::minify_msl!(
+    r"
     // Depth is binary. Keep opaque paint inside the half-coverage
     // contour, including dash edges.
     if (props.line_pass != 0u) {
@@ -63,14 +61,10 @@ macro_rules! finish_raised_line {
     return half4(drawn);
 }
 "
-        )
-    };
-}
+);
 
-macro_rules! line_geometry {
-    (Map, helpers) => { mln_engine::draw::shadow::msl::shadow_project!() };
-    (Viewport, helpers) => {
-        r"
+const LINE_RIGHT: &str = mln_gfx::minify_msl!(
+    r"
 // Project the incoming and outgoing tangents before choosing a join.
 // Homogeneous differences preserve direction across the camera plane.
 inline float3 line_right(float4 at, float4 before, float4 after, float2 units, float side, float turn, float min_cos, float2 lengths, float focal) {
@@ -100,15 +94,26 @@ inline float3 line_right(float4 at, float4 before, float4 after, float2 units, f
     return float3(right, along);
 }
 "
-    };
-    (Map, distance) => {
-        "    const float linesofar = vertx.path.x - offset * vertx.path.y * adjustedThickness / drawable.ratio;\n"
-    };
-    (Viewport, distance) => {
-        "    const float linesofar = vertx.path.x + (-v_normal.y * outset - offset) * sideways.z;\n"
-    };
-    (Map, project) => {
-        r"
+);
+
+const PROJECT_HEAD: &str = mln_gfx::minify_msl!(
+    r"
+    const float2 pos = floor(float2(vertx.pos_normal) * 0.5);
+
+    // x is 1 if it's a round cap, 0 otherwise
+    // y is 1 if the normal points up, and -1 if it points down
+    // We store these in the least significant bit of a_pos_normal
+    const float2 normal = float2(vertx.pos_normal) - 2.0 * pos;
+    const float2 v_normal = float2(normal.x, normal.y * 2.0 - 1.0);
+
+    const float halfwidth = width / 2.0;
+    const float inset = gapwidth + (gapwidth > 0.0 ? ANTIALIASING : 0.0);
+    const float outset = gapwidth + halfwidth * (gapwidth > 0.0 ? 2.0 : 1.0) + (halfwidth == 0.0 ? 0.0 : ANTIALIASING);
+"
+);
+
+const PROJECT_MAP: &str = mln_gfx::minify_msl!(
+    r"
     float2 a_extrude = float2(vertx.data.xy);
     // Scale the extrusion vector down to a normal and then up by the line width of this vertex.
     const float2 dist = outset * a_extrude * LINE_NORMAL_SCALE;
@@ -139,11 +144,11 @@ inline float3 line_right(float4 at, float4 before, float4 after, float2 units, f
     const float4 position = applyLayerDepth(projection.matrix * float4(pos + offset2 / drawable.ratio, 0.0, 1.0) + projected_extrude, projection);
 #endif
 #endif
-
 "
-    };
-    (Viewport, project) => {
-        r"
+);
+
+const PROJECT_VIEWPORT: &str = mln_gfx::minify_msl!(
+    r"
     const float4 center = projectTileFor3D(pos, vertx.heights.y, projectionVector[uboIndex]);
     const float4 before = projectTileFor3D(float2(vertx.neighbors.xy), vertx.heights.x, projectionVector[uboIndex]);
     const float4 after = projectTileFor3D(float2(vertx.neighbors.zw), vertx.heights.z, projectionVector[uboIndex]);
@@ -159,27 +164,10 @@ inline float3 line_right(float4 at, float4 before, float4 after, float2 units, f
     const float4 position = center + float4(-offset * right * to_clip, 0.0, 0.0) + projected_extrude;
     const float2 extrudedPos = pos;
 "
-    };
-}
+);
 
-macro_rules! project_line {
-    ($kind:ident) => {
-        concat!(r"
-    const float2 pos = floor(float2(vertx.pos_normal) * 0.5);
-
-    // x is 1 if it's a round cap, 0 otherwise
-    // y is 1 if the normal points up, and -1 if it points down
-    // We store these in the least significant bit of a_pos_normal
-    const float2 normal = float2(vertx.pos_normal) - 2.0 * pos;
-    const float2 v_normal = float2(normal.x, normal.y * 2.0 - 1.0);
-
-    const float halfwidth = width / 2.0;
-    const float inset = gapwidth + (gapwidth > 0.0 ? ANTIALIASING : 0.0);
-    const float outset = gapwidth + halfwidth * (gapwidth > 0.0 ? 2.0 : 1.0) + (halfwidth == 0.0 ? 0.0 : ANTIALIASING);
-
-",
-            line_geometry!($kind, project),
-            r"
+const PROJECT_TAIL: &str = mln_gfx::minify_msl!(
+    r"
     float4 clip_position = position;
 #if defined(LINE_HEIGHT) && defined(PROJECTION_GLOBE)
     clip_position.z = min(position.z, position.w * 0.999999);
@@ -203,13 +191,17 @@ macro_rules! project_line {
     if (props.line_pass == 2u) {
         extrude_length_with_perspective = extrude_length_without_perspective;
     }
-")
-    };
-}
+"
+);
 
-macro_rules! line_phase {
-    () => {
-        r"
+const DISTANCE_MAP: &str = mln_gfx::minify_msl!(
+    "    const float linesofar = vertx.path.x - offset * vertx.path.y * adjustedThickness / drawable.ratio;\n"
+);
+const DISTANCE_VIEWPORT: &str =
+    mln_gfx::minify_msl!("    const float linesofar = vertx.path.x + (-v_normal.y * outset - offset) * sideways.z;\n");
+
+const LINE_PHASE: &str = mln_gfx::minify_msl!(
+    r"
 // Each block holds 256 * 256 tile units. Reduce between multiplies
 // to keep the fractional repeat at high zoom.
 float line_phase(float blocks, float period) {
@@ -218,21 +210,10 @@ float line_phase(float blocks, float period) {
     return glMod(glMod(part, period) * 256.0, period) / period;
 }
 "
-    };
-}
+);
 
-macro_rules! line_pattern_source {
-    ($kind:ident) => {
-        MslSource {
-            vertex_main_function: r"vertexMain",
-            fragment_main_function: r"fragmentMain",
-            source: concat!(
-                line_constants!(),
-                line_phase!(),
-                line_geometry!($kind, helpers),
-                shadow_sample!(),
-                r"
-
+const LINE_PATTERN_HEAD: &str = mln_gfx::minify_msl!(
+    r"
 struct FragmentStage {
     float4 position [[position, invariant]];
 #if defined(PROJECTION_GLOBE)
@@ -297,11 +278,11 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_
     // the distance over which the line edge fades out.
     // Retina devices need a smaller distance to avoid aliasing.
     const float ANTIALIASING = 1.0 / paintParams.pixel_ratio / 2.0;
+"
+);
 
-",
-                project_line!($kind),
-                line_geometry!($kind, distance),
-                r"
+const LINE_PATTERN_MID: &str = mln_gfx::minify_msl!(
+    r"
     return {
         .position     = clip_position,
 #if defined(PROJECTION_GLOBE)
@@ -338,9 +319,12 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_
     };
 }
 
-half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS) {",
-                sample_line_shadow!(),
-                r"
+half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS) {
+"
+);
+
+const LINE_PATTERN_FRAG_BODY: &str = mln_gfx::minify_msl!(
+    r"
 #if defined(PROJECTION_GLOBE)
     if (clippedAtAntimeridian(in.tile_x)) {
         discard_fragment();
@@ -431,30 +415,61 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS)
     }
 
     const float4 color = mix(color_a, color_b, fade);
+"
+);
 
-",
-                finish_raised_line!(),
-            ),
-            fast_math: true,
-        }
-    };
-}
+pub(crate) const LINE_PATTERN: MslSource = MslSource {
+    vertex_main_function: "vertexMain",
+    fragment_main_function: "fragmentMain",
+    source: &[
+        LINE_CONSTANTS,
+        LINE_PHASE,
+        IFDEF_SHADOWS,
+        SHADOW_PROJECT,
+        SHADOW_SAMPLE,
+        ENDIF,
+        LINE_PATTERN_HEAD,
+        PROJECT_HEAD,
+        PROJECT_MAP,
+        PROJECT_TAIL,
+        DISTANCE_MAP,
+        LINE_PATTERN_MID,
+        SAMPLE_LINE_SHADOW,
+        LINE_PATTERN_FRAG_BODY,
+        IFDEF_LINE_HEIGHT,
+        CLIP_MSL,
+        FINISH_RAISED_LINE,
+    ],
+    fast_math: true,
+};
 
-pub(crate) const LINE_PATTERN: MslSource = mln_gfx::minify_msl_source!(line_pattern_source!(Map));
-pub(crate) const LINE_PATTERN_VIEWPORT: MslSource = mln_gfx::minify_msl_source!(line_pattern_source!(Viewport));
+pub(crate) const LINE_PATTERN_VIEWPORT: MslSource = MslSource {
+    vertex_main_function: "vertexMain",
+    fragment_main_function: "fragmentMain",
+    source: &[
+        LINE_CONSTANTS,
+        LINE_PHASE,
+        LINE_RIGHT,
+        IFDEF_SHADOWS,
+        SHADOW_SAMPLE,
+        ENDIF,
+        LINE_PATTERN_HEAD,
+        PROJECT_HEAD,
+        PROJECT_VIEWPORT,
+        PROJECT_TAIL,
+        DISTANCE_VIEWPORT,
+        LINE_PATTERN_MID,
+        SAMPLE_LINE_SHADOW,
+        LINE_PATTERN_FRAG_BODY,
+        IFDEF_LINE_HEIGHT,
+        CLIP_MSL,
+        FINISH_RAISED_LINE,
+    ],
+    fast_math: true,
+};
 
-macro_rules! line_sdf_source {
-    ($kind:ident) => {
-        MslSource {
-            vertex_main_function: r"vertexMain",
-            fragment_main_function: r"fragmentMain",
-            source: concat!(
-                line_constants!(),
-                line_phase!(),
-                line_geometry!($kind, helpers),
-                shadow_sample!(),
-                r"
-
+const LINE_SDF_HEAD: &str = mln_gfx::minify_msl!(
+    r"
 struct FragmentStage {
     float4 position [[position, invariant]];
 #if defined(PROJECTION_GLOBE)
@@ -523,11 +538,11 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_
     // the distance over which the line edge fades out.
     // Retina devices need a smaller distance to avoid aliasing.
     const float ANTIALIASING = 1.0 / paintParams.pixel_ratio / 2.0;
+"
+);
 
-",
-                project_line!($kind),
-                line_geometry!($kind, distance),
-                r"
+const LINE_SDF_MID: &str = mln_gfx::minify_msl!(
+    r"
 #if defined(HAS_UNIFORM_u_dasharray)
     const float2 patternscale_a = drawable.patternscale_a;
     const float2 patternscale_b = drawable.patternscale_b;
@@ -585,9 +600,12 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_
     };
 }
 
-half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS) {",
-                sample_line_shadow!(),
-                r"
+half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS) {
+"
+);
+
+const LINE_SDF_FRAG_BODY: &str = mln_gfx::minify_msl!(
+    r"
 #if defined(PROJECTION_GLOBE)
     if (clippedAtAntimeridian(in.tile_x)) {
         discard_fragment();
@@ -646,29 +664,61 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS)
 #endif
     const float alpha = clamp(min(dist - (in.width2.y - blur2), in.width2.x - dist) / blur2, 0.0, 1.0) *
                         smoothstep(0.5 - sdfgamma / floorwidth, 0.5 + sdfgamma / floorwidth, sdfdist);
+"
+);
 
-",
-                finish_raised_line!(),
-            ),
-            fast_math: true,
-        }
-    };
-}
+pub(crate) const LINE_SDF: MslSource = MslSource {
+    vertex_main_function: "vertexMain",
+    fragment_main_function: "fragmentMain",
+    source: &[
+        LINE_CONSTANTS,
+        LINE_PHASE,
+        IFDEF_SHADOWS,
+        SHADOW_PROJECT,
+        SHADOW_SAMPLE,
+        ENDIF,
+        LINE_SDF_HEAD,
+        PROJECT_HEAD,
+        PROJECT_MAP,
+        PROJECT_TAIL,
+        DISTANCE_MAP,
+        LINE_SDF_MID,
+        SAMPLE_LINE_SHADOW,
+        LINE_SDF_FRAG_BODY,
+        IFDEF_LINE_HEIGHT,
+        CLIP_MSL,
+        FINISH_RAISED_LINE,
+    ],
+    fast_math: true,
+};
 
-pub(crate) const LINE_SDF: MslSource = mln_gfx::minify_msl_source!(line_sdf_source!(Map));
-pub(crate) const LINE_SDF_VIEWPORT: MslSource = mln_gfx::minify_msl_source!(line_sdf_source!(Viewport));
+pub(crate) const LINE_SDF_VIEWPORT: MslSource = MslSource {
+    vertex_main_function: "vertexMain",
+    fragment_main_function: "fragmentMain",
+    source: &[
+        LINE_CONSTANTS,
+        LINE_PHASE,
+        LINE_RIGHT,
+        IFDEF_SHADOWS,
+        SHADOW_SAMPLE,
+        ENDIF,
+        LINE_SDF_HEAD,
+        PROJECT_HEAD,
+        PROJECT_VIEWPORT,
+        PROJECT_TAIL,
+        DISTANCE_VIEWPORT,
+        LINE_SDF_MID,
+        SAMPLE_LINE_SHADOW,
+        LINE_SDF_FRAG_BODY,
+        IFDEF_LINE_HEIGHT,
+        CLIP_MSL,
+        FINISH_RAISED_LINE,
+    ],
+    fast_math: true,
+};
 
-macro_rules! line_source {
-    ($kind:ident) => {
-        MslSource {
-            vertex_main_function: r"vertexMain",
-            fragment_main_function: r"fragmentMain",
-            source: concat!(
-                line_constants!(),
-                line_geometry!($kind, helpers),
-                shadow_sample!(),
-                r"
-
+const LINE_HEAD: &str = mln_gfx::minify_msl!(
+    r"
 struct FragmentStage {
     float4 position [[position, invariant]];
 #if defined(PROJECTION_GLOBE)
@@ -723,10 +773,11 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_
     // the distance over which the line edge fades out.
     // Retina devices need a smaller distance to avoid aliasing.
     const float ANTIALIASING = 1.0 / paintParams.pixel_ratio / 2.0;
+"
+);
 
-",
-                project_line!($kind),
-                r"
+const LINE_MID: &str = mln_gfx::minify_msl!(
+    r"
     return {
         .position    = clip_position,
 #if defined(PROJECTION_GLOBE)
@@ -758,9 +809,12 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_
     };
 }
 
-half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS) {",
-                sample_line_shadow!(),
-                r"
+half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS) {
+"
+);
+
+const LINE_FRAG_BODY: &str = mln_gfx::minify_msl!(
+    r"
 #if defined(PROJECTION_GLOBE)
     if (clippedAtAntimeridian(in.tile_x)) {
         discard_fragment();
@@ -794,14 +848,51 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS)
     // line in case of an offset line (v_width2.y) or when fading out (v_width2.x)
     const float blur2 = (blur + 1.0 / paintParams.pixel_ratio) * in.gamma_scale;
     const float alpha = clamp(min(dist - (in.width2.y - blur2), in.width2.x - dist) / blur2, 0.0, 1.0);
+"
+);
 
-",
-                finish_raised_line!(),
-            ),
-            fast_math: true,
-        }
-    };
-}
+pub(crate) const LINE: MslSource = MslSource {
+    vertex_main_function: "vertexMain",
+    fragment_main_function: "fragmentMain",
+    source: &[
+        LINE_CONSTANTS,
+        IFDEF_SHADOWS,
+        SHADOW_PROJECT,
+        SHADOW_SAMPLE,
+        ENDIF,
+        LINE_HEAD,
+        PROJECT_HEAD,
+        PROJECT_MAP,
+        PROJECT_TAIL,
+        LINE_MID,
+        SAMPLE_LINE_SHADOW,
+        LINE_FRAG_BODY,
+        IFDEF_LINE_HEIGHT,
+        CLIP_MSL,
+        FINISH_RAISED_LINE,
+    ],
+    fast_math: true,
+};
 
-pub(crate) const LINE: MslSource = mln_gfx::minify_msl_source!(line_source!(Map));
-pub(crate) const LINE_VIEWPORT: MslSource = mln_gfx::minify_msl_source!(line_source!(Viewport));
+pub(crate) const LINE_VIEWPORT: MslSource = MslSource {
+    vertex_main_function: "vertexMain",
+    fragment_main_function: "fragmentMain",
+    source: &[
+        LINE_CONSTANTS,
+        LINE_RIGHT,
+        IFDEF_SHADOWS,
+        SHADOW_SAMPLE,
+        ENDIF,
+        LINE_HEAD,
+        PROJECT_HEAD,
+        PROJECT_VIEWPORT,
+        PROJECT_TAIL,
+        LINE_MID,
+        SAMPLE_LINE_SHADOW,
+        LINE_FRAG_BODY,
+        IFDEF_LINE_HEIGHT,
+        CLIP_MSL,
+        FINISH_RAISED_LINE,
+    ],
+    fast_math: true,
+};

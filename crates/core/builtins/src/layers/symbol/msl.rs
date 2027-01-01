@@ -1,17 +1,17 @@
 //! The MSL of the symbols' programs.
 
+use mln_engine::draw::ground::msl::GROUND_VISIBILITY;
 use mln_gfx::shaders::source::MslSource;
 
 /// `unpack_opacity`, a symbol's fade opacity from its packed attribute.
-macro_rules! unpack_opacity {
-    () => {
-        r"
+const UNPACK_OPACITY: &str = mln_gfx::minify_msl!(
+    r"
 float2 unpack_opacity(const float packedOpacity) {
     return float2(float(int(packedOpacity) / 2) / 127.0, glMod(packedOpacity, 2.0));
 }
+#define c_offscreen_degenerate_triangle_location -2.0
 "
-    };
-}
+);
 
 /// Shared `FragmentStage` fields for `SYMBOL_SDF` and `SYMBOL_TEXT_AND_ICON`.
 macro_rules! symbol_sdf_stage {
@@ -54,36 +54,8 @@ struct FragmentStage {
     };
 }
 
-/// Shared vertex stage for all three symbol programs.
-macro_rules! symbol_vertex {
-    (
-        stage: $stage:expr,
-        params: $params:expr,
-        early_cull: $early_cull:expr,
-        pos_offset: $pos_offset:expr,
-        texsize: $texsize:expr,
-        tail: $tail:expr,
-        result: $result:expr,
-    ) => {
-        concat!(
-            unpack_opacity!(),
-            mln_engine::draw::ground::msl::ground_visibility!(),
-            r"
-#define c_offscreen_degenerate_triangle_location -2.0
-",
-            $stage,
-            r"
-FragmentStage vertex vertexMain(",
-            $params,
-            r") {
-    device const SymbolDrawableUBO& drawable = drawableVector[uboIndex];
-
-    float2 a_tex = float2(vertx.data.xy);
-    const float2 a_size = float2(vertx.data.zw);
-    const float a_size_min = floor(a_size[0] * 0.5);
-",
-            $early_cull,
-            r"
+const VERTEX_MAIN_BODY: &str = mln_gfx::minify_msl!(
+    r"
     const float2 raw_fade_opacity = unpack_opacity(vertx.fade_opacity);
     const float fade_change = raw_fade_opacity[1] > 0.5 ? paintParams.symbol_fade_change : -paintParams.symbol_fade_change;
     const float base_fade = clamp(raw_fade_opacity[0] + fade_change, 0.0, 1.0);
@@ -222,22 +194,22 @@ FragmentStage vertex vertexMain(",
         projectionScaling = mix(projectionScaling, 1.0 / circumferenceRatioAtTileY(anchor_pos_tile_y, projection) * drawable.pitched_scale, projection.projection_transition);
     }
 #endif
+"
+);
 
-",
-            $pos_offset,
-            r"
+const VERTEX_POST_OFFSET: &str = mln_gfx::minify_msl!(
+    r"
     float4 position = drawable.coord_matrix * float4(projected_pos.xy / projected_pos.w + variable_shift + rotation_matrix * posOffset * projectionScaling, z, 1.0);
     if (drawable.pitch_with_map) {
         position = projectTileWithElevation(position.xy, position.z, projection);
     }
     position = applyLayerDepth(position, projection);
-    const float2 texsize = ",
-            $texsize,
-            r";
     const float2 tex_origin = float2(vertx.tex_origin);
-",
-            $tail,
-            r"
+"
+);
+
+const VERTEX_RETURN_HEAD: &str = mln_gfx::minify_msl!(
+    r"
     return {
         .anchor_inv_w = 1.0 / camera_to_anchor_distance,
 #if defined(PROJECTION_GLOBE)
@@ -247,20 +219,13 @@ FragmentStage vertex vertexMain(",
         .tex          = (a_tex - tex_origin) / texsize,
         .tex_origin   = tex_origin / texsize,
         .fade_opacity = visible_opacity,
-",
-            $result,
-            r"    };
-}
 "
-        )
-    };
-}
+);
 
 /// Leave one bilinear footprint beyond the visible edge. For pitched
 /// labels the far plane bounds clip w across the entire quad.
-macro_rules! symbol_sdf_offset {
-    () => {
-        r"
+const SYMBOL_SDF_OFFSET: &str = mln_gfx::minify_msl!(
+    r"
 #if defined(HAS_UNIFORM_u_halo_width)
     const float halo_width = drawable.is_text_prop ? props.text_halo_width : props.icon_halo_width;
 #else
@@ -285,24 +250,18 @@ macro_rules! symbol_sdf_offset {
         posOffset += offset.xy;
     }
 "
-    };
-}
+);
 
-/// Shared SDF vertex tail and return fields.
-macro_rules! symbol_sdf_vertex_tail {
-    () => {
-        r"
+const SYMBOL_SDF_VERTEX_TAIL: &str = mln_gfx::minify_msl!(
+    r"
     const float haloBlurGamma = is_halo ? halo_blur * 1.19 / SDF_PX : 0.0;
     const float gamma_scaled = (haloBlurGamma + EDGE_GAMMA) / (sdf_scale * drawable.gamma_scale) * position.w;
     const float halo_edge = (6.0 - halo_width / sdf_scale) / SDF_PX;
 "
-    };
-}
+);
 
-macro_rules! symbol_sdf_result {
-    ($($extra:expr)?) => {
-        concat!(
-            r"#if !defined(HAS_UNIFORM_u_fill_color)
+const SYMBOL_SDF_RESULT: &str = mln_gfx::minify_msl!(
+    r"#if !defined(HAS_UNIFORM_u_fill_color)
         .fill_color   = half4(row_color(ROW_DATA, vertx.feature, drawable.row_layout, 4u, drawable.fill_color_t)),
 #endif
 #if !defined(HAS_UNIFORM_u_halo_color)
@@ -311,17 +270,11 @@ macro_rules! symbol_sdf_result {
         .gamma_scaled = half(gamma_scaled),
         .halo_edge    = half(halo_edge),
         .flags        = (is_halo ? 1u : 0u) | (drawable.is_text_prop != 0 ? 2u : 0u),
-",
-            $($extra,)?
-        )
-    };
-}
+"
+);
 
-/// Shared fragment stage for `SYMBOL_SDF` and `SYMBOL_TEXT_AND_ICON`.
-macro_rules! symbol_sdf_fragment {
-    ($icon_branch:expr, $sample_sdf:expr) => {
-        concat!(
-            r"
+const SDF_FRAGMENT_HEAD: &str = mln_gfx::minify_msl!(
+    r"
 half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS) {
     const bool is_halo = (in.flags & 1u) != 0u;
     const bool is_text = (in.flags & 2u) != 0u;
@@ -343,18 +296,21 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS)
 #endif
 
     const float2 uv = atlas_pos(in.tex_origin, in.tex);
-",
-            $icon_branch,
-            r"
+"
+);
+
+const SDF_FRAGMENT_MID: &str = mln_gfx::minify_msl!(
+    r"
     const float gammaScaled = in.gamma_scaled;
     const half4 color = is_halo ? halo_color : fill_color;
     // A halo's inner edge sits a gamma outside the fill's.
     const float fillInnerEdge = (256.0 - 64.0) / 256.0;
     const float innerEdge = is_halo ? fillInnerEdge + gammaScaled : fillInnerEdge;
-",
-            $sample_sdf,
-            r"
+"
+);
 
+const SDF_FRAGMENT_TAIL: &str = mln_gfx::minify_msl!(
+    r"
     float alpha = smoothstep(innerEdge - gammaScaled, innerEdge + gammaScaled, dist);
     if (is_halo) {
         // When drawing halos, if the fill is translucent we want the inside of the halo to be translucent as well
@@ -370,13 +326,16 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS)
     return half4(mln_fog_at(mln_light(float4(color * (alpha * opacity)), ndotl, props.lighting_mix, paintParams), in.anchor_inv_w, in.position.xy, paintParams));
 }
 "
-        )
-    };
-}
+);
 
-macro_rules! symbol_icon_stage {
-    () => {
-        r"
+pub(crate) const SYMBOL_ICON: MslSource = MslSource {
+    vertex_main_function: r"vertexMain",
+    fragment_main_function: r"fragmentMain",
+    source: &[
+        UNPACK_OPACITY,
+        GROUND_VISIBILITY,
+        mln_gfx::minify_msl!(
+            r"
 struct FragmentStage {
     float anchor_inv_w [[flat]];
 #if defined(PROJECTION_GLOBE)
@@ -390,13 +349,117 @@ struct FragmentStage {
     // The fade opacity, times the opacity when it's per vertex.
     half fade_opacity;
 };
+
+FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_VERTEX_BINDINGS) {
+    device const SymbolDrawableUBO& drawable = drawableVector[uboIndex];
+
+    float2 a_tex = float2(vertx.data.xy);
+    const float2 a_size = float2(vertx.data.zw);
+    const float a_size_min = floor(a_size[0] * 0.5);
 "
-    };
+        ),
+        VERTEX_MAIN_BODY,
+        mln_gfx::minify_msl!(
+            "    float2 posOffset = a_offset * max(float2(vertx.pixeloffset.zw) / 256.0, fontScale) / 32.0 + float2(vertx.pixeloffset.xy) / 16.0;\n"
+        ),
+        VERTEX_POST_OFFSET,
+        mln_gfx::minify_msl!("    const float2 texsize = drawable.texsize;\n"),
+        VERTEX_RETURN_HEAD,
+        mln_gfx::minify_msl!(
+            r"    };
 }
 
-macro_rules! text_and_icon_cull {
-    () => {
-        r"    const bool is_halo = drawable.draws_halo && instance_id == 0;
+half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS) {
+#if defined(HAS_UNIFORM_u_opacity)
+    const float opacity = props.icon_opacity * in.fade_opacity;
+#else
+    const float opacity = in.fade_opacity; // fade_opacity is baked in for this case
+#endif
+
+    const float4 shaded = float4(texture.sample(texture_sampler, atlas_pos(in.tex_origin, in.tex)) * opacity);
+#if defined(PROJECTION_GLOBE)
+    const float ndotl = mln_globe_ndotl(in.globe_normal, paintParams);
+#else
+    const float ndotl = paintParams.light_ambient.w;
+#endif
+    return half4(mln_fog_at(mln_light(shaded, ndotl, props.lighting_mix, paintParams), in.anchor_inv_w, in.position.xy, paintParams));
+}
+"
+        ),
+    ],
+    fast_math: true,
+};
+
+pub(crate) const SYMBOL_SDF: MslSource = MslSource {
+    vertex_main_function: r"vertexMain",
+    fragment_main_function: r"fragmentMain",
+    source: &[
+        UNPACK_OPACITY,
+        GROUND_VISIBILITY,
+        mln_gfx::minify_msl!(concat!(
+            symbol_sdf_stage!(),
+            r"
+FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]], uint instance_id [[instance_id]] MLN_VERTEX_BINDINGS) {
+    device const SymbolDrawableUBO& drawable = drawableVector[uboIndex];
+
+    float2 a_tex = float2(vertx.data.xy);
+    const float2 a_size = float2(vertx.data.zw);
+    const float a_size_min = floor(a_size[0] * 0.5);
+    const bool is_halo = drawable.draws_halo && instance_id == 0;
+"
+        )),
+        VERTEX_MAIN_BODY,
+        SYMBOL_SDF_OFFSET,
+        mln_gfx::minify_msl!("    float sdf_scale = fontScale;\n"),
+        VERTEX_POST_OFFSET,
+        mln_gfx::minify_msl!("    const float2 texsize = drawable.texsize;\n"),
+        SYMBOL_SDF_VERTEX_TAIL,
+        VERTEX_RETURN_HEAD,
+        SYMBOL_SDF_RESULT,
+        mln_gfx::minify_msl!("    };\n}\n"),
+        SDF_FRAGMENT_HEAD,
+        SDF_FRAGMENT_MID,
+        mln_gfx::minify_msl!(
+            r"    const float4 texel = texture.sample(texture_sampler, uv);
+    const float dist = is_text ? texel.r : texel.a;
+"
+        ),
+        SDF_FRAGMENT_TAIL,
+    ],
+    fast_math: true,
+};
+
+pub(crate) const SYMBOL_TEXT_AND_ICON: MslSource = MslSource {
+    vertex_main_function: r"vertexMain",
+    fragment_main_function: r"fragmentMain",
+    source: &[
+        UNPACK_OPACITY,
+        GROUND_VISIBILITY,
+        mln_gfx::minify_msl!(concat!(
+            r"float4 linear_paint(float4 color) {
+    float3 fg = float4(color).rgb / max(float(color.a), 0.000001);
+    float3 fgLinear = select(fg / 12.92, pow(max((fg + 0.055) / 1.055, 0.0), float3(2.4)), fg > 0.04045);
+    return float4(fgLinear * float(color.a), float(color.a));
+}
+",
+            symbol_sdf_stage!(
+                r"    uint planes [[flat]];
+    float plane_step [[flat]];
+#ifndef HAS_UNIFORM_u_palette
+    float4 palette_1 [[flat]];
+    float4 palette_2 [[flat]];
+    float4 palette_3 [[flat]];
+#endif
+"
+            ),
+            r"
+FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]], uint instance_id [[instance_id]] MLN_VERTEX_BINDINGS) {
+    device const SymbolDrawableUBO& drawable = drawableVector[uboIndex];
+
+    float2 a_tex = float2(vertx.data.xy);
+    const float2 a_size = float2(vertx.data.zw);
+    const float a_size_min = floor(a_size[0] * 0.5);
+    const bool is_halo = drawable.draws_halo && instance_id == 0;
     const bool is_icon = a_size[0] - 2.0 * a_size_min == 0.0;
     const uint color_planes = is_icon ? (uint(vertx.pixeloffset.x) | (uint(vertx.pixeloffset.y) << 15u)) : 0u;
     if (is_halo && color_planes != 0u) {
@@ -407,12 +470,35 @@ macro_rules! text_and_icon_cull {
         };
     }
 "
+        )),
+        VERTEX_MAIN_BODY,
+        SYMBOL_SDF_OFFSET,
+        mln_gfx::minify_msl!(
+            "    float sdf_scale = is_icon && color_planes == 0u ? fontScale * offset.z / 256.0 : fontScale;\n"
+        ),
+        VERTEX_POST_OFFSET,
+        mln_gfx::minify_msl!("    const float2 texsize = is_icon ? drawable.texsize_icon : drawable.texsize;\n"),
+        SYMBOL_SDF_VERTEX_TAIL,
+        VERTEX_RETURN_HEAD,
+        SYMBOL_SDF_RESULT,
+        mln_gfx::minify_msl!(
+            r"        .planes = color_planes,
+        .plane_step = is_icon ? offset.z / texsize.y : 0.0,
+#ifndef HAS_UNIFORM_u_palette
+        .palette_1 = (is_icon && (drawable.palette_layout & 65536u) != 0u)
+            ? linear_paint(row_color(ROW_DATA, vertx.feature, drawable.palette_layout, 4u, drawable.palette_1_t)) : props.palette_1,
+        .palette_2 = (is_icon && (drawable.palette_layout & 131072u) != 0u)
+            ? linear_paint(row_color(ROW_DATA, vertx.feature, drawable.palette_layout, 8u, drawable.palette_2_t)) : props.palette_2,
+        .palette_3 = (is_icon && (drawable.palette_layout & 262144u) != 0u)
+            ? linear_paint(row_color(ROW_DATA, vertx.feature, drawable.palette_layout, 12u, drawable.palette_3_t)) : props.palette_3,
+#endif
     };
 }
-
-macro_rules! text_and_icon_branch {
-    () => {
-        r"    if (in.planes != 0u) {
+"
+        ),
+        SDF_FRAGMENT_HEAD,
+        mln_gfx::minify_msl!(
+            r"    if (in.planes != 0u) {
         float4 texel = texture_icon.sample(texture_icon_sampler, uv, level(0.0));
         float4 shaded = in.planes == 2u ? float4(fill_color) * texel.a : texel;
         if (in.planes > 2u || (in.planes == 2u && (texel.r + texel.g + texel.b) > 0.0)) {
@@ -464,105 +550,12 @@ macro_rules! text_and_icon_branch {
         return half4(mln_fog_at(mln_light(shaded, ndotl, props.lighting_mix, paintParams), in.anchor_inv_w, in.position.xy, paintParams));
     }
 "
-    };
-}
-
-pub(crate) const SYMBOL_ICON: MslSource = mln_gfx::minify_msl_source!(MslSource {
-    vertex_main_function: r"vertexMain",
-    fragment_main_function: r"fragmentMain",
-    source: concat!(
-        symbol_vertex! {
-            stage: symbol_icon_stage!(),
-            params: "thread const VertexStage vertx [[stage_in]] MLN_VERTEX_BINDINGS",
-            early_cull: "",
-            pos_offset: "    float2 posOffset = a_offset * max(float2(vertx.pixeloffset.zw) / 256.0, fontScale) / 32.0 + float2(vertx.pixeloffset.xy) / 16.0;\n",
-            texsize: "drawable.texsize",
-            tail: "",
-            result: "",
-        },
-        r"
-half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS) {
-#if defined(HAS_UNIFORM_u_opacity)
-    const float opacity = props.icon_opacity * in.fade_opacity;
-#else
-    const float opacity = in.fade_opacity; // fade_opacity is baked in for this case
-#endif
-
-    const float4 shaded = float4(texture.sample(texture_sampler, atlas_pos(in.tex_origin, in.tex)) * opacity);
-#if defined(PROJECTION_GLOBE)
-    const float ndotl = mln_globe_ndotl(in.globe_normal, paintParams);
-#else
-    const float ndotl = paintParams.light_ambient.w;
-#endif
-    return half4(mln_fog_at(mln_light(shaded, ndotl, props.lighting_mix, paintParams), in.anchor_inv_w, in.position.xy, paintParams));
-}
-",
-    ),
-    fast_math: true,
-});
-
-pub(crate) const SYMBOL_SDF: MslSource = mln_gfx::minify_msl_source!(MslSource {
-    vertex_main_function: r"vertexMain",
-    fragment_main_function: r"fragmentMain",
-    source: concat!(
-        symbol_vertex! {
-            stage: symbol_sdf_stage!(),
-            params: "thread const VertexStage vertx [[stage_in]], uint instance_id [[instance_id]] MLN_VERTEX_BINDINGS",
-            early_cull: "    const bool is_halo = drawable.draws_halo && instance_id == 0;\n",
-            pos_offset: concat!(symbol_sdf_offset!(), "    float sdf_scale = fontScale;\n"),
-            texsize: "drawable.texsize",
-            tail: symbol_sdf_vertex_tail!(),
-            result: symbol_sdf_result!(),
-        },
-        symbol_sdf_fragment!(
-            "",
-            r"    const float4 texel = texture.sample(texture_sampler, uv);
-    const float dist = is_text ? texel.r : texel.a;"
         ),
-    ),
-    fast_math: true,
-});
-
-pub(crate) const SYMBOL_TEXT_AND_ICON: MslSource = mln_gfx::minify_msl_source!(MslSource {
-    vertex_main_function: r"vertexMain",
-    fragment_main_function: r"fragmentMain",
-    source: concat!(
-        r"float4 linear_paint(float4 color) {
-    float3 fg = float4(color).rgb / max(float(color.a), 0.000001);
-    float3 fgLinear = select(fg / 12.92, pow(max((fg + 0.055) / 1.055, 0.0), float3(2.4)), fg > 0.04045);
-    return float4(fgLinear * float(color.a), float(color.a));
-}
-",
-        symbol_vertex! {
-            stage: symbol_sdf_stage!(r"    uint planes [[flat]];
-    float plane_step [[flat]];
-#ifndef HAS_UNIFORM_u_palette
-    float4 palette_1 [[flat]];
-    float4 palette_2 [[flat]];
-    float4 palette_3 [[flat]];
-#endif
-"),
-            params: "thread const VertexStage vertx [[stage_in]], uint instance_id [[instance_id]] MLN_VERTEX_BINDINGS",
-            early_cull: text_and_icon_cull!(),
-            pos_offset: concat!(symbol_sdf_offset!(), "    float sdf_scale = is_icon && color_planes == 0u ? fontScale * offset.z / 256.0 : fontScale;\n"),
-            texsize: "is_icon ? drawable.texsize_icon : drawable.texsize",
-            tail: symbol_sdf_vertex_tail!(),
-            result: symbol_sdf_result!(r"        .planes = color_planes,
-        .plane_step = is_icon ? offset.z / texsize.y : 0.0,
-#ifndef HAS_UNIFORM_u_palette
-        .palette_1 = (is_icon && (drawable.palette_layout & 65536u) != 0u)
-            ? linear_paint(row_color(ROW_DATA, vertx.feature, drawable.palette_layout, 4u, drawable.palette_1_t)) : props.palette_1,
-        .palette_2 = (is_icon && (drawable.palette_layout & 131072u) != 0u)
-            ? linear_paint(row_color(ROW_DATA, vertx.feature, drawable.palette_layout, 8u, drawable.palette_2_t)) : props.palette_2,
-        .palette_3 = (is_icon && (drawable.palette_layout & 262144u) != 0u)
-            ? linear_paint(row_color(ROW_DATA, vertx.feature, drawable.palette_layout, 12u, drawable.palette_3_t)) : props.palette_3,
-#endif
-"),
-        },
-        symbol_sdf_fragment!(
-            text_and_icon_branch!(),
-            "    float dist = in.plane_step > 0.0 ? texture_icon.sample(texture_icon_sampler, uv, level(0.0)).a : texture.sample(texture_sampler, uv, level(0.0)).r;"
+        SDF_FRAGMENT_MID,
+        mln_gfx::minify_msl!(
+            "    float dist = in.plane_step > 0.0 ? texture_icon.sample(texture_icon_sampler, uv, level(0.0)).a : texture.sample(texture_sampler, uv, level(0.0)).r;\n"
         ),
-    ),
+        SDF_FRAGMENT_TAIL,
+    ],
     fast_math: true,
-});
+};

@@ -15,25 +15,22 @@
 
 use mln_gfx::shaders::source::WgslSource;
 
-use crate::layers::pattern::wgsl::pattern_pos;
+use crate::layers::pattern::WGSL_PATTERN_POS;
 
 /// `round_corner`, where a vertex of a fill with rounded corners is.
-macro_rules! round_corner {
-    () => {
-        r"
+const ROUND_CORNER: &str = mln_gfx::minify_wgsl!(
+    r"
 // Where the vertex at `pos` is with the corners rounded `distance` tile units
 // from them: `arc` is how it moves with the distance (`FillArcVertex`).
 fn round_corner(pos: vec2<f32>, arc: vec4<i32>, distance: f32) -> vec2<f32> {
     return pos + vec2<f32>(arc.xy) / 16384.0 * clamp(distance, f32(arc.w), f32(arc.z));
 }
 "
-    };
-}
+);
 
 /// Discards fragments outside the half-open tile box `[0, 8192)`.
-macro_rules! clip_fill_to_tile {
-    () => {
-        r"
+const CLIP_FILL_TO_TILE: &str = mln_gfx::minify_wgsl!(
+    r"
 #ifdef TILE_CLIP
     // Shift the half-open tile box [0, 8192) by 0.01 px via fwidth so pixel
     // centers on a tile seam land on the right/bottom tile rather than both
@@ -45,8 +42,7 @@ macro_rules! clip_fill_to_tile {
     }
 #endif
 "
-    };
-}
+);
 
 /// Shared varying fields for pattern fills and pattern fill outlines.
 macro_rules! pattern_varyings {
@@ -81,9 +77,8 @@ macro_rules! pattern_varyings {
 }
 
 /// Shared pattern bounds and display-size setup in pattern fill vertex stages.
-macro_rules! pattern_vertex_setup {
-    () => {
-        r"
+const PATTERN_VERTEX_SETUP: &str = mln_gfx::minify_wgsl!(
+    r"
     var pattern_from: vec4<f32>;
 #ifdef HAS_UNIFORM_u_pattern_from
     pattern_from = tileProps.pattern_from;
@@ -108,35 +103,10 @@ macro_rules! pattern_vertex_setup {
     let display_size_a = (pattern_from.zw - pattern_from.xy) / pixel_ratio_a;
     let display_size_b = (pattern_to.zw - pattern_to.xy) / pixel_ratio_b;
 "
-    };
-}
+);
 
-/// Shared vertex and fragment shader for `FILL_PATTERN` and `FILL_OUTLINE_PATTERN`.
-macro_rules! fill_pattern_shader {
-    (
-        varyings: $varyings:expr,
-        vertex_outline: $vertex_outline:expr,
-        fragment_alpha: $fragment_alpha:expr,
-        alpha_mul: $alpha_mul:expr,
-    ) => {
-        WgslSource {
-            vertex: Some(concat!(
-                crate::layers::pattern::wgsl::pattern_pos!(),
-                round_corner!(),
-                r"
-struct VertexOutput {",
-                $varyings,
-                r"};
-
-@vertex
-fn main(in: VertexInput) -> VertexOutput {
-    var out: VertexOutput;
-    let index = globalIndex.value;
-    let drawable = drawableVector[index];
-    let tileProps = tilePropsVector[index];
-",
-                pattern_vertex_setup!(),
-                r"
+const PATTERN_VERTEX_PROJ: &str = mln_gfx::minify_wgsl!(
+    r"
 #ifndef ROUNDED_CORNERS
     let pos = vec2<f32>(f32(in.pos.x), f32(in.pos.y));
 #else
@@ -148,9 +118,12 @@ fn main(in: VertexInput) -> VertexOutput {
 #ifdef PROJECTION_GLOBE
     out.globe_normal = globeSurfaceNormal(pos, pos, projection);
 #endif
-",
-                $vertex_outline,
-                r"#ifdef TILE_CLIP
+"
+);
+
+const PATTERN_VERTEX_TAIL: &str = mln_gfx::minify_wgsl!(
+    r"
+#ifdef TILE_CLIP
     let t = projection.translate;
     out.tile_clip = vec4<f32>(pos.x + t.x, (8192.0 - pos.x) - t.x, pos.y + t.y, (8192.0 - pos.y) - t.y);
 #endif
@@ -183,14 +156,11 @@ fn main(in: VertexInput) -> VertexOutput {
 
     return out;
 }
-",
-            )),
-            fragment: Some(concat!(
-                r"
-struct FragmentInput {",
-                $varyings,
-                r"};
+"
+);
 
+const PATTERN_FRAGMENT_HEAD: &str = mln_gfx::minify_wgsl!(
+    r"
 @fragment
 fn main(in: FragmentInput) -> @location(0) vec4<f32> {
     let tileProps = tilePropsVector[globalIndex.value];
@@ -242,9 +212,56 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
 #else
         in.color;
 #endif
-",
-                $fragment_alpha,
-                r"
+"
+);
+
+const PATTERN_FRAGMENT_FINISH: &str = mln_gfx::minify_wgsl!(
+    r"
+#ifdef PROJECTION_GLOBE
+    let ndotl = mln_globe_ndotl(in.globe_normal);
+#else
+    let ndotl = paintParams.light_ambient.w;
+#endif
+    return mln_fog_at(mln_light(out_color, ndotl, props.lighting_mix), in.position.w, in.position.xy);
+}
+"
+);
+
+/// Shared vertex and fragment shader for `FILL_PATTERN` and `FILL_OUTLINE_PATTERN`.
+macro_rules! fill_pattern_shader {
+    (
+        varyings: $varyings:expr,
+        vertex_outline: $vertex_outline:expr,
+        fragment_alpha: $fragment_alpha:expr,
+        alpha_mul: $alpha_mul:expr,
+    ) => {
+        WgslSource {
+            vertex: &[
+                WGSL_PATTERN_POS,
+                ROUND_CORNER,
+                mln_gfx::minify_wgsl!(concat!(
+                    "struct VertexOutput {",
+                    $varyings,
+                    r"};
+@vertex
+fn main(in: VertexInput) -> VertexOutput {
+    var out: VertexOutput;
+    let index = globalIndex.value;
+    let drawable = drawableVector[index];
+    let tileProps = tilePropsVector[index];
+"
+                )),
+                PATTERN_VERTEX_SETUP,
+                PATTERN_VERTEX_PROJ,
+                mln_gfx::minify_wgsl!($vertex_outline),
+                PATTERN_VERTEX_TAIL,
+            ],
+            fragment: &[
+                mln_gfx::minify_wgsl!(concat!("struct FragmentInput {", $varyings, "};\n")),
+                PATTERN_FRAGMENT_HEAD,
+                mln_gfx::minify_wgsl!(concat!(
+                    $fragment_alpha,
+                    r"
     var out_color: vec4<f32>;
     if (tileProps.sdf > 0.5) {
         let sdf_edge = (256.0 - 64.0) / 256.0;
@@ -253,36 +270,31 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
         let sdf_alpha_a = smoothstep(sdf_edge - sdf_gamma_a, sdf_edge + sdf_gamma_a, color_a.a);
         let sdf_alpha_b = smoothstep(sdf_edge - sdf_gamma_b, sdf_edge + sdf_gamma_b, color_b.a);
         out_color = mix(color * sdf_alpha_a, color * sdf_alpha_b, props.fade)",
-                $alpha_mul,
-                r" * opacity;
+                    $alpha_mul,
+                    r" * opacity;
     } else {
         out_color = mix(color_a, color_b, props.fade)",
-                $alpha_mul,
-                r" * opacity;
-    }",
-                clip_fill_to_tile!(),
-                r"#ifdef PROJECTION_GLOBE
-    let ndotl = mln_globe_ndotl(in.globe_normal);
-#else
-    let ndotl = paintParams.light_ambient.w;
-#endif
-    return mln_fog_at(mln_light(out_color, ndotl, props.lighting_mix), in.position.w, in.position.xy);
-}
-",
-            )),
-            prelude: None,
+                    $alpha_mul,
+                    r" * opacity;
+    }
+"
+                )),
+                CLIP_FILL_TO_TILE,
+                PATTERN_FRAGMENT_FINISH,
+            ],
+            prelude: &[],
         }
     };
 }
 
-pub(crate) const FILL_PATTERN: WgslSource = mln_gfx::minify_wgsl_source!(fill_pattern_shader!(
+pub(crate) const FILL_PATTERN: WgslSource = fill_pattern_shader!(
     varyings: pattern_varyings!(fill),
     vertex_outline: "",
     fragment_alpha: "",
     alpha_mul: "",
-));
+);
 
-pub(crate) const FILL_OUTLINE_PATTERN: WgslSource = mln_gfx::minify_wgsl_source!(fill_pattern_shader!(
+pub(crate) const FILL_OUTLINE_PATTERN: WgslSource = fill_pattern_shader!(
     varyings: pattern_varyings!(outline),
     vertex_outline: r"    let ndcXY = clip.xy / clip.w;
     // Fragment positions use a top-left origin, while NDC Y points up.
@@ -294,12 +306,11 @@ pub(crate) const FILL_OUTLINE_PATTERN: WgslSource = mln_gfx::minify_wgsl_source!
     let alpha = 1.0 - smoothstep(0.0, 1.0, dist);
 ",
     alpha_mul: " * alpha",
-));
+);
 
-pub(crate) const FILL_OUTLINE: WgslSource = mln_gfx::minify_wgsl_source!(WgslSource {
-    vertex: Some(concat!(
-        round_corner!(),
-        r"
+/// The vertex output of the outlines without a pattern.
+const PLAIN_OUTLINE_DECLS: &str = mln_gfx::minify_wgsl!(
+    r"
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
 #ifndef HAS_UNIFORM_u_outline_color
@@ -316,7 +327,15 @@ struct VertexOutput {
     @location(4) globe_normal: vec3<f32>,
 #endif
 };
+"
+);
 
+pub(crate) const FILL_OUTLINE: WgslSource = WgslSource {
+    vertex: &[
+        ROUND_CORNER,
+        PLAIN_OUTLINE_DECLS,
+        mln_gfx::minify_wgsl!(
+            r"
 @vertex
 fn main(in: VertexInput) -> VertexOutput {
     var out: VertexOutput;
@@ -351,10 +370,12 @@ fn main(in: VertexInput) -> VertexOutput {
 
     return out;
 }
-",
-    )),
-    fragment: Some(concat!(
-        r"
+"
+        ),
+    ],
+    fragment: &[
+        mln_gfx::minify_wgsl!(
+            r"
 struct FragmentInput {
     @builtin(position) position: vec4<f32>,
 #ifndef HAS_UNIFORM_u_outline_color
@@ -373,9 +394,13 @@ struct FragmentInput {
 };
 
 @fragment
-fn main(in: FragmentInput) -> @location(0) vec4<f32> {",
-        clip_fill_to_tile!(),
-        r"    var color: vec4<f32>;
+fn main(in: FragmentInput) -> @location(0) vec4<f32> {
+"
+        ),
+        CLIP_FILL_TO_TILE,
+        mln_gfx::minify_wgsl!(
+            r"
+    var color: vec4<f32>;
 #ifdef HAS_UNIFORM_u_outline_color
     color = props.outline_color;
 #else
@@ -399,15 +424,17 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {",
 #endif
     return mln_fog_at(mln_light(color * alpha * opacity, ndotl, props.lighting_mix), in.position.w, in.position.xy);
 }
-",
-    )),
-    prelude: None,
-});
+"
+        ),
+    ],
+    prelude: &[],
+};
 
-pub(crate) const FILL: WgslSource = mln_gfx::minify_wgsl_source!(WgslSource {
-    vertex: Some(concat!(
-        round_corner!(),
-        r"
+pub(crate) const FILL: WgslSource = WgslSource {
+    vertex: &[
+        ROUND_CORNER,
+        mln_gfx::minify_wgsl!(
+            r"
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
 #ifndef HAS_UNIFORM_u_color
@@ -455,10 +482,12 @@ fn main(in: VertexInput) -> VertexOutput {
 
     return out;
 }
-",
-    )),
-    fragment: Some(concat!(
-        r"
+"
+        ),
+    ],
+    fragment: &[
+        mln_gfx::minify_wgsl!(
+            r"
 struct FragmentInput {
     @builtin(position) position: vec4<f32>,
 #ifndef HAS_UNIFORM_u_color
@@ -476,9 +505,13 @@ struct FragmentInput {
 };
 
 @fragment
-fn main(in: FragmentInput) -> @location(0) vec4<f32> {",
-        clip_fill_to_tile!(),
-        r"    var color: vec4<f32>;
+fn main(in: FragmentInput) -> @location(0) vec4<f32> {
+"
+        ),
+        CLIP_FILL_TO_TILE,
+        mln_gfx::minify_wgsl!(
+            r"
+    var color: vec4<f32>;
 #ifdef HAS_UNIFORM_u_color
     color = props.color;
 #else
@@ -499,15 +532,15 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {",
 #endif
     return mln_fog_at(mln_light(color * opacity, ndotl, props.lighting_mix), in.position.w, in.position.xy);
 }
-",
-    )),
-    prelude: None,
-});
+"
+        ),
+    ],
+    prelude: &[],
+};
 
 /// `outline_corner`, the quad's corner of the attributes' segment.
-macro_rules! outline_corner {
-    () => {
-        r#"
+const OUTLINE_CORNER: &str = mln_gfx::minify_wgsl!(
+    r"
 // The width of the outline in pixels.
 const LINE_WIDTH: f32 = 2.0;
 
@@ -598,43 +631,17 @@ fn outline_corner(
 #endif
     return out;
 }
-"#
-    };
-}
-
-/// The vertex output of the outlines without a pattern.
-macro_rules! plain_declarations {
-    () => {
-        r#"
-struct VertexOutput {
-    @builtin(position) position: vec4<f32>,
-#ifndef HAS_UNIFORM_u_outline_color
-    @location(0) color: vec4<f32>,
-#endif
-#ifndef HAS_UNIFORM_u_opacity
-    @location(1) opacity: f32,
-#endif
-    @location(2) pos: vec2<f32>,
-#ifdef TILE_CLIP
-    @location(3) tile_clip: vec4<f32>,
-#endif
-#ifdef PROJECTION_GLOBE
-    @location(4) globe_normal: vec3<f32>,
-#endif
-};
-"#
-    };
-}
+"
+);
 
 /// The instanced fill outlines.
-pub(crate) const FILL_OUTLINE_INSTANCED: WgslSource = mln_gfx::minify_wgsl_source!(WgslSource {
-    vertex: Some(concat!(
-        r#"
-"#,
-        plain_declarations!(),
-        outline_corner!(),
-        round_corner!(),
-        r#"
+pub(crate) const FILL_OUTLINE_INSTANCED: WgslSource = WgslSource {
+    vertex: &[
+        PLAIN_OUTLINE_DECLS,
+        OUTLINE_CORNER,
+        ROUND_CORNER,
+        mln_gfx::minify_wgsl!(
+            r"
 @vertex
 fn main(in: VertexInput) -> VertexOutput {
     var out: VertexOutput;
@@ -675,25 +682,29 @@ fn main(in: VertexInput) -> VertexOutput {
 
     return out;
 }
-"#
-    )),
+"
+        ),
+    ],
     fragment: FILL_OUTLINE.fragment,
-    prelude: None,
-});
+    prelude: &[],
+};
 
 /// The pulled fill outlines.
-pub(crate) const FILL_OUTLINE_PULLED: WgslSource = mln_gfx::minify_wgsl_source!(WgslSource {
-    vertex: Some(concat!(
-        plain_declarations!(),
-        r#"
+pub(crate) const FILL_OUTLINE_PULLED: WgslSource = WgslSource {
+    vertex: &[
+        PLAIN_OUTLINE_DECLS,
+        mln_gfx::minify_wgsl!(
+            r"
 // `outlineVertices` and `outlineEnds` hold the fill's vertices and the ends
 // of the outline segments that start at them, with x and y packed into one word.
 fn tile_position(word: u32) -> vec2<f32> {
     return vec2<f32>(vec2<i32>(i32(word << 16u) >> 16u, i32(word) >> 16u));
 }
-"#,
-        outline_corner!(),
-        r#"
+"
+        ),
+        OUTLINE_CORNER,
+        mln_gfx::minify_wgsl!(
+            r"
 @vertex
 fn main(@builtin(vertex_index) vertex_index: u32, @builtin(instance_index) instance_index: u32) -> VertexOutput {
     var out: VertexOutput;
@@ -737,24 +748,22 @@ fn main(@builtin(vertex_index) vertex_index: u32, @builtin(instance_index) insta
 
     return out;
 }
-"#
-    )),
+"
+        ),
+    ],
     fragment: FILL_OUTLINE.fragment,
-    prelude: None,
-});
+    prelude: &[],
+};
 
 /// The instanced fill outlines of a pattern.
-pub(crate) const FILL_OUTLINE_PATTERN_INSTANCED: WgslSource = mln_gfx::minify_wgsl_source!(WgslSource {
-    vertex: Some(concat!(
-        pattern_pos!(),
-        r#"
-struct VertexOutput {"#,
-        pattern_varyings!(outline),
-        r#"};
-"#,
-        outline_corner!(),
-        round_corner!(),
-        r#"
+pub(crate) const FILL_OUTLINE_PATTERN_INSTANCED: WgslSource = WgslSource {
+    vertex: &[
+        WGSL_PATTERN_POS,
+        mln_gfx::minify_wgsl!(concat!("struct VertexOutput {", pattern_varyings!(outline), "};\n")),
+        OUTLINE_CORNER,
+        ROUND_CORNER,
+        mln_gfx::minify_wgsl!(
+            r"
 @vertex
 fn main(in: VertexInput) -> VertexOutput {
     var out: VertexOutput;
@@ -775,9 +784,11 @@ fn main(in: VertexInput) -> VertexOutput {
     }
     let tileProps = tilePropsVector[index];
     let projection = projectionVector[index];
-"#,
-        pattern_vertex_setup!(),
-        r#"
+"
+        ),
+        PATTERN_VERTEX_SETUP,
+        mln_gfx::minify_wgsl!(
+            r"
     let corner = outline_corner(projectTileWithPoles(start, start, projection),
                                 projectTileWithPoles(end, end, projection), start, end, in.pos, projection);
     let pos = mix(start, end, corner.t);
@@ -809,8 +820,9 @@ fn main(in: VertexInput) -> VertexOutput {
 
     return out;
 }
-"#
-    )),
+"
+        ),
+    ],
     fragment: FILL_OUTLINE_PATTERN.fragment,
-    prelude: None,
-});
+    prelude: &[],
+};

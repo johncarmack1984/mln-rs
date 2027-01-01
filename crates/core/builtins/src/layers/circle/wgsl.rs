@@ -1,10 +1,9 @@
 //! The WGSL of the circles' program.
 
-use mln_engine::draw::ground::wgsl::ground_visibility;
+use mln_engine::draw::ground::wgsl::GROUND_VISIBILITY;
 use mln_gfx::shaders::source::WgslSource;
 
-const CIRCLE_VERTEX: &str = concat!(
-    ground_visibility!(),
+const CIRCLE_VERTEX: &str = mln_gfx::minify_wgsl!(
     r"
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
@@ -172,10 +171,11 @@ fn main(in: VertexInput) -> VertexOutput {
 
     return out;
 }
-",
+"
 );
 
-const CIRCLE_FRAGMENT: &str = r"
+const CIRCLE_FRAGMENT: &str = mln_gfx::minify_wgsl!(
+    r"
 struct FragmentInput {
     @builtin(position) position: vec4<f32>,
     @location(0) extrude: vec2<f32>,
@@ -272,10 +272,8 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
 #endif
     return mln_fog_at(mln_light(shaded, ndotl, props.lighting_mix), in.position.w, in.position.xy);
 }
-";
+"
+);
 
-pub(crate) const CIRCLE: WgslSource = mln_gfx::minify_wgsl_source!(WgslSource {
-    vertex: Some(CIRCLE_VERTEX),
-    fragment: Some(CIRCLE_FRAGMENT),
-    prelude: None
-});
+pub(crate) const CIRCLE: WgslSource =
+    WgslSource { vertex: &[GROUND_VISIBILITY, CIRCLE_VERTEX], fragment: &[CIRCLE_FRAGMENT], prelude: &[] };

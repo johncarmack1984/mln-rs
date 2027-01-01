@@ -3,10 +3,10 @@
 
 use mln_gfx::shaders::block::UniformBlock;
 use mln_gfx::shaders::source::Precision::Low;
-use mln_gfx::shaders::source::{GlslEsDeclarations, GlslEsSource, GlslSource};
+use mln_gfx::shaders::source::{GlslEsDeclarations, GlslEsSource, GlslSection, GlslSource};
 
 use super::ubo::FillPatternTilePropsUBO;
-use crate::layers::pattern::glsl::pattern_pos;
+use crate::layers::pattern::GLSL_PATTERN_POS;
 
 /// The precisions of the fills' values.
 const FILL_DECLARATIONS: GlslEsDeclarations =
@@ -20,22 +20,19 @@ const FILL_PATTERN_DECLARATIONS: GlslEsDeclarations = GlslEsDeclarations {
 };
 
 /// `round_corner`, where a vertex of a fill with rounded corners is.
-macro_rules! round_corner {
-    () => {
-        r"
+const ROUND_CORNER: GlslSection = mln_gfx::glsl_section!(
+    r"
 // Where the vertex at `pos` is with the corners rounded `distance` tile units
 // from them: `arc` is how it moves with the distance (`FillArcVertex`).
 highp vec2 round_corner(highp vec2 pos, highp vec4 arc, highp float distance) {
     return pos + arc.xy / 16384.0 * clamp(distance, arc.w, arc.z);
 }
 "
-    };
-}
+);
 
 /// Discards fragments outside the half-open tile box `[0, 8192)`.
-macro_rules! clip_fill_to_tile {
-    () => {
-        r"
+const CLIP_FILL_TO_TILE: GlslSection = mln_gfx::glsl_section!(
+    r"
 #ifdef TILE_CLIP
     // Shift the half-open tile box [0, 8192) by 0.01 px via fwidth so pixel
     // centers on a tile seam land on the right/bottom tile rather than both
@@ -47,8 +44,7 @@ macro_rules! clip_fill_to_tile {
     }
 #endif
 "
-    };
-}
+);
 
 /// Shared varying declarations for pattern fills and pattern fill outlines.
 macro_rules! pattern_varyings {
@@ -98,9 +94,8 @@ macro_rules! pattern_varyings {
 }
 
 /// Shared pattern paint-attribute and display-size setup in vertex stages.
-macro_rules! pattern_vertex_setup {
-    () => {
-        r"
+const PATTERN_VERTEX_SETUP: GlslSection = mln_gfx::glsl_section!(
+    r"
 #if !defined(HAS_UNIFORM_u_color)
     v_color = row_color(uint(a_feature), MLN_drawableVector_row_layout, 4u, MLN_drawableVector_color_t);
 #endif
@@ -137,27 +132,10 @@ macro_rules! pattern_vertex_setup {
     vec2 display_size_a = (pattern_from.zw - pattern_from.xy) / pixel_ratio_a;
     vec2 display_size_b = (pattern_to.zw - pattern_to.xy) / pixel_ratio_b;
 "
-    };
-}
+);
 
-/// Shared vertex and fragment shader for `FILL_PATTERN` and `FILL_OUTLINE_PATTERN`.
-macro_rules! fill_pattern_shader {
-    (
-        kind: $kind:ident,
-        vertex_outline: $vertex_outline:expr,
-        fragment_alpha: $fragment_alpha:expr,
-        alpha_mul: $alpha_mul:expr,
-    ) => {
-        GlslSource {
-            vertex: concat!(
-                crate::layers::pattern::glsl::pattern_pos!(),
-                round_corner!(),
-                "\n",
-                pattern_varyings!("out", $kind),
-                r"
-void main() {",
-                pattern_vertex_setup!(),
-                r"
+const PATTERN_VERTEX_PROJ: GlslSection = mln_gfx::glsl_section!(
+    r"
     highp vec2 rounded_pos;
 #ifndef ROUNDED_CORNERS
     rounded_pos = vec2(a_pos);
@@ -175,19 +153,11 @@ void main() {",
 
     v_pos_a = get_pattern_pos(MLN_drawableVector_pixel_coord_upper, MLN_drawableVector_pixel_coord_lower, props.from_scale * display_size_a, MLN_drawableVector_tile_ratio, rounded_pos);
     v_pos_b = get_pattern_pos(MLN_drawableVector_pixel_coord_upper, MLN_drawableVector_pixel_coord_lower, props.to_scale * display_size_b, MLN_drawableVector_tile_ratio, rounded_pos);
-",
-                $vertex_outline,
-                r"}
-",
-            ),
-            fragment: concat!(
-                r"#ifdef GL_ES
-precision highp float;
-#endif
+"
+);
 
-",
-                pattern_varyings!("in", $kind),
-                r"
+const PATTERN_FRAGMENT_HEAD: GlslSection = mln_gfx::glsl_section!(
+    r"
 void main() {
     highp vec4 pattern_from;
 #if defined(HAS_UNIFORM_u_pattern_from)
@@ -236,9 +206,46 @@ void main() {
         highp vec2 pos2 = atlas_pos(pattern_tl_b / texsize, (pattern_br_b - pattern_tl_b) / texsize * imagecoord_b);
         color2 = texture(u_image, pos2);
     }
-",
-                $fragment_alpha,
-                r"
+"
+);
+
+const PATTERN_FRAGMENT_FINISH: GlslSection = mln_gfx::glsl_section!(
+    r"#ifdef PROJECTION_GLOBE
+    highp float ndotl = mln_globe_ndotl(v_globe_normal);
+#else
+    highp float ndotl = paintParams.light_ambient.w;
+#endif
+    fragColor = mln_fog(mln_light(out_color, ndotl, props.lighting_mix), gl_FragCoord.w);
+}
+"
+);
+
+/// Shared vertex and fragment shader for `FILL_PATTERN` and `FILL_OUTLINE_PATTERN`.
+macro_rules! fill_pattern_shader {
+    (
+        kind: $kind:ident,
+        vertex_outline: $vertex_outline:expr,
+        fragment_alpha: $fragment_alpha:expr,
+        alpha_mul: $alpha_mul:expr,
+    ) => {
+        GlslSource {
+            vertex: &[
+                GLSL_PATTERN_POS,
+                ROUND_CORNER,
+                mln_gfx::glsl_section!(concat!("\n", pattern_varyings!("out", $kind), "\nvoid main() {")),
+                PATTERN_VERTEX_SETUP,
+                PATTERN_VERTEX_PROJ,
+                mln_gfx::glsl_section!(concat!($vertex_outline, "}\n")),
+            ],
+            fragment: &[
+                mln_gfx::glsl_section!(concat!(
+                    "#ifdef GL_ES\nprecision highp float;\n#endif\n\n",
+                    pattern_varyings!("in", $kind)
+                )),
+                PATTERN_FRAGMENT_HEAD,
+                mln_gfx::glsl_section!(concat!(
+                    $fragment_alpha,
+                    r"
     vec4 out_color;
     if (MLN_tilePropsVector_sdf > 0.5) {
         highp float sdf_edge = (256.0 - 64.0) / 256.0;
@@ -247,31 +254,26 @@ void main() {
         float sdf_alpha_a = smoothstep(sdf_edge - sdf_gamma_a, sdf_edge + sdf_gamma_a, color1.a);
         float sdf_alpha_b = smoothstep(sdf_edge - sdf_gamma_b, sdf_edge + sdf_gamma_b, color2.a);
         out_color = mix(color * sdf_alpha_a, color * sdf_alpha_b, props.fade)",
-                $alpha_mul,
-                r" * opacity;
+                    $alpha_mul,
+                    r" * opacity;
     } else {
         out_color = mix(color1, color2, props.fade)",
-                $alpha_mul,
-                r" * opacity;
-    }",
-                clip_fill_to_tile!(),
-                r"#ifdef PROJECTION_GLOBE
-    highp float ndotl = mln_globe_ndotl(v_globe_normal);
-#else
-    highp float ndotl = paintParams.light_ambient.w;
-#endif
-    fragColor = mln_fog(mln_light(out_color, ndotl, props.lighting_mix), gl_FragCoord.w);
-}
-",
-            ),
+                    $alpha_mul,
+                    r" * opacity;
+    }"
+                )),
+                CLIP_FILL_TO_TILE,
+                PATTERN_FRAGMENT_FINISH,
+            ],
         }
     };
 }
 
 pub(crate) const FILL: GlslSource = GlslSource {
-    vertex: concat!(
-        round_corner!(),
-        r"
+    vertex: &[
+        ROUND_CORNER,
+        mln_gfx::glsl_section!(
+            r"
 
 #if !defined(HAS_UNIFORM_u_color)
 MLN_LOC(0) flat out highp vec4 v_color;
@@ -312,9 +314,11 @@ void main() {
 #endif
 }
 "
-    ),
-    fragment: concat!(
-        r"
+        ),
+    ],
+    fragment: &[
+        mln_gfx::glsl_section!(
+            r"
 
 #if !defined(HAS_UNIFORM_u_color)
 MLN_LOC(0) flat in highp vec4 v_color;
@@ -330,9 +334,11 @@ MLN_LOC(2) in highp vec3 v_globe_normal;
 MLN_LOC(3) in highp vec4 v_tile_clip;
 #endif
 
-void main() {",
-        clip_fill_to_tile!(),
-        r"    highp vec4 color;
+void main() {"
+        ),
+        CLIP_FILL_TO_TILE,
+        mln_gfx::glsl_section!(
+            r"    highp vec4 color;
 #if defined(HAS_UNIFORM_u_color)
     color = props.color;
 #else
@@ -354,15 +360,17 @@ void main() {",
     fragColor = mln_fog(mln_light(color * opacity, ndotl, props.lighting_mix), gl_FragCoord.w);
 }
 "
-    ),
+        ),
+    ],
 };
 
-pub(crate) const FILL_ES: GlslEsSource = mln_gfx::glsl_es_source!(FILL, &FILL_DECLARATIONS);
+pub(crate) const FILL_ES: GlslEsSource = FILL.es(&FILL_DECLARATIONS);
 
 pub(crate) const FILL_OUTLINE: GlslSource = GlslSource {
-    vertex: concat!(
-        round_corner!(),
-        r"
+    vertex: &[
+        ROUND_CORNER,
+        mln_gfx::glsl_section!(
+            r"
 
 #if !defined(HAS_UNIFORM_u_outline_color)
 MLN_LOC(0) flat out highp vec4 v_color;
@@ -412,9 +420,11 @@ void main() {
 #endif
 }
 "
-    ),
-    fragment: concat!(
-        r"
+        ),
+    ],
+    fragment: &[
+        mln_gfx::glsl_section!(
+            r"
 
 #if !defined(HAS_UNIFORM_u_outline_color)
 MLN_LOC(0) flat in highp vec4 v_color;
@@ -432,9 +442,11 @@ MLN_LOC(3) in highp vec3 v_globe_normal;
 MLN_LOC(4) in highp vec4 v_tile_clip;
 #endif
 
-void main() {",
-        clip_fill_to_tile!(),
-        r"    highp vec4 color;
+void main() {"
+        ),
+        CLIP_FILL_TO_TILE,
+        mln_gfx::glsl_section!(
+            r"    highp vec4 color;
 #if defined(HAS_UNIFORM_u_outline_color)
     color = props.outline_color;
 #else
@@ -458,10 +470,11 @@ void main() {",
     fragColor = mln_fog(mln_light(color * (alpha * opacity), ndotl, props.lighting_mix), gl_FragCoord.w);
 }
 "
-    ),
+        ),
+    ],
 };
 
-pub(crate) const FILL_OUTLINE_ES: GlslEsSource = mln_gfx::glsl_es_source!(FILL_OUTLINE, &FILL_DECLARATIONS);
+pub(crate) const FILL_OUTLINE_ES: GlslEsSource = FILL_OUTLINE.es(&FILL_DECLARATIONS);
 
 pub(crate) const FILL_PATTERN: GlslSource = fill_pattern_shader!(
     kind: fill,
@@ -470,7 +483,7 @@ pub(crate) const FILL_PATTERN: GlslSource = fill_pattern_shader!(
     alpha_mul: "",
 );
 
-pub(crate) const FILL_PATTERN_ES: GlslEsSource = mln_gfx::glsl_es_source!(FILL_PATTERN, &FILL_PATTERN_DECLARATIONS);
+pub(crate) const FILL_PATTERN_ES: GlslEsSource = FILL_PATTERN.es(&FILL_PATTERN_DECLARATIONS);
 
 pub(crate) const FILL_OUTLINE_PATTERN: GlslSource = fill_pattern_shader!(
     kind: outline,
@@ -488,14 +501,12 @@ pub(crate) const FILL_OUTLINE_PATTERN: GlslSource = fill_pattern_shader!(
     alpha_mul: " * alpha",
 );
 
-pub(crate) const FILL_OUTLINE_PATTERN_ES: GlslEsSource =
-    mln_gfx::glsl_es_source!(FILL_OUTLINE_PATTERN, &FILL_PATTERN_DECLARATIONS);
+pub(crate) const FILL_OUTLINE_PATTERN_ES: GlslEsSource = FILL_OUTLINE_PATTERN.es(&FILL_PATTERN_DECLARATIONS);
 
 /// `outline_corner`, the corner of an instanced outline's quad, in OpenGL's
 /// clip space.
-macro_rules! outline_corner {
-    () => {
-        r"
+const OUTLINE_CORNER: GlslSection = mln_gfx::glsl_section!(
+    r"
 // The width of the outline in pixels.
 const float LINE_WIDTH = 2.0;
 
@@ -582,12 +593,12 @@ vec4 outline_corner(
     return out_pos;
 }
 "
-    };
-}
+);
 
 pub(crate) const FILL_OUTLINE_INSTANCED: GlslSource = GlslSource {
-    vertex: concat!(
-        r"
+    vertex: &[
+        mln_gfx::glsl_section!(
+            r"
 
 #if !defined(HAS_UNIFORM_u_outline_color)
 MLN_LOC(0) flat out highp vec4 v_color;
@@ -604,10 +615,12 @@ MLN_LOC(3) out highp vec3 v_globe_normal;
 #ifdef TILE_CLIP
 MLN_LOC(4) out highp vec4 v_tile_clip;
 #endif
-",
-        outline_corner!(),
-        round_corner!(),
-        r"
+"
+        ),
+        OUTLINE_CORNER,
+        ROUND_CORNER,
+        mln_gfx::glsl_section!(
+            r"
 void main() {
     highp vec2 start;
 #ifndef ROUNDED_CORNERS
@@ -654,21 +667,21 @@ void main() {
 #endif
 }
 "
-    ),
+        ),
+    ],
     fragment: FILL_OUTLINE.fragment,
 };
 
-pub(crate) const FILL_OUTLINE_INSTANCED_ES: GlslEsSource =
-    mln_gfx::glsl_es_source!(FILL_OUTLINE_INSTANCED, &FILL_DECLARATIONS);
+pub(crate) const FILL_OUTLINE_INSTANCED_ES: GlslEsSource = FILL_OUTLINE_INSTANCED.es(&FILL_DECLARATIONS);
 
 pub(crate) const FILL_OUTLINE_PATTERN_INSTANCED: GlslSource = GlslSource {
-    vertex: concat!(
-        pattern_pos!(),
-        "\n",
-        pattern_varyings!("out", outline),
-        outline_corner!(),
-        round_corner!(),
-        r"
+    vertex: &[
+        GLSL_PATTERN_POS,
+        mln_gfx::glsl_section!(concat!("\n", pattern_varyings!("out", outline))),
+        OUTLINE_CORNER,
+        ROUND_CORNER,
+        mln_gfx::glsl_section!(
+            r"
 void main() {
     highp vec2 start;
 #ifndef ROUNDED_CORNERS
@@ -686,9 +699,11 @@ void main() {
         gl_Position = vec4(0.0);
         return;
     }
-",
-        pattern_vertex_setup!(),
-        r"
+"
+        ),
+        PATTERN_VERTEX_SETUP,
+        mln_gfx::glsl_section!(
+            r"
     highp vec2 pos;
     highp float t;
 #ifdef TILE_CLIP
@@ -711,20 +726,22 @@ void main() {
 #endif
 }
 "
-    ),
+        ),
+    ],
     fragment: FILL_OUTLINE_PATTERN.fragment,
 };
 
 pub(crate) const FILL_OUTLINE_PATTERN_INSTANCED_ES: GlslEsSource =
-    mln_gfx::glsl_es_source!(FILL_OUTLINE_PATTERN_INSTANCED, &FILL_PATTERN_DECLARATIONS);
+    FILL_OUTLINE_PATTERN_INSTANCED.es(&FILL_PATTERN_DECLARATIONS);
 
 /// The outlines of the instanced outlines as quads without vertex
 /// inputs. A vertex reads its segment's ends and paint values from storage
 /// buffers, by its index. (Vulkan only. GL ES vertex stages read no
 /// storage buffers.)
 pub(crate) const FILL_OUTLINE_PULLED: GlslSource = GlslSource {
-    vertex: concat!(
-        r"
+    vertex: &[
+        mln_gfx::glsl_section!(
+            r"
 
 #if !defined(HAS_UNIFORM_u_outline_color)
 MLN_LOC(0) flat out vec4 v_color;
@@ -745,9 +762,11 @@ MLN_LOC(4) out highp vec4 v_tile_clip;
 vec2 tile_position(const uint word) {
     return vec2(int(word << 16u) >> 16, int(word) >> 16);
 }
-",
-        outline_corner!(),
-        r"
+"
+        ),
+        OUTLINE_CORNER,
+        mln_gfx::glsl_section!(
+            r"
 void main() {
     // Four vertices a segment, in the order of the instanced quad's corners. The draw's
     // first segment is its instance index (`RenderStaticData::pulled_quads_segments`).
@@ -791,6 +810,7 @@ void main() {
     v_pos = vec2(pos.x, paintParams.world_size.y - pos.y);
 }
 "
-    ),
+        ),
+    ],
     fragment: FILL_OUTLINE.fragment,
 };

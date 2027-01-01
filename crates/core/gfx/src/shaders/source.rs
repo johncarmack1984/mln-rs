@@ -147,10 +147,12 @@ impl VertexPrelude {
 /// `#ifndef`, `#else` and `#endif`).
 #[derive(Debug)]
 pub struct WgslSource {
-    pub vertex: Option<&'static str>,
-    pub fragment: Option<&'static str>,
-    /// What both stages read after the declarations.
-    pub prelude: Option<&'static str>,
+    /// Ordered sections of the vertex stage.
+    pub vertex: &'static [&'static str],
+    /// Ordered sections of the fragment stage.
+    pub fragment: &'static [&'static str],
+    /// Ordered sections that both stages read after the declarations.
+    pub prelude: &'static [&'static str],
 }
 
 /// A program's MSL, which `mln_mtl` compiles: its main functions and what
@@ -164,7 +166,8 @@ pub struct WgslSource {
 pub struct MslSource {
     pub vertex_main_function: &'static str,
     pub fragment_main_function: &'static str,
-    pub source: &'static str,
+    /// Ordered sections of the Metal library source.
+    pub source: &'static [&'static str],
     /// Whether its library compiles with fast math, Metal's default, which
     /// lets the compiler fuse and reorder floating-point operations.
     pub fast_math: bool,
@@ -181,14 +184,80 @@ pub struct HlslSource {
     pub fragment: &'static [&'static str],
 }
 
+/// One section of a GLSL shader, carrying raw GLSL when `glsl` is enabled
+/// (for offline Vulkan SPIR-V generation) and compile-time minified GLSL ES
+/// when `glsl-es` is enabled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GlslSection {
+    #[cfg(feature = "glsl")]
+    glsl: &'static str,
+    #[cfg(feature = "glsl-es")]
+    glsl_es: &'static str,
+}
+
+impl GlslSection {
+    /// Creates a section from raw Vulkan GLSL and GLSL ES texts, retaining
+    /// only the fields whose features are enabled.
+    #[must_use]
+    pub const fn from_parts(glsl: &'static str, glsl_es: &'static str) -> Self {
+        let _ = (glsl, glsl_es);
+        Self {
+            #[cfg(feature = "glsl")]
+            glsl,
+            #[cfg(feature = "glsl-es")]
+            glsl_es,
+        }
+    }
+
+    /// Creates a section carrying only raw Vulkan GLSL.
+    #[must_use]
+    pub const fn from_glsl(glsl: &'static str) -> Self {
+        Self::from_parts(glsl, "")
+    }
+
+    /// Creates a section carrying only GLSL ES text.
+    #[must_use]
+    pub const fn from_es(glsl_es: &'static str) -> Self {
+        Self::from_parts("", glsl_es)
+    }
+
+    /// The raw Vulkan GLSL text, or `""` when the `glsl` feature is off.
+    #[must_use]
+    pub const fn glsl(self) -> &'static str {
+        #[cfg(feature = "glsl")]
+        {
+            self.glsl
+        }
+        #[cfg(not(feature = "glsl"))]
+        {
+            ""
+        }
+    }
+
+    /// The GLSL ES text, or `""` when the `glsl-es` feature is off.
+    #[must_use]
+    pub const fn glsl_es(self) -> &'static str {
+        #[cfg(feature = "glsl-es")]
+        {
+            self.glsl_es
+        }
+        #[cfg(not(feature = "glsl-es"))]
+        {
+            ""
+        }
+    }
+}
+
 /// A program's GLSL, which `mln_glsl` composes
 /// for Vulkan. Its stages read the program's buffers,
 /// textures and attributes by the names of the declarations that the
 /// backend writes from the program.
 #[derive(Debug)]
 pub struct GlslSource {
-    pub vertex: &'static str,
-    pub fragment: &'static str,
+    /// Ordered sections of the vertex stage.
+    pub vertex: &'static [GlslSection],
+    /// Ordered sections of the fragment stage.
+    pub fragment: &'static [GlslSection],
 }
 
 impl GlslSource {
@@ -204,8 +273,10 @@ impl GlslSource {
 /// GL ES declarations name, and how those declarations qualify what it reads.
 #[derive(Debug)]
 pub struct GlslEsSource {
-    pub vertex: &'static str,
-    pub fragment: &'static str,
+    /// Ordered sections of the vertex stage.
+    pub vertex: &'static [GlslSection],
+    /// Ordered sections of the fragment stage.
+    pub fragment: &'static [GlslSection],
     pub declarations: &'static GlslEsDeclarations,
 }
 

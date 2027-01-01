@@ -1,10 +1,10 @@
 //! The GLSL (for Vulkan, OpenGL, and OpenGL ES) of the circles'
 //! program.
 
-use mln_engine::draw::ground::glsl::ground_visibility;
+use mln_engine::draw::ground::glsl::GROUND_VISIBILITY;
 use mln_gfx::shaders::block::UniformBlock;
 use mln_gfx::shaders::source::Precision::{Low, Medium};
-use mln_gfx::shaders::source::{GlslEsDeclarations, GlslEsSource, GlslSource};
+use mln_gfx::shaders::source::{GlslEsDeclarations, GlslEsSource, GlslSection, GlslSource};
 
 use super::ubo::{CircleDrawableUBO, CircleEvaluatedPropsUBO};
 
@@ -23,8 +23,7 @@ const CIRCLE_DECLARATIONS: GlslEsDeclarations = GlslEsDeclarations {
     highp_samplers: &["ground_depth", "feature_rows"],
 };
 
-const CIRCLE_VERTEX: &str = concat!(
-    ground_visibility!(),
+const CIRCLE_VERTEX: GlslSection = mln_gfx::glsl_section!(
     r"
 
 MLN_LOC(0) out highp vec2 v_extrude;
@@ -205,10 +204,11 @@ void main() {
     v_stroke_opacity = row_number(uint(a_feature), MLN_drawableVector_row_layout, 24u, MLN_drawableVector_stroke_opacity_t);
 #endif
 }
-",
+"
 );
 
-const CIRCLE_FRAGMENT: &str = r"
+const CIRCLE_FRAGMENT: GlslSection = mln_gfx::glsl_section!(
+    r"
 
 MLN_LOC(0) in highp vec2 v_extrude;
 MLN_LOC(1) in highp float v_antialiasblur;
@@ -311,8 +311,10 @@ void main() {
 #endif
     fragColor = mln_fog(mln_light(fragColor, ndotl, props.lighting_mix), gl_FragCoord.w);
 }
-";
+"
+);
 
-pub(crate) const CIRCLE: GlslSource = GlslSource { vertex: CIRCLE_VERTEX, fragment: CIRCLE_FRAGMENT };
+pub(crate) const CIRCLE: GlslSource =
+    GlslSource { vertex: &[GROUND_VISIBILITY, CIRCLE_VERTEX], fragment: &[CIRCLE_FRAGMENT] };
 
-pub(crate) const CIRCLE_ES: GlslEsSource = mln_gfx::glsl_es_source!(CIRCLE, &CIRCLE_DECLARATIONS);
+pub(crate) const CIRCLE_ES: GlslEsSource = CIRCLE.es(&CIRCLE_DECLARATIONS);

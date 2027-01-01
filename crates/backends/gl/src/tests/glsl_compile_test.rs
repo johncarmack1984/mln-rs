@@ -53,7 +53,8 @@ fn programs() -> impl Iterator<Item = (&'static Program, &'static GlslEsSource)>
 fn uniforms(source: &GlslEsSource) -> BTreeSet<String> {
     const PREFIX: &str = "HAS_UNIFORM_u_";
     let mut names = BTreeSet::new();
-    for glsl in [source.vertex, source.fragment] {
+    for section in source.vertex.iter().chain(source.fragment) {
+        let glsl = section.glsl_es();
         for (start, _) in glsl.match_indices(PREFIX) {
             let rest = &glsl[start + PREFIX.len()..];
             let end = rest.find(|c: char| !c.is_ascii_alphanumeric() && c != '_').unwrap_or(rest.len());
@@ -95,7 +96,7 @@ fn variants(program: &'static Program, source: &GlslEsSource) -> Vec<Variant> {
     if !program.properties.is_empty() {
         property_sets.push(program.properties);
     }
-    let has_tile_clip = [source.vertex, source.fragment].into_iter().any(|text| text.contains("TILE_CLIP"));
+    let has_tile_clip = source.vertex.iter().chain(source.fragment).any(|s| s.glsl_es().contains("TILE_CLIP"));
     let mut variants = Vec::new();
     for &variant in projection_variants(program) {
         for (i, &property_set) in property_sets.iter().enumerate() {

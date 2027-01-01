@@ -2,14 +2,15 @@
 
 use mln_gfx::shaders::source::MslSource;
 
-use crate::layers::pattern::msl::pattern_pos;
+use crate::layers::pattern::MSL_PATTERN_POS;
 
-pub(crate) const BACKGROUND_PATTERN: MslSource = mln_gfx::minify_msl_source!(MslSource {
+pub(crate) const BACKGROUND_PATTERN: MslSource = MslSource {
     vertex_main_function: r"vertexMain",
     fragment_main_function: r"fragmentMain",
-    source: concat!(
-        pattern_pos!(),
-        r"
+    source: &[
+        MSL_PATTERN_POS,
+        mln_gfx::minify_msl!(
+            r"
 
 struct FragmentStage {
     float4 position [[position, invariant]];
@@ -68,15 +69,17 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS)
 #endif
     return half4(mln_fog_at(mln_light(float4(mix(color1, color2, props.mix) * props.opacity), ndotl, props.lighting_mix, paintParams), in.position.w, in.position.xy, paintParams));
 }
-",
-    ),
+"
+        ),
+    ],
     fast_math: true,
-});
+};
 
-pub(crate) const BACKGROUND: MslSource = mln_gfx::minify_msl_source!(MslSource {
+pub(crate) const BACKGROUND: MslSource = MslSource {
     vertex_main_function: r"vertexMain",
     fragment_main_function: r"fragmentMain",
-    source: r"
+    source: &[mln_gfx::minify_msl!(
+        r"
 
 struct FragmentStage {
     float4 position [[position, invariant]];
@@ -102,6 +105,7 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS)
 #endif
     return half4(mln_fog_at(mln_light(float4(props.color * props.opacity), ndotl, props.lighting_mix, paintParams), in.position.w, in.position.xy, paintParams));
 }
-",
+"
+    )],
     fast_math: true,
-});
+};

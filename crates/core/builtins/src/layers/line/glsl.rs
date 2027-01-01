@@ -1,14 +1,15 @@
 //! The GLSL (for Vulkan, OpenGL, and OpenGL ES) of the lines'
 //! programs.
 
-use mln_engine::draw::shadow::glsl::shadow_sample;
+use mln_engine::draw::shadow::glsl::{ENDIF, IFDEF_SHADOWS, SHADOW_PROJECT, SHADOW_SAMPLE};
 use mln_gfx::shaders::block::{Block, UniformBlock};
 use mln_gfx::shaders::source::Precision::{self, Low, Medium};
-use mln_gfx::shaders::source::{GlslEsDeclarations, GlslEsSource, GlslSource};
+use mln_gfx::shaders::source::{GlslEsDeclarations, GlslEsSource, GlslSection, GlslSource};
 
 use super::ubo::{
     LineDrawableUBO, LineEvaluatedPropsUBO, LinePatternDrawableUBO, LinePatternTilePropsUBO, LineSDFDrawableUBO,
 };
+use crate::layers::tile_coverage::CLIP_GLSL;
 
 /// The precisions of the members of the lines' evaluated properties.
 const LINE_PROPS: [(&Block, Precision, &[&str]); 2] = [
@@ -72,22 +73,19 @@ const LINE_SDF_DECLARATIONS: GlslEsDeclarations = GlslEsDeclarations {
 };
 
 /// The line programs' `LINE_NORMAL_SCALE`.
-macro_rules! line_constants {
-    () => {
-        r#"
+const LINE_CONSTANTS: GlslSection = mln_gfx::glsl_section!(
+    r#"
 // The maximum allowed miter limit is 2.0 at the moment. The extrude normal is stored
 // in a byte (-128..127). We scale regular normals up to length 63, but there are also
 // "special" normals that have a bigger length (of up to 126 in this case).
 #define LINE_NORMAL_SCALE (1.0 / 63.0)
 
 "#
-    };
-}
+);
 
 /// Receiver derivatives must precede tile/antimeridian/depth discards.
-macro_rules! sample_line_shadow {
-    () => {
-        r"
+const SAMPLE_LINE_SHADOW: GlslSection = mln_gfx::glsl_section!(
+    r"
 #ifdef PROJECTION_GLOBE
     highp float ndotl = mln_globe_ndotl(v_globe_normal);
 #else
@@ -97,14 +95,10 @@ macro_rules! sample_line_shadow {
     highp float shadow_occlusion = shadow_occluded(v_shadow_coord, shadow.depth_bias, shadow.penumbra, ndotl > 0.0, true);
 #endif
 "
-    };
-}
+);
 
-/// Depth needs paint and coverage only. Shade surviving color fragments.
-macro_rules! finish_raised_line {
-    () => {
-        concat!(
-            r"
+const FINISH_RAISED_LINE_HEAD: GlslSection = mln_gfx::glsl_section!(
+    r"
 #if defined(TILE_CLIP) && !defined(PROJECTION_GLOBE)
     // Shift the half-open tile box [0, 8192) by 0.01 px via fwidth so pixel
     // centers on a tile seam land on the right/bottom tile rather than both
@@ -115,9 +109,12 @@ macro_rules! finish_raised_line {
         discard;
     }
 #endif
-#ifdef LINE_HEIGHT",
-            crate::layers::tile_coverage::clip_glsl!(),
-            r"
+#ifdef LINE_HEIGHT"
+);
+
+/// Depth needs paint and coverage only. Shade surviving color fragments.
+const FINISH_RAISED_LINE_TAIL: GlslSection = mln_gfx::glsl_section!(
+    r"
     // Depth is binary. Keep opaque paint inside the half-coverage
     // contour, including dash edges.
     if (props.line_pass != 0u) {
@@ -139,15 +136,12 @@ macro_rules! finish_raised_line {
 #ifdef LINE_HEIGHT
     fragColor *= props.raised_opacity;
 #endif
-"
-        )
-    };
 }
+"
+);
 
-macro_rules! line_geometry {
-    (Map, helpers) => { mln_engine::draw::shadow::glsl::shadow_project!() };
-    (Viewport, helpers) => {
-        r"
+const LINE_RIGHT: GlslSection = mln_gfx::glsl_section!(
+    r"
 // Project the incoming and outgoing tangents before choosing a join.
 // Homogeneous differences preserve direction across the camera plane.
 vec3 line_right(vec4 at, vec4 before, vec4 after, vec2 units, float side, float turn, float min_cos, vec2 lengths, float focal) {
@@ -177,15 +171,28 @@ vec3 line_right(vec4 at, vec4 before, vec4 after, vec2 units, float side, float 
     return vec3(right, along);
 }
 "
-    };
-    (Map, distance) => {
-        "    highp float linesofar = a_path.x - offset * a_path.y * adjustedThickness / ratio;\n"
-    };
-    (Viewport, distance) => {
-        "    highp float linesofar = a_path.x + (-normal.y * outset - offset) * sideways.z;\n"
-    };
-    (Map, project) => {
-        r"
+);
+
+const PROJECT_HEAD: GlslSection = mln_gfx::glsl_section!(
+    r"
+
+    // x is 1 if it's a round cap, 0 otherwise
+    // y is 1 if the normal points up, and -1 if it points down
+    // We store these in the least significant bit of a_pos_normal
+    mediump vec2 normal = pos_normal - 2.0 * pos;
+    normal.y = normal.y * 2.0 - 1.0;
+    v_normal = normal;
+
+    float halfwidth = width / 2.0;
+
+    float inset = gapwidth + (gapwidth > 0.0 ? ANTIALIASING : 0.0);
+    float outset = gapwidth + halfwidth * (gapwidth > 0.0 ? 2.0 : 1.0) + (halfwidth == 0.0 ? 0.0 : ANTIALIASING);
+
+"
+);
+
+const PROJECT_MAP: GlslSection = mln_gfx::glsl_section!(
+    r"
     vec2 a_extrude = vec2(a_data.xy);
     // Scale the extrusion vector down to a normal and then up by the line width
     // of this vertex.
@@ -225,9 +232,10 @@ vec3 line_right(vec4 at, vec4 before, vec4 after, vec2 units, float side, float 
 #endif
 #endif
 "
-    };
-    (Viewport, project) => {
-        r"
+);
+
+const PROJECT_VIEWPORT: GlslSection = mln_gfx::glsl_section!(
+    r"
     vec4 center = projectTileFor3D(pos, a_heights.y);
     vec4 before = projectTileFor3D(vec2(a_neighbors.xy), a_heights.x);
     vec4 after = projectTileFor3D(vec2(a_neighbors.zw), a_heights.z);
@@ -248,29 +256,10 @@ vec3 line_right(vec4 at, vec4 before, vec4 after, vec2 units, float side, float 
     v_tile_clip = vec4(4096.0);
 #endif
 "
-    };
-}
+);
 
-macro_rules! project_line {
-    ($kind:ident) => {
-        concat!(
-            r"
-
-    // x is 1 if it's a round cap, 0 otherwise
-    // y is 1 if the normal points up, and -1 if it points down
-    // We store these in the least significant bit of a_pos_normal
-    mediump vec2 normal = pos_normal - 2.0 * pos;
-    normal.y = normal.y * 2.0 - 1.0;
-    v_normal = normal;
-
-    float halfwidth = width / 2.0;
-
-    float inset = gapwidth + (gapwidth > 0.0 ? ANTIALIASING : 0.0);
-    float outset = gapwidth + halfwidth * (gapwidth > 0.0 ? 2.0 : 1.0) + (halfwidth == 0.0 ? 0.0 : ANTIALIASING);
-
-",
-            line_geometry!($kind, project),
-            r"
+const PROJECT_TAIL: GlslSection = mln_gfx::glsl_section!(
+    r"
 #ifdef LINE_HEIGHT
     v_tile_at = (extrudedPos - MLN_drawableVector_tile_part.xy) * MLN_drawableVector_tile_part.zw;
 #ifdef PROJECTION_GLOBE
@@ -307,17 +296,17 @@ macro_rules! project_line {
 
     v_width2 = vec2(outset, inset);
 "
-        )
-    };
-}
+);
 
-macro_rules! line_source {
-    ($kind:ident) => {
-        GlslSource {
-            vertex: concat!(
-                line_constants!(),
-                line_geometry!($kind, helpers),
-                r"
+const DISTANCE_MAP: GlslSection =
+    mln_gfx::glsl_section!("    highp float linesofar = a_path.x - offset * a_path.y * adjustedThickness / ratio;\n");
+const DISTANCE_VIEWPORT: GlslSection =
+    mln_gfx::glsl_section!("    highp float linesofar = a_path.x + (-normal.y * outset - offset) * sideways.z;\n");
+
+const CLOSE_BRACE: GlslSection = mln_gfx::glsl_section!("}\n");
+
+const LINE_VERTEX_HEAD: GlslSection = mln_gfx::glsl_section!(
+    r"
 
 MLN_LOC(0) out vec2 v_normal;
 MLN_LOC(1) out vec2 v_width2;
@@ -397,14 +386,15 @@ void main() {
     float ANTIALIASING = 1.0 / paintParams.pixel_ratio / 2.0;
 
     vec2 pos_normal = vec2(a_pos_normal);
-    vec2 pos = floor(pos_normal * 0.5);",
-                project_line!($kind),
-                r"}
-",
-            ),
-            fragment: concat!(
-                shadow_sample!(),
-                r"
+    vec2 pos = floor(pos_normal * 0.5);"
+);
+
+const LINE_FRAGMENT: &[GlslSection] = &[
+    IFDEF_SHADOWS,
+    SHADOW_SAMPLE,
+    ENDIF,
+    mln_gfx::glsl_section!(
+        r"
 
 MLN_LOC(0) in vec2 v_normal;
 MLN_LOC(1) in vec2 v_width2;
@@ -440,9 +430,11 @@ MLN_LOC(8) in highp vec2 v_tile_at;
 MLN_LOC(9) in highp vec3 v_shadow_coord;
 #endif
 
-void main() {",
-                sample_line_shadow!(),
-                r"
+void main() {"
+    ),
+    SAMPLE_LINE_SHADOW,
+    mln_gfx::glsl_section!(
+        r"
 #ifdef PROJECTION_GLOBE
     if (clippedAtAntimeridian(v_tile_x)) {
         discard;
@@ -483,24 +475,38 @@ void main() {",
     float blur2 = (blur + 1.0 / paintParams.pixel_ratio) * v_gamma_scale;
     float alpha = clamp(min(dist - (v_width2.t - blur2), v_width2.s - dist) / blur2, 0.0, 1.0);
 
-",
-                finish_raised_line!(),
-                r"}
-",
-            ),
-        }
-    };
-}
+"
+    ),
+    FINISH_RAISED_LINE_HEAD,
+    CLIP_GLSL,
+    FINISH_RAISED_LINE_TAIL,
+];
 
-pub(crate) const LINE: GlslSource = line_source!(Map);
-pub(crate) const LINE_VIEWPORT: GlslSource = line_source!(Viewport);
+pub(crate) const LINE: GlslSource = GlslSource {
+    vertex: &[
+        LINE_CONSTANTS,
+        IFDEF_SHADOWS,
+        SHADOW_PROJECT,
+        ENDIF,
+        LINE_VERTEX_HEAD,
+        PROJECT_HEAD,
+        PROJECT_MAP,
+        PROJECT_TAIL,
+        CLOSE_BRACE,
+    ],
+    fragment: LINE_FRAGMENT,
+};
 
-pub(crate) const LINE_ES: GlslEsSource = mln_gfx::glsl_es_source!(LINE, &LINE_DECLARATIONS);
-pub(crate) const LINE_VIEWPORT_ES: GlslEsSource = mln_gfx::glsl_es_source!(LINE_VIEWPORT, &LINE_DECLARATIONS);
+pub(crate) const LINE_VIEWPORT: GlslSource = GlslSource {
+    vertex: &[LINE_CONSTANTS, LINE_RIGHT, LINE_VERTEX_HEAD, PROJECT_HEAD, PROJECT_VIEWPORT, PROJECT_TAIL, CLOSE_BRACE],
+    fragment: LINE_FRAGMENT,
+};
 
-macro_rules! line_phase {
-    () => {
-        r"
+pub(crate) const LINE_ES: GlslEsSource = LINE.es(&LINE_DECLARATIONS);
+pub(crate) const LINE_VIEWPORT_ES: GlslEsSource = LINE_VIEWPORT.es(&LINE_DECLARATIONS);
+
+const LINE_PHASE: GlslSection = mln_gfx::glsl_section!(
+    r"
 // Each block holds 256 * 256 tile units. Reduce between multiplies
 // to keep the fractional repeat at high zoom.
 highp float line_phase(highp float blocks, highp float period) {
@@ -509,16 +515,10 @@ highp float line_phase(highp float blocks, highp float period) {
     return mod(mod(part, period) * 256.0, period) / period;
 }
 "
-    };
-}
+);
 
-macro_rules! line_pattern_source {
-    ($kind:ident) => {
-        GlslSource {
-            vertex: concat!(
-                line_constants!(),
-                line_geometry!($kind, helpers),
-                r"
+const LINE_PATTERN_VERTEX_HEAD: GlslSection = mln_gfx::glsl_section!(
+    r"
 
 MLN_LOC(0) out vec2 v_normal;
 MLN_LOC(1) out vec2 v_width2;
@@ -605,19 +605,24 @@ void main() {
     float ANTIALIASING = 1.0 / paintParams.pixel_ratio / 2.0;
 
     vec2 pos_normal = vec2(a_pos_normal);
-    vec2 pos = floor(pos_normal * 0.5);",
-                project_line!($kind),
-                line_geometry!($kind, distance),
-                r"
+    vec2 pos = floor(pos_normal * 0.5);"
+);
+
+const LINE_PATTERN_VERTEX_TAIL: GlslSection = mln_gfx::glsl_section!(
+    r"
     v_blocks = a_path.z;
     v_linesofar = linesofar;
 }
-",
-            ),
-            fragment: concat!(
-                shadow_sample!(),
-                line_phase!(),
-                r"#ifdef GL_ES
+"
+);
+
+const LINE_PATTERN_FRAGMENT: &[GlslSection] = &[
+    IFDEF_SHADOWS,
+    SHADOW_SAMPLE,
+    ENDIF,
+    LINE_PHASE,
+    mln_gfx::glsl_section!(
+        r"#ifdef GL_ES
 precision highp float;
 #endif
 
@@ -660,9 +665,11 @@ MLN_LOC(11) in highp vec2 v_tile_at;
 MLN_LOC(12) in highp vec3 v_shadow_coord;
 #endif
 
-void main() {",
-                sample_line_shadow!(),
-                r"
+void main() {"
+    ),
+    SAMPLE_LINE_SHADOW,
+    mln_gfx::glsl_section!(
+        r"
 #ifdef PROJECTION_GLOBE
     if (clippedAtAntimeridian(v_tile_x)) {
         discard;
@@ -758,30 +765,48 @@ void main() {",
 
     vec4 color = mix(color_a, color_b, fade);
 
-",
-                finish_raised_line!(),
-                r"}
-",
-            ),
-        }
-    };
-}
+"
+    ),
+    FINISH_RAISED_LINE_HEAD,
+    CLIP_GLSL,
+    FINISH_RAISED_LINE_TAIL,
+];
 
-pub(crate) const LINE_PATTERN: GlslSource = line_pattern_source!(Map);
-pub(crate) const LINE_PATTERN_VIEWPORT: GlslSource = line_pattern_source!(Viewport);
+pub(crate) const LINE_PATTERN: GlslSource = GlslSource {
+    vertex: &[
+        LINE_CONSTANTS,
+        IFDEF_SHADOWS,
+        SHADOW_PROJECT,
+        ENDIF,
+        LINE_PATTERN_VERTEX_HEAD,
+        PROJECT_HEAD,
+        PROJECT_MAP,
+        PROJECT_TAIL,
+        DISTANCE_MAP,
+        LINE_PATTERN_VERTEX_TAIL,
+    ],
+    fragment: LINE_PATTERN_FRAGMENT,
+};
 
-pub(crate) const LINE_PATTERN_ES: GlslEsSource = mln_gfx::glsl_es_source!(LINE_PATTERN, &LINE_PATTERN_DECLARATIONS);
-pub(crate) const LINE_PATTERN_VIEWPORT_ES: GlslEsSource =
-    mln_gfx::glsl_es_source!(LINE_PATTERN_VIEWPORT, &LINE_PATTERN_DECLARATIONS);
+pub(crate) const LINE_PATTERN_VIEWPORT: GlslSource = GlslSource {
+    vertex: &[
+        LINE_CONSTANTS,
+        LINE_RIGHT,
+        LINE_PATTERN_VERTEX_HEAD,
+        PROJECT_HEAD,
+        PROJECT_VIEWPORT,
+        PROJECT_TAIL,
+        DISTANCE_VIEWPORT,
+        LINE_PATTERN_VERTEX_TAIL,
+    ],
+    fragment: LINE_PATTERN_FRAGMENT,
+};
 
-macro_rules! line_sdf_source {
-    ($kind:ident) => {
-        GlslSource {
-            vertex: concat!(
-                line_constants!(),
-                line_phase!(),
-                line_geometry!($kind, helpers),
-                r"
+pub(crate) const LINE_PATTERN_ES: GlslEsSource = LINE_PATTERN.es(&LINE_PATTERN_DECLARATIONS);
+pub(crate) const LINE_PATTERN_VIEWPORT_ES: GlslEsSource = LINE_PATTERN_VIEWPORT.es(&LINE_PATTERN_DECLARATIONS);
+
+const LINE_SDF_VERTEX_HEAD: GlslSection = mln_gfx::glsl_section!(
+    r"
 
 MLN_LOC(0) out vec2 v_normal;
 MLN_LOC(1) out vec2 v_width2;
@@ -879,10 +904,11 @@ void main() {
     float ANTIALIASING = 1.0 / paintParams.pixel_ratio / 2.0;
 
     vec2 pos_normal = vec2(a_pos_normal);
-    vec2 pos = floor(pos_normal * 0.5);",
-                project_line!($kind),
-                line_geometry!($kind, distance),
-                r"
+    vec2 pos = floor(pos_normal * 0.5);"
+);
+
+const LINE_SDF_VERTEX_TAIL: GlslSection = mln_gfx::glsl_section!(
+    r"
     highp vec2 patternscale_a;
     highp vec2 patternscale_b;
     highp float tex_y_a;
@@ -907,11 +933,15 @@ void main() {
     v_tex_a.x += line_phase(a_path.z, floorwidth / patternscale_a.x);
     v_tex_b.x += line_phase(a_path.z, floorwidth / patternscale_b.x);
 }
-",
-            ),
-            fragment: concat!(
-                shadow_sample!(),
-                r"
+"
+);
+
+const LINE_SDF_FRAGMENT: &[GlslSection] = &[
+    IFDEF_SHADOWS,
+    SHADOW_SAMPLE,
+    ENDIF,
+    mln_gfx::glsl_section!(
+        r"
 
 MLN_LOC(0) in vec2 v_normal;
 MLN_LOC(1) in vec2 v_width2;
@@ -957,9 +987,11 @@ MLN_LOC(13) in highp vec3 v_shadow_coord;
 MLN_LOC(10) flat in highp float v_dash_width;
 #endif
 
-void main() {",
-                sample_line_shadow!(),
-                r"
+void main() {"
+    ),
+    SAMPLE_LINE_SHADOW,
+    mln_gfx::glsl_section!(
+        r"
 #ifdef PROJECTION_GLOBE
     if (clippedAtAntimeridian(v_tile_x)) {
         discard;
@@ -1001,8 +1033,8 @@ void main() {",
     // Calculate the distance of the pixel from the line in pixels.
     float dist = length(v_normal) * v_width2.x;
 
-    // Calculate the antialiasing fade factor. This is either when fading in the
-    // line in case of an offset line (`v_width2.y`) or when fading out (`v_width2.x`)
+    // Calculate the antialiasing fade factor. This is either when fading in
+    // the line in case of an offset line (`v_width2.y`) or when fading out (`v_width2.x`)
     float blur2 = (blur + 1.0 / paintParams.pixel_ratio) * v_gamma_scale;
 
     float fade = MLN_tilePropsVector_mix;
@@ -1025,18 +1057,44 @@ void main() {",
     float alpha = clamp(min(dist - (v_width2.y - blur2), v_width2.x - dist) / blur2, 0.0, 1.0) *
                   smoothstep(0.5 - sdfgamma / floorwidth, 0.5 + sdfgamma / floorwidth, sdfdist);
 
-",
-                finish_raised_line!(),
-                r"}
-",
-            ),
-        }
-    };
-}
+"
+    ),
+    FINISH_RAISED_LINE_HEAD,
+    CLIP_GLSL,
+    FINISH_RAISED_LINE_TAIL,
+];
 
-pub(crate) const LINE_SDF: GlslSource = line_sdf_source!(Map);
-pub(crate) const LINE_SDF_VIEWPORT: GlslSource = line_sdf_source!(Viewport);
+pub(crate) const LINE_SDF: GlslSource = GlslSource {
+    vertex: &[
+        LINE_CONSTANTS,
+        LINE_PHASE,
+        IFDEF_SHADOWS,
+        SHADOW_PROJECT,
+        ENDIF,
+        LINE_SDF_VERTEX_HEAD,
+        PROJECT_HEAD,
+        PROJECT_MAP,
+        PROJECT_TAIL,
+        DISTANCE_MAP,
+        LINE_SDF_VERTEX_TAIL,
+    ],
+    fragment: LINE_SDF_FRAGMENT,
+};
 
-pub(crate) const LINE_SDF_ES: GlslEsSource = mln_gfx::glsl_es_source!(LINE_SDF, &LINE_SDF_DECLARATIONS);
-pub(crate) const LINE_SDF_VIEWPORT_ES: GlslEsSource =
-    mln_gfx::glsl_es_source!(LINE_SDF_VIEWPORT, &LINE_SDF_DECLARATIONS);
+pub(crate) const LINE_SDF_VIEWPORT: GlslSource = GlslSource {
+    vertex: &[
+        LINE_CONSTANTS,
+        LINE_PHASE,
+        LINE_RIGHT,
+        LINE_SDF_VERTEX_HEAD,
+        PROJECT_HEAD,
+        PROJECT_VIEWPORT,
+        PROJECT_TAIL,
+        DISTANCE_VIEWPORT,
+        LINE_SDF_VERTEX_TAIL,
+    ],
+    fragment: LINE_SDF_FRAGMENT,
+};
+
+pub(crate) const LINE_SDF_ES: GlslEsSource = LINE_SDF.es(&LINE_SDF_DECLARATIONS);
+pub(crate) const LINE_SDF_VIEWPORT_ES: GlslEsSource = LINE_SDF_VIEWPORT.es(&LINE_SDF_DECLARATIONS);

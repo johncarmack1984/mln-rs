@@ -29,7 +29,7 @@ fn programs() -> impl Iterator<Item = (&'static Program, &'static WgslSource)> {
 fn uniforms(source: &WgslSource) -> BTreeSet<String> {
     const PREFIX: &str = "HAS_UNIFORM_u_";
     let mut names = BTreeSet::new();
-    for text in [source.prelude, source.vertex, source.fragment].into_iter().flatten() {
+    for text in source.prelude.iter().chain(source.vertex).chain(source.fragment) {
         for (start, _) in text.match_indices(PREFIX) {
             let rest = &text[start + PREFIX.len()..];
             let end = rest.find(|c: char| !c.is_ascii_alphanumeric() && c != '_').unwrap_or(rest.len());
@@ -95,17 +95,21 @@ fn every_program_compiles() {
                 .into_iter()
                 .map(|define| plain[0].clone().with_define(program.define(define)));
             let tile_clip = (!variant.is_globe()
-                && [source.vertex, source.fragment].into_iter().flatten().any(|text| text.contains("TILE_CLIP")))
+                && source.vertex.iter().chain(source.fragment).any(|text| text.contains("TILE_CLIP")))
             .then(|| plain.clone().into_iter().map(|key| key.with_define(program.define("TILE_CLIP"))))
             .into_iter()
             .flatten();
             for key in plain.clone().into_iter().chain(defined).chain(tile_clip) {
                 match compile(device, index_table.layout(), &key, source) {
                     Ok(compiled) => {
-                        let text = [Some(PRELUDE), source.prelude, source.vertex, source.fragment];
+                        let has_global_index = std::iter::once(PRELUDE)
+                            .chain(source.prelude.iter().copied())
+                            .chain(source.vertex.iter().copied())
+                            .chain(source.fragment.iter().copied())
+                            .any(|text| text.contains("globalIndex"));
                         assert_eq!(
                             compiled.index_group().is_some(),
-                            text.into_iter().flatten().any(|text| text.contains("globalIndex")),
+                            has_global_index,
                             "{} binds globalIndex in a group of its own",
                             program.name
                         );

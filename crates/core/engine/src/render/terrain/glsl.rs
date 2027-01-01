@@ -1,21 +1,16 @@
 //! The GLSL (for Vulkan, OpenGL, and OpenGL ES) of the terrain's
 //! programs, and the snippets of the ground that other programs include.
 
-use mln_gfx::shaders::source::{GlslEsDeclarations, GlslEsSource, GlslSource};
+use mln_gfx::shaders::source::{GlslEsDeclarations, GlslEsSource, GlslSection, GlslSource};
 
 /// The DEM, which GL ES samples at `highp`.
 pub const TERRAIN_DECLARATIONS: GlslEsDeclarations =
     GlslEsDeclarations { highp_samplers: &["ground_dem"], ..GlslEsDeclarations::DEFAULT };
 
-/// The height rule of `crate::tile::dem`, over the DEM tile a draw reads: its
-/// RGBA8 texels behind a two-texel border, decoded by the terrain's uniform
-/// block, `terrain`. A macro, so that `concat!` puts it in the vertex stages
-/// that read the DEM.
-#[doc(hidden)]
-#[macro_export]
-macro_rules! terrain_glsl_ground_height {
-    () => {
-        r"
+/// The surface's and the probe's vertex prelude: the height rule of
+/// `crate::tile::dem` over the DEM tile a draw reads, plus `surface_height`.
+pub const TERRAIN_PROPS: GlslSection = mln_gfx::glsl_section!(concat!(
+    r"
 
 // The height in meters of the DEM's bordered texel at `texel`, clamped to the
 // texture, decoded by `terrain`.
@@ -46,19 +41,8 @@ highp float ground_height(highp vec2 pos, highp vec4 dem_coords) {
     highp float bottom = bl * (1.0 - f.x) + br * f.x;
     return (top * (1.0 - f.y) + bottom * f.y) * terrain.exaggeration;
 }
-"
-    };
-}
-
-/// The surface's and the probe's vertex prelude: the height rule, and the
-/// height of the surface's vertices.
-#[doc(hidden)]
-#[macro_export]
-macro_rules! terrain_glsl_terrain_props {
-    () => {
-        concat!(
-            $crate::terrain_glsl_ground_height!(),
-            r"
+",
+    r"
 
 // The height of the surface's vertex at `pos`, in tile units of a tile that
 // reads its DEM at `dem_coords`: the ground's, or sea level at a pole.
@@ -69,33 +53,11 @@ highp float surface_height(highp vec2 pos, highp vec4 dem_coords) {
     return ground_height(pos, dem_coords);
 }
 "
-        )
-    };
-}
-pub(crate) use crate::terrain_glsl_terrain_props as terrain_props;
+));
 
-/// Builds a GLSL terrain surface shader ([`GlslSource`]): with no arguments for
-/// plain drapes, or with `($vertex_outs, $vertex_extra, $fragment_ins, $defs,
-/// $shade)` to inject extra varyings, vertex computations (`pos`, `tile_pos`),
-/// fragment helpers, and shading that defines `vec4 shaded`.
 #[doc(hidden)]
-#[macro_export]
-macro_rules! terrain_glsl_surface {
-    () => {
-        $crate::terrain_glsl_surface!(
-            "",
-            "",
-            "",
-            "",
-            "    vec4 shaded = texture(u_drape, v_drape_pos);\n"
-        )
-    };
-    ($vertex_outs:expr, $vertex_extra:expr, $fragment_ins:expr, $defs:expr, $shade:expr) => {
-        mln_gfx::shaders::source::GlslSource {
-            vertex: concat!(
-                $crate::terrain_glsl_terrain_props!(),
-                $crate::shadow_glsl_project!(),
-                r"
+pub const SURFACE_SLOPE: GlslSection = mln_gfx::glsl_section!(
+    r"
 #ifdef LIGHTING
 highp vec2 surface_slope(highp vec2 pos, highp vec4 dem_coords, highp vec4 dem_scale, highp float tile_y) {
     highp float dim = dem_coords.w;
@@ -141,9 +103,12 @@ MLN_LOC(1) out highp vec4 v_shadow_coord;
 #ifdef LIGHTING
 MLN_LOC(2) out highp float v_ndotl;
 #endif
-",
-                $vertex_outs,
-                r"
+"
+);
+
+#[doc(hidden)]
+pub const SURFACE_VERTEX_HEAD: GlslSection = mln_gfx::glsl_section!(
+    r"
 
 void main() {
     vec2 pos = vec2(a_pos.xy);
@@ -162,9 +127,12 @@ void main() {
 #else
     v_drape_pos = drape_pos;
 #endif
-",
-                $vertex_extra,
-                r"
+"
+);
+
+#[doc(hidden)]
+pub const SURFACE_VERTEX_TAIL: GlslSection = mln_gfx::glsl_section!(
+    r"
 #ifdef SHADOWS
 #ifdef PROJECTION_GLOBE
     highp vec3 radial = normalize(MLN_PROJECTION_anchor.xyz + projectToSphere(pos + MLN_PROJECTION_translate, pos));
@@ -202,10 +170,11 @@ void main() {
 #endif
 }
 "
-            ),
-            fragment: concat!(
-                $crate::shadow_glsl_sample!(),
-                r"
+);
+
+#[doc(hidden)]
+pub const SURFACE_FRAGMENT_HEAD: GlslSection = mln_gfx::glsl_section!(
+    r"
 
 MLN_LOC(0) in highp vec2 v_drape_pos;
 #ifdef SHADOWS
@@ -214,17 +183,12 @@ MLN_LOC(1) in highp vec4 v_shadow_coord;
 #ifdef LIGHTING
 MLN_LOC(2) in highp float v_ndotl;
 #endif
-",
-                $fragment_ins,
-                r"
+"
+);
 
-",
-                $defs,
-                r"
-void main() {
-",
-                $shade,
-                r"
+#[doc(hidden)]
+pub const SURFACE_LIGHTING: GlslSection = mln_gfx::glsl_section!(
+    r"
 #ifdef SHADOWS
     highp float daylight = v_shadow_coord.w;
     highp float occluded = shadow_occluded(v_shadow_coord.xyz, terrain.light_direct.w, terrain.shadow_filter.x, daylight > 0.0, true) * daylight;
@@ -247,7 +211,47 @@ void main() {
     fragColor = mln_fog(shaded, gl_FragCoord.w);
 }
 "
-            ),
+);
+
+/// Builds a GLSL terrain surface shader ([`GlslSource`]): with no arguments for
+/// plain drapes, or with `($vertex_outs, $vertex_extra, $fragment_ins,
+/// [$defs...], $shade)` to inject extra varyings, vertex computations (`pos`,
+/// `tile_pos`), fragment helper sections, and shading that defines `vec4 shaded`.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! terrain_glsl_surface {
+    () => {
+        $crate::terrain_glsl_surface!(
+            "",
+            "",
+            "",
+            [],
+            "    vec4 shaded = texture(u_drape, v_drape_pos);\n"
+        )
+    };
+    ($vertex_outs:expr, $vertex_extra:expr, $fragment_ins:expr, [$($def:expr),* $(,)?], $shade:expr) => {
+        mln_gfx::shaders::source::GlslSource {
+            vertex: &[
+                $crate::shaders::terrain::glsl::TERRAIN_PROPS,
+                $crate::draw::shadow::glsl::IFDEF_SHADOWS,
+                $crate::draw::shadow::glsl::SHADOW_PROJECT,
+                $crate::draw::shadow::glsl::ENDIF,
+                $crate::shaders::terrain::glsl::SURFACE_SLOPE,
+                mln_gfx::glsl_section!($vertex_outs),
+                $crate::shaders::terrain::glsl::SURFACE_VERTEX_HEAD,
+                mln_gfx::glsl_section!($vertex_extra),
+                $crate::shaders::terrain::glsl::SURFACE_VERTEX_TAIL,
+            ],
+            fragment: &[
+                $crate::draw::shadow::glsl::IFDEF_SHADOWS,
+                $crate::draw::shadow::glsl::SHADOW_SAMPLE,
+                $crate::draw::shadow::glsl::ENDIF,
+                $crate::shaders::terrain::glsl::SURFACE_FRAGMENT_HEAD,
+                mln_gfx::glsl_section!(concat!($fragment_ins, "\n\n")),
+                $($def,)*
+                mln_gfx::glsl_section!(concat!("\nvoid main() {\n", $shade)),
+                $crate::shaders::terrain::glsl::SURFACE_LIGHTING,
+            ],
         }
     };
 }
@@ -258,15 +262,16 @@ void main() {
 /// GL stores the drape's rows bottom first, so GL samples it at `1 - v`.
 pub(crate) const TERRAIN: GlslSource = terrain_glsl_surface!();
 
-pub(crate) const TERRAIN_ES: GlslEsSource = mln_gfx::glsl_es_source!(TERRAIN, &TERRAIN_DECLARATIONS);
+pub(crate) const TERRAIN_ES: GlslEsSource = TERRAIN.es(&TERRAIN_DECLARATIONS);
 
 /// The ground's depth: the surface's grid, raised and projected as
 /// `TERRAIN` does, writing each pixel's eye distance, an `f32`'s bits,
 /// least significant byte first, as the texel's channels.
 pub(crate) const TERRAIN_DEPTH: GlslSource = GlslSource {
-    vertex: concat!(
-        terrain_props!(),
-        r"
+    vertex: &[
+        TERRAIN_PROPS,
+        mln_gfx::glsl_section!(
+            r"
 
 // The eye distance, which interpolates exactly across a triangle.
 MLN_LOC(0) out highp float v_distance;
@@ -279,8 +284,10 @@ void main() {
     v_distance = gl_Position.w;
 }
 "
-    ),
-    fragment: r"
+        ),
+    ],
+    fragment: &[mln_gfx::glsl_section!(
+        r"
 
 MLN_LOC(0) in highp float v_distance;
 
@@ -289,7 +296,8 @@ void main() {
     highp uvec4 bytes = uvec4(bits, bits >> 8u, bits >> 16u, bits >> 24u) & uvec4(255u);
     fragColor = vec4(bytes) / 255.0;
 }
-",
+"
+    )],
 };
 
-pub(crate) const TERRAIN_DEPTH_ES: GlslEsSource = mln_gfx::glsl_es_source!(TERRAIN_DEPTH, &TERRAIN_DECLARATIONS);
+pub(crate) const TERRAIN_DEPTH_ES: GlslEsSource = TERRAIN_DEPTH.es(&TERRAIN_DECLARATIONS);

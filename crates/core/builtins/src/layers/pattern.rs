@@ -18,13 +18,10 @@ pub(crate) fn pattern_pixel_coord(tile_id: &UnwrappedTileID, int_zoom: u8) -> ([
     (pixel.map(|pixel| (pixel >> 16) as f32), pixel.map(|pixel| (pixel & 0xFFFF) as f32))
 }
 
-/// The WGSL snippets.
-pub(crate) mod wgsl {
-    /// `get_pattern_pos`, the position in a pattern of a point in a tile, for
-    /// the programs that draw a pattern.
-    macro_rules! pattern_pos {
-        () => {
-            r"
+/// `get_pattern_pos`, the position in a pattern of a point in a tile, for
+/// the programs that draw a pattern.
+pub(crate) const WGSL_PATTERN_POS: &str = mln_gfx::minify_wgsl!(
+    r"
 // Get pattern position for texture atlas lookups
 fn get_pattern_pos(pixel_coord_upper: vec2<f32>, pixel_coord_lower: vec2<f32>,
                    pattern_size: vec2<f32>, tile_units_to_pixels: f32, pos: vec2<f32>) -> vec2<f32> {
@@ -34,19 +31,11 @@ fn get_pattern_pos(pixel_coord_upper: vec2<f32>, pixel_coord_lower: vec2<f32>,
     return (tile_units_to_pixels * pos + offset) / pattern_size;
 }
 "
-        };
-    }
-    pub(crate) use pattern_pos;
-}
+);
 
-/// The MSL snippets.
-#[rustfmt::skip]
-pub(crate) mod msl {
-/// `get_pattern_pos`, the position in a pattern of a point in a tile, for
-/// the programs that draw a pattern.
-macro_rules! pattern_pos {
-    () => {
-        r"
+/// `get_pattern_pos` in MSL.
+pub(crate) const MSL_PATTERN_POS: &str = mln_gfx::minify_msl!(
+    r"
 // Unpack pattern position
 inline float2 get_pattern_pos(const float2 pixel_coord_upper, const float2 pixel_coord_lower,
                      const float2 pattern_size, const float tile_units_to_pixels, const float2 pos) {
@@ -54,19 +43,11 @@ inline float2 get_pattern_pos(const float2 pixel_coord_upper, const float2 pixel
     return (tile_units_to_pixels * pos + offset) / pattern_size;
 }
 "
-    };
-}
-pub(crate) use pattern_pos;
-}
+);
 
-/// The GLSL (for Vulkan, OpenGL, and OpenGL ES) snippets.
-#[rustfmt::skip]
-pub(crate) mod glsl {
-/// `get_pattern_pos`, the position in a pattern of a point in a tile, for
-/// the programs that draw a pattern.
-macro_rules! pattern_pos {
-    () => {
-        r"
+/// `get_pattern_pos` in GLSL / GLSL ES.
+pub(crate) const GLSL_PATTERN_POS: mln_gfx::shaders::source::GlslSection = mln_gfx::glsl_section!(
+    r"
 // The offset depends on how many pixels are between the world origin and the edge of the tile:
 // vec2 offset = mod(pixel_coord, size)
 //
@@ -84,10 +65,7 @@ vec2 get_pattern_pos(const vec2 pixel_coord_upper, const vec2 pixel_coord_lower,
     return (tile_units_to_pixels * pos + offset) / pattern_size;
 }
 "
-    };
-}
-pub(crate) use pattern_pos;
-}
+);
 
 /// Reduce the two 16-bit halves separately to retain precision at high zoom.
 pub(crate) const HLSL_PATTERN_POS: &str = mln_gfx::minify_hlsl!(

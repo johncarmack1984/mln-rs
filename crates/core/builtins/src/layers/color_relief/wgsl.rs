@@ -2,8 +2,8 @@
 
 use mln_gfx::shaders::source::WgslSource;
 
-pub(crate) const COLOR_RELIEF: WgslSource = mln_gfx::minify_wgsl_source!(WgslSource {
-    vertex: Some(
+pub(crate) const COLOR_RELIEF: WgslSource = WgslSource {
+    vertex: &[mln_gfx::minify_wgsl!(
         r"
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
@@ -36,9 +36,9 @@ fn main(in: VertexInput) -> VertexOutput {
 
     return out;
 }
-",
-    ),
-    fragment: Some(
+"
+    )],
+    fragment: &[mln_gfx::minify_wgsl!(
         r"
 struct FragmentInput {
     @builtin(position) position: vec4<f32>,
@@ -152,7 +152,7 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
 #endif
     return mln_fog_at(mln_light(color * props.opacity, ndotl, props.lighting_mix), in.position.w, in.position.xy);
 }
-",
-    ),
-    prelude: None,
-});
+"
+    )],
+    prelude: &[],
+};

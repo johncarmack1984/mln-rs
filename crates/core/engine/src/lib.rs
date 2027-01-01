@@ -62,7 +62,6 @@ pub use target::{AcquiredFrame, DiscardFrameError, ReleaseFrameError, RingPlan};
 #[doc(hidden)]
 pub mod __private {
     pub use mln_gfx;
-    pub use mln_plugin;
     pub use mln_style;
     pub use mln_wire;
 }

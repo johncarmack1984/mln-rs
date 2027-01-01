@@ -1,22 +1,23 @@
 //! The WGSL of the lines' programs.
 
-use mln_engine::draw::shadow::wgsl::shadow_sample;
+use mln_engine::draw::shadow::wgsl::{SHADOW_PROJECT, SHADOW_SAMPLE};
 use mln_gfx::shaders::source::WgslSource;
 
+use crate::layers::tile_coverage::CLIP_WGSL;
+
 /// The line programs' `LINE_NORMAL_SCALE`.
-macro_rules! line_constants {
-    () => {
-        r"
+const LINE_CONSTANTS: &str = mln_gfx::minify_wgsl!(
+    r"
 const LINE_NORMAL_SCALE: f32 = 1.0 / 63.0;  // 1.0 / (127 / 2)
 
 "
-    };
-}
+);
 
-macro_rules! line_geometry {
-    (Map, helpers) => { mln_engine::draw::shadow::wgsl::shadow_project!() };
-    (Viewport, helpers) => {
-        r"
+const IFDEF_SHADOWS: &str = "#ifdef SHADOWS\n";
+const ENDIF: &str = "#endif\n";
+
+const LINE_RIGHT: &str = mln_gfx::minify_wgsl!(
+    r"
 // Project the incoming and outgoing tangents before choosing a join.
 // Homogeneous differences preserve direction across the camera plane.
 fn line_right(at: vec4<f32>, before: vec4<f32>, after: vec4<f32>, units: vec2<f32>, side: f32, turn: f32, min_cos: f32, lengths: vec2<f32>, focal: f32) -> vec3<f32> {
@@ -46,15 +47,11 @@ fn line_right(at: vec4<f32>, before: vec4<f32>, after: vec4<f32>, units: vec2<f3
     return vec3<f32>(right, along);
 }
 "
-    };
-    (Map, distance) => {
-        "    let v_linesofar = in.path.x - offset * in.path.y * adjustedThickness / ratio;\n"
-    };
-    (Viewport, distance) => {
-        "    let v_linesofar = in.path.x + (-v_normal.y * outset - offset) * sideways.z;\n"
-    };
-    (Map, project) => {
-        r"
+);
+
+const PROJECT_MAP: &str = mln_gfx::minify_wgsl!(
+    r"
+    let ratio = max(drawable.ratio, 1e-6);
     let a_extrude = vec2<f32>(in.data.xy);
     let dist = outset * a_extrude * LINE_NORMAL_SCALE;
 
@@ -93,11 +90,12 @@ fn line_right(at: vec4<f32>, before: vec4<f32>, after: vec4<f32>, units: vec2<f3
     out.v_tile_clip = vec4<f32>(pos.x + d.x, (8192.0 - pos.x) - d.x, pos.y + d.y, (8192.0 - pos.y) - d.y);
 #endif
 #endif
-
 "
-    };
-    (Viewport, project) => {
-        r"
+);
+
+const PROJECT_VIEWPORT: &str = mln_gfx::minify_wgsl!(
+    r"
+    let ratio = max(drawable.ratio, 1e-6);
     let projection = projectionVector[globalIndex.value];
     let center = projectTileFor3D(pos, in.heights.y, projection);
     let before = projectTileFor3D(vec2<f32>(in.neighbors.xy), in.heights.x, projection);
@@ -117,17 +115,10 @@ fn line_right(at: vec4<f32>, before: vec4<f32>, after: vec4<f32>, units: vec2<f3
     out.v_globe_normal = globeSurfaceNormal(pos, vec2<f32>(0.0, 0.0), projection);
 #endif
 "
-    };
-}
+);
 
-macro_rules! project_line {
-    ($kind:ident) => {
-        concat!(
-            r"
-    let ratio = max(drawable.ratio, 1e-6);
-",
-            line_geometry!($kind, project),
-            r"
+const PROJECT_TAIL: &str = mln_gfx::minify_wgsl!(
+    r"
     var clip_position = position;
 #ifdef LINE_HEIGHT
     out.v_tile_at = (extrudedPos - drawable.tile_part.xy) * drawable.tile_part.zw;
@@ -157,14 +148,16 @@ macro_rules! project_line {
     }
     let gamma_scale = extrude_length_without_perspective / max(extrude_length_with_perspective, 1e-6);
 "
-        )
-    };
-}
+);
+
+const DISTANCE_MAP: &str =
+    mln_gfx::minify_wgsl!("    let v_linesofar = in.path.x - offset * in.path.y * adjustedThickness / ratio;\n");
+const DISTANCE_VIEWPORT: &str =
+    mln_gfx::minify_wgsl!("    let v_linesofar = in.path.x + (-v_normal.y * outset - offset) * sideways.z;\n");
 
 /// Receiver derivatives must precede tile/antimeridian/depth discards.
-macro_rules! sample_line_shadow {
-    () => {
-        r"
+const SAMPLE_LINE_SHADOW: &str = mln_gfx::minify_wgsl!(
+    r"
 #ifdef PROJECTION_GLOBE
     let ndotl = mln_globe_ndotl(in.v_globe_normal);
 #else
@@ -174,17 +167,29 @@ macro_rules! sample_line_shadow {
     let shadow_occlusion = shadow_occluded(in.v_shadow_coord, shadow.depth_bias, shadow.penumbra, ndotl > 0.0, true);
 #endif
 "
-    };
-}
+);
+
+const CLIP_LINE_TO_TILE: &str = mln_gfx::minify_wgsl!(
+    r"
+#ifndef PROJECTION_GLOBE
+#ifdef TILE_CLIP
+    // Shift the half-open tile box [0, 8192) by 0.01 px via fwidth so pixel
+    // centers on a tile seam land on the right/bottom tile rather than both
+    // tiles discarding on f32 interpolation noise.
+    let tile_clip_eps = fwidth(in.v_tile_clip) * 0.01;
+    if (in.v_tile_clip.x < -tile_clip_eps.x || in.v_tile_clip.y <= tile_clip_eps.y
+        || in.v_tile_clip.z < -tile_clip_eps.z || in.v_tile_clip.w <= tile_clip_eps.w) {
+        discard;
+    }
+#endif
+#endif
+#ifdef LINE_HEIGHT
+"
+);
 
 /// Depth needs paint and coverage only. Shade surviving color fragments.
-macro_rules! finish_raised_line {
-    () => {
-        concat!(
-            r"
-#ifdef LINE_HEIGHT",
-            crate::layers::tile_coverage::clip_wgsl!(),
-            r"
+const FINISH_RAISED_LINE: &str = mln_gfx::minify_wgsl!(
+    r"
     // Depth is binary. Keep opaque paint inside the half-coverage
     // contour, including dash edges.
     if (props.line_pass != 0u) {
@@ -207,31 +212,12 @@ macro_rules! finish_raised_line {
 #else
     return shaded;
 #endif
-"
-        )
-    };
 }
-
-macro_rules! clip_line_to_tile {
-    () => {
-        r"
-#ifdef TILE_CLIP
-    // Shift the half-open tile box [0, 8192) by 0.01 px via fwidth so pixel
-    // centers on a tile seam land on the right/bottom tile rather than both
-    // tiles discarding on f32 interpolation noise.
-    let tile_clip_eps = fwidth(in.v_tile_clip) * 0.01;
-    if (in.v_tile_clip.x < -tile_clip_eps.x || in.v_tile_clip.y <= tile_clip_eps.y
-        || in.v_tile_clip.z < -tile_clip_eps.z || in.v_tile_clip.w <= tile_clip_eps.w) {
-        discard;
-    }
-#endif
 "
-    };
-}
+);
 
-macro_rules! line_phase {
-    () => {
-        r"
+const LINE_PHASE: &str = mln_gfx::minify_wgsl!(
+    r"
 // Each block holds 256 * 256 tile units. Reduce between multiplies
 // to keep the fractional repeat at high zoom.
 fn line_phase(blocks: f32, period: f32) -> f32 {
@@ -240,16 +226,10 @@ fn line_phase(blocks: f32, period: f32) -> f32 {
     return glMod(glMod(part, period) * 256.0, period) / period;
 }
 "
-    };
-}
+);
 
-macro_rules! line_pattern_source {
-    ($kind:ident) => {
-        WgslSource {
-            vertex: Some(concat!(
-                line_constants!(),
-                line_geometry!($kind, helpers),
-                r"
+const LINE_PATTERN_VERTEX_HEAD: &str = mln_gfx::minify_wgsl!(
+    r"
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
     @location(0) v_width2: vec2<f32>,
@@ -334,10 +314,11 @@ fn main(in: VertexInput) -> VertexOutput {
     let halfwidth = width * 0.5;
     let inset = gapwidth + select(0.0, antialiasing, gapwidth > 0.0);
     let outset = gapwidth + halfwidth * select(1.0, 2.0, gapwidth > 0.0) + select(0.0, antialiasing, halfwidth != 0.0);
-",
-                project_line!($kind),
-                line_geometry!($kind, distance),
-                r"
+"
+);
+
+const LINE_PATTERN_VERTEX_TAIL: &str = mln_gfx::minify_wgsl!(
+    r"
     out.v_blocks = in.path.z;
     out.position = clip_position;
     out.v_width2 = vec2<f32>(outset, inset);
@@ -347,12 +328,16 @@ fn main(in: VertexInput) -> VertexOutput {
 
     return out;
 }
-",
-            )),
-            fragment: Some(concat!(
-                shadow_sample!(),
-                line_phase!(),
-                r"
+"
+);
+
+const LINE_PATTERN_FRAGMENT: &[&str] = &[
+    IFDEF_SHADOWS,
+    SHADOW_SAMPLE,
+    ENDIF,
+    LINE_PHASE,
+    mln_gfx::minify_wgsl!(
+        r"
 struct FragmentInput {
     @builtin(position) position: vec4<f32>,
     @location(0) v_width2: vec2<f32>,
@@ -392,9 +377,12 @@ struct FragmentInput {
 };
 
 @fragment
-fn main(in: FragmentInput) -> @location(0) vec4<f32> {",
-                sample_line_shadow!(),
-                r"
+fn main(in: FragmentInput) -> @location(0) vec4<f32> {
+"
+    ),
+    SAMPLE_LINE_SHADOW,
+    mln_gfx::minify_wgsl!(
+        r"
 #ifdef PROJECTION_GLOBE
     if (clippedAtAntimeridian(in.v_tile_x)) {
         discard;
@@ -480,31 +468,45 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {",
     }
 
     let color = mix(color_a, color_b, fade);
+"
+    ),
+    CLIP_LINE_TO_TILE,
+    CLIP_WGSL,
+    FINISH_RAISED_LINE,
+];
 
-#ifndef PROJECTION_GLOBE",
-                clip_line_to_tile!(),
-                r"#endif
-",
-                finish_raised_line!(),
-                r"}
-",
-            )),
-            prelude: None,
-        }
-    };
-}
+pub(crate) const LINE_PATTERN: WgslSource = WgslSource {
+    vertex: &[
+        LINE_CONSTANTS,
+        IFDEF_SHADOWS,
+        SHADOW_PROJECT,
+        ENDIF,
+        LINE_PATTERN_VERTEX_HEAD,
+        PROJECT_MAP,
+        PROJECT_TAIL,
+        DISTANCE_MAP,
+        LINE_PATTERN_VERTEX_TAIL,
+    ],
+    fragment: LINE_PATTERN_FRAGMENT,
+    prelude: &[],
+};
 
-pub(crate) const LINE_PATTERN: WgslSource = mln_gfx::minify_wgsl_source!(line_pattern_source!(Map));
-pub(crate) const LINE_PATTERN_VIEWPORT: WgslSource = mln_gfx::minify_wgsl_source!(line_pattern_source!(Viewport));
+pub(crate) const LINE_PATTERN_VIEWPORT: WgslSource = WgslSource {
+    vertex: &[
+        LINE_CONSTANTS,
+        LINE_RIGHT,
+        LINE_PATTERN_VERTEX_HEAD,
+        PROJECT_VIEWPORT,
+        PROJECT_TAIL,
+        DISTANCE_VIEWPORT,
+        LINE_PATTERN_VERTEX_TAIL,
+    ],
+    fragment: LINE_PATTERN_FRAGMENT,
+    prelude: &[],
+};
 
-macro_rules! line_sdf_source {
-    ($kind:ident) => {
-        WgslSource {
-            vertex: Some(concat!(
-                line_constants!(),
-                line_phase!(),
-                line_geometry!($kind, helpers),
-                r"
+const LINE_SDF_VERTEX_HEAD: &str = mln_gfx::minify_wgsl!(
+    r"
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
     @location(0) v_width2: vec2<f32>,
@@ -552,10 +554,6 @@ fn main(in: VertexInput) -> VertexOutput {
     var out: VertexOutput;
     let index = globalIndex.value;
     let drawable = drawableVector[index];
-
-    // Constants
-
-    // Unpack vertex data
 
     // Unpack position and normal
     let pos = floor(vec2<f32>(f32(in.pos_normal.x), f32(in.pos_normal.y)) * 0.5);
@@ -606,11 +604,11 @@ fn main(in: VertexInput) -> VertexOutput {
     let inset = gapwidth + select(0.0, antialiasing, gapwidth > 0.0);
     let outset = gapwidth + halfwidth * select(1.0, 2.0, gapwidth > 0.0) +
                  select(0.0, antialiasing, halfwidth != 0.0);
+"
+);
 
-",
-                project_line!($kind),
-                line_geometry!($kind, distance),
-                r"
+const LINE_SDF_VERTEX_TAIL: &str = mln_gfx::minify_wgsl!(
+    r"
     // Calculate texture coordinates
     var patternscale_a = drawable.patternscale_a;
     var patternscale_b = drawable.patternscale_b;
@@ -645,11 +643,15 @@ fn main(in: VertexInput) -> VertexOutput {
 
     return out;
 }
-",
-            )),
-            fragment: Some(concat!(
-                shadow_sample!(),
-                r"
+"
+);
+
+const LINE_SDF_FRAGMENT: &[&str] = &[
+    IFDEF_SHADOWS,
+    SHADOW_SAMPLE,
+    ENDIF,
+    mln_gfx::minify_wgsl!(
+        r"
 struct FragmentInput {
     @builtin(position) position: vec4<f32>,
     @location(0) v_width2: vec2<f32>,
@@ -693,9 +695,12 @@ struct FragmentInput {
 };
 
 @fragment
-fn main(in: FragmentInput) -> @location(0) vec4<f32> {",
-                sample_line_shadow!(),
-                r"
+fn main(in: FragmentInput) -> @location(0) vec4<f32> {
+"
+    ),
+    SAMPLE_LINE_SHADOW,
+    mln_gfx::minify_wgsl!(
+        r"
 #ifdef PROJECTION_GLOBE
     if (clippedAtAntimeridian(in.v_tile_x)) {
         discard;
@@ -753,30 +758,47 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {",
     let color = in.v_color;
 #endif
 #endif
+"
+    ),
+    CLIP_LINE_TO_TILE,
+    CLIP_WGSL,
+    FINISH_RAISED_LINE,
+];
 
-#ifndef PROJECTION_GLOBE",
-                clip_line_to_tile!(),
-                r"#endif
-",
-                finish_raised_line!(),
-                r"}
-",
-            )),
-            prelude: None,
-        }
-    };
-}
+pub(crate) const LINE_SDF: WgslSource = WgslSource {
+    vertex: &[
+        LINE_CONSTANTS,
+        LINE_PHASE,
+        IFDEF_SHADOWS,
+        SHADOW_PROJECT,
+        ENDIF,
+        LINE_SDF_VERTEX_HEAD,
+        PROJECT_MAP,
+        PROJECT_TAIL,
+        DISTANCE_MAP,
+        LINE_SDF_VERTEX_TAIL,
+    ],
+    fragment: LINE_SDF_FRAGMENT,
+    prelude: &[],
+};
 
-pub(crate) const LINE_SDF: WgslSource = mln_gfx::minify_wgsl_source!(line_sdf_source!(Map));
-pub(crate) const LINE_SDF_VIEWPORT: WgslSource = mln_gfx::minify_wgsl_source!(line_sdf_source!(Viewport));
+pub(crate) const LINE_SDF_VIEWPORT: WgslSource = WgslSource {
+    vertex: &[
+        LINE_CONSTANTS,
+        LINE_PHASE,
+        LINE_RIGHT,
+        LINE_SDF_VERTEX_HEAD,
+        PROJECT_VIEWPORT,
+        PROJECT_TAIL,
+        DISTANCE_VIEWPORT,
+        LINE_SDF_VERTEX_TAIL,
+    ],
+    fragment: LINE_SDF_FRAGMENT,
+    prelude: &[],
+};
 
-macro_rules! line_source {
-    ($kind:ident) => {
-        WgslSource {
-            vertex: Some(concat!(
-                line_constants!(),
-                line_geometry!($kind, helpers),
-                r"
+const LINE_VERTEX_HEAD: &str = mln_gfx::minify_wgsl!(
+    r"
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
     @location(0) v_width2: vec2<f32>,
@@ -859,10 +881,11 @@ fn main(in: VertexInput) -> VertexOutput {
     let inset = gapwidth + select(0.0, antialiasing, gapwidth > 0.0);
     let outset = gapwidth + halfwidth * select(1.0, 2.0, gapwidth > 0.0) +
                  select(0.0, antialiasing, halfwidth != 0.0);
+"
+);
 
-    // Scale the extrusion vector down to a normal and then up by the line width",
-                project_line!($kind),
-                r"
+const LINE_VERTEX_TAIL: &str = mln_gfx::minify_wgsl!(
+    r"
     out.position = clip_position;
     out.v_width2 = vec2<f32>(outset, inset);
     out.v_normal = v_normal;
@@ -870,11 +893,15 @@ fn main(in: VertexInput) -> VertexOutput {
 
     return out;
 }
-",
-            )),
-            fragment: Some(concat!(
-                shadow_sample!(),
-                r"
+"
+);
+
+const LINE_FRAGMENT: &[&str] = &[
+    IFDEF_SHADOWS,
+    SHADOW_SAMPLE,
+    ENDIF,
+    mln_gfx::minify_wgsl!(
+        r"
 struct FragmentInput {
     @builtin(position) position: vec4<f32>,
     @location(0) v_width2: vec2<f32>,
@@ -910,9 +937,12 @@ struct FragmentInput {
 };
 
 @fragment
-fn main(in: FragmentInput) -> @location(0) vec4<f32> {",
-                sample_line_shadow!(),
-                r"
+fn main(in: FragmentInput) -> @location(0) vec4<f32> {
+"
+    ),
+    SAMPLE_LINE_SHADOW,
+    mln_gfx::minify_wgsl!(
+        r"
 #ifdef PROJECTION_GLOBE
     if (clippedAtAntimeridian(in.v_tile_x)) {
         discard;
@@ -947,19 +977,30 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {",
     let color = in.v_color;
 #endif
 #endif
+"
+    ),
+    CLIP_LINE_TO_TILE,
+    CLIP_WGSL,
+    FINISH_RAISED_LINE,
+];
 
-#ifndef PROJECTION_GLOBE",
-                clip_line_to_tile!(),
-                r"#endif
-",
-                finish_raised_line!(),
-                r"}
-",
-            )),
-            prelude: None,
-        }
-    };
-}
+pub(crate) const LINE: WgslSource = WgslSource {
+    vertex: &[
+        LINE_CONSTANTS,
+        IFDEF_SHADOWS,
+        SHADOW_PROJECT,
+        ENDIF,
+        LINE_VERTEX_HEAD,
+        PROJECT_MAP,
+        PROJECT_TAIL,
+        LINE_VERTEX_TAIL,
+    ],
+    fragment: LINE_FRAGMENT,
+    prelude: &[],
+};
 
-pub(crate) const LINE: WgslSource = mln_gfx::minify_wgsl_source!(line_source!(Map));
-pub(crate) const LINE_VIEWPORT: WgslSource = mln_gfx::minify_wgsl_source!(line_source!(Viewport));
+pub(crate) const LINE_VIEWPORT: WgslSource = WgslSource {
+    vertex: &[LINE_CONSTANTS, LINE_RIGHT, LINE_VERTEX_HEAD, PROJECT_VIEWPORT, PROJECT_TAIL, LINE_VERTEX_TAIL],
+    fragment: LINE_FRAGMENT,
+    prelude: &[],
+};

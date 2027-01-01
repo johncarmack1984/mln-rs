@@ -4,17 +4,17 @@
 //! The variants that darken the walls near the ground (`WALL_OCCLUSION`)
 //! use each fragment's height above the ground to attenuate ambient light.
 
-use mln_engine::draw::shadow::glsl::{shadow_project, shadow_sample};
-use mln_gfx::shaders::source::{GlslEsDeclarations, GlslEsSource, GlslSource};
+use mln_engine::draw::shadow::glsl::{ENDIF, IFDEF_SHADOWS, SHADOW_PROJECT, SHADOW_SAMPLE};
+use mln_gfx::shaders::source::{GlslEsDeclarations, GlslEsSource, GlslSection, GlslSource};
 
-use crate::layers::pattern::glsl::pattern_pos;
+use crate::layers::pattern::GLSL_PATTERN_POS;
+use crate::layers::tile_coverage::CLIP_GLSL;
 
 /// `wall_normal`, the normal at a wall's end from its outline vertex's
 /// `decimals_ed.x`: the one the walls there share, or else `own`, the
 /// wall's own.
-macro_rules! wall_normal {
-    () => {
-        r"
+const WALL_NORMAL: GlslSection = mln_gfx::glsl_section!(
+    r"
 // The normal at the end of a fill extrusion wall from its outline vertex's
 // packed decimals_ed.x: the one the walls there share, whose angle from -pi
 // its bits 2 to 15 hold where bit 1 is set, or else `own`, the wall's.
@@ -26,16 +26,14 @@ vec2 wall_normal(highp uint bits, vec2 own) {
     return vec2(cos(angle), sin(angle));
 }
 "
-    };
-}
+);
 
 /// `roof_height`, how high the extrusion's roof is, and `roof_pitch_height`,
 /// how high it is at its shape's pitch, which a negative height stands for:
 /// of a variant with roofs that aren't flat. No roof is higher than its
 /// extrusion, and a flat one, which has no pitch height, has no height.
-macro_rules! roof_height {
-    () => {
-        r"
+const ROOF_HEIGHT: GlslSection = mln_gfx::glsl_section!(
+    r"
     highp float roof_height;
 #if defined(HAS_UNIFORM_u_roof_height)
     roof_height = props.roof_height;
@@ -52,25 +50,19 @@ macro_rules! roof_height {
     highp float roof_pitch_height = float(a_roof.y) / 16.0;
     roof_height = min(roof_height < 0.0 ? roof_pitch_height : roof_height, roof_pitch_height == 0.0 ? 0.0 : max(height - base, 0.0));
 "
-    };
-}
+);
 
-/// A roof vertex's `top`, how high it is, and `normal`, which way its
-/// surface faces: at the extrusion's height and up, or on a roof that isn't
-/// flat, as far down from there as the vertex is from the roof's top, on a
-/// surface with the vertex's slope. The underside of an overhang reverses
-/// the normal. At zero roof height the outline replaces the bulb.
-macro_rules! roof_surface {
-    () => {
-        concat!(
-            r"
+const ROOF_SURFACE_HEAD: GlslSection = mln_gfx::glsl_section!(
+    r"
     highp vec2 roof_pos = vec2(a_pos);
     highp float top = height;
     vec3 normal = vec3(0.0, 0.0, 1.0);
 #ifdef PITCHED_ROOFS
-",
-            roof_height!(),
-            r"
+"
+);
+
+const ROOF_SURFACE_TAIL: GlslSection = mln_gfx::glsl_section!(
+    r"
     top -= roof_height * (1.0 - float(a_roof.x) / 65535.0);
     bool down = (uint(a_decimals_ed.x) & 16u) != 0u && roof_height > 0.0;
     normal = normalize(vec3((vec2(a_roof.zw) - 32768.0) * (roof_height / (1024.0 * max(roof_pitch_height, 0.0625))), 1.0)) * (down ? -1.0 : 1.0);
@@ -79,33 +71,25 @@ macro_rules! roof_surface {
     }
 #endif
 "
-        )
-    };
-}
+);
 
-/// `top`, how high the wall's top is at the vertex's end of it, which
-/// `pos_xy.x` picks: the extrusion's height, or under a roof that isn't
-/// flat, where the roof is over the outline vertex there.
-macro_rules! wall_top {
-    () => {
-        concat!(
-            r"
+const WALL_TOP_HEAD: GlslSection = mln_gfx::glsl_section!(
+    r"
     highp float top = height;
 #ifdef PITCHED_ROOFS
-",
-            roof_height!(),
-            r"
+"
+);
+
+const WALL_TOP_TAIL: GlslSection = mln_gfx::glsl_section!(
+    r"
     top -= roof_height * (1.0 - float(pos_xy.x == 0.0 ? a_roof.x : a_roof.z) / 65535.0);
 #endif
 "
-        )
-    };
-}
+);
 
 /// `light_at`, the light on a surface at a point of the tile.
-macro_rules! light_at {
-    () => {
-        r"
+const LIGHT_AT: GlslSection = mln_gfx::glsl_section!(
+    r"
 // The light on a surface at `pos` of the tile, in the frame of the map
 // there, x east, y south and z up: on the flat map, the map's light; on the
 // globe, the light in the unit sphere's frame turned into the frame of the
@@ -123,36 +107,12 @@ vec3 light_at(vec2 pos) {
 #endif
 }
 "
-    };
-}
+);
 
-/// `wall_height`, which the vertex stages of the variants that darken the
-/// walls near the ground pass their fragment stages at `$location`.
-macro_rules! wall_height {
-    ($location:literal) => {
-        concat!(
-            r"
+const WALL_OCCLUSION_LOC4: GlslSection = mln_gfx::glsl_section!(
+    r"
 #ifdef WALL_OCCLUSION
-MLN_LOC(",
-            $location,
-            r") out highp float v_wall_height;
-#endif
-"
-        )
-    };
-}
-
-/// `wall_occlusion`, which the fragment stages of the variants that darken
-/// the walls near the ground read, with the height they read it at, from
-/// `$location`.
-macro_rules! wall_occlusion {
-    ($location:literal) => {
-        concat!(
-            r"
-#ifdef WALL_OCCLUSION
-MLN_LOC(",
-            $location,
-            r") in highp float v_wall_height;
+MLN_LOC(4) in highp float v_wall_height;
 
 // The fraction of ambient light reaching the wall at this height in meters.
 highp float wall_occlusion(highp float height) {
@@ -161,14 +121,25 @@ highp float wall_occlusion(highp float height) {
 }
 #endif
 "
-        )
-    };
+);
+
+const WALL_OCCLUSION_LOC5: GlslSection = mln_gfx::glsl_section!(
+    r"
+#ifdef WALL_OCCLUSION
+MLN_LOC(5) in highp float v_wall_height;
+
+// The fraction of ambient light reaching the wall at this height in meters.
+highp float wall_occlusion(highp float height) {
+    highp float nearness = 1.0 - clamp(height / props.wall_occlusion_radius, 0.0, 1.0);
+    return 1.0 - props.wall_occlusion_intensity * nearness * sqrt(nearness);
 }
+#endif
+"
+);
 
 /// Shading shared by solid surfaces, elevation colors and patterns.
-macro_rules! shading {
-    () => {
-        r"
+const SHADING: GlslSection = mln_gfx::glsl_section!(
+    r"
 // Only the increase above the implicit ambient level comes from the sun.
 // The implicit light's minimum color is part of the ambient contribution.
 highp vec3 lit_color(highp vec3 base, highp float peak, highp float facing, highp float gradient, highp float ambient_visibility) {
@@ -191,16 +162,10 @@ highp vec4 shade(highp vec4 color, highp vec2 light, highp float opacity, highp 
     return vec4(lit, 1.0) * opacity;
 }
 "
-    };
-}
+);
 
-/// The plain roofs' and walls' vertex outputs, their lighting, and
-/// `set_plain_color`, which sets them. Elevation colors and wall occlusion
-/// need per-fragment lighting.
-macro_rules! plain_vertex {
-    () => {
-        concat!(
-            r"
+const PLAIN_VERTEX_OUTS: GlslSection = mln_gfx::glsl_section!(
+    r"
 #ifdef ELEVATION_COLOR
 #define EXTRUSION_COLOR row_block(uint(a_feature), MLN_drawableVector_row_layout, 20u)
 #else
@@ -226,12 +191,15 @@ MLN_LOC(5) out vec4 v_shadow_color;
 #endif
 MLN_LOC(6) out highp vec4 v_shadow_coord;
 #endif
-",
-            wall_height!("4"),
-            shading!(),
-            light_at!(),
-            mln_engine::draw::shadow::glsl::shadow_project!(),
-            r"
+
+#ifdef WALL_OCCLUSION
+MLN_LOC(4) out highp float v_wall_height;
+#endif
+"
+);
+
+const PLAIN_VERTEX_HELPERS: GlslSection = mln_gfx::glsl_section!(
+    r"
 // The directional light `light` (`light_at`) of a surface facing `normal`,
 // at `t` (0 at the base, 1 at the top) of a wall: how much it faces the
 // light, and the vertical gradient's factor.
@@ -291,19 +259,10 @@ void set_plain_color(vec4 color, vec3 normal, vec2 light, float opacity, float e
 #endif
 }
 "
-        )
-    };
-}
+);
 
-/// The plain roofs' and walls' fragment stage. The variants that color by
-/// elevation read the color at the fragment's height above the ground from
-/// its extrusion's run of colors ([`super::elevation`]) and light it, but
-/// for a roof with a color of its own.
-macro_rules! plain_fragment {
-    ($elev_base:expr) => {
-        concat!(
-            shading!(),
-            r"
+const PLAIN_FRAGMENT_DECLS: GlslSection = mln_gfx::glsl_section!(
+    r"
 MLN_LOC(0) in vec4 v_color;
 #ifdef PARTIAL_TILE
 MLN_LOC(8) in highp vec2 v_tile_at;
@@ -354,23 +313,20 @@ MLN_LOC(5) in vec4 v_shadow_color;
 #endif
 MLN_LOC(6) in highp vec4 v_shadow_coord;
 #endif
-",
-            wall_occlusion!("4"),
-            mln_engine::draw::shadow::glsl::shadow_sample!(),
-            r"
+"
+);
+
+const PLAIN_FRAGMENT_MAIN_HEAD: GlslSection = mln_gfx::glsl_section!(
+    r"
 void main() {
 #ifdef SHADOWS
     highp float shadow_weight = props.shadow_params.x * shadow_occluded(v_shadow_coord.xyz, props.shadow_params.y, props.shadow_params.z, v_shadow_coord.w > 0.0, true);
 #endif
-#ifdef PARTIAL_TILE",
-            crate::layers::tile_coverage::clip_glsl!(),
-            r"
-#endif
-#ifdef WALL_OCCLUSION
-#ifdef ELEVATION_COLOR
-    highp vec4 base_color = ",
-            $elev_base,
-            r";
+#ifdef PARTIAL_TILE"
+);
+
+const PLAIN_FRAGMENT_MAIN_TAIL: GlslSection = mln_gfx::glsl_section!(
+    r"
 #else
     highp vec4 base_color = v_color;
 #endif
@@ -399,57 +355,82 @@ void main() {
     fragColor = mln_fog(color, gl_FragCoord.w);
 }
 "
-        )
-    };
-}
+);
 
-const PLAIN_FRAGMENT: &str = plain_fragment!("elevation_color(v_elevation, v_run)");
-const UNIFIED_PLAIN_FRAGMENT: &str = concat!(
-    r"
+const PLAIN_FRAGMENT: &[GlslSection] = &[
+    SHADING,
+    PLAIN_FRAGMENT_DECLS,
+    WALL_OCCLUSION_LOC4,
+    IFDEF_SHADOWS,
+    SHADOW_SAMPLE,
+    ENDIF,
+    PLAIN_FRAGMENT_MAIN_HEAD,
+    CLIP_GLSL,
+    mln_gfx::glsl_section!(
+        r"
+#endif
+#ifdef WALL_OCCLUSION
+#ifdef ELEVATION_COLOR
+    highp vec4 base_color = elevation_color(v_elevation, v_run);"
+    ),
+    PLAIN_FRAGMENT_MAIN_TAIL,
+];
+
+const UNIFIED_PLAIN_FRAGMENT: &[GlslSection] = &[
+    mln_gfx::glsl_section!(
+        r"
 #ifdef DEPTH_ONLY
 #ifdef PARTIAL_TILE
 MLN_LOC(8) in highp vec2 v_tile_at;
 #endif
 void main() {
-#ifdef PARTIAL_TILE",
-    crate::layers::tile_coverage::clip_glsl!(),
-    r"
+#ifdef PARTIAL_TILE"
+    ),
+    CLIP_GLSL,
+    mln_gfx::glsl_section!(
+        r"
 #endif
     fragColor = vec4(0.0);
 }
 #else
-",
-    plain_fragment!("v_color.a > 0.0 ? v_color : elevation_color(v_elevation, v_run)"),
-    r"
-#endif
 "
-);
+    ),
+    SHADING,
+    PLAIN_FRAGMENT_DECLS,
+    WALL_OCCLUSION_LOC4,
+    IFDEF_SHADOWS,
+    SHADOW_SAMPLE,
+    ENDIF,
+    PLAIN_FRAGMENT_MAIN_HEAD,
+    CLIP_GLSL,
+    mln_gfx::glsl_section!(
+        r"
+#endif
+#ifdef WALL_OCCLUSION
+#ifdef ELEVATION_COLOR
+    highp vec4 base_color = v_color.a > 0.0 ? v_color : elevation_color(v_elevation, v_run);"
+    ),
+    PLAIN_FRAGMENT_MAIN_TAIL,
+    mln_gfx::glsl_section!("\n#endif\n"),
+];
 
-macro_rules! unified_plain_vertex {
-    () => {
-        concat!(
-            r"
+const UNIFIED_DEPTH_ONLY_VERTEX_HEAD: GlslSection = mln_gfx::glsl_section!(
+    r"
 #ifdef DEPTH_ONLY
 invariant gl_Position;
 #ifdef PARTIAL_TILE
 MLN_LOC(8) out highp vec2 v_tile_at;
 #endif
 #else
-",
-            plain_vertex!(),
-            r"
-#endif
 "
-        )
-    };
-}
+);
+
+const UNIFIED_VERTEX_ENDIF: GlslSection = mln_gfx::glsl_section!("\n#endif\n");
 
 // Keeps `HAS_UNIFORM_u_base` and `HAS_UNIFORM_u_height` guards unnested so
 // Vulkan's SPIR-V property specialization rewriter can lower each independently.
-macro_rules! coalesced_base_and_height_glsl {
-    ($feature:expr) => {
-        concat!(
-            r"
+const COALESCED_BASE_AND_HEIGHT: GlslSection = mln_gfx::glsl_section!(
+    r"
 #ifdef SOURCE_ROWS
     highp uint base_quad_off = 0xffffffffu;
     highp vec4 base_quad = vec4(0.0);
@@ -459,9 +440,7 @@ macro_rules! coalesced_base_and_height_glsl {
 #else
     highp uint base_off = (MLN_drawableVector_row_layout >> 4u) & 15u;
     base_quad_off = base_off >> 2u;
-    base_quad = ROW_QUAD(uint(",
-            $feature,
-            r") * (MLN_drawableVector_row_layout & 15u) + base_quad_off);
+    base_quad = ROW_QUAD(uint(a_feature) * (MLN_drawableVector_row_layout & 15u) + base_quad_off);
     base = base_quad[base_off & 3u];
 #endif
 
@@ -475,9 +454,7 @@ macro_rules! coalesced_base_and_height_glsl {
     if (height_quad_off == base_quad_off) {
         height_quad = base_quad;
     } else {
-        height_quad = ROW_QUAD(uint(",
-            $feature,
-            r") * (MLN_drawableVector_row_layout & 15u) + height_quad_off);
+        height_quad = ROW_QUAD(uint(a_feature) * (MLN_drawableVector_row_layout & 15u) + height_quad_off);
     }
     height = max(height_quad[height_off & 3u], base);
 #endif
@@ -486,29 +463,21 @@ macro_rules! coalesced_base_and_height_glsl {
 #if defined(HAS_UNIFORM_u_base)
     base = props.base;
 #else
-    base = row_number(uint(",
-            $feature,
-            r"), MLN_drawableVector_row_layout, 4u, MLN_drawableVector_base_t);
+    base = row_number(uint(a_feature), MLN_drawableVector_row_layout, 4u, MLN_drawableVector_base_t);
 #endif
 
     highp float height;
 #if defined(HAS_UNIFORM_u_height)
     height = max(props.height, base);
 #else
-    height = max(row_number(uint(",
-            $feature,
-            r"), MLN_drawableVector_row_layout, 8u, MLN_drawableVector_height_t), base);
+    height = max(row_number(uint(a_feature), MLN_drawableVector_row_layout, 8u, MLN_drawableVector_height_t), base);
 #endif
 #endif
 "
-        )
-    };
-}
+);
 
-macro_rules! unified_plain_finish_glsl {
-    ($local_ground:expr) => {
-        concat!(
-            r"
+const UNIFIED_PLAIN_FINISH_HEAD: GlslSection = mln_gfx::glsl_section!(
+    r"
 #ifdef PARTIAL_TILE
     v_tile_at = (at - MLN_drawableVector_tile_part.xy) * MLN_drawableVector_tile_part.zw;
 #endif
@@ -519,10 +488,11 @@ macro_rules! unified_plain_finish_glsl {
     if (is_roof) {
         v_wall_height = 1.0e9;
     } else {
-        v_wall_height = z - (",
-            $local_ground,
-            r");
-    }
+"
+);
+
+const UNIFIED_PLAIN_FINISH_TAIL: GlslSection = mln_gfx::glsl_section!(
+    r"    }
 #else
     v_wall_height = is_roof ? 1.0e9 : z;
 #endif
@@ -569,15 +539,22 @@ macro_rules! unified_plain_finish_glsl {
     }
 #endif
 #endif
-"
-        )
-    };
+
 }
+"
+);
 
 pub(crate) const FILL_EXTRUSION: GlslSource = GlslSource {
-    vertex: concat!(
-        plain_vertex!(),
-        r"
+    vertex: &[
+        PLAIN_VERTEX_OUTS,
+        SHADING,
+        LIGHT_AT,
+        IFDEF_SHADOWS,
+        SHADOW_PROJECT,
+        ENDIF,
+        PLAIN_VERTEX_HELPERS,
+        mln_gfx::glsl_section!(
+            r"
 void main() {
     highp float base;
 #if defined(HAS_UNIFORM_u_base)
@@ -630,9 +607,13 @@ void main() {
         color = roof_color;
     }
 #endif
-",
-        roof_surface!(),
-        r"
+"
+        ),
+        ROOF_SURFACE_HEAD,
+        ROOF_HEIGHT,
+        ROOF_SURFACE_TAIL,
+        mln_gfx::glsl_section!(
+            r"
     float t = 1.0;
     // Over terrain, the extrusion stands on the ground under its polygon's
     // centroid.
@@ -662,7 +643,8 @@ void main() {
 #endif
 }
 "
-    ),
+        ),
+    ],
     fragment: PLAIN_FRAGMENT,
 };
 
@@ -670,17 +652,22 @@ void main() {
 const DECLARATIONS: GlslEsDeclarations =
     GlslEsDeclarations { highp_samplers: &["feature_rows"], ..GlslEsDeclarations::DEFAULT };
 
-pub(crate) const FILL_EXTRUSION_ES: GlslEsSource = mln_gfx::glsl_es_source!(FILL_EXTRUSION, &DECLARATIONS);
+pub(crate) const FILL_EXTRUSION_ES: GlslEsSource = FILL_EXTRUSION.es(&DECLARATIONS);
 
-/// The body of the fill extrusion walls' vertex stages, with `$top`, the
-/// text that gives the wall's `top` ([`wall_top`]), which reads its
-/// wall's corner, outline vertices and paint values from `a_pos`,
-/// `a_outline_pos`, `a_decimals_ed`, `a_next_outline_pos`,
-/// `a_next_decimals_ed` and the paint row selected by `a_feature`.
-macro_rules! fill_extrusion_wall_main {
-    ($top:expr) => {
-        concat!(
+pub(crate) const FILL_EXTRUSION_INSTANCED: GlslSource = GlslSource {
+    vertex: &[
+        WALL_NORMAL,
+        PLAIN_VERTEX_OUTS,
+        SHADING,
+        LIGHT_AT,
+        IFDEF_SHADOWS,
+        SHADOW_PROJECT,
+        ENDIF,
+        PLAIN_VERTEX_HELPERS,
+        mln_gfx::glsl_section!(
             r"
+void main() {
+
 
     vec2 instancePos = vec2(a_outline_pos);
     vec2 instanceDecimalsEd = vec2(a_decimals_ed);
@@ -733,8 +720,12 @@ macro_rules! fill_extrusion_wall_main {
     vec2 pos_xy = vec2(a_pos);
     vec3 normal = vec3(pos_xy.x == 0.0 ? wall_normal(uint(a_decimals_ed.x), own) : wall_normal(uint(a_next_decimals_ed.x), own), 0.0);
     float t = pos_xy.y;
-",
-            $top,
+"
+        ),
+        WALL_TOP_HEAD,
+        ROOF_HEIGHT,
+        WALL_TOP_TAIL,
+        mln_gfx::glsl_section!(
             r"
     // Over terrain, the extrusion stands on the ground under its polygon's
     // centroid, its base 10 m lower where it is at the ground, so that it
@@ -761,43 +752,35 @@ macro_rules! fill_extrusion_wall_main {
 #endif
 
     set_plain_color(color, normal, light_of(normal, light_at(at), t, base, height), opacity, z - ele, MLN_drawableVector_color_t, at, z);
-"
-        )
-    };
 }
-
-pub(crate) const FILL_EXTRUSION_INSTANCED: GlslSource = GlslSource {
-    vertex: concat!(
-        wall_normal!(),
-        plain_vertex!(),
-        r"
-void main() {
-",
-        fill_extrusion_wall_main!(wall_top!()),
-        r"}
 "
-    ),
+        ),
+    ],
     fragment: PLAIN_FRAGMENT,
 };
 
-pub(crate) const FILL_EXTRUSION_INSTANCED_ES: GlslEsSource =
-    mln_gfx::glsl_es_source!(FILL_EXTRUSION_INSTANCED, &DECLARATIONS);
+pub(crate) const FILL_EXTRUSION_INSTANCED_ES: GlslEsSource = FILL_EXTRUSION_INSTANCED.es(&DECLARATIONS);
 
 /// The walls of the instanced walls as quads without vertex
 /// inputs. A vertex reads its wall's outline vertices and paint values from
 /// storage buffers, by its index. (Vulkan only. GL ES vertex stages
 /// read no storage buffers.)
 pub(crate) const FILL_EXTRUSION_PULLED: GlslSource = GlslSource {
-    vertex: concat!(
-        r"
-#ifndef DEPTH_ONLY
-",
-        wall_normal!(),
-        r"
-#endif
-",
-        unified_plain_vertex!(),
-        r"
+    vertex: &[
+        mln_gfx::glsl_section!("\n#ifndef DEPTH_ONLY\n"),
+        WALL_NORMAL,
+        UNIFIED_VERTEX_ENDIF,
+        UNIFIED_DEPTH_ONLY_VERTEX_HEAD,
+        PLAIN_VERTEX_OUTS,
+        SHADING,
+        LIGHT_AT,
+        IFDEF_SHADOWS,
+        SHADOW_PROJECT,
+        ENDIF,
+        PLAIN_VERTEX_HELPERS,
+        UNIFIED_VERTEX_ENDIF,
+        mln_gfx::glsl_section!(
+            r"
 void main() {
     // Each bucket vertex occupies 5 contiguous indices (`5 * local + slot`):
     // `0..3` are the 4 wall quad corners and `4` is the roof vertex, keeping
@@ -829,9 +812,11 @@ void main() {
     const vec2 p1 = vec2(float(int(pos_word << 16u) >> 16), float(int(pos_word) >> 16));
     const uint dec1 = decimals_ed_word & 0xffffu;
     const uint a_feature = stride == 3u ? wallVertices.words[vertex_at + 2u] : 0u;
-",
-        coalesced_base_and_height_glsl!("a_feature"),
-        r"
+"
+        ),
+        COALESCED_BASE_AND_HEIGHT,
+        mln_gfx::glsl_section!(
+            r"
     highp float opacity;
 #if defined(HAS_UNIFORM_u_opacity)
     opacity = props.opacity;
@@ -885,27 +870,40 @@ void main() {
     float ele = 0.0;
     float z = t > 0.0 ? height : base;
 #endif
-",
-        unified_plain_finish_glsl!("pos_x == 0u ? wallHeights.words[2u * idx + 1u] : wallHeights.words[2u * idx + 3u]"),
-        r"
-}
 "
-    ),
+        ),
+        UNIFIED_PLAIN_FINISH_HEAD,
+        mln_gfx::glsl_section!(
+            "        v_wall_height = z - (pos_x == 0u ? wallHeights.words[2u * idx + 1u] : wallHeights.words[2u * idx + 3u]);\n"
+        ),
+        UNIFIED_PLAIN_FINISH_TAIL,
+    ],
     fragment: UNIFIED_PLAIN_FRAGMENT,
 };
 
 /// Unified flat-roof + wall mesh with compact per-vertex attributes for
 /// OpenGL / WebGL 2.
 pub(crate) const FILL_EXTRUSION_UNIFIED: GlslSource = GlslSource {
-    vertex: concat!(
-        unified_plain_vertex!(),
-        r"
+    vertex: &[
+        UNIFIED_DEPTH_ONLY_VERTEX_HEAD,
+        PLAIN_VERTEX_OUTS,
+        SHADING,
+        LIGHT_AT,
+        IFDEF_SHADOWS,
+        SHADOW_PROJECT,
+        ENDIF,
+        PLAIN_VERTEX_HELPERS,
+        UNIFIED_VERTEX_ENDIF,
+        mln_gfx::glsl_section!(
+            r"
 void main() {
     highp uint packed_normal = uint(a_normal_t.x);
     highp uint a_feature = uint(a_normal_t.y);
-",
-        coalesced_base_and_height_glsl!("a_feature"),
-        r"
+"
+        ),
+        COALESCED_BASE_AND_HEIGHT,
+        mln_gfx::glsl_section!(
+            r"
     highp float opacity;
 #if defined(HAS_UNIFORM_u_opacity)
     opacity = props.opacity;
@@ -939,21 +937,21 @@ void main() {
 #endif
 
     highp vec2 at = vec2(a_pos);
-",
-        unified_plain_finish_glsl!("a_ground_height.y"),
-        r"
-}
 "
-    ),
+        ),
+        UNIFIED_PLAIN_FINISH_HEAD,
+        mln_gfx::glsl_section!("        v_wall_height = z - (a_ground_height.y);\n"),
+        UNIFIED_PLAIN_FINISH_TAIL,
+    ],
     fragment: UNIFIED_PLAIN_FRAGMENT,
 };
 
-pub(crate) const FILL_EXTRUSION_UNIFIED_ES: GlslEsSource =
-    mln_gfx::glsl_es_source!(FILL_EXTRUSION_UNIFIED, &DECLARATIONS);
+pub(crate) const FILL_EXTRUSION_UNIFIED_ES: GlslEsSource = FILL_EXTRUSION_UNIFIED.es(&DECLARATIONS);
 
 /// The patterned roofs' and walls' fragment stage.
-const PATTERN_FRAGMENT: &str = concat!(
-    r"#ifdef GL_ES
+const PATTERN_FRAGMENT: &[GlslSection] = &[
+    mln_gfx::glsl_section!(
+        r"#ifdef GL_ES
 precision highp float;
 #endif
 
@@ -977,18 +975,24 @@ MLN_LOC(6) in vec4 v_shadow_lighting;
 #endif
 MLN_LOC(7) in highp vec4 v_shadow_coord;
 #endif
-",
-    shading!(),
-    wall_occlusion!("5"),
-    shadow_sample!(),
-    r"
+"
+    ),
+    SHADING,
+    WALL_OCCLUSION_LOC5,
+    IFDEF_SHADOWS,
+    SHADOW_SAMPLE,
+    ENDIF,
+    mln_gfx::glsl_section!(
+        r"
 void main() {
 #ifdef SHADOWS
     highp float shadow_weight = props.shadow_params.x * shadow_occluded(v_shadow_coord.xyz, props.shadow_params.y, props.shadow_params.z, v_shadow_coord.w > 0.0, true);
 #endif
-#ifdef PARTIAL_TILE",
-    crate::layers::tile_coverage::clip_glsl!(),
-    r"
+#ifdef PARTIAL_TILE"
+    ),
+    CLIP_GLSL,
+    mln_gfx::glsl_section!(
+        r"
 #endif
     highp vec4 pattern_from;
 #if defined(HAS_UNIFORM_u_pattern_from)
@@ -1039,12 +1043,11 @@ void main() {
     fragColor = mln_fog(color, gl_FragCoord.w);
 }
 "
-);
+    ),
+];
 
-pub(crate) const FILL_EXTRUSION_PATTERN: GlslSource = GlslSource {
-    vertex: concat!(
-        pattern_pos!(),
-        r"
+const PATTERN_VERTEX_OUTS: GlslSection = mln_gfx::glsl_section!(
+    r"
 invariant gl_Position;
 
 MLN_LOC(0) out vec4 v_lighting;
@@ -1067,58 +1070,15 @@ MLN_LOC(6) out vec4 v_shadow_lighting;
 #endif
 MLN_LOC(7) out highp vec4 v_shadow_coord;
 #endif
-",
-        wall_height!("5"),
-        light_at!(),
-        shading!(),
-        shadow_project!(),
-        r"
-void main() {
-    highp float base;
-#if defined(HAS_UNIFORM_u_base)
-    base = props.base;
-#else
-    base = row_number(uint(a_feature), MLN_drawableVector_row_layout, 4u, MLN_drawableVector_base_t);
-#endif
 
-    highp float height;
-#if defined(HAS_UNIFORM_u_height)
-    height = max(props.height, base);
-#else
-    height = max(row_number(uint(a_feature), MLN_drawableVector_row_layout, 8u, MLN_drawableVector_height_t), base);
-#endif
-
-    highp float opacity;
-#if defined(HAS_UNIFORM_u_opacity)
-    opacity = props.opacity;
-#else
-    opacity = clamp(row_number(uint(a_feature), MLN_drawableVector_row_layout, 12u, MLN_drawableVector_opacity_t), 0.0, 1.0) * props.opacity;
-    // An extrusion at 0 draws nothing, so it hides nothing behind it.
-    if (opacity <= 0.0) {
-        gl_Position = vec4(0.0);
-        return;
-    }
-#endif
-",
-        roof_surface!(),
-        r"
-    float t = 1.0;
-    // Over terrain, the extrusion stands on the ground under its polygon's
-    // centroid.
-#ifdef TERRAIN
-    float ele = a_ground_height;
-#else
-    float ele = 0.0;
-#endif
-    float z = top + ele;
-#ifdef PARTIAL_TILE
-    v_tile_at = (roof_pos - MLN_drawableVector_tile_part.xy) * MLN_drawableVector_tile_part.zw;
-#endif
-    gl_Position = projectTileFor3D(roof_pos, z);
 #ifdef WALL_OCCLUSION
-    v_wall_height = 1.0e9;
+MLN_LOC(5) out highp float v_wall_height;
 #endif
+"
+);
 
+const PATTERN_VERTEX_READ_PATTERNS: GlslSection = mln_gfx::glsl_section!(
+    r"
     highp vec4 pattern_from;
 #if defined(HAS_UNIFORM_u_pattern_from)
     pattern_from = MLN_tilePropsVector_pattern_from;
@@ -1155,10 +1115,11 @@ void main() {
 
     vec2 display_size_a = (pattern_br_a - pattern_tl_a) / pixel_ratio_a;
     vec2 display_size_b = (pattern_br_b - pattern_tl_b) / pixel_ratio_b;
+"
+);
 
-    vec2 pos = roof_pos; // extrusion top
-
-    float ndotl = clamp(dot(normal, light_at(pos)), 0.0, 1.0);
+const PATTERN_VERTEX_LIGHT_TAIL: GlslSection = mln_gfx::glsl_section!(
+    r"
     highp float peak = max(0.5 + props.light_intensity, 1.0);
     float gradient = 1.0;
 
@@ -1179,7 +1140,11 @@ void main() {
 #ifdef SHADOWS
     v_shadow_coord = vec4(
         shadow_coord_3d(
-            pos,
+"
+);
+
+const PATTERN_VERTEX_SHADOW_TAIL: GlslSection = mln_gfx::glsl_section!(
+    r"
             z,
             MLN_drawableVector_shadow_flat,
             props.shadow_flat_z,
@@ -1194,47 +1159,99 @@ void main() {
     v_pos_a = get_pattern_pos(MLN_drawableVector_pixel_coord_upper, MLN_drawableVector_pixel_coord_lower, fromScale * display_size_a, tileZoomRatio, pos);
     v_pos_b = get_pattern_pos(MLN_drawableVector_pixel_coord_upper, MLN_drawableVector_pixel_coord_lower, toScale * display_size_b, tileZoomRatio, pos);
 }
-",
-    ),
+"
+);
+
+pub(crate) const FILL_EXTRUSION_PATTERN: GlslSource = GlslSource {
+    vertex: &[
+        GLSL_PATTERN_POS,
+        PATTERN_VERTEX_OUTS,
+        LIGHT_AT,
+        SHADING,
+        IFDEF_SHADOWS,
+        SHADOW_PROJECT,
+        ENDIF,
+        mln_gfx::glsl_section!(
+            r"
+void main() {
+    highp float base;
+#if defined(HAS_UNIFORM_u_base)
+    base = props.base;
+#else
+    base = row_number(uint(a_feature), MLN_drawableVector_row_layout, 4u, MLN_drawableVector_base_t);
+#endif
+
+    highp float height;
+#if defined(HAS_UNIFORM_u_height)
+    height = max(props.height, base);
+#else
+    height = max(row_number(uint(a_feature), MLN_drawableVector_row_layout, 8u, MLN_drawableVector_height_t), base);
+#endif
+
+    highp float opacity;
+#if defined(HAS_UNIFORM_u_opacity)
+    opacity = props.opacity;
+#else
+    opacity = clamp(row_number(uint(a_feature), MLN_drawableVector_row_layout, 12u, MLN_drawableVector_opacity_t), 0.0, 1.0) * props.opacity;
+    // An extrusion at 0 draws nothing, so it hides nothing behind it.
+    if (opacity <= 0.0) {
+        gl_Position = vec4(0.0);
+        return;
+    }
+#endif
+"
+        ),
+        ROOF_SURFACE_HEAD,
+        ROOF_HEIGHT,
+        ROOF_SURFACE_TAIL,
+        mln_gfx::glsl_section!(
+            r"
+    float t = 1.0;
+    // Over terrain, the extrusion stands on the ground under its polygon's
+    // centroid.
+#ifdef TERRAIN
+    float ele = a_ground_height;
+#else
+    float ele = 0.0;
+#endif
+    float z = top + ele;
+#ifdef PARTIAL_TILE
+    v_tile_at = (roof_pos - MLN_drawableVector_tile_part.xy) * MLN_drawableVector_tile_part.zw;
+#endif
+    gl_Position = projectTileFor3D(roof_pos, z);
+#ifdef WALL_OCCLUSION
+    v_wall_height = 1.0e9;
+#endif
+"
+        ),
+        PATTERN_VERTEX_READ_PATTERNS,
+        mln_gfx::glsl_section!(
+            r"
+    vec2 pos = roof_pos; // extrusion top
+
+    float ndotl = clamp(dot(normal, light_at(pos)), 0.0, 1.0);"
+        ),
+        PATTERN_VERTEX_LIGHT_TAIL,
+        mln_gfx::glsl_section!("            pos,"),
+        PATTERN_VERTEX_SHADOW_TAIL,
+    ],
     fragment: PATTERN_FRAGMENT,
 };
 
-pub(crate) const FILL_EXTRUSION_PATTERN_ES: GlslEsSource =
-    mln_gfx::glsl_es_source!(FILL_EXTRUSION_PATTERN, &DECLARATIONS);
+pub(crate) const FILL_EXTRUSION_PATTERN_ES: GlslEsSource = FILL_EXTRUSION_PATTERN.es(&DECLARATIONS);
 
 pub(crate) const FILL_EXTRUSION_PATTERN_INSTANCED: GlslSource = GlslSource {
-    vertex: concat!(
-        pattern_pos!(),
-        wall_normal!(),
-        r"
-invariant gl_Position;
-
-MLN_LOC(0) out vec4 v_lighting;
-#ifdef PARTIAL_TILE
-MLN_LOC(8) out highp vec2 v_tile_at;
-#endif
-MLN_LOC(1) out vec2 v_pos_a;
-MLN_LOC(2) out vec2 v_pos_b;
-
-#if !defined(HAS_UNIFORM_u_pattern_from)
-MLN_LOC(3) flat out highp vec4 v_pattern_from;
-#endif
-
-#if !defined(HAS_UNIFORM_u_pattern_to)
-MLN_LOC(4) flat out highp vec4 v_pattern_to;
-#endif
-#ifdef SHADOWS
-#ifndef WALL_OCCLUSION
-MLN_LOC(6) out vec4 v_shadow_lighting;
-#endif
-MLN_LOC(7) out highp vec4 v_shadow_coord;
-#endif
-",
-        wall_height!("5"),
-        light_at!(),
-        shading!(),
-        shadow_project!(),
-        r"
+    vertex: &[
+        GLSL_PATTERN_POS,
+        WALL_NORMAL,
+        PATTERN_VERTEX_OUTS,
+        LIGHT_AT,
+        SHADING,
+        IFDEF_SHADOWS,
+        SHADOW_PROJECT,
+        ENDIF,
+        mln_gfx::glsl_section!(
+            r"
 void main() {
     vec2 instancePos = vec2(a_outline_pos);
     vec2 instanceDecimalsEd = vec2(a_decimals_ed);
@@ -1282,9 +1299,13 @@ void main() {
     vec3 normal = vec3(pos_xy.x == 0.0 ? wall_normal(uint(a_decimals_ed.x), own) : wall_normal(uint(a_next_decimals_ed.x), own), 0.0);
     float edgedistance = pos_xy.x == 0.0 ? nextInstanceDecimalsEd.y : instanceDecimalsEd.y;
     float t = pos_xy.y;
-",
-        wall_top!(),
-        r"
+"
+        ),
+        WALL_TOP_HEAD,
+        ROOF_HEIGHT,
+        WALL_TOP_TAIL,
+        mln_gfx::glsl_section!(
+            r"
     // Over terrain, the extrusion stands on the ground under its polygon's
     // centroid, its base 10 m lower where it is at the ground, so that it
     // meets a slope.
@@ -1308,89 +1329,23 @@ void main() {
     v_wall_height = z;
 #endif
 #endif
-
-    highp vec4 pattern_from;
-#if defined(HAS_UNIFORM_u_pattern_from)
-    pattern_from = MLN_tilePropsVector_pattern_from;
-#else
-    pattern_from = row_block(uint(a_feature), MLN_drawableVector_row_layout, 20u);
-    v_pattern_from = pattern_from;
-#endif
-
-    highp vec4 pattern_to;
-#if defined(HAS_UNIFORM_u_pattern_to)
-    pattern_to = MLN_tilePropsVector_pattern_to;
-#else
-    pattern_to = row_block(uint(a_feature), MLN_drawableVector_row_layout, 20u);
-    v_pattern_to = pattern_to;
-#endif
-
-    vec2 pattern_tl_a = pattern_from.xy;
-    vec2 pattern_br_a = pattern_from.zw;
-    vec2 pattern_tl_b = pattern_to.xy;
-    vec2 pattern_br_b = pattern_to.zw;
-
-    float pixel_ratio_a;
-    float pixel_ratio_b;
-#if defined(HAS_UNIFORM_u_pattern_pixel_ratio)
-    pixel_ratio_a = MLN_tilePropsVector_pixel_ratio_from;
-    pixel_ratio_b = MLN_tilePropsVector_pixel_ratio_to;
-#else
-    pixel_ratio_a = row_block(uint(a_feature), MLN_drawableVector_row_layout, 24u).x;
-    pixel_ratio_b = row_block(uint(a_feature), MLN_drawableVector_row_layout, 24u).x;
-#endif
-    float tileZoomRatio = MLN_drawableVector_tile_ratio;
-    float fromScale = props.from_scale;
-    float toScale = props.to_scale;
-
-    vec2 display_size_a = (pattern_br_a - pattern_tl_a) / pixel_ratio_a;
-    vec2 display_size_b = (pattern_br_b - pattern_tl_b) / pixel_ratio_b;
-
+"
+        ),
+        PATTERN_VERTEX_READ_PATTERNS,
+        mln_gfx::glsl_section!(
+            r"
     vec2 pos = vec2(edgedistance, z * MLN_drawableVector_height_factor); // extrusion side
 
-    float ndotl = clamp(dot(normal, light_at(at)), 0.0, 1.0);
-    highp float peak = max(0.5 + props.light_intensity, 1.0);
-    float gradient = 1.0;
-
-    if (normal.z == 0.0) {
-        float fMin = mix(0.7, 0.98, 1.0 - props.light_intensity);
-        float factor = clamp((t + max(base, 0.0)) * sqrt(max(height, 0.0) / 150.0), fMin, 1.0);
-        gradient = (1.0 - props.vertical_gradient) + (props.vertical_gradient * factor);
-    }
-
-#ifdef WALL_OCCLUSION
-    v_lighting = vec4(ndotl, gradient, peak, opacity);
-#else
-    v_lighting = vec4(lit_color(vec3(1.0), peak, ndotl, gradient, 1.0), 1.0) * opacity;
-#ifdef SHADOWS
-    v_shadow_lighting = vec4(lit_color(vec3(1.0), peak, 0.0, gradient, 1.0), 1.0) * opacity;
-#endif
-#endif
-#ifdef SHADOWS
-    v_shadow_coord = vec4(
-        shadow_coord_3d(
-            at,
-            z,
-            MLN_drawableVector_shadow_flat,
-            props.shadow_flat_z,
-            MLN_drawableVector_shadow_globe.xyz,
-            props.shadow_globe_row0.xyz,
-            props.shadow_globe_row1.xyz,
-            props.shadow_globe_row2.xyz
+    float ndotl = clamp(dot(normal, light_at(at)), 0.0, 1.0);"
         ),
-        ndotl
-    );
-#endif
-    v_pos_a = get_pattern_pos(MLN_drawableVector_pixel_coord_upper, MLN_drawableVector_pixel_coord_lower, fromScale * display_size_a, tileZoomRatio, pos);
-    v_pos_b = get_pattern_pos(MLN_drawableVector_pixel_coord_upper, MLN_drawableVector_pixel_coord_lower, toScale * display_size_b, tileZoomRatio, pos);
-}
-",
-    ),
+        PATTERN_VERTEX_LIGHT_TAIL,
+        mln_gfx::glsl_section!("            at,"),
+        PATTERN_VERTEX_SHADOW_TAIL,
+    ],
     fragment: PATTERN_FRAGMENT,
 };
 
-pub(crate) const FILL_EXTRUSION_PATTERN_INSTANCED_ES: GlslEsSource =
-    mln_gfx::glsl_es_source!(FILL_EXTRUSION_PATTERN_INSTANCED, &DECLARATIONS);
+pub(crate) const FILL_EXTRUSION_PATTERN_INSTANCED_ES: GlslEsSource = FILL_EXTRUSION_PATTERN_INSTANCED.es(&DECLARATIONS);
 
 /// The ground's occlusion around the walls: an instance is a wall, as the
 /// instanced walls', and draws a quad that lies on the ground and reaches
@@ -1399,7 +1354,8 @@ pub(crate) const FILL_EXTRUSION_PATTERN_INSTANCED_ES: GlslEsSource =
 /// variant (`OCCLUSION_RESOLVE`) draws the same quads onto the frame, which
 /// darkens by what the first drew into the layer's target at its pixel.
 pub(crate) const FILL_EXTRUSION_GROUND_OCCLUSION: GlslSource = GlslSource {
-    vertex: r"
+    vertex: &[mln_gfx::glsl_section!(
+        r"
 #ifdef PARTIAL_TILE
 MLN_LOC(8) out highp vec2 v_tile_at;
 #endif
@@ -1474,9 +1430,11 @@ void main() {
     v_wall = vec2(span / reach, strength);
 #endif
 }
-",
-    fragment: concat!(
-        r"
+"
+    )],
+    fragment: &[
+        mln_gfx::glsl_section!(
+            r"
 #ifdef PARTIAL_TILE
 MLN_LOC(8) in highp vec2 v_tile_at;
 #endif
@@ -1486,9 +1444,11 @@ MLN_LOC(1) flat in highp vec2 v_wall;
 #endif
 
 void main() {
-#ifdef PARTIAL_TILE",
-        crate::layers::tile_coverage::clip_glsl!(),
-        r"
+#ifdef PARTIAL_TILE"
+        ),
+        CLIP_GLSL,
+        mln_gfx::glsl_section!(
+            r"
 #endif
 #ifdef OCCLUSION_RESOLVE
     // The target's texel at the fragment's pixel.
@@ -1502,8 +1462,8 @@ void main() {
 #endif
 }
 "
-    ),
+        ),
+    ],
 };
 
-pub(crate) const FILL_EXTRUSION_GROUND_OCCLUSION_ES: GlslEsSource =
-    mln_gfx::glsl_es_source!(FILL_EXTRUSION_GROUND_OCCLUSION, &DECLARATIONS);
+pub(crate) const FILL_EXTRUSION_GROUND_OCCLUSION_ES: GlslEsSource = FILL_EXTRUSION_GROUND_OCCLUSION.es(&DECLARATIONS);

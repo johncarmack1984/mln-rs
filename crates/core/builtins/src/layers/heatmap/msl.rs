@@ -1,12 +1,10 @@
 //! The MSL of the heatmaps' programs.
 
-use mln_engine::draw::ground::msl::ground_visibility;
+use mln_engine::draw::ground::msl::GROUND_VISIBILITY;
 use mln_gfx::shaders::source::MslSource;
 
-macro_rules! heatmap_source {
-    ($extrude:literal) => {
-        concat!(
-            r#"
+const HEATMAP_SOURCE_HEAD: &str = mln_gfx::minify_msl!(
+    r"
 
 struct FragmentStage {
     float4 position [[position, invariant]];
@@ -38,9 +36,11 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_
     const auto radius = min(unpack_mix_float(row_quad(ROW_DATA, vertx.feature).xy, drawable.radius_t), 2048.0f);
 #endif
 
-"#,
-            $extrude,
-            r#"
+"
+);
+
+const HEATMAP_SOURCE_TAIL: &str = mln_gfx::minify_msl!(
+    r"
 
     // This 'extrude' comes in ranging from [-1, -1], to [1, 1].  We'll use
     // it to produce the vertices of a square mesh framing the point feature
@@ -109,31 +109,38 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS)
     }
     return half4(val, 0.0, 0.0, 0.0);
 }
-"#,
-        )
-    };
-}
+"
+);
 
-pub(crate) const HEATMAP: MslSource = mln_gfx::minify_msl_source!(MslSource {
+pub(crate) const HEATMAP: MslSource = MslSource {
     vertex_main_function: r"vertexMain",
     fragment_main_function: r"fragmentMain",
-    source: heatmap_source!("    const float2 unscaled_extrude = float2(glMod(float2(vertx.pos), 2.0) * 2.0 - 1.0);"),
+    source: &[
+        HEATMAP_SOURCE_HEAD,
+        mln_gfx::minify_msl!("    const float2 unscaled_extrude = float2(glMod(float2(vertx.pos), 2.0) * 2.0 - 1.0);"),
+        HEATMAP_SOURCE_TAIL,
+    ],
     fast_math: true,
-});
+};
 
-pub(crate) const HEATMAP_GRID: MslSource = mln_gfx::minify_msl_source!(MslSource {
+pub(crate) const HEATMAP_GRID: MslSource = MslSource {
     vertex_main_function: r"vertexMain",
     fragment_main_function: r"fragmentMain",
-    source: heatmap_source!("    const float2 unscaled_extrude = vertx.extrude;"),
+    source: &[
+        HEATMAP_SOURCE_HEAD,
+        mln_gfx::minify_msl!("    const float2 unscaled_extrude = vertx.extrude;"),
+        HEATMAP_SOURCE_TAIL,
+    ],
     fast_math: true,
-});
+};
 
-pub(crate) const HEATMAP_TEXTURE: MslSource = mln_gfx::minify_msl_source!(MslSource {
+pub(crate) const HEATMAP_TEXTURE: MslSource = MslSource {
     vertex_main_function: r"vertexMain",
     fragment_main_function: r"fragmentMain",
-    source: concat!(
-        ground_visibility!(),
-        r"
+    source: &[
+        GROUND_VISIBILITY,
+        mln_gfx::minify_msl!(
+            r"
 
 struct FragmentStage {
     float4 position [[position, invariant]];
@@ -196,14 +203,16 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS)
     return half4(mln_fog_at(mln_light(color, ndotl, ubo.lighting_mix, paintParams), inv_w, in.position.xy, paintParams));
 }
 "
-    ),
+        ),
+    ],
     fast_math: true,
-});
+};
 
-pub(crate) const HEATMAP_SHAPE: MslSource = mln_gfx::minify_msl_source!(MslSource {
+pub(crate) const HEATMAP_SHAPE: MslSource = MslSource {
     vertex_main_function: "vertexMain",
     fragment_main_function: "fragmentMain",
-    source: r"
+    source: &[mln_gfx::minify_msl!(
+        r"
 struct FragmentStage {
     float4 position [[position, invariant]];
     float4 edge;
@@ -416,6 +425,7 @@ half4 fragment fragmentMain(
     float whole = round(density * 256.0) / 256.0;
     return half4(0.0, whole, density - whole, 0.0);
 }
-",
+"
+    )],
     fast_math: true,
-});
+};
