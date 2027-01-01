@@ -137,7 +137,6 @@ geo-types.workspace = true
 geo-index.workspace = true
 glam.workspace = true
 hashlink.workspace = true
-httpdate.workspace = true
 harfrust = { workspace = true, optional = true }
 mln_gfx.workspace = true
 mln_plugin.workspace = true

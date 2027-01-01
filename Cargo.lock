@@ -2730,7 +2730,6 @@ dependencies = [
  "glam",
  "harfrust 0.16.2",
  "hashlink",
- "httpdate",
  "httpmock",
  "icu_locale",
  "image-webp",

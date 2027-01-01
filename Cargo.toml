@@ -112,8 +112,6 @@ flate2 = { version = "1.1.11", default-features = false, features = [
 # crates/backends/gl: OpenGL ES 3.0 and WebGL2 through one set of bindings.
 glow = { version = "0.17.0" }
 harfrust = { version = "0.16.2" }
-# HTTP dates (Expires, Last-Modified, Retry-After): mln_engine's parse_http_date.
-httpdate = { version = "1.0.4" }
 # Percent-decoding (mln_engine's file sources).
 percent-encoding = { version = "2.3.2" }
 # A local HTTP server, for the tests that load over HTTP.
