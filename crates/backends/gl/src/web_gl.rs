@@ -64,7 +64,7 @@ pub(crate) mod glow {
         CLAMP_TO_EDGE = 0x812F; TEXTURE_MAX_LEVEL = 0x813D; DEPTH_COMPONENT16 = 0x81A5;
         DEPTH_STENCIL_ATTACHMENT = 0x821A; CONTEXT_FLAGS = 0x821E; CONTEXT_FLAG_FORWARD_COMPATIBLE_BIT = 0x0001;
         RG = 0x8227; R8 = 0x8229; RG8 = 0x822B; R16F = 0x822D; R32F = 0x822E;
-        UNSIGNED_INT_2_10_10_10_REV = 0x8368; ALIASED_LINE_WIDTH_RANGE = 0x846E;
+        UNSIGNED_INT_2_10_10_10_REV = 0x8368;
         TEXTURE0 = 0x84C0; DEPTH_STENCIL = 0x84F9; UNSIGNED_INT_24_8 = 0x84FA;
         INCR_WRAP = 0x8507; DECR_WRAP = 0x8508;
         RGBA32F = 0x8814; RGBA16F = 0x881A;
@@ -178,7 +178,6 @@ extern "C" {
     fn flush(ctx: u32);
     fn get_parameter_i32(ctx: u32, param: u32) -> i32;
     fn get_parameter_f32(ctx: u32, param: u32) -> f32;
-    fn get_parameter_f32_slice(ctx: u32, param: u32, out: &mut [f32]);
     fn get_parameter_string(ctx: u32, param: u32) -> String;
 
     #[cfg(feature = "bench")]
@@ -548,7 +547,6 @@ impl WebGl {
         flush() => flush();
         get_parameter_i32(p: u32) -> i32 => get_parameter_i32(p);
         get_parameter_f32(p: u32) -> f32 => get_parameter_f32(p);
-        get_parameter_f32_slice(p: u32, out: &mut [f32]) => get_parameter_f32_slice(p, out);
         get_parameter_string(p: u32) -> String => get_parameter_string(p);
         #[cfg(feature = "bench")]
         begin_query(t: u32, q: QueryID) => begin_query(t, q.0.get());

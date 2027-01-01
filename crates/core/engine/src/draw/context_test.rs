@@ -297,7 +297,12 @@ fn a_draw_binds_the_vertices_it_reads_as_a_storage_buffer() {
     };
     const ID: VerticesBinding = PULLED.vertices_binding("wallVertices");
 
-    with_context(|gpu, context| {
+    use mln_gfx::gpu::Gpu as _;
+    let mut gpu = crate::tests::fake_gpu::FakeGpu::default();
+    gpu.set_caps(mln_gfx::gpu::Caps { binds_vertex_buffers: true, ..*gpu.caps() });
+    let mut context = crate::draw::context::Context::new(*gpu.caps());
+    let (gpu, context) = (&mut gpu, &mut context);
+    {
         let variant = mln_gfx::projection_variant::ProjectionVariant::Mercator;
         let shader = context.shader_key(&PULLED, Uniforms::default(), variant);
         let vertices = context.add_dynamic_vertices(&[[0u32; 2], [1; 2]]);
@@ -340,7 +345,8 @@ fn a_draw_binds_the_vertices_it_reads_as_a_storage_buffer() {
         }
         mesh.upload(gpu, context);
         assert!(mesh.storage_buffer(context, ID).is_none());
-    });
+    }
+    context.tear_down(gpu);
 }
 
 // After a mesh has uploaded, subsequent uploads still write updated dynamic

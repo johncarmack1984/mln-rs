@@ -165,7 +165,7 @@ impl ClipMasks {
         if globe != self.globe {
             *self = ClipMasks { globe, clear: self.clear.take(), ..ClipMasks::default() };
         }
-        if self.clear.is_none() && context.caps().stencil_clear == StencilClearMethod::Draw {
+        if self.clear.is_none() && context.caps().stencil_clear() == StencilClearMethod::Draw {
             self.clear = Clear::new(gpu, context);
         }
         self.shader.get_or_insert_with(|| {

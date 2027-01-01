@@ -21,9 +21,9 @@
 use mln_gfx::color_mode::BlendFunction;
 use mln_gfx::gpu::{
     BindGroupEntry, BindingsDesc, BindingsId, BufferSlice, BufferUsage, ColorAttachment, CompileJob, DepthState,
-    DepthStencilAttachment, Draw, DynamicState, FixedState, GeometryDesc, GeometryId, Gpu, GpuError, LoadOp,
-    PipelineKey, SamplerId, ShaderId, ShaderKey, StencilState, StoreOp, TargetFormats, TextureDesc, TextureFormat,
-    TextureId, TextureUsage, VertexAttribute, VertexBufferBinding, VertexBufferLayout, VertexStep,
+    DepthStencilAttachment, Draw, DynamicState, FixedState, FramebufferOrigin, GeometryDesc, GeometryId, Gpu, GpuError,
+    LoadOp, PipelineKey, SamplerId, ShaderId, ShaderKey, StencilState, StoreOp, TargetFormats, TextureDesc,
+    TextureFormat, TextureId, TextureUsage, VertexAttribute, VertexBufferBinding, VertexBufferLayout, VertexStep,
 };
 use mln_gfx::projection_variant::ProjectionVariant;
 use mln_gfx::shaders::bindings::{BlockBinding, PROJECTION_ID, TextureSlot};
@@ -333,7 +333,7 @@ impl LayerComposite {
         if context.device().write_uniforms(gpu, &mut self.uniforms, &self.bytes, false) {
             self.drop_bindings();
         }
-        if self.projection.is_none() {
+        if context.caps().framebuffer_origin() == FramebufferOrigin::BottomLeft && self.projection.is_none() {
             let projection = ProjectionUBO::default();
             context.device().write_uniforms(gpu, &mut self.projection, bytemuck::bytes_of(&projection), false);
         }
@@ -670,8 +670,8 @@ impl LayerComposite {
     ) -> Result<(), GpuError> {
         let layer =
             self.target.as_ref().map(|target| &target.color).or_else(|| self.frame.as_ref().map(|frame| &frame.frame));
-        let (Some(shader), Some(layer), Some(quad), Some(uniforms), Some(projection)) =
-            (&self.shader, layer, &mut self.quad, &self.uniforms, &self.projection)
+        let (Some(shader), Some(layer), Some(quad), Some(uniforms)) =
+            (&self.shader, layer, &mut self.quad, &self.uniforms)
         else {
             return Ok(());
         };
@@ -706,7 +706,14 @@ impl LayerComposite {
                 for id in BlockBinding::all() {
                     let (buffer, offset, size) = match id {
                         PROPS_ID => (uniforms, (slot * stride) as u64, size as u64),
-                        PROJECTION_ID => (projection, 0, projection.size() as u64),
+                        PROJECTION_ID => match &self.projection {
+                            Some(projection)
+                                if context.caps().framebuffer_origin() == FramebufferOrigin::BottomLeft =>
+                            {
+                                (projection, 0, projection.size() as u64)
+                            }
+                            _ => continue,
+                        },
                         _ => match global.get(id) {
                             Some(buffer) => (buffer, 0, buffer.size() as u64),
                             None => continue,

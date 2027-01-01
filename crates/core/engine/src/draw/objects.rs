@@ -394,11 +394,13 @@ impl DrawBuffers {
             }
         }
         let mut held = Vec::new();
-        for (id, vertices, buffer) in &mesh.storage_vertices {
-            let size = context.vertices(vertices).map_or(0, |stored| stored.count() * stored.vertex_size());
-            if let Some(buffer) = buffer.filter(|_| size > 0) {
-                entries.push(BindGroupEntry::Buffer { id: (*id).into(), buffer, offset: 0, size: size as u64 });
-                held.push(vertices.held());
+        if context.caps().binds_vertex_buffers() {
+            for (id, vertices, buffer) in &mesh.storage_vertices {
+                let size = context.vertices(vertices).map_or(0, |stored| stored.count() * stored.vertex_size());
+                if let Some(buffer) = buffer.filter(|_| size > 0) {
+                    entries.push(BindGroupEntry::Buffer { id: (*id).into(), buffer, offset: 0, size: size as u64 });
+                    held.push(vertices.held());
+                }
             }
         }
         if any_texture {
@@ -718,11 +720,13 @@ impl DrawObjects {
         self.vertex_attributes_changed = false;
         self.instance_attributes_changed = false;
 
-        for (_, vertices, bound) in &mut self.storage_vertices {
-            let buffer = context.upload_vertices(gpu, vertices)?;
-            if *bound != buffer {
-                *bound = buffer;
-                self.bindings_epoch += 1;
+        if context.caps().binds_vertex_buffers() {
+            for (_, vertices, bound) in &mut self.storage_vertices {
+                let buffer = context.upload_vertices(gpu, vertices)?;
+                if *bound != buffer {
+                    *bound = buffer;
+                    self.bindings_epoch += 1;
+                }
             }
         }
 
@@ -744,10 +748,11 @@ impl DrawObjects {
                     .instance_attributes
                     .as_ref()
                     .is_some_and(|attrs| upload::has_dynamic_vertices(context, attrs, &self.instance_slots_of))
-                || self
-                    .storage_vertices
-                    .iter()
-                    .any(|(_, vertices, _)| context.vertices(vertices).is_some_and(Vertices::is_dynamic));
+                || (context.caps().binds_vertex_buffers()
+                    && self
+                        .storage_vertices
+                        .iter()
+                        .any(|(_, vertices, _)| context.vertices(vertices).is_some_and(Vertices::is_dynamic)));
         }
 
         if all_uploaded {
@@ -1293,6 +1298,9 @@ impl Mesh {
 
     /// See `DrawObjects::read_as_storage`.
     pub fn read_as_storage(&self, res: &mut Resources<'_>, id: VerticesBinding, vertices: Option<VertexBuffer>) {
+        if !res.caps().binds_vertex_buffers() {
+            return;
+        }
         if let Some(objects) = res.context.mesh_mut(self) {
             objects.read_as_storage(id, vertices);
         }

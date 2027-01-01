@@ -21,7 +21,7 @@ use mln_engine::layer::{
 use mln_engine::placement::SimpleIdentity;
 use mln_engine::text::glyph::TextImages;
 use mln_engine::tile::UnwrappedTileID;
-use mln_gfx::gpu::ShaderKey;
+use mln_gfx::gpu::{Caps, ShaderKey};
 use mln_gfx::shaders::bindings::{TextureSlot, VerticesBinding};
 use mln_gfx::shaders::layer_ubo::ProjectionUBO;
 use mln_gfx::shaders::program::{Program, Variants};
@@ -63,8 +63,8 @@ pub(crate) enum SymbolType {
 }
 
 impl SymbolType {
-    fn program(self, has_text_images: bool, buffer: bool) -> &'static Program {
-        match (self, has_text_images, buffer) {
+    fn program(self, has_text_images: bool, caps: &Caps) -> &'static Program {
+        match (self, has_text_images, caps.binds_vertex_buffers()) {
             (Self::Text, true, true) => &programs::SYMBOL_TEXT_AND_ICON_BUFFER,
             (Self::Text, true, false) => &programs::SYMBOL_TEXT_AND_ICON,
             (Self::IconRGBA, _, true) => &programs::SYMBOL_ICON_BUFFER,
@@ -975,12 +975,11 @@ impl Layer for RenderSymbolLayer {
             || !cx.values.transitioning.icon_halo_color.is_undefined();
         let projection = cx.projection;
         let paint = &cx.values.evaluated.paint;
-        let buffer = cx.res.caps().binds_vertex_buffers;
         if has_text {
             let uniforms = SymbolTextBinders::palette_uniforms(SymbolTextBinders::uniforms(paint));
             let source_only = SymbolTextBinders::source_rows_for(paint);
             for mixed in [false, true] {
-                let program = SymbolType::Text.program(mixed, buffer);
+                let program = SymbolType::Text.program(mixed, cx.res.caps());
                 let key = cx.res.shader_key(program, uniforms, projection);
                 cx.add(row_shader(key, source_only));
             }
@@ -988,10 +987,10 @@ impl Layer for RenderSymbolLayer {
         if has_icon {
             let uniforms = SymbolIconBinders::uniforms(paint);
             let source_only = SymbolIconBinders::source_rows_for(paint);
-            let key = cx.res.shader_key(SymbolType::IconRGBA.program(false, buffer), uniforms, projection);
+            let key = cx.res.shader_key(SymbolType::IconRGBA.program(false, cx.res.caps()), uniforms, projection);
             cx.add(row_shader(key, source_only));
             if sdf_icon {
-                let key = cx.res.shader_key(SymbolType::IconSDF.program(false, buffer), uniforms, projection);
+                let key = cx.res.shader_key(SymbolType::IconSDF.program(false, cx.res.caps()), uniforms, projection);
                 cx.add(row_shader(key, source_only));
             }
         }
@@ -1201,8 +1200,7 @@ impl Layer for RenderSymbolLayer {
                 let shared = if let Some(shared) = slot {
                     shared
                 } else {
-                    let program =
-                        kind.program(bucket.text_images != TextImages::None, cx.res.caps().binds_vertex_buffers);
+                    let program = kind.program(bucket.text_images != TextImages::None, cx.res.caps());
                     let (uniforms, source_only, row_layout, palette_layout, values) = if is_text {
                         let b = &bucket_paint_properties.text_binders;
                         let uniforms = SymbolTextBinders::palette_uniforms(b.row_uniforms(evaluated));

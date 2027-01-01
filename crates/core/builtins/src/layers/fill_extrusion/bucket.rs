@@ -1462,12 +1462,12 @@ impl Bucket for FillExtrusionBucket {
             && !self.row_vertices.is_moved()
             && !self.unified_indices.is_moved()
             && (!self.vertices.is_empty() || !self.row_vertices.is_empty());
-        if not_moved && indexed && !caps.binds_vertex_buffers {
+        if not_moved && indexed && !caps.binds_vertex_buffers() {
             self.unified_feature_overflow = self.row_vertices.data().iter().any(|v| v.feature > u32::from(u16::MAX));
         }
-        let build_unified_pulled = flat && self.has_plain_layer && caps.binds_vertex_buffers;
+        let build_unified_pulled = flat && self.has_plain_layer && caps.binds_vertex_buffers();
         let build_unified_quads =
-            flat && self.has_plain_layer && !caps.binds_vertex_buffers && !self.unified_feature_overflow;
+            flat && self.has_plain_layer && !caps.binds_vertex_buffers() && !self.unified_feature_overflow;
         let needs_split = self.has_pitched_roofs() || self.has_pattern_layer || self.unified_feature_overflow;
         let needs_outline_buffer = build_unified_pulled || needs_split || self.keep_outline_for_ground;
         let needs_triangles_buffer = needs_split;

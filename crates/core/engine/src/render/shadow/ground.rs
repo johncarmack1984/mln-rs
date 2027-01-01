@@ -222,7 +222,7 @@ impl GroundMeshes {
         shadow: &FrameShadow,
         groups: &mut [&mut Group],
     ) {
-        let clip_depth = context.caps().clip_depth;
+        let clip_depth = context.caps().clip_depth();
         let mesh = self.flat_mesh.get_or_insert_with(|| flat_ground_mesh(context, shadow.map()));
         let (min_xy, max_xy) = shadow.fit().flat_ground_bounds;
         let side_x = max_xy.x - min_xy.x;

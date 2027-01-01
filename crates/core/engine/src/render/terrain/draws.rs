@@ -179,7 +179,7 @@ impl TerrainDraws {
             self.built_for = Some(built_for);
         }
 
-        let remap_clip_z = needs_depth_remap(view, context.caps().clip_depth);
+        let remap_clip_z = needs_depth_remap(view, context.caps().clip_depth());
         self.stacks.resize_with(stacks, StackDraws::default);
         stack_roles(&stack_shadings, lights, &mut self.scratch.stack_roles);
         if stack_shadings.iter().any(Option::is_some) {

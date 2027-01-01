@@ -762,7 +762,7 @@ impl Encoder {
                 .saturating_sub(((frustum_offset.top + frustum_offset.bottom) * pixel_ratio) as u32),
         };
 
-        let requested_samples = gpu.caps().sample_counts.resolve(update_parameters.antialiasing_sample_count);
+        let requested_samples = gpu.caps().sample_counts().resolve(update_parameters.antialiasing_sample_count);
         let wants_msaa = requested_samples > 1 && !image.keeps_depth && image.targets.color.is_some();
         let composites_with_frame_depth = (wants_msaa && image.targets.depth_stencil.is_some())
             || (image.depth_stencil.is_some() && image.depth_attachable_to_any_color);
@@ -799,7 +799,7 @@ impl Encoder {
 
         // - DRAW UPLOAD ---------------------------------------------------
         let (main_needs_backing, composite_needs_backing) = orchestrator
-            .main_pass_msaa_backing(image.targets.depth_stencil.is_some(), parameters.context.caps().stencil_clear);
+            .main_pass_msaa_backing(image.targets.depth_stencil.is_some(), parameters.context.caps().stencil_clear());
         let msaa_attachments = if wants_msaa {
             image.targets.color.and_then(|color_format| {
                 self.msaa_target.prepare(
@@ -926,7 +926,7 @@ impl Encoder {
             draw_groups.count,
             parameters.needs_horizon_depth_span(),
         );
-        let clip_depth = parameters.context.caps().clip_depth;
+        let clip_depth = parameters.context.caps().clip_depth();
         let frame_transform =
             frame_transform::compute(&frame.transform, depth_layout.range_size, clip_depth, frame.terrain);
         parameters.lent_transform = Some(frame_transform);

@@ -165,7 +165,7 @@ impl<'a> Upload<'a> {
     /// Uploads the rows of a single paint set, such as a symbol layer's icons.
     pub fn paint_rows<P: PaintBinders>(&mut self, layer_id: &str, binders: &'a mut P) {
         match &mut self.kind {
-            Kind::Geometry(geometry) if !geometry.caps().binds_vertex_buffers => {
+            Kind::Geometry(geometry) if !geometry.caps().binds_vertex_buffers() => {
                 let dynamic = binders.is_dynamic();
                 geometry.move_rows(binders.vertices_mut(), dynamic);
             }

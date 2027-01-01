@@ -222,8 +222,8 @@ impl ShadowPass {
             ground,
             content_elevation_m,
             target_size,
-            caps.clip_depth,
-            caps.framebuffer_origin,
+            caps.clip_depth(),
+            caps.framebuffer_origin(),
         ) else {
             self.clear();
             return None;

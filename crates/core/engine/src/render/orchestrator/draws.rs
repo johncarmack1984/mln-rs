@@ -212,7 +212,7 @@ impl RenderOrchestrator {
         state: &mut crate::render::paint_parameters::PassState,
     ) {
         let new_pass_clears =
-            has_depth_stencil && parameters.context.caps().stencil_clear == mln_gfx::gpu::StencilClearMethod::NewPass;
+            has_depth_stencil && parameters.context.caps().stencil_clear() == mln_gfx::gpu::StencilClearMethod::NewPass;
         let mut stencil_budget = 0;
         for layer in &self.layers {
             if !layer.is_routed() {
@@ -374,7 +374,7 @@ impl RenderOrchestrator {
         state.depth_test_cutoff = cutoffs.depth_test;
         state.opaque_pass_cutoff = cutoffs.opaque_pass;
         let new_pass_clears = pass.targets.depth_stencil.is_some()
-            && parameters.context.caps().stencil_clear == mln_gfx::gpu::StencilClearMethod::NewPass;
+            && parameters.context.caps().stencil_clear() == mln_gfx::gpu::StencilClearMethod::NewPass;
         let scaled_composited: Vec<_> = if target_size == parameters.renderable_size {
             Vec::new()
         } else {

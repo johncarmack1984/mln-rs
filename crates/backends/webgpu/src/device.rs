@@ -164,7 +164,7 @@ impl Device {
             immediates: info[14] != 0,
             transient_attachments: info[15] != 0,
         };
-        Ok(Device {
+        let device = Device {
             inner: Arc::new(DeviceInner {
                 device: info[0],
                 queue: info[1],
@@ -172,7 +172,11 @@ impl Device {
                 limits,
                 lost: OnceLock::new(),
             }),
-        })
+        };
+        if limits.max_storage_buffers_per_shader_stage < super::gpu::VERTEX_STAGE_STORAGE_BUFFERS {
+            return Err(Error::unsupported("WebGPU device requires at least 5 storage buffers per shader stage"));
+        }
+        Ok(device)
     }
 
     /// Why the device was lost, once it is.

@@ -192,7 +192,7 @@ impl Layer for RenderCircleLayer {
     /// values from uniforms.
     fn shaders(&self, cx: &mut ShadersCx<'_, '_, Self>) {
         let uniforms = CircleBinders::uniforms(&cx.values.evaluated.paint);
-        let program = if cx.res.caps().binds_vertex_buffers { &programs::CIRCLE_BUFFER } else { &programs::CIRCLE };
+        let program = if cx.res.caps().binds_vertex_buffers() { &programs::CIRCLE_BUFFER } else { &programs::CIRCLE };
         let key = cx.res.shader_key(program, uniforms, cx.projection);
         cx.add(row_shader(key, CircleBinders::source_rows_for(&cx.values.evaluated.paint)));
     }
@@ -215,7 +215,7 @@ impl Layer for RenderCircleLayer {
         let vertices = bucket_vertices(geometry, &bucket.vertices)?;
         let res = &mut cx.res;
         let template = self.template.get_or_insert_with(|| PointGridTemplate::new(res));
-        let program = if res.caps().binds_vertex_buffers { &programs::CIRCLE_BUFFER } else { &programs::CIRCLE };
+        let program = if res.caps().binds_vertex_buffers() { &programs::CIRCLE_BUFFER } else { &programs::CIRCLE };
         let uniforms = binders.row_uniforms(&cx.values.evaluated.paint);
         let shader = row_shader(res.shader_key(program, uniforms, cx.base.projection_variant), binders.source_rows());
         let mut bindings = vec![VertexBinding::of::<CircleLayoutVertex>(&vertices)];

@@ -1210,12 +1210,21 @@ impl GlGpu {
             // Desktop OpenGL draws into half floats without an extension.
             let half_float_render_targets =
                 desktop || has("EXT_color_buffer_half_float") || has("EXT_color_buffer_float");
-            let mut line_widths = [1.0; 2];
-            gl.get_parameter_f32_slice(glow::ALIASED_LINE_WIDTH_RANGE, &mut line_widths);
-            // A forward-compatible desktop context draws no wide lines.
+            #[cfg(not(target_family = "wasm"))]
+            let line_widths = {
+                let mut line_widths = [1.0f32; 2];
+                gl.get_parameter_f32_slice(glow::ALIASED_LINE_WIDTH_RANGE, &mut line_widths);
+                line_widths
+            };
+            #[cfg(target_family = "wasm")]
+            let line_widths = [1.0f32; 2];
+            // A forward-compatible desktop context (and browser WebGL2, which
+            // uses quad outlines to preserve shader tile clipping) draws no
+            // wide lines.
             let forward_compatible = desktop
                 && gl.get_parameter_i32(glow::CONTEXT_FLAGS) as u32 & glow::CONTEXT_FLAG_FORWARD_COMPATIBLE_BIT != 0;
-            let max_line_width = if forward_compatible { 1.0 } else { line_widths[1].max(1.0) };
+            let max_line_width =
+                if forward_compatible || cfg!(target_family = "wasm") { 1.0 } else { line_widths[1].max(1.0) };
             let has_internalformat_query = (version.major, version.minor) >= (4, 2) || has("ARB_internalformat_query");
             let sample_counts = supported_sample_counts(&context, desktop, has_internalformat_query);
             let caps = Caps {

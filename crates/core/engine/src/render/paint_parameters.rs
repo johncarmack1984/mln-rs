@@ -597,7 +597,7 @@ impl<'a> PaintParameters<'a> {
             time_point: self.time_point,
             placement_fade: self.symbol_fade_change,
             collision_shapes: self.collision_shapes,
-            clip_depth: self.context.caps().clip_depth,
+            clip_depth: self.context.caps().clip_depth(),
             into: self.into,
         }
     }
@@ -819,7 +819,7 @@ impl<'a> PaintParameters<'a> {
         self.pass_state.remaining_frame_depth_composites = 0;
         self.pass_state.remaining_backdrop_composites = 0;
         self.pass_state.restarts_for_stencil = (group_restarts_stencil || (!own_stencil && outer_restarts_stencil))
-            && self.context.caps().stencil_clear == StencilClearMethod::NewPass;
+            && self.context.caps().stencil_clear() == StencilClearMethod::NewPass;
         drawn = drawn.and_then(|()| self.begin_open(gpu, composite));
         let began = drawn.is_ok();
         if let Err(error) = drawn {
@@ -982,7 +982,7 @@ impl<'a> PaintParameters<'a> {
     pub(crate) fn clear_stencil(&mut self, gpu: &mut dyn Gpu) {
         self.pass_state.reset_stencil();
 
-        match self.context.caps().stencil_clear {
+        match self.context.caps().stencil_clear() {
             StencilClearMethod::NewPass => self.restart_pass(gpu, LoadOp::Clear(0)),
             StencilClearMethod::Command => {
                 if self.pass_state.open_pass.is_some()

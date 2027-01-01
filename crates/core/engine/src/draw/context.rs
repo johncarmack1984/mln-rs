@@ -211,7 +211,7 @@ impl Context {
     /// draw into and then sample, for one asked for of `kind`: unsigned
     /// bytes for half floats where the `Gpu` can't draw into them.
     pub(crate) fn render_target_type(&self, kind: TextureChannelDataType) -> TextureChannelDataType {
-        if kind == TextureChannelDataType::HalfFloat && !self.caps.half_float_render_targets {
+        if kind == TextureChannelDataType::HalfFloat && !self.caps.half_float_render_targets() {
             TextureChannelDataType::UnsignedByte
         } else {
             kind

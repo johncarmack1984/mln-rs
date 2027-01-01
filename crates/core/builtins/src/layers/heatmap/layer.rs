@@ -337,7 +337,7 @@ impl Layer for RenderHeatmapLayer {
     /// values from uniforms, and the color pass with and without a depth texture.
     fn shaders(&self, cx: &mut ShadersCx<'_, '_, Self>) {
         let uniforms = HeatmapBinders::uniforms(&cx.values.evaluated.paint);
-        let buffers = cx.res.caps().binds_vertex_buffers;
+        let buffers = cx.res.caps().binds_vertex_buffers();
         let kernels = cx.res.shader_key(
             if buffers { &programs::HEATMAP_BUFFER } else { &programs::HEATMAP },
             uniforms,
@@ -411,9 +411,8 @@ impl Layer for RenderHeatmapLayer {
             .target
             .get_or_insert_with(|| cx.res.target(size, TextureChannelDataType::HalfFloat, Rgba::TRANSPARENT));
         target.set_size(&mut cx.res, size);
-        let split_density = !cx.res.caps().half_float_render_targets && uses_shapes(cx.values);
         let group = out.target(target);
-        let density_range = self.draw_tiles(cx, render_tiles, group, split_density, target_scale);
+        let density_range = self.draw_tiles(cx, render_tiles, group, target_scale);
         // Bilinear slopes change abruptly at texel boundaries. On an enlarged
         // density texture this makes saturated contours wobble as the map pans.
         let cubic_size = if size.width < dest.width || size.height < dest.height {
@@ -501,7 +500,7 @@ impl RenderHeatmapLayer {
         bucket: &HeatmapBucket,
         geometry: &BucketGeometry,
     ) -> Option<Meshes> {
-        let buffers = res.caps().binds_vertex_buffers;
+        let buffers = res.caps().binds_vertex_buffers();
         let mut draws = Meshes { shapes: Vec::with_capacity(bucket.shapes.len()), ..Default::default() };
         let upload = |res: &mut Resources<'_>, binders: &HeatmapBinders| {
             FeatureRows::upload(res, source.geometry(), &binders.interleaved_vertex_buffer)
@@ -664,7 +663,6 @@ impl RenderHeatmapLayer {
         cx: &mut PrepareCx<'_, '_, Self>,
         render_tiles: &[FrameTile<'_, RenderHeatmapLayer>],
         target: &mut Group,
-        split_density: bool,
         target_scale: f32,
     ) -> f32 {
         /// Effective zero and Gaussian coefficient matching the heatmap vertex
@@ -698,6 +696,7 @@ impl RenderHeatmapLayer {
         };
         // All tiles share the density target. On unsigned targets reserve
         // room for overlapping fills and their edges before cancellation.
+        let split_density = !res.caps().half_float_render_targets() && uses_shapes(values);
         let mut density_range = if split_density { 4.0_f32 } else { 0.0 };
         for tile in render_tiles {
             let tile_id = tile.id();
@@ -835,7 +834,7 @@ impl RenderHeatmapLayer {
                 if let Some(heights) = heights_buffer {
                     instances.push(per_quad(height_binding(heights, "ground_height")));
                 }
-                let program = if res.caps().binds_vertex_buffers {
+                let program = if res.caps().binds_vertex_buffers() {
                     &programs::HEATMAP_GRID_BUFFER
                 } else {
                     &programs::HEATMAP_GRID

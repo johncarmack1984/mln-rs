@@ -409,13 +409,6 @@ export const flush = (c) => objects[c].flush();
 export const get_parameter_i32 = (c, k) => objects[c].getParameter(k) | 0;
 export const get_parameter_f32 = (c, k) =>
   Number(objects[c].getParameter(k)) || 0;
-export function get_parameter_f32_slice(c, k, out) {
-  const v = objects[c].getParameter(k);
-  if (v && v.length) {
-    const n = Math.min(v.length, out.length);
-    for (let i = 0; i < n; i++) out[i] = v[i];
-  }
-}
 export const get_parameter_string = (c, k) => objects[c].getParameter(k) ?? "";
 
 export const create_query = (c) => store(objects[c].createQuery());

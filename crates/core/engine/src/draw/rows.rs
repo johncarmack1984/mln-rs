@@ -59,7 +59,7 @@ impl FeatureRows {
             return None;
         }
         let values = &rows.shared_vertex_vector;
-        if res.caps().binds_vertex_buffers {
+        if res.caps().binds_vertex_buffers() {
             return if values.is_moved() {
                 bucket_vertices(geometry, values).map(Self::Buffer)
             } else {
@@ -83,24 +83,28 @@ impl FeatureRows {
         }
         let values = rows.shared_vertex_vector.data();
         match self {
-            Self::Buffer(buffer) => {
+            Self::Buffer(buffer) if res.caps().binds_vertex_buffers() => {
                 if !res.update_vertices(buffer, &values) {
                     res.fail("An update changed the number of paint rows".into());
                 }
             }
-            Self::Texture(texture) => {
+            Self::Texture(texture) if !res.caps().binds_vertex_buffers() => {
                 let (texels, size) = row_texels(values.into_owned());
                 if let Err(error) = res.write_texture(texture, &texels, size) {
                     res.fail(format!("couldn't write feature rows: {error}"));
                 }
             }
+            _ => {}
         }
     }
 
     pub fn bind(&self, res: &mut Resources<'_>, mesh: &Mesh, buffer: VerticesBinding, slot: TextureSlot) {
         match self {
-            Self::Buffer(vertices) => mesh.read_as_storage(res, buffer, Some(vertices.clone())),
-            Self::Texture(texture) => mesh.set_texture(res, slot, Some(texture)),
+            Self::Buffer(vertices) if res.caps().binds_vertex_buffers() => {
+                mesh.read_as_storage(res, buffer, Some(vertices.clone()));
+            }
+            Self::Texture(texture) if !res.caps().binds_vertex_buffers() => mesh.set_texture(res, slot, Some(texture)),
+            _ => {}
         }
     }
 }

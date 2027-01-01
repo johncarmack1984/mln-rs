@@ -55,7 +55,7 @@ const BIND_GROUPS_GC_MIN: usize = 512;
 const VERTEX_USAGES: u32 = buffer_usage::VERTEX | buffer_usage::STORAGE;
 
 /// Storage buffers a vertex stage may read for `Caps::binds_vertex_buffers`.
-const VERTEX_STAGE_STORAGE_BUFFERS: u32 = 5;
+pub(crate) const VERTEX_STAGE_STORAGE_BUFFERS: u32 = 5;
 
 /// Small uniform/storage buffer alignment within a shared page.
 const UNIFORM_ALIGNMENT: u32 = 256;
@@ -521,7 +521,7 @@ impl WebGpu {
             stencil_clear: StencilClearMethod::Draw,
             cpu_rasterizer: limits.is_fallback_adapter,
             max_line_width: 1.0,
-            binds_vertex_buffers: limits.max_storage_buffers_per_shader_stage >= VERTEX_STAGE_STORAGE_BUFFERS,
+            binds_vertex_buffers: true,
             shader_tile_clip: true,
             sample_counts: SampleCounts::ONE.with(4),
         };

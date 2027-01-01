@@ -161,7 +161,7 @@ fn opaque_2d(opaque: bool, order: i64) -> (ColorMode, Draw) {
 /// tiles in their fragment shader (`TILE_CLIP`) by default, rather than to
 /// the tiles' stencil masks.
 pub(crate) fn shader_tile_clip(caps: &Caps, projection: ProjectionVariant) -> bool {
-    caps.shader_tile_clip && !projection.is_globe()
+    caps.shader_tile_clip() && !projection.is_globe()
 }
 
 /// Whether the segment `(a, b)` lies along or beyond one edge of the tile

@@ -1792,7 +1792,7 @@ impl Drapes {
                     mln_gfx::gpu::Scissor::whole(size),
                 );
                 let new_pass_clears =
-                    parameters.context.caps().stencil_clear == mln_gfx::gpu::StencilClearMethod::NewPass;
+                    parameters.context.caps().stencil_clear() == mln_gfx::gpu::StencilClearMethod::NewPass;
                 let mut opaque_pass_cutoff = None;
                 let mut stencil_budget = 0;
                 for layer in layers.iter() {

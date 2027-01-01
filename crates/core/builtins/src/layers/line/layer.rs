@@ -128,9 +128,9 @@ enum LineType {
 impl LineType {
     const fn shadow_slot(self) -> TextureSlot {
         match self {
-            Self::Simple | Self::Gradient => programs::LINE.texture_slot("shadow_map"),
-            Self::Pattern => programs::LINE_PATTERN.texture_slot("shadow_map"),
-            Self::Sdf | Self::GradientSdf => programs::LINE_SDF.texture_slot("shadow_map"),
+            Self::Simple | Self::Gradient => const { programs::LINE.texture_slot("shadow_map") },
+            Self::Pattern => const { programs::LINE_PATTERN.texture_slot("shadow_map") },
+            Self::Sdf | Self::GradientSdf => const { programs::LINE_SDF.texture_slot("shadow_map") },
         }
     }
 }
@@ -549,7 +549,7 @@ impl Layer for RenderLineLayer {
 
         let passes = render_passes(cx.values);
         let can_tile_clip = !raised
-            && cx.res.caps().shader_tile_clip
+            && cx.res.caps().shader_tile_clip()
             && !cx.frame.is_drape()
             && !cx.frame.view.is_globe()
             && !cx.frame.terrain;
@@ -788,7 +788,7 @@ fn line_key(
     projection: ProjectionVariant,
     shape: LineShape,
 ) -> ShaderKey {
-    let choose = |texture, buffer| if res.caps().binds_vertex_buffers { buffer } else { texture };
+    let choose = |texture, buffer| if res.caps().binds_vertex_buffers() { buffer } else { texture };
     let program = match (line_type, shape == LineShape::Viewport) {
         (LineType::Sdf | LineType::GradientSdf, false) => choose(&programs::LINE_SDF, &programs::LINE_SDF_BUFFER),
         (LineType::Sdf | LineType::GradientSdf, true) => {

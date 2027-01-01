@@ -66,7 +66,7 @@ const LINE_WIDTH: f32 = 2.0;
 /// Whether the layer draws the outlines as quads, which read the buckets'
 /// outline ends, rather than as lines (`LINE_WIDTH`).
 pub(crate) fn draws_outline_quads(caps: &Caps) -> bool {
-    caps.max_line_width < LINE_WIDTH && !caps.cpu_rasterizer
+    caps.max_line_width() < LINE_WIDTH && !caps.cpu_rasterizer()
 }
 
 /// How a layer's outlines draw.
@@ -87,33 +87,49 @@ impl Outlines {
     fn of(res: &Resources<'_>, pattern: bool, rounds_corners: bool) -> Outlines {
         if !draws_outline_quads(res.caps()) {
             Outlines::Lines
-        } else if res.caps().binds_vertex_buffers && !pattern && !rounds_corners {
+        } else if res.caps().binds_vertex_buffers() && !pattern && !rounds_corners {
             Outlines::Pulled
         } else {
             Outlines::Instanced
         }
     }
+
+    #[inline]
+    fn is_lines(self, caps: &Caps) -> bool {
+        !draws_outline_quads(caps) && self == Outlines::Lines
+    }
+
+    #[inline]
+    fn is_pulled(self, caps: &Caps) -> bool {
+        draws_outline_quads(caps) && caps.binds_vertex_buffers() && self == Outlines::Pulled
+    }
+
+    #[inline]
+    fn is_instanced(self, caps: &Caps) -> bool {
+        draws_outline_quads(caps) && self == Outlines::Instanced
+    }
 }
 
 /// The programs of a layer's fills and outlines, with a `pattern` or not,
 /// whose outlines draw as `outlines` say.
-fn fill_programs(pattern: bool, outlines: Outlines, buffers: bool) -> (&'static Program, &'static Program) {
-    let choose = |texture, buffer| if buffers { buffer } else { texture };
+fn fill_programs(pattern: bool, outlines: Outlines, caps: &Caps) -> (&'static Program, &'static Program) {
+    let choose = |texture, buffer| if caps.binds_vertex_buffers() { buffer } else { texture };
     if pattern {
         let fill = choose(&programs::FILL_PATTERN, &programs::FILL_PATTERN_BUFFER);
-        let outline = match outlines {
-            Outlines::Lines => choose(&programs::FILL_OUTLINE_PATTERN, &programs::FILL_OUTLINE_PATTERN_BUFFER),
-            Outlines::Instanced | Outlines::Pulled => {
-                choose(&programs::FILL_OUTLINE_PATTERN_INSTANCED, &programs::FILL_OUTLINE_PATTERN_INSTANCED_BUFFER)
-            }
+        let outline = if outlines.is_lines(caps) {
+            choose(&programs::FILL_OUTLINE_PATTERN, &programs::FILL_OUTLINE_PATTERN_BUFFER)
+        } else {
+            choose(&programs::FILL_OUTLINE_PATTERN_INSTANCED, &programs::FILL_OUTLINE_PATTERN_INSTANCED_BUFFER)
         };
         (fill, outline)
     } else {
         let fill = choose(&programs::FILL, &programs::FILL_BUFFER);
-        let outline = match outlines {
-            Outlines::Lines => choose(&programs::FILL_OUTLINE, &programs::FILL_OUTLINE_BUFFER),
-            Outlines::Instanced => choose(&programs::FILL_OUTLINE_INSTANCED, &programs::FILL_OUTLINE_INSTANCED_BUFFER),
-            Outlines::Pulled => &programs::FILL_OUTLINE_PULLED,
+        let outline = if outlines.is_lines(caps) {
+            choose(&programs::FILL_OUTLINE, &programs::FILL_OUTLINE_BUFFER)
+        } else if outlines.is_pulled(caps) {
+            &programs::FILL_OUTLINE_PULLED
+        } else {
+            choose(&programs::FILL_OUTLINE_INSTANCED, &programs::FILL_OUTLINE_INSTANCED_BUFFER)
         };
         (fill, outline)
     }
@@ -132,6 +148,7 @@ impl FillShaders {
         key.set_define(programs::SOURCE_ROWS, self.source_only && key.includes(Variants::PerVertex));
         key.set_define(programs::ROUNDED_CORNERS, self.rounds_corners);
         // A hardware line knows only its centerline and clips against the stencil.
+        let lines = lines && !draws_outline_quads(res.caps());
         key.set_define(programs::TILE_CLIP, !lines && shader_tile_clip(res.caps(), self.projection));
         key
     }
@@ -377,7 +394,8 @@ impl TileBuilder<'_> {
         let do_outline = *evaluated.fill_antialias.uniform() && (!self.pattern || self.outline_is_fill_color);
         // The outlines fade at their edges, so they blend.
         let color_mode = ColorMode::alpha_blended();
-        let hardware_line_outline = self.pulled_indexes.is_none() && self.outline_quad.is_none();
+        let hardware_line_outline =
+            !draws_outline_quads(res.caps()) && self.pulled_indexes.is_none() && self.outline_quad.is_none();
         let fill_shader = shaders.key(res, self.fill_program, false);
         let outline_shader = do_outline.then(|| shaders.key(res, self.outline_program, hardware_line_outline));
         let fill_rows = fill_shader.includes(Variants::PerVertex);
@@ -427,7 +445,7 @@ impl TileBuilder<'_> {
                     derived_vertices(geometry, &bucket.vertices)
                 }
             };
-            if let Some(indexes) = self.pulled_indexes {
+            if let Some(indexes) = self.pulled_indexes.filter(|_| res.caps().binds_vertex_buffers()) {
                 let quad_geometry = FillGeometry {
                     vertices: Vec::new(),
                     vertex_count: 4 * fill_vertex_count,
@@ -448,7 +466,7 @@ impl TileBuilder<'_> {
                 draw.mesh.read_as_storage(res, OUTLINE_VERTICES_ID, Some(positions.buffer.clone()));
                 draw.mesh.read_as_storage(res, OUTLINE_ENDS_ID, Some(ends()?));
                 Some(draw)
-            } else if let Some(quad) = self.outline_quad {
+            } else if let Some(quad) = self.outline_quad.filter(|_| draws_outline_quads(res.caps())) {
                 let start = if indexed { OUTLINE_ROW_POS } else { OUTLINE_POS };
                 let mut instances = vec![
                     VertexBinding::new(&positions.buffer, positions.stride, start),
@@ -480,7 +498,7 @@ impl TileBuilder<'_> {
                     quad_geometry,
                     atlases.as_ref(),
                 ))
-            } else {
+            } else if !draws_outline_quads(res.caps()) {
                 let line_geometry = FillGeometry {
                     vertices: vertices.clone(),
                     vertex_count: fill_vertex_count,
@@ -498,6 +516,8 @@ impl TileBuilder<'_> {
                     line_geometry,
                     atlases.as_ref(),
                 ))
+            } else {
+                None
             }
         });
 
@@ -728,7 +748,7 @@ impl Layer for RenderFillLayer {
         let pattern = !cx.values.transitioning.fill_pattern.is_undefined();
         let rounds_corners = rounds_corners(&cx.values.style);
         let outlines = Outlines::of(&cx.res, pattern, rounds_corners);
-        let (fill_program, outline_program) = fill_programs(pattern, outlines, cx.res.caps().binds_vertex_buffers);
+        let (fill_program, outline_program) = fill_programs(pattern, outlines, cx.res.caps());
         let shaders = FillShaders {
             uniforms: FillBinders::uniforms(paint),
             source_only: FillBinders::source_rows_for(paint),
@@ -739,7 +759,7 @@ impl Layer for RenderFillLayer {
         let do_outline = *paint.fill_antialias.uniform() && (!pattern || outline_is_fill_color);
         let fill = shaders.key(&mut cx.res, fill_program, false);
         cx.add(fill);
-        let lines = outlines == Outlines::Lines;
+        let lines = outlines.is_lines(cx.res.caps());
         if !shader_tile_clip(cx.res.caps(), cx.projection) || (do_outline && lines) {
             cx.add_clip_masks();
         }
@@ -771,12 +791,12 @@ impl Layer for RenderFillLayer {
         let outlines = Outlines::of(&cx.res, pattern, render_data.bucket.rounds_corners);
         // The outlines draw as lines, or as quads on a device that draws no
         // `LINE_WIDTH` lines and rasterizes on the GPU.
-        let (fill_program, outline_program) = fill_programs(pattern, outlines, cx.res.caps().binds_vertex_buffers);
+        let (fill_program, outline_program) = fill_programs(pattern, outlines, cx.res.caps());
 
-        if outlines == Outlines::Instanced && self.outline_quad.is_none() {
+        if outlines.is_instanced(cx.res.caps()) && self.outline_quad.is_none() {
             self.outline_quad = Some(OutlineQuad::new(&mut cx.res));
         }
-        if outlines == Outlines::Pulled && self.pulled_indexes.is_none() {
+        if outlines.is_pulled(cx.res.caps()) && self.pulled_indexes.is_none() {
             self.pulled_indexes = Some(cx.res.quad_indexes());
         }
 
@@ -786,8 +806,8 @@ impl Layer for RenderFillLayer {
             pattern,
             outline_is_fill_color: cx.values.transitioning.fill_outline_color.is_undefined(),
             projection_variant: cx.base.projection_variant,
-            outline_quad: self.outline_quad.as_ref().filter(|_| outlines == Outlines::Instanced),
-            pulled_indexes: self.pulled_indexes.as_ref().filter(|_| outlines == Outlines::Pulled),
+            outline_quad: self.outline_quad.as_ref().filter(|_| outlines.is_instanced(cx.res.caps())),
+            pulled_indexes: self.pulled_indexes.as_ref().filter(|_| outlines.is_pulled(cx.res.caps())),
             opaque: fills_opaque(pattern, &cx.values.evaluated.paint),
         };
         builder.build(&mut cx.res, render_data, binders, &render_data.layer.paint)
@@ -803,7 +823,7 @@ impl Layer for RenderFillLayer {
         let layer_id = cx.base.style.base().id.as_str();
         let layer = &*cx.values.evaluated;
         let can_tile_clip =
-            cx.res.caps().shader_tile_clip && !cx.frame.is_drape() && !cx.frame.view.is_globe() && !cx.frame.terrain;
+            cx.res.caps().shader_tile_clip() && !cx.frame.is_drape() && !cx.frame.view.is_globe() && !cx.frame.terrain;
         // Draw all fills before outlines whenever the tiles fit inside one
         // stencil pass (<= 255 tiles) or clip in the shader, avoiding per-tile
         // program and depth-range switches. Only when stencil masks would
@@ -840,7 +860,12 @@ impl Layer for RenderFillLayer {
             let uniforms = FillTileUniforms::new(layer_id, layer, tile, render_data, binders, cached, cx.frame);
             let tile_draws = [
                 (&cached.fill, false, cached.opaque, tile_clip),
-                (&cached.outline, true, false, tile_clip && !cached.hardware_line_outline),
+                (
+                    &cached.outline,
+                    true,
+                    false,
+                    tile_clip && (draws_outline_quads(cx.res.caps()) || !cached.hardware_line_outline),
+                ),
             ];
             for (draw, outline, opaque, draw_tile_clip) in tile_draws {
                 let Some(draw) = draw else {

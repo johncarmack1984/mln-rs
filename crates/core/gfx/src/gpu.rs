@@ -250,6 +250,111 @@ pub struct Caps {
     pub sample_counts: SampleCounts,
 }
 
+impl Caps {
+    /// True when this build can only target the browser's WebGPU backend
+    /// (`mln_webgpu` on `wasm32`, with no other shader languages compiled in).
+    const WEB_WEBGPU_ONLY: bool = cfg!(all(
+        target_family = "wasm",
+        feature = "wgsl",
+        not(any(feature = "glsl-es", feature = "msl", feature = "hlsl", feature = "glsl", feature = "spirv")),
+    ));
+
+    /// True when this build can only target the browser's WebGL2 backend
+    /// (`mln_gl` on `wasm32`, with no other shader languages compiled in).
+    const WEB_WEBGL2_ONLY: bool = cfg!(all(
+        target_family = "wasm",
+        feature = "glsl-es",
+        not(any(feature = "wgsl", feature = "msl", feature = "hlsl", feature = "glsl", feature = "spirv")),
+    ));
+
+    /// Whether passes can draw into `Rgba16Float` textures.
+    ///
+    /// Constant `true` on browser WebGPU-only builds (`rgba16float` is core
+    /// WebGPU); remains runtime on WebGL2 where `EXT_color_buffer_float` /
+    /// `EXT_color_buffer_half_float` is an optional extension.
+    #[inline]
+    #[must_use]
+    pub const fn half_float_render_targets(&self) -> bool {
+        if Self::WEB_WEBGPU_ONLY { true } else { self.half_float_render_targets }
+    }
+
+    /// How clip-space depth is mapped on this device.
+    #[inline]
+    #[must_use]
+    pub const fn clip_depth(&self) -> ClipDepthRange {
+        if Self::WEB_WEBGPU_ONLY {
+            ClipDepthRange::ZeroToOne
+        } else if Self::WEB_WEBGL2_ONLY {
+            ClipDepthRange::NegativeOneToOne
+        } else {
+            self.clip_depth
+        }
+    }
+
+    /// Where texel `(0, 0)` of a rendered texture lies in NDC.
+    #[inline]
+    #[must_use]
+    pub const fn framebuffer_origin(&self) -> FramebufferOrigin {
+        if Self::WEB_WEBGPU_ONLY {
+            FramebufferOrigin::TopLeft
+        } else if Self::WEB_WEBGL2_ONLY {
+            FramebufferOrigin::BottomLeft
+        } else {
+            self.framebuffer_origin
+        }
+    }
+
+    /// How the renderer clears the stencil inside an open pass.
+    #[inline]
+    #[must_use]
+    pub const fn stencil_clear(&self) -> StencilClearMethod {
+        if Self::WEB_WEBGPU_ONLY || Self::WEB_WEBGL2_ONLY { StencilClearMethod::Draw } else { self.stencil_clear }
+    }
+
+    /// Whether the renderer should avoid instanced geometry fallbacks for
+    /// native CPU rasterizers (`llvmpipe`, `lavapipe`, WARP).
+    #[inline]
+    #[must_use]
+    pub const fn cpu_rasterizer(&self) -> bool {
+        if Self::WEB_WEBGPU_ONLY || Self::WEB_WEBGL2_ONLY { false } else { self.cpu_rasterizer }
+    }
+
+    /// The widest line in pixels supported by line primitives.
+    #[inline]
+    #[must_use]
+    pub const fn max_line_width(&self) -> f32 {
+        if Self::WEB_WEBGPU_ONLY || Self::WEB_WEBGL2_ONLY { 1.0 } else { self.max_line_width }
+    }
+
+    /// Whether vertex buffers can also be bound as read-only storage buffers.
+    #[inline]
+    #[must_use]
+    pub const fn binds_vertex_buffers(&self) -> bool {
+        if Self::WEB_WEBGPU_ONLY {
+            true
+        } else if Self::WEB_WEBGL2_ONLY {
+            false
+        } else {
+            self.binds_vertex_buffers
+        }
+    }
+
+    /// Whether flat 2D fill and line layers clip disjoint tiles in their
+    /// fragment shader rather than against per-tile stencil masks.
+    #[inline]
+    #[must_use]
+    pub const fn shader_tile_clip(&self) -> bool {
+        if Self::WEB_WEBGPU_ONLY || Self::WEB_WEBGL2_ONLY { true } else { self.shader_tile_clip }
+    }
+
+    /// MSAA sample counts supported for color and depth-stencil render targets.
+    #[inline]
+    #[must_use]
+    pub const fn sample_counts(&self) -> SampleCounts {
+        if Self::WEB_WEBGPU_ONLY { SampleCounts::ONE.with(4) } else { self.sample_counts }
+    }
+}
+
 /// How the renderer clears the stencil of an open pass's depth attachment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum StencilClearMethod {
@@ -1843,5 +1948,54 @@ mod tests {
         drop(upgraded);
         assert!(!weak.is_live());
         assert_eq!(&*order.lock(), &["source", "owner"]);
+    }
+
+    #[test]
+    fn caps_accessors_reflect_runtime_fields() {
+        let a = Caps {
+            buffer_offset_alignment: 256,
+            max_texture_size: 4096,
+            half_float_render_targets: false,
+            clip_depth: ClipDepthRange::NegativeOneToOne,
+            framebuffer_origin: FramebufferOrigin::BottomLeft,
+            stencil_clear: StencilClearMethod::Command,
+            cpu_rasterizer: true,
+            max_line_width: 4.0,
+            binds_vertex_buffers: false,
+            shader_tile_clip: false,
+            sample_counts: SampleCounts::ONE.with(2),
+        };
+        assert!(!a.half_float_render_targets());
+        assert_eq!(a.clip_depth(), ClipDepthRange::NegativeOneToOne);
+        assert_eq!(a.framebuffer_origin(), FramebufferOrigin::BottomLeft);
+        assert_eq!(a.stencil_clear(), StencilClearMethod::Command);
+        assert!(a.cpu_rasterizer());
+        assert_eq!(a.max_line_width(), 4.0);
+        assert!(!a.binds_vertex_buffers());
+        assert!(!a.shader_tile_clip());
+        assert_eq!(a.sample_counts(), SampleCounts::ONE.with(2));
+
+        let b = Caps {
+            buffer_offset_alignment: 64,
+            max_texture_size: 16384,
+            half_float_render_targets: true,
+            clip_depth: ClipDepthRange::ZeroToOne,
+            framebuffer_origin: FramebufferOrigin::TopLeft,
+            stencil_clear: StencilClearMethod::NewPass,
+            cpu_rasterizer: false,
+            max_line_width: 1.0,
+            binds_vertex_buffers: true,
+            shader_tile_clip: true,
+            sample_counts: SampleCounts::ONE.with(4).with(8),
+        };
+        assert!(b.half_float_render_targets());
+        assert_eq!(b.clip_depth(), ClipDepthRange::ZeroToOne);
+        assert_eq!(b.framebuffer_origin(), FramebufferOrigin::TopLeft);
+        assert_eq!(b.stencil_clear(), StencilClearMethod::NewPass);
+        assert!(!b.cpu_rasterizer());
+        assert_eq!(b.max_line_width(), 1.0);
+        assert!(b.binds_vertex_buffers());
+        assert!(b.shader_tile_clip());
+        assert_eq!(b.sample_counts(), SampleCounts::ONE.with(4).with(8));
     }
 }
