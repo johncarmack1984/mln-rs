@@ -323,6 +323,8 @@ pub(crate) struct LayoutOutput {
     /// What the layout used and asked for, unavailable images included, so
     /// that the tile knows which glyph or image changes lay it out again.
     pub(crate) deps: Dependencies,
+    /// The errors of the layers that the buckets lack.
+    pub(crate) errors: Vec<Error>,
 }
 
 /// Runs `run` and calls `done` with its reply exactly once: before
@@ -555,6 +557,7 @@ fn layout(id: JobId, job: LayoutJob, mut cache: Option<&mut DataCache>, memo: Op
                 JobResult::Laid(LayoutOutput {
                     result: LayoutResult::new(built.buckets, Arc::new(built.feature_index.finish())),
                     deps,
+                    errors: built.errors,
                 })
             }
         }

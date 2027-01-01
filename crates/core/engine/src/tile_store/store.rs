@@ -148,6 +148,13 @@ impl StoreContext {
         self.events.push(StoreEvent::Error { error });
     }
 
+    /// Reports that a layer of `tile`, which shows its other layers, failed
+    /// with `error`.
+    pub(crate) fn layer_error(&mut self, source: &str, tile: DataTileID, error: Error) {
+        let source = source.to_owned();
+        self.events.push(StoreEvent::Action { op: TileOperation::Error, tile, source, error: Some(error) });
+    }
+
     pub(crate) fn action(&mut self, source: &str, tile: DataTileID, op: TileOperation) {
         self.events.push(StoreEvent::Action { op, tile, source: source.to_owned(), error: None });
     }

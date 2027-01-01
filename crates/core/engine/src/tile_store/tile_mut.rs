@@ -747,7 +747,10 @@ impl<'a> TileMut<'a> {
             return;
         }
         match result {
-            JobResult::Laid(LayoutOutput { mut result, deps }) => {
+            JobResult::Laid(LayoutOutput { mut result, deps, errors }) => {
+                for error in errors {
+                    self.store.layer_error(&self.source.id, self.tile.id, error);
+                }
                 layout.work = LayoutWork::Idle;
                 // A first try's answer may be the layout before's, which can
                 // hold more than this one uses.

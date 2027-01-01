@@ -2427,6 +2427,7 @@ pub trait LayerPlugin: Send + Sync + 'static {
     }
 
     /// Optional tile-worker geometry layout hook (required for `LayerInput::GeometryTiles` layers).
+    /// The host reports an error as the tile's, which then shows its other layers.
     fn build_tile_geometry(&self, _cx: &mut TileBuildCx<'_>, _out: &mut TileGeometryBuilder<'_>) -> Result<()> {
         Ok(())
     }

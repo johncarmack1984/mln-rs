@@ -75,7 +75,8 @@ pub enum TileOperation {
     StartParse,
     /// Background processing of tile data has been completed
     EndParse,
-    /// An error occurred while loading the tile
+    /// An error occurred while loading the tile, or a plugin layer failed to
+    /// lay it out and the tile shows its other layers
     Error,
     /// Loading of a tile was cancelled
     Cancelled,

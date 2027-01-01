@@ -224,6 +224,8 @@ pub struct Built {
     pub(crate) image_dependencies: ImageDependencies,
     /// Missing images observed by `["image", ...]` expressions during build.
     pub(crate) unavailable_images: UnavailableImages,
+    /// The errors of the layouts that the tile shows its other layers without.
+    pub(crate) errors: Vec<Error>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -395,6 +397,7 @@ pub(crate) fn build(discovered: Discovered, input: &LayoutInput<'_>, resolved: &
         feature_index: FeatureIndexBuilder::new(input.layers.as_ref().map(|layers| layers.data().clone())),
         image_dependencies: ImageDependencies::default(),
         unavailable_images: UnavailableImages::new(),
+        errors: Vec::new(),
     };
     let Some(tile_layers) = &input.layers else {
         return Ok(built);

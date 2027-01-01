@@ -1277,6 +1277,8 @@ pub trait DynamicLayerHandler: Send + Sync + 'static {
         Err(Error::failed("the layer type decodes no resources"))
     }
 
+    /// The layer's bucket of a tile; `None` for one with nothing to draw. An
+    /// error is reported as the tile's, which shows its other layers.
     fn build_bucket(&self, _cx: &mut DynamicBuildCx<'_>) -> Result<Option<DynamicBucket>, Error> {
         Ok(None)
     }
@@ -1482,8 +1484,14 @@ impl ErasedLayout for DynamicLayout {
             binders: new_layer_binders(&layers, zoom),
             layer_resources: resolved.map(|r| &r.layer_resources),
         };
-        let Ok(Some(mut bucket)) = layer_type.handler().build_bucket(&mut cx) else {
-            return Ok(());
+        let mut bucket = match layer_type.handler().build_bucket(&mut cx) {
+            Ok(Some(bucket)) => bucket,
+            Ok(None) => return Ok(()),
+            // A faulty plugin doesn't take the tile's other layers with it.
+            Err(error) => {
+                built.errors.push(error);
+                return Ok(());
+            }
         };
         if let Some(leader) = layers.first() {
             bucket.bucket_leader_id = leader.style.id.clone();

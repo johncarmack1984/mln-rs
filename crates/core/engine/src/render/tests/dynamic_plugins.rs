@@ -309,6 +309,72 @@ fn dynamic_overlay_layer_receives_time_point_and_signals_repaints_through_render
     assert_eq!(recorded.prepare_variants, vec![ProjectionVariant::Mercator, ProjectionVariant::Mercator]);
 }
 
+struct FailingHandler;
+
+struct FailingInstance;
+
+impl DynamicLayerInstance for FailingInstance {}
+
+impl DynamicLayerHandler for FailingHandler {
+    fn create_instance(&self, _values: &DynamicLayerValues) -> Box<dyn DynamicLayerInstance> {
+        Box::new(FailingInstance)
+    }
+
+    fn build_bucket(&self, _cx: &mut DynamicBuildCx<'_>) -> Result<Option<DynamicBucket>, Error> {
+        Err(Error::failed("no geometry today"))
+    }
+}
+
+#[test]
+fn a_plugin_layer_that_fails_to_lay_out_is_reported_and_the_tile_shows_its_other_layers() {
+    let layer_type = |name, handler: Arc<dyn DynamicLayerHandler>| {
+        let info = LayerTypeInfo::borrowed(name, SourceKind::Geometry, true);
+        let desc = DynamicLayerDesc { info, properties: vec![], reports_content_elevation: false };
+        DynamicLayerType::new(DynamicLayerConfig::new(DynamicStyleLayerType::new(desc).unwrap()), handler)
+    };
+    let probe = Arc::new(Mutex::new(GeomLayerProbe::default()));
+    let working = GeomLayerHandler { probe: Arc::clone(&probe) };
+
+    let mut builder = RegistryBuilder::new();
+    mln_style::expression::functions::register_builtin_functions(builder.functions_mut()).unwrap();
+    register_stub_geometry_source(&mut builder, "test:src", None);
+    builder.add_dynamic_layer_type(layer_type("test:failing", Arc::new(FailingHandler))).unwrap();
+    builder.add_dynamic_layer_type(layer_type("test:working", Arc::new(working))).unwrap();
+    let registry = builder.build();
+    let style = r#"{
+        "version": 8,
+        "sources": {"s": {"type": "test:src"}},
+        "layers": [
+            {"id": "failing", "type": "test:failing", "source": "s", "source-layer": "pts"},
+            {"id": "working", "type": "test:working", "source": "s", "source-layer": "pts"}
+        ]
+    }"#;
+    let style = Arc::new(Style::from_json(registry.style(), style).unwrap());
+    let pool = crate::exec::pool::Pool::local();
+    let mut renderer = TestRenderer::with_registry(Size::new(64, 64), registry, &pool);
+    let mut transform = Transform::new(ConstrainMode::HeightOnly);
+    transform.resize(Size::new(64, 64)).unwrap();
+    transform.jump_to(&CameraOptions::default());
+
+    let parameters = update_parameters(style, transform.view().clone(), MapMode::Continuous);
+    let parameters = Arc::new(UpdateParameters { fade_duration: Some(Duration::ZERO), ..parameters });
+    let mut events = Vec::new();
+    for _ in 0..4 {
+        events.extend(renderer.frame(&parameters));
+        pool.run_all();
+    }
+
+    let errors: Vec<String> = events
+        .iter()
+        .filter_map(|event| match event {
+            RendererEvent::TileAction { source_id, error: Some(error), .. } => Some(format!("{source_id}: {error}")),
+            _ => None,
+        })
+        .collect();
+    assert!(!errors.is_empty() && errors.iter().all(|error| error == "s: no geometry today"), "{errors:?}");
+    assert!(!probe.lock().prepared_metadata_lens.is_empty(), "the other layer draws the tile");
+}
+
 #[test]
 fn dynamic_geometry_source_and_layer_deliver_tiles_build_buckets_and_prepare() {
     let src_probe = Arc::new(Mutex::new(SourceProbe::default()));
