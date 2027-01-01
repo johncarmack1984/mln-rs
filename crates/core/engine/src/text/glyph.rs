@@ -528,10 +528,12 @@ fn compose_planes(data: &[u8], step: usize, mut planes: u32) -> Option<[u8; 4]> 
     Some([r, g, b, a])
 }
 
-pub(crate) type Glyphs = BTreeMap<GlyphID, Option<Arc<Glyph>>>;
+/// A font stack's glyphs. A tile can have thousands, which a batch adds in id
+/// order, so that they append.
+pub(crate) type Glyphs = VecMap<GlyphID, Option<Arc<Glyph>>>;
 pub type GlyphMap = VecMap<FontStackHash, Glyphs>;
 
-pub(crate) type ColorGlyphs = BTreeMap<(GlyphID, u8), Arc<Glyph>>;
+pub(crate) type ColorGlyphs = VecMap<(GlyphID, u8), Arc<Glyph>>;
 pub type ColorGlyphMap = VecMap<FontStackHash, ColorGlyphs>;
 
 /// The metrics carried through layout. The atlas rectangle already gives

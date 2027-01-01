@@ -1,17 +1,17 @@
 // Cached glyphs are held through `std::sync::Weak`, in a map from hash to a
 // bucket of weak references.
 
-use std::collections::BTreeMap;
 use std::hash::{BuildHasher, Hash, Hasher};
 use std::sync::{Arc, Weak};
 
+use mln_style::collections::VecMap;
 use mln_style::hash::{HashMap, RandomState};
 use parking_lot::Mutex;
 
 use crate::text::glyph::{Glyph, GlyphID};
 
 /// The glyphs parsed from one glyph range.
-pub(crate) type GlyphCacheRange = BTreeMap<GlyphID, Arc<Glyph>>;
+pub(crate) type GlyphCacheRange = VecMap<GlyphID, Arc<Glyph>>;
 
 /// The table sizes below which expired entries are left in place.
 const MIN_SWEEP: usize = 4096;

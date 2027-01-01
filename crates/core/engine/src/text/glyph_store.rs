@@ -55,14 +55,14 @@
 // it is full.
 
 use std::cell::Cell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::{Arc, Weak};
 
 use hashlink::LinkedHashMap;
 use mln_style::collections::{VecMap, VecSet};
 use mln_style::error::Error;
-use mln_style::hash::{HashMap, RandomState};
+use mln_style::hash::{HashMap, HashSet, RandomState};
 use mln_style::{i18n, sort};
 
 use crate::exec::pool::TaskGroup;
@@ -165,8 +165,8 @@ struct LocalGlyph {
 
 #[derive(Default)]
 struct LocalCache {
-    glyphs: BTreeMap<GlyphID, LocalGlyph>,
-    missing: BTreeSet<GlyphID>,
+    glyphs: HashMap<GlyphID, LocalGlyph>,
+    missing: HashSet<GlyphID>,
 }
 
 struct PendingGlyph {
@@ -322,7 +322,7 @@ pub(crate) struct GlyphWait {
     /// Local glyphs whose rasterizer returned `None` during this wait while a
     /// fallback face had failed, so this wait advances to PBF without
     /// permanently suppressing fallback-face retries in later waits.
-    no_local: BTreeSet<(FontStackHash, GlyphID)>,
+    no_local: VecSet<(FontStackHash, GlyphID)>,
 }
 
 /// Both the lookup by face and local lookups by stack and language hold weak
@@ -894,7 +894,7 @@ impl GlyphStore {
     fn rasterize_local_batch(
         &mut self,
         pending: Vec<(FontStackHash, &GlyphRequest, Vec<PendingGlyph>)>,
-        wait_no_local: &mut BTreeSet<(FontStackHash, GlyphID)>,
+        wait_no_local: &mut VecSet<(FontStackHash, GlyphID)>,
     ) -> bool {
         let Some(rasterizer) = &self.local.rasterizer else {
             return false;
@@ -1342,20 +1342,20 @@ impl GlyphStore {
 
         // Classify only new glyphs. On the web each batch crosses the JS
         // boundary once, independent of the number of labels.
-        let mut missing: VecMap<GlyphFont, BTreeSet<GlyphID>> = VecMap::new();
-        for ids in requested.values() {
-            for &id in ids.keys() {
-                if id.font != GlyphFont::FontPBF
-                    && drawn(id)
-                    && !self.face_glyphs.get(&id).is_some_and(GlyphSource::live)
-                {
-                    missing.entry(id.font).or_default().insert(id);
-                }
-            }
-        }
-        for (font, ids) in missing {
-            if let Some(shaper) = self.shapers.get(&font) {
-                let mut ids: Vec<_> = ids.into_iter().collect();
+        let mut missing: Vec<GlyphID> = requested
+            .values()
+            .flat_map(BTreeMap::keys)
+            .copied()
+            .filter(|id| {
+                id.font != GlyphFont::FontPBF && drawn(*id) && !self.face_glyphs.get(id).is_some_and(GlyphSource::live)
+            })
+            .collect();
+        // Glyphs order by font first, so each font's are together.
+        sort::sort_by(&mut missing, Ord::cmp);
+        missing.dedup();
+        for ids in missing.chunk_by(|a, b| a.font == b.font) {
+            if let Some(shaper) = ids.first().and_then(|id| self.shapers.get(&id.font)) {
+                let mut ids = ids.to_vec();
                 for id in shaper.color_glyphs(&ids) {
                     self.face_glyphs.insert(id, GlyphSource::Color(id));
                 }

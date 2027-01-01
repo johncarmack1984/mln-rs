@@ -2074,7 +2074,7 @@ fn pbf_recovery_clears_color_stand_in_and_uses_recovered_pbf_glyph() {
     fixture.respond(serve(GLYPHS));
     let second = fixture.answered(dependencies(&['a']));
     assert!(
-        second.color_glyphs.get(&stack_hash).is_none_or(BTreeMap::is_empty),
+        second.color_glyphs.get(&stack_hash).is_none_or(VecMap::is_empty),
         "recovered PBF clears stale color stand-in"
     );
     let recovered = glyph(&second, 'a').expect("recovered PBF glyph");
