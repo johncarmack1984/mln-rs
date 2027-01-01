@@ -1,7 +1,7 @@
 //! The `#ifdef`, `#ifndef`, `#else` and `#endif` blocks of the WGSL
 //! sources, kept or dropped by the shader's defines.
 
-use crate::util_hash::HashMap;
+use std::borrow::Cow;
 
 /// Whether `b` is ASCII white space, vertical tab included.
 fn is_space(b: u8) -> bool {
@@ -30,25 +30,25 @@ fn is_directive(line: &str, directive: &str) -> bool {
 }
 
 #[must_use]
-fn directive_argument(line: &str) -> String {
+fn directive_argument(line: &str) -> &str {
     let Some(hash) = line.find('#') else {
-        return String::new();
+        return "";
     };
     let is_blank = |c: char| c == ' ' || c == '\t';
     // The directive, then the argument after it.
     let Some(pos) = line[hash + 1..].find(|c| !is_blank(c)).map(|p| p + hash + 1) else {
-        return String::new();
+        return "";
     };
     let Some(pos) = line[pos..].find(is_blank).map(|p| p + pos) else {
-        return String::new();
+        return "";
     };
     let Some(pos) = line[pos..].find(|c| !is_blank(c)).map(|p| p + pos) else {
-        return String::new();
+        return "";
     };
     let end = line[pos..].find([' ', '\t', '\r', '\n']).map(|p| p + pos);
     match end {
-        Some(end) => line[pos..end].to_owned(),
-        None => line[pos..].to_owned(),
+        Some(end) => &line[pos..end],
+        None => &line[pos..],
     }
 }
 
@@ -58,10 +58,14 @@ struct ConditionalFrame {
     else_seen: bool,
 }
 
-/// Strips `#ifdef`/`#ifndef`/`#else`/`#endif` blocks according to
-/// `defines` (only key presence matters).
+/// Strips `#ifdef`/`#ifndef`/`#else`/`#endif` blocks according to the names
+/// in `defines`.
 #[must_use]
-pub(super) fn preprocess_wgsl(source: &str, defines: &HashMap<String, bool>) -> String {
+pub(super) fn preprocess_wgsl(source: &str, defines: &[Cow<'_, str>]) -> String {
+    let defined = |line| {
+        let name = directive_argument(line);
+        defines.iter().any(|define| define == name)
+    };
     let mut output = String::with_capacity(source.len());
     let mut stack: Vec<ConditionalFrame> = Vec::new();
     let mut current_active = true;
@@ -74,13 +78,13 @@ pub(super) fn preprocess_wgsl(source: &str, defines: &HashMap<String, bool>) -> 
     }
     for line in lines {
         if is_directive(line, "ifdef") {
-            let condition = defines.contains_key(&directive_argument(line));
+            let condition = defined(line);
             stack.push(ConditionalFrame { parent_active: current_active, condition, else_seen: false });
             current_active = current_active && condition;
             continue;
         }
         if is_directive(line, "ifndef") {
-            let condition = !defines.contains_key(&directive_argument(line));
+            let condition = !defined(line);
             stack.push(ConditionalFrame { parent_active: current_active, condition, else_seen: false });
             current_active = current_active && condition;
             continue;
@@ -144,7 +148,7 @@ mod tests {
             ("a\n#endif\n#else\nb\n", &[], "a\nb\n"),
         ];
         for &(source, keys, kept) in cases {
-            let defines = keys.iter().map(|key| ((*key).to_owned(), true)).collect();
+            let defines: Vec<_> = keys.iter().map(|&key| Cow::Borrowed(key)).collect();
             assert_eq!(preprocess_wgsl(source, &defines), kept, "{source:?} with {keys:?}");
         }
     }

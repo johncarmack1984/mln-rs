@@ -11,7 +11,6 @@ use wgsl_preprocessor::preprocess_wgsl;
 
 use crate::gpu::{GpuError, ShaderKey};
 use crate::shaders::source::WgslSource;
-use crate::util_hash::HashMap;
 
 /// Both stages and their bind group layouts, specialized for a shader variant.
 pub struct Shader {
@@ -47,17 +46,17 @@ pub fn specialize(key: &ShaderKey, source: &WgslSource, immediates: bool) -> Res
     }
     // WGSL's preprocessor supports only flag defines (`#ifdef NAME`), not
     // macro value substitution.
-    let mut defines = HashMap::default();
+    let mut defines = Vec::new();
     for (name, value) in key.define_values() {
         if !value.is_empty() {
             return Err(GpuError::unsupported(format!("WGSL shaders do not support valued define `{name}={value}`")));
         }
-        defines.insert(name.into_owned(), true);
+        defines.push(name);
     }
     // WGSL guards only test single names. Give helpers that read a
     // PerVertex binding the same condition as the binding itself.
     if key.includes(crate::shaders::program::Variants::PerVertex) {
-        defines.insert("MLN_PER_VERTEX".to_owned(), true);
+        defines.push("MLN_PER_VERTEX".into());
     }
     let vertex_source = preprocess_wgsl(&vertex, &defines);
     let fragment_source = preprocess_wgsl(&fragment, &defines);

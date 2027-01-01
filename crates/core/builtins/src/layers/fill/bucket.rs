@@ -1,11 +1,10 @@
 use mln_engine::layer::binders::{CrossFadedImageBinder, LayerBinders, PaintBinder};
 use mln_engine::layer::{Bucket, GeometryVec, Upload};
+use mln_style::collections::VecMap;
 use mln_style::feature::{GeometryCollection, GeometryCoordinate};
-use mln_style::hash::HashMap;
 use mln_style::layers::FillPaint;
 use mln_style::subdivision_granularity::SubdivisionGranularitySetting;
 use mln_style::tile_id::CanonicalTileID;
-use mln_wire::sorted;
 
 use crate::layers::fill::corners::FillArcVertex;
 use crate::layers::fill::layer::draws_outline_quads;
@@ -95,8 +94,7 @@ pub(crate) struct FillBucket {
 
     pub(crate) paint_property_binders: LayerBinders<FillBinders>,
 
-    #[wire(with = "sorted::map")]
-    sdf_patterns: HashMap<String, bool>,
+    sdf_patterns: VecMap<String, bool>,
 }
 
 impl FillBucket {
@@ -127,7 +125,7 @@ impl FillBucket {
             units_per_meter,
             arcs: GeometryVec::default(),
             paint_property_binders,
-            sdf_patterns: HashMap::default(),
+            sdf_patterns: VecMap::new(),
         }
     }
 

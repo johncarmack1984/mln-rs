@@ -375,10 +375,10 @@ pub(crate) struct FeatureIndexBuilder {
     boxes: Vec<Bounds>,
     origins: Vec<Origin>,
     sort_index: u32,
-    bucket_layer_ids: HashMap<String, Vec<String>>,
+    bucket_layer_ids: VecMap<String, Vec<String>>,
     /// Sparse feature-transform edits per bucket leader ID, for buckets whose
     /// features were modified during layout.
-    transformed_layers: HashMap<String, Arc<TransformedFeatures>>,
+    transformed_layers: VecMap<String, Arc<TransformedFeatures>>,
     tile_data: Option<TileData>,
 }
 
@@ -391,8 +391,8 @@ impl FeatureIndexBuilder {
             boxes: Vec::new(),
             origins: Vec::new(),
             sort_index: 0,
-            bucket_layer_ids: HashMap::default(),
-            transformed_layers: HashMap::default(),
+            bucket_layer_ids: VecMap::new(),
+            transformed_layers: VecMap::new(),
             tile_data,
         }
     }
@@ -501,8 +501,8 @@ pub struct FeatureIndex {
     entries: Vec<Entry>,
     boxes: Vec<Bounds>,
     origins: Vec<Origin>,
-    bucket_layer_ids: HashMap<String, Vec<String>>,
-    transformed_layers: HashMap<String, Arc<TransformedFeatures>>,
+    bucket_layer_ids: VecMap<String, Vec<String>>,
+    transformed_layers: VecMap<String, Arc<TransformedFeatures>>,
     tile_data: Option<TileData>,
 }
 
@@ -762,12 +762,6 @@ impl FeatureIndex {
         }
         Ok(())
     }
-
-    /// The bucket leaders and their layer ids (sorted, for inspection).
-    #[must_use]
-    pub(crate) fn bucket_layer_ids(&self) -> VecMap<String, Vec<String>> {
-        self.bucket_layer_ids.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
-    }
 }
 
 /// `query_geometry`, a query's geometry in tile units, moved back by a
@@ -823,15 +817,13 @@ impl FeatureIndex {
 impl mln_wire::Wire for FeatureIndex {
     fn write(&self, w: &mut mln_wire::Writer<'_>) {
         self.origins.write(w);
-        self.bucket_layer_ids().write(w);
+        self.bucket_layer_ids.write(w);
         self.entries.write(w);
         self.boxes.write(w);
-        let transformed: VecMap<String, &TransformedFeatures> =
-            self.transformed_layers.iter().map(|(k, v)| (k.clone(), v.as_ref())).collect();
-        transformed.len().write(w);
-        for (leader, edits) in transformed {
+        self.transformed_layers.len().write(w);
+        for (leader, edits) in &self.transformed_layers {
             leader.write(w);
-            edits.write(w);
+            edits.as_ref().write(w);
         }
     }
 
@@ -841,7 +833,7 @@ impl mln_wire::Wire for FeatureIndex {
         let entries = Vec::<Entry>::read(r)?;
         let boxes = Vec::<Bounds>::read(r)?;
         let transformed_len = r.length()?;
-        let mut transformed_layers = HashMap::default();
+        let mut transformed_layers = VecMap::new();
         for _ in 0..transformed_len {
             let leader = String::read(r)?;
             let edits = TransformedFeatures::read(r)?;
@@ -853,7 +845,6 @@ impl mln_wire::Wire for FeatureIndex {
         if entries.iter().any(|entry| entry.origin as usize >= origins.len()) {
             return r.fail("feature index origin out of range");
         }
-        let bucket_layer_ids: HashMap<String, Vec<String>> = bucket_layer_ids.into_iter().collect();
         if origins.iter().any(|origin| !bucket_layer_ids.contains_key(&origin.bucket_leader_id)) {
             return r.fail("feature index bucket leader unknown");
         }
@@ -915,7 +906,7 @@ mod tests {
         builder.insert(&GeometryCollection::from(vec![Vec::new()]), 2, "layer", "a");
         builder.insert(&GeometryCollection::from(vec![Vec::new(), inside]), 3, "layer", "a");
         let index = builder.finish();
-        assert_eq!(index.bucket_layer_ids()["a"], vec!["a".to_owned(), "b".to_owned()]);
+        assert_eq!(index.bucket_layer_ids["a"], vec!["a".to_owned(), "b".to_owned()]);
         assert_eq!(index.leaders(), ["a", "a"]);
         assert_eq!(index.entries.iter().map(|entry| entry.index).collect::<Vec<_>>(), [0, 3]);
         assert_eq!(index.boxes, [[10, 10, 20, 30], [10, 10, 20, 30]]);
