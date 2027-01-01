@@ -1,6 +1,7 @@
 //! Precision and binding declarations before the shared GLSL helpers.
 
-pub(crate) const VERTEX: &str = r"#ifdef GL_ES
+pub(crate) const VERTEX: &str = mln_gfx::minify_glsl_es!(
+    r"#ifdef GL_ES
 precision highp float;
 #else
 
@@ -23,9 +24,11 @@ precision highp float;
 #define MLN_SAMPLE_SHADOW(s, p) textureLod(s, p, 0.0)
 
 const float PI = 3.141592653589793;
-";
+"
+);
 
-pub(crate) const FRAGMENT: &str = r"#ifdef GL_ES
+pub(crate) const FRAGMENT: &str = mln_gfx::minify_glsl_es!(
+    r"#ifdef GL_ES
 #ifdef HIGHP_FRAGMENT
 precision highp float;
 #else
@@ -54,4 +57,5 @@ precision mediump float;
 const float PI = 3.141592653589793;
 
 out highp vec4 fragColor;
-";
+"
+);

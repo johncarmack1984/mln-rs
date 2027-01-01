@@ -369,7 +369,7 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
     };
 }
 
-pub(crate) const SYMBOL_ICON: WgslSource = WgslSource {
+pub(crate) const SYMBOL_ICON: WgslSource = mln_gfx::minify_wgsl_source!(WgslSource {
     vertex: Some(symbol_vertex! {
         varyings: symbol_varyings!(icon),
         params: "in: VertexInput",
@@ -407,9 +407,9 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
 const c_offscreen_degenerate_triangle_location: f32 = -2.0;
 ",
     ),
-};
+});
 
-pub(crate) const SYMBOL_SDF: WgslSource = WgslSource {
+pub(crate) const SYMBOL_SDF: WgslSource = mln_gfx::minify_wgsl_source!(WgslSource {
     vertex: Some(symbol_vertex! {
         varyings: symbol_varyings!(sdf),
         params: "in: VertexInput, @builtin(instance_index) instance_index: u32",
@@ -430,7 +430,7 @@ const c_offscreen_degenerate_triangle_location: f32 = -2.0;
 const SDF_PX: f32 = 8.0;
 ",
     ),
-};
+});
 
 macro_rules! text_and_icon_cull {
     () => {
@@ -520,7 +520,7 @@ macro_rules! mixed_varyings {
     };
 }
 
-pub(crate) const SYMBOL_TEXT_AND_ICON: WgslSource = WgslSource {
+pub(crate) const SYMBOL_TEXT_AND_ICON: WgslSource = mln_gfx::minify_wgsl_source!(WgslSource {
     vertex: Some(symbol_vertex! {
         varyings: mixed_varyings!(),
         params: "in: VertexInput, @builtin(instance_index) instance_index: u32",
@@ -567,4 +567,4 @@ fn linear_paint(color: vec4<f32>) -> vec4<f32> {
 
 ",
     ),
-};
+});

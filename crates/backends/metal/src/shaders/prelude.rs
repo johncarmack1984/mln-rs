@@ -2,14 +2,17 @@
 //! library starts with.
 
 /// The start of every shader's source, before the structs of its blocks.
-pub(crate) const HEADER: &str = r"
+pub(crate) const HEADER: &str = mln_gfx::minify_msl!(
+    r"
 #include <metal_stdlib>
 using namespace metal;
-";
+"
+);
 
 /// What every shader's source has after the structs of its blocks: the
 /// engine's helpers, which any program can use.
-pub(crate) const PRELUDE: &str = r"
+pub(crate) const PRELUDE: &str = mln_gfx::minify_msl!(
+    r"
 
 // OpenGL `mod` is `x-y*floor(x/y)` where `floor` rounds down.
 // Metal `fmod` is `x-y*trunc(x/y)` where `trunc` rounds toward zero.
@@ -292,11 +295,13 @@ inline float projectLineThickness(float, device const ProjectionUBO&) {
 
 #endif
 
-";
+"
+);
 
 /// Mix a premultiplied color with the sky fog in linear light, preserving
 /// coverage. Perspective depth is affine in the fragment's reciprocal clip w.
-pub(crate) const FOG: &str = r"
+pub(crate) const FOG: &str = mln_gfx::minify_msl!(
+    r"
 static float4 mln_fog_at(float4 color, float inv_w, float2 pixel, device const GlobalPaintParamsUBO& params) {
     const float near = params.fog_depth_range.x;
     const float far = params.fog_depth_range.y;
@@ -349,4 +354,5 @@ static float4 mln_light(float4 color, float ndotl, float lighting_mix, device co
     const float3 factor = mix(float3(1.0), lit, lighting_mix);
     return float4(color.rgb * factor, color.a);
 }
-";
+"
+);

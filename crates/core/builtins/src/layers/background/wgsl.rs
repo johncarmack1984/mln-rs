@@ -4,7 +4,7 @@ use mln_gfx::shaders::source::WgslSource;
 
 use crate::layers::pattern::wgsl::pattern_pos;
 
-pub(crate) const BACKGROUND_PATTERN: WgslSource = WgslSource {
+pub(crate) const BACKGROUND_PATTERN: WgslSource = mln_gfx::minify_wgsl_source!(WgslSource {
     vertex: Some(concat!(
         pattern_pos!(),
         r"
@@ -93,9 +93,9 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
 ",
     ),
     prelude: None,
-};
+});
 
-pub(crate) const BACKGROUND: WgslSource = WgslSource {
+pub(crate) const BACKGROUND: WgslSource = mln_gfx::minify_wgsl_source!(WgslSource {
     vertex: Some(
         r"
 struct VertexOutput {
@@ -140,4 +140,4 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
 ",
     ),
     prelude: None,
-};
+});

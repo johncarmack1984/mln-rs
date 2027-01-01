@@ -131,7 +131,7 @@ pub mod ground {
 
     /// HLSL ground helpers.
     pub mod hlsl {
-        pub use mln_plugin::shaders::GROUND_VISIBILITY_HLSL as GROUND_VISIBILITY;
+        pub const GROUND_VISIBILITY: &str = mln_gfx::minify_hlsl!(mln_plugin::shaders::GROUND_VISIBILITY_HLSL);
     }
 
     /// [`glsl`]'s snippets in MSL.

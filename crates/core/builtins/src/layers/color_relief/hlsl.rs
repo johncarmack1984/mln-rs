@@ -1,7 +1,8 @@
 use mln_gfx::shaders::source::HlslSource;
 
 pub(crate) const COLOR_RELIEF: HlslSource = HlslSource {
-    shared: r"
+    shared: mln_gfx::minify_hlsl!(
+        r"
 struct Varyings {
     float4 position : SV_Position;
     float2 pos : TEXCOORD0;
@@ -9,8 +10,10 @@ struct Varyings {
     float3 globe_normal : TEXCOORD1;
 #endif
 };
-",
-    vertex: &[r"
+"
+    ),
+    vertex: &[mln_gfx::minify_hlsl!(
+        r"
 Varyings main(VertexInput input) {
     Varyings output = (Varyings)0;
 
@@ -29,8 +32,10 @@ Varyings main(VertexInput input) {
     if (float(input.a_pos.y) > 32766.5) output.pos.y = 1.0;
     return output;
 }
-"],
-    fragment: &[r"
+"
+    )],
+    fragment: &[mln_gfx::minify_hlsl!(
+        r"
 float getUboElevation(int stop) {
     return props.elevations[stop >> 2][stop & 3];
 }
@@ -125,5 +130,6 @@ float4 main(Varyings input) : SV_Target {
 #endif
     return mln_fog(mln_light(props.opacity * color, ndotl, props.lighting_mix), input.position);
 }
-"],
+"
+    )],
 };

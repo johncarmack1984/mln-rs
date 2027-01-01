@@ -467,7 +467,7 @@ macro_rules! text_and_icon_branch {
     };
 }
 
-pub(crate) const SYMBOL_ICON: MslSource = MslSource {
+pub(crate) const SYMBOL_ICON: MslSource = mln_gfx::minify_msl_source!(MslSource {
     vertex_main_function: r"vertexMain",
     fragment_main_function: r"fragmentMain",
     source: concat!(
@@ -499,9 +499,9 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS)
 ",
     ),
     fast_math: true,
-};
+});
 
-pub(crate) const SYMBOL_SDF: MslSource = MslSource {
+pub(crate) const SYMBOL_SDF: MslSource = mln_gfx::minify_msl_source!(MslSource {
     vertex_main_function: r"vertexMain",
     fragment_main_function: r"fragmentMain",
     source: concat!(
@@ -521,9 +521,9 @@ pub(crate) const SYMBOL_SDF: MslSource = MslSource {
         ),
     ),
     fast_math: true,
-};
+});
 
-pub(crate) const SYMBOL_TEXT_AND_ICON: MslSource = MslSource {
+pub(crate) const SYMBOL_TEXT_AND_ICON: MslSource = mln_gfx::minify_msl_source!(MslSource {
     vertex_main_function: r"vertexMain",
     fragment_main_function: r"fragmentMain",
     source: concat!(
@@ -565,4 +565,4 @@ pub(crate) const SYMBOL_TEXT_AND_ICON: MslSource = MslSource {
         ),
     ),
     fast_math: true,
-};
+});

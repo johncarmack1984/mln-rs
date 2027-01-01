@@ -1,6 +1,7 @@
 use mln_gfx::shaders::source::HlslSource;
 
-pub const GROUND_HEIGHT: &str = r"
+pub const GROUND_HEIGHT: &str = mln_gfx::minify_hlsl!(
+    r"
 // The height in meters of the DEM's bordered texel at `texel`, clamped to the
 // texture, decoded by `terrain`.
 float ground_texel_height(int2 texel) {
@@ -39,9 +40,11 @@ float surface_height(float2 pos, float4 dem_coords) {
     }
     return ground_height(pos, dem_coords);
 }
-";
+"
+);
 
-pub const SURFACE_SLOPE: &str = r"
+pub const SURFACE_SLOPE: &str = mln_gfx::minify_hlsl!(
+    r"
 #ifdef LIGHTING
 float2 surface_slope(float2 pos, float4 dem_coords, float4 dem_scale, float tile_y) {
     float dim = dem_coords.w;
@@ -79,10 +82,12 @@ float2 surface_slope(float2 pos, float4 dem_coords, float4 dem_scale, float tile
     return float2(slope_x, slope_y);
 }
 #endif
-";
+"
+);
 
 /// Completes a terrain fragment after any custom shading of the drape.
-pub const SURFACE_LIGHTING: &str = r"
+pub const SURFACE_LIGHTING: &str = mln_gfx::minify_hlsl!(
+    r"
 #ifdef SHADOWS
     float daylight = input.shadow_coord.w;
     float occluded = shadow_occluded(input.shadow_coord.xyz, terrain.light_direct.w, terrain.shadow_filter.x, daylight > 0.0, true) * daylight;
@@ -104,7 +109,8 @@ pub const SURFACE_LIGHTING: &str = r"
 #endif
     return mln_fog(shaded, input.position);
 }
-";
+"
+);
 
 /// Builds an HLSL terrain surface shader ([`HlslSource`]): with no arguments
 /// for plain drapes, or with `($extra_varyings, $vertex_extra, $defs, $shade)`
@@ -123,7 +129,7 @@ macro_rules! terrain_hlsl_surface {
     };
     ($extra_varyings:expr, $vertex_extra:expr, $defs:expr, $shade:expr) => {
         mln_gfx::shaders::source::HlslSource {
-            shared: concat!(
+            shared: mln_gfx::minify_hlsl!(concat!(
                 r"
 struct Varyings {
     float4 position : SV_Position;
@@ -139,15 +145,15 @@ struct Varyings {
                 r"
 };
 "
-            ),
+            )),
             vertex: &[
                 $crate::shaders::terrain::hlsl::GROUND_HEIGHT,
                 $crate::shaders::terrain::hlsl::SURFACE_SLOPE,
-                r"
+                mln_gfx::minify_hlsl!(r"
 #ifdef SHADOWS
-",
+"),
                 $crate::draw::shadow::hlsl::SHADOW_PROJECT,
-                r"
+                mln_gfx::minify_hlsl!(r"
 #endif
 
 Varyings main(VertexInput input) {
@@ -164,9 +170,9 @@ Varyings main(VertexInput input) {
     output.position = projectTileFor3D(pos, elev);
     float2 drape_pos = tile_pos * drawableVector[ubo_index].drape_coords.x + drawableVector[ubo_index].drape_coords.yz;
     output.drape_pos = drape_pos;
-",
-                $vertex_extra,
-                r"
+"),
+                mln_gfx::minify_hlsl!($vertex_extra),
+                mln_gfx::minify_hlsl!(r"
 #ifdef SHADOWS
 #ifdef PROJECTION_GLOBE
     float3 radial = normalize(MLN_PROJECTION.anchor.xyz + projectToSphere(pos + MLN_PROJECTION.translate, pos));
@@ -203,21 +209,21 @@ Varyings main(VertexInput input) {
 #endif
     return output;
 }
-",
+"),
             ],
             fragment: &[
-                r"
+                mln_gfx::minify_hlsl!(r"
 #ifdef SHADOWS
-",
+"),
                 $crate::draw::shadow::hlsl::SHADOW_SAMPLE,
-                r"
+                mln_gfx::minify_hlsl!(r"
 #endif
-",
-                $defs,
-                r"
+"),
+                mln_gfx::minify_hlsl!($defs),
+                mln_gfx::minify_hlsl!(r"
 float4 main(Varyings input) : SV_Target {
-",
-                $shade,
+"),
+                mln_gfx::minify_hlsl!($shade),
                 $crate::shaders::terrain::hlsl::SURFACE_LIGHTING,
             ],
         }
@@ -228,15 +234,18 @@ float4 main(Varyings input) : SV_Target {
 pub const TERRAIN: HlslSource = terrain_hlsl_surface!();
 
 pub(crate) const TERRAIN_DEPTH: HlslSource = HlslSource {
-    shared: r"
+    shared: mln_gfx::minify_hlsl!(
+        r"
 struct Varyings {
     float4 position : SV_Position;
     float distance : TEXCOORD0;
 };
-",
+"
+    ),
     vertex: &[
         GROUND_HEIGHT,
-        r"
+        mln_gfx::minify_hlsl!(
+            r"
 // The eye distance, which interpolates exactly across a triangle.
 
 Varyings main(VertexInput input) {
@@ -248,13 +257,16 @@ Varyings main(VertexInput input) {
     output.distance = output.position.w;
     return output;
 }
-",
+"
+        ),
     ],
-    fragment: &[r"
+    fragment: &[mln_gfx::minify_hlsl!(
+        r"
 float4 main(Varyings input) : SV_Target {
     uint bits = asuint(input.distance);
     uint4 bytes = uint4(bits, bits >> 8u, bits >> 16u, bits >> 24u) & (uint4)255u;
     return float4(bytes) / 255.0;
 }
-"],
+"
+    )],
 };

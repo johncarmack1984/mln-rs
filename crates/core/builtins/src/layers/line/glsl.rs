@@ -495,8 +495,8 @@ void main() {",
 pub(crate) const LINE: GlslSource = line_source!(Map);
 pub(crate) const LINE_VIEWPORT: GlslSource = line_source!(Viewport);
 
-pub(crate) const LINE_ES: GlslEsSource = LINE.es(&LINE_DECLARATIONS);
-pub(crate) const LINE_VIEWPORT_ES: GlslEsSource = LINE_VIEWPORT.es(&LINE_DECLARATIONS);
+pub(crate) const LINE_ES: GlslEsSource = mln_gfx::glsl_es_source!(LINE, &LINE_DECLARATIONS);
+pub(crate) const LINE_VIEWPORT_ES: GlslEsSource = mln_gfx::glsl_es_source!(LINE_VIEWPORT, &LINE_DECLARATIONS);
 
 macro_rules! line_phase {
     () => {
@@ -770,8 +770,9 @@ void main() {",
 pub(crate) const LINE_PATTERN: GlslSource = line_pattern_source!(Map);
 pub(crate) const LINE_PATTERN_VIEWPORT: GlslSource = line_pattern_source!(Viewport);
 
-pub(crate) const LINE_PATTERN_ES: GlslEsSource = LINE_PATTERN.es(&LINE_PATTERN_DECLARATIONS);
-pub(crate) const LINE_PATTERN_VIEWPORT_ES: GlslEsSource = LINE_PATTERN_VIEWPORT.es(&LINE_PATTERN_DECLARATIONS);
+pub(crate) const LINE_PATTERN_ES: GlslEsSource = mln_gfx::glsl_es_source!(LINE_PATTERN, &LINE_PATTERN_DECLARATIONS);
+pub(crate) const LINE_PATTERN_VIEWPORT_ES: GlslEsSource =
+    mln_gfx::glsl_es_source!(LINE_PATTERN_VIEWPORT, &LINE_PATTERN_DECLARATIONS);
 
 macro_rules! line_sdf_source {
     ($kind:ident) => {
@@ -1036,5 +1037,6 @@ void main() {",
 pub(crate) const LINE_SDF: GlslSource = line_sdf_source!(Map);
 pub(crate) const LINE_SDF_VIEWPORT: GlslSource = line_sdf_source!(Viewport);
 
-pub(crate) const LINE_SDF_ES: GlslEsSource = LINE_SDF.es(&LINE_SDF_DECLARATIONS);
-pub(crate) const LINE_SDF_VIEWPORT_ES: GlslEsSource = LINE_SDF_VIEWPORT.es(&LINE_SDF_DECLARATIONS);
+pub(crate) const LINE_SDF_ES: GlslEsSource = mln_gfx::glsl_es_source!(LINE_SDF, &LINE_SDF_DECLARATIONS);
+pub(crate) const LINE_SDF_VIEWPORT_ES: GlslEsSource =
+    mln_gfx::glsl_es_source!(LINE_SDF_VIEWPORT, &LINE_SDF_DECLARATIONS);

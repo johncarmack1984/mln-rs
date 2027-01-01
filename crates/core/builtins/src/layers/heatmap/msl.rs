@@ -114,21 +114,21 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS)
     };
 }
 
-pub(crate) const HEATMAP: MslSource = MslSource {
+pub(crate) const HEATMAP: MslSource = mln_gfx::minify_msl_source!(MslSource {
     vertex_main_function: r"vertexMain",
     fragment_main_function: r"fragmentMain",
     source: heatmap_source!("    const float2 unscaled_extrude = float2(glMod(float2(vertx.pos), 2.0) * 2.0 - 1.0);"),
     fast_math: true,
-};
+});
 
-pub(crate) const HEATMAP_GRID: MslSource = MslSource {
+pub(crate) const HEATMAP_GRID: MslSource = mln_gfx::minify_msl_source!(MslSource {
     vertex_main_function: r"vertexMain",
     fragment_main_function: r"fragmentMain",
     source: heatmap_source!("    const float2 unscaled_extrude = vertx.extrude;"),
     fast_math: true,
-};
+});
 
-pub(crate) const HEATMAP_TEXTURE: MslSource = MslSource {
+pub(crate) const HEATMAP_TEXTURE: MslSource = mln_gfx::minify_msl_source!(MslSource {
     vertex_main_function: r"vertexMain",
     fragment_main_function: r"fragmentMain",
     source: concat!(
@@ -198,9 +198,9 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS)
 "
     ),
     fast_math: true,
-};
+});
 
-pub(crate) const HEATMAP_SHAPE: MslSource = MslSource {
+pub(crate) const HEATMAP_SHAPE: MslSource = mln_gfx::minify_msl_source!(MslSource {
     vertex_main_function: "vertexMain",
     fragment_main_function: "fragmentMain",
     source: r"
@@ -418,4 +418,4 @@ half4 fragment fragmentMain(
 }
 ",
     fast_math: true,
-};
+});

@@ -1,9 +1,12 @@
 use mln_engine::draw::ground::hlsl::GROUND_VISIBILITY;
 use mln_gfx::shaders::source::HlslSource;
 
-const PACKED: &str = "float2 extrusion(VertexInput input) { return modulo(float2(input.a_pos), 2.0) * 2.0 - 1.0; }";
+const PACKED: &str = mln_gfx::minify_hlsl!(
+    "float2 extrusion(VertexInput input) { return modulo(float2(input.a_pos), 2.0) * 2.0 - 1.0; }"
+);
 
-const VERTEX: &str = r"
+const VERTEX: &str = mln_gfx::minify_hlsl!(
+    r"
 // Overlapping points add up even in the tails. Keep the density at the
 // quad edge low enough to hide its square outline in dense clusters.
 static const float ZERO = 1.0 / 255.0 / 128.0;
@@ -72,10 +75,12 @@ Varyings main(VertexInput input) {
     output.extrude = extrude;
     return output;
 }
-";
+"
+);
 
 pub(crate) const HEATMAP: HlslSource = HlslSource {
-    shared: r"
+    shared: mln_gfx::minify_hlsl!(
+        r"
 struct Varyings {
     float4 position : SV_Position;
 #if !defined(HAS_UNIFORM_u_weight)
@@ -83,9 +88,11 @@ struct Varyings {
 #endif
     float2 extrude : TEXCOORD1;
 };
-",
+"
+    ),
     vertex: &[PACKED, VERTEX],
-    fragment: &[r"
+    fragment: &[mln_gfx::minify_hlsl!(
+        r"
 // Gaussian kernel coefficient: 1 / sqrt(2 * PI)
 #define GAUSS_COEF 0.3989422804014327
 
@@ -107,24 +114,28 @@ float4 main(Varyings input) : SV_Target {
     }
     return float4(val, 0.0, 0.0, 0.0);
 }
-"],
+"
+    )],
 };
 
 pub(crate) const HEATMAP_GRID: HlslSource = HlslSource {
     shared: HEATMAP.shared,
-    vertex: &["float2 extrusion(VertexInput input) { return input.a_extrude; }", VERTEX],
+    vertex: &[mln_gfx::minify_hlsl!("float2 extrusion(VertexInput input) { return input.a_extrude; }"), VERTEX],
     fragment: HEATMAP.fragment,
 };
 
 pub(crate) const HEATMAP_TEXTURE: HlslSource = HlslSource {
-    shared: r"
+    shared: mln_gfx::minify_hlsl!(
+        r"
 struct Varyings {
     float4 position : SV_Position;
     float2 pos : TEXCOORD0;
     float3 ray : TEXCOORD1;
 };
-",
-    vertex: &[r"
+"
+    ),
+    vertex: &[mln_gfx::minify_hlsl!(
+        r"
 Varyings main(VertexInput input) {
     Varyings output = (Varyings)0;
     float2 pos = float2(input.a_pos);
@@ -134,10 +145,12 @@ Varyings main(VertexInput input) {
     output.pos = pos;
     return output;
 }
-"],
+"
+    )],
     fragment: &[
         GROUND_VISIBILITY,
-        r"
+        mln_gfx::minify_hlsl!(
+            r"
 
 float4 main(Varyings input) : SV_Target {
     float4 heat = image_texture.Sample(image_sampler, input.pos);
@@ -179,12 +192,14 @@ float4 main(Varyings input) : SV_Target {
     }
     return mln_fog_at(mln_light(color, ndotl, ubo.lighting_mix), inv_w, input.position.xy);
 }
-",
+"
+        ),
     ],
 };
 
 pub(crate) const HEATMAP_SHAPE: HlslSource = HlslSource {
-    shared: r"
+    shared: mln_gfx::minify_hlsl!(
+        r"
 struct Varyings {
     float4 position : SV_Position;
     float4 edge : TEXCOORD0;
@@ -192,8 +207,10 @@ struct Varyings {
     float kind : TEXCOORD1;
 #endif
 };
-",
-    vertex: &[r"
+"
+    ),
+    vertex: &[mln_gfx::minify_hlsl!(
+        r"
 // How far a strip reaches from its segment, in standard deviations: to
 // where the segment's tail, at most peak * exp(-d^2 / 2) at distance d and
 // over d more past a boundary's line (the normal tail's bound), no longer
@@ -334,8 +351,10 @@ Varyings main(VertexInput input) {
 #endif
     return output;
 }
-"],
-    fragment: &[r"
+"
+    )],
+    fragment: &[mln_gfx::minify_hlsl!(
+        r"
 #ifdef HEATMAP_POLYGON
 float mass(float2 uv) {
     float2 coord = (uv * 32.0 + 0.5) / 33.0;
@@ -389,5 +408,6 @@ float4 main(
     float whole = round(density * 256.0) / 256.0;
     return float4(0.0, whole, density - whole, 0.0);
 }
-"],
+"
+    )],
 };

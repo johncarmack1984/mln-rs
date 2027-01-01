@@ -3,15 +3,18 @@ use mln_gfx::shaders::source::HlslSource;
 use crate::layers::pattern::HLSL_PATTERN_POS;
 
 pub(crate) const BACKGROUND: HlslSource = HlslSource {
-    shared: r"
+    shared: mln_gfx::minify_hlsl!(
+        r"
 struct Varyings {
     float4 position : SV_Position;
 #ifdef PROJECTION_GLOBE
     float3 globe_normal : TEXCOORD0;
 #endif
 };
-",
-    vertex: &[r"
+"
+    ),
+    vertex: &[mln_gfx::minify_hlsl!(
+        r"
 Varyings main(VertexInput input) {
     Varyings output = (Varyings)0;
     output.position = projectTile(float2(input.a_pos), float2(input.a_pos));
@@ -20,8 +23,10 @@ Varyings main(VertexInput input) {
 #endif
     return output;
 }
-"],
-    fragment: &[r"
+"
+    )],
+    fragment: &[mln_gfx::minify_hlsl!(
+        r"
 float4 main(Varyings input) : SV_Target {
 #ifdef PROJECTION_GLOBE
     float ndotl = mln_globe_ndotl(input.globe_normal);
@@ -30,11 +35,13 @@ float4 main(Varyings input) : SV_Target {
 #endif
     return mln_fog(mln_light(props.color * props.opacity, ndotl, props.lighting_mix), input.position);
 }
-"],
+"
+    )],
 };
 
 pub(crate) const BACKGROUND_PATTERN: HlslSource = HlslSource {
-    shared: r"
+    shared: mln_gfx::minify_hlsl!(
+        r"
 struct Varyings {
     float4 position : SV_Position;
     float2 pos_a : TEXCOORD0;
@@ -43,10 +50,12 @@ struct Varyings {
     float3 globe_normal : TEXCOORD2;
 #endif
 };
-",
+"
+    ),
     vertex: &[
         HLSL_PATTERN_POS,
-        r"
+        mln_gfx::minify_hlsl!(
+            r"
 Varyings main(VertexInput input) {
     Varyings output = (Varyings)0;
     output.pos_a = get_pattern_pos(drawableVector[ubo_index].pixel_coord_upper,
@@ -66,9 +75,11 @@ Varyings main(VertexInput input) {
 #endif
     return output;
 }
-",
+"
+        ),
     ],
-    fragment: &[r"
+    fragment: &[mln_gfx::minify_hlsl!(
+        r"
 float4 main(Varyings input) : SV_Target {
     // A crossfade at 0 or 1 shows one pattern, so skip the other.
     float4 color1 = (float4)0.0;
@@ -91,5 +102,6 @@ float4 main(Varyings input) : SV_Target {
 #endif
     return mln_fog(mln_light(lerp(color1, color2, props.mix) * props.opacity, ndotl, props.lighting_mix), input.position);
 }
-"],
+"
+    )],
 };

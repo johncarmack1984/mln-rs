@@ -2,7 +2,8 @@ use mln_engine::draw::shadow::hlsl::{SHADOW_PROJECT, SHADOW_SAMPLE};
 use mln_gfx::shaders::source::HlslSource;
 
 /// Receiver derivatives must precede tile/antimeridian/depth discards.
-const SAMPLE_LINE_SHADOW: &str = r"
+const SAMPLE_LINE_SHADOW: &str = mln_gfx::minify_hlsl!(
+    r"
 #ifdef PROJECTION_GLOBE
     float ndotl = mln_globe_ndotl(input.globe_normal);
 #else
@@ -11,10 +12,11 @@ const SAMPLE_LINE_SHADOW: &str = r"
 #ifdef SHADOWS
     float shadow_occlusion = shadow_occluded(input.shadow_coord, shadow.depth_bias, shadow.penumbra, ndotl > 0.0, true);
 #endif
-";
+"
+);
 
 /// Depth needs paint and coverage only. Shade surviving color fragments.
-const FINISH_RAISED_LINE: &str = concat!(
+const FINISH_RAISED_LINE: &str = mln_gfx::minify_hlsl!(concat!(
     r"
 #ifdef LINE_HEIGHT",
     crate::layers::tile_coverage::clip_hlsl!(),
@@ -42,7 +44,7 @@ const FINISH_RAISED_LINE: &str = concat!(
     return drawn;
 }
 "
-);
+));
 
 macro_rules! line_geometry {
     (Map, helpers) => { "" };
@@ -215,7 +217,7 @@ float project_line(VertexInput input, inout Varyings output, float gapwidth, flo
 macro_rules! line_source {
     ($kind:ident) => {
         HlslSource {
-            shared: r"
+            shared: mln_gfx::minify_hlsl!(r"
 struct Varyings {
     float4 position : SV_Position;
     float2 normal : TEXCOORD0;
@@ -243,13 +245,13 @@ struct Varyings {
     float3 shadow_coord : TEXCOORD9;
 #endif
 };
-",
+"),
             vertex: &[
-                "#ifdef SHADOWS\n",
+                mln_gfx::minify_hlsl!("#ifdef SHADOWS\n"),
                 SHADOW_PROJECT,
-                "#endif\n",
-                project_line!($kind),
-                r"
+                mln_gfx::minify_hlsl!("#endif\n"),
+                mln_gfx::minify_hlsl!(project_line!($kind)),
+                mln_gfx::minify_hlsl!(r"
 Varyings main(VertexInput input) {
     Varyings output = (Varyings)0;
 #ifdef LINE_GRADIENT
@@ -288,16 +290,16 @@ Varyings main(VertexInput input) {
     project_line(input, output, gapwidth, offset, width, float2(0.0, 0.0));
     return output;
 }
-",
+"),
             ],
             fragment: &[
-                "#ifdef SHADOWS\n",
+                mln_gfx::minify_hlsl!("#ifdef SHADOWS\n"),
                 SHADOW_SAMPLE,
-                "#endif\n",
-                r"
-float4 main(Varyings input) : SV_Target {",
+                mln_gfx::minify_hlsl!("#endif\n"),
+                mln_gfx::minify_hlsl!(r"
+float4 main(Varyings input) : SV_Target {"),
                 SAMPLE_LINE_SHADOW,
-                r"
+                mln_gfx::minify_hlsl!(r"
 #ifdef PROJECTION_GLOBE
     if (clippedAtAntimeridian(input.tile_x)) {
         discard;
@@ -333,7 +335,7 @@ float4 main(Varyings input) : SV_Target {",
     float blur2 = (blur + 1.0 / paintParams.pixel_ratio) * input.gamma_scale;
     float alpha = clamp(min(dist - (input.width2.y - blur2), input.width2.x - dist) / blur2, 0.0, 1.0);
 
-",
+"),
                 FINISH_RAISED_LINE,
             ],
         }
@@ -343,7 +345,8 @@ float4 main(Varyings input) : SV_Target {",
 pub(crate) const LINE: HlslSource = line_source!(Map);
 pub(crate) const LINE_VIEWPORT: HlslSource = line_source!(Viewport);
 
-const LINE_PHASE: &str = r"
+const LINE_PHASE: &str = mln_gfx::minify_hlsl!(
+    r"
 // Each block holds 256 * 256 tile units. Reduce between multiplies
 // to keep the fractional repeat at high zoom.
 float line_phase(float blocks, float period) {
@@ -351,12 +354,13 @@ float line_phase(float blocks, float period) {
     float part = modulo(blocks, period) * 256.0;
     return modulo(modulo(part, period) * 256.0, period) / period;
 }
-";
+"
+);
 
 macro_rules! line_pattern_source {
     ($kind:ident) => {
         HlslSource {
-            shared: r"
+            shared: mln_gfx::minify_hlsl!(r"
 struct Varyings {
     float4 position : SV_Position;
     float2 normal : TEXCOORD0;
@@ -390,13 +394,13 @@ struct Varyings {
     float3 shadow_coord : TEXCOORD12;
 #endif
 };
-",
+"),
             vertex: &[
-                "#ifdef SHADOWS\n",
+                mln_gfx::minify_hlsl!("#ifdef SHADOWS\n"),
                 SHADOW_PROJECT,
-                "#endif\n",
-                project_line!($kind),
-                r"
+                mln_gfx::minify_hlsl!("#endif\n"),
+                mln_gfx::minify_hlsl!(project_line!($kind)),
+                mln_gfx::minify_hlsl!(r"
 Varyings main(VertexInput input) {
     Varyings output = (Varyings)0;
 #ifndef HAS_UNIFORM_u_blur
@@ -440,17 +444,17 @@ Varyings main(VertexInput input) {
     output.blocks = input.a_path.z;
     return output;
 }
-",
+"),
             ],
             fragment: &[
                 LINE_PHASE,
-                "#ifdef SHADOWS\n",
+                mln_gfx::minify_hlsl!("#ifdef SHADOWS\n"),
                 SHADOW_SAMPLE,
-                "#endif\n",
-                r"
-float4 main(Varyings input) : SV_Target {",
+                mln_gfx::minify_hlsl!("#endif\n"),
+                mln_gfx::minify_hlsl!(r"
+float4 main(Varyings input) : SV_Target {"),
                 SAMPLE_LINE_SHADOW,
-                r"
+                mln_gfx::minify_hlsl!(r"
 #ifdef PROJECTION_GLOBE
     if (clippedAtAntimeridian(input.tile_x)) {
         discard;
@@ -541,7 +545,7 @@ float4 main(Varyings input) : SV_Target {",
 
     float4 color = lerp(color_a, color_b, fade);
 
-",
+"),
                 FINISH_RAISED_LINE,
             ],
         }
@@ -554,7 +558,7 @@ pub(crate) const LINE_PATTERN_VIEWPORT: HlslSource = line_pattern_source!(Viewpo
 macro_rules! line_sdf_source {
     ($kind:ident) => {
         HlslSource {
-            shared: r"
+            shared: mln_gfx::minify_hlsl!(r"
 struct Varyings {
     float4 position : SV_Position;
     float2 normal : TEXCOORD0;
@@ -590,14 +594,14 @@ struct Varyings {
     float3 shadow_coord : TEXCOORD13;
 #endif
 };
-",
+"),
             vertex: &[
                 LINE_PHASE,
-                "#ifdef SHADOWS\n",
+                mln_gfx::minify_hlsl!("#ifdef SHADOWS\n"),
                 SHADOW_PROJECT,
-                "#endif\n",
-                project_line!($kind),
-                r"
+                mln_gfx::minify_hlsl!("#endif\n"),
+                mln_gfx::minify_hlsl!(project_line!($kind)),
+                mln_gfx::minify_hlsl!(r"
 Varyings main(VertexInput input) {
     Varyings output = (Varyings)0;
 #ifdef LINE_GRADIENT
@@ -662,16 +666,16 @@ Varyings main(VertexInput input) {
     output.tex_b.x += line_phase(input.a_path.z, floorwidth / patternscale_b.x);
     return output;
 }
-",
+"),
             ],
             fragment: &[
-                "#ifdef SHADOWS\n",
+                mln_gfx::minify_hlsl!("#ifdef SHADOWS\n"),
                 SHADOW_SAMPLE,
-                "#endif\n",
-                r"
-float4 main(Varyings input) : SV_Target {",
+                mln_gfx::minify_hlsl!("#endif\n"),
+                mln_gfx::minify_hlsl!(r"
+float4 main(Varyings input) : SV_Target {"),
                 SAMPLE_LINE_SHADOW,
-                r"
+                mln_gfx::minify_hlsl!(r"
 #ifdef PROJECTION_GLOBE
     if (clippedAtAntimeridian(input.tile_x)) {
         discard;
@@ -730,7 +734,7 @@ float4 main(Varyings input) : SV_Target {",
     float alpha = clamp(min(dist - (input.width2.y - blur2), input.width2.x - dist) / blur2, 0.0, 1.0) *
                   smoothstep(0.5 - sdfgamma / floorwidth, 0.5 + sdfgamma / floorwidth, sdfdist);
 
-",
+"),
                 FINISH_RAISED_LINE,
             ],
         }

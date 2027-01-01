@@ -1,7 +1,8 @@
 use mln_gfx::shaders::source::HlslSource;
 
 pub(crate) const RASTER: HlslSource = HlslSource {
-    shared: r"
+    shared: mln_gfx::minify_hlsl!(
+        r"
 struct Varyings {
     float4 position : SV_Position;
     float3 pos0 : TEXCOORD0;
@@ -13,8 +14,10 @@ struct Varyings {
     float3 globe_normal : TEXCOORD3;
 #endif
 };
-",
-    vertex: &[r"
+"
+    ),
+    vertex: &[mln_gfx::minify_hlsl!(
+        r"
 // How much of the parent's image shows, and the fading opacity.
 
 Varyings main(VertexInput input) {
@@ -55,8 +58,10 @@ Varyings main(VertexInput input) {
     output.fade = float2(drawableVector[ubo_index].fade_t, drawableVector[ubo_index].fade_opacity);
     return output;
 }
-"],
-    fragment: &[r"
+"
+    )],
+    fragment: &[mln_gfx::minify_hlsl!(
+        r"
 float4 main(Varyings input) : SV_Target {
     float4 color0 = image0_texture.Sample(image0_sampler, input.pos0.xy / input.pos0.z);
 #ifdef RASTER_FADE
@@ -103,5 +108,6 @@ float4 main(Varyings input) : SV_Target {
 #endif
     return mln_fog(mln_light(out_color, ndotl, props.lighting_mix), input.position);
 }
-"],
+"
+    )],
 };

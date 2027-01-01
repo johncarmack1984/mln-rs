@@ -37,6 +37,7 @@ mln_builtins = { package = "mln-rs-builtins", path = "../../core/builtins", feat
 mln_engine = { package = "mln-rs-engine", path = "../../core/engine", features = [
   "stub-file-source",
 ] }
+mln_gfx = { workspace = true, features = ["minify-shaders"] }
 mln_style = { package = "mln-rs-style", path = "../../core/style" }
 
 [lints]

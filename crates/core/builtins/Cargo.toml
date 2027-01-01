@@ -173,13 +173,14 @@ mln_engine = { workspace = true, features = [
   "spatial-expressions",
   "testing",
 ] }
-# Cross-backend shader define-parity tests inspect every target source.
+# Cross-backend shader define-parity and minification tests inspect every target source.
 mln_gfx = { workspace = true, features = [
   "wgsl",
   "msl",
   "hlsl",
   "glsl",
   "glsl-es",
+  "minify-shaders",
 ] }
 mlt-core = { workspace = true, features = ["full-encoding"] }
 rstest.workspace = true

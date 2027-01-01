@@ -483,7 +483,7 @@ FragmentStage wall(thread const Vertex& vertx,
 
 // An instance of the instanced shaders is an outline vertex, and the vertex
 // after it.
-pub(crate) const FILL_EXTRUSION_INSTANCED: MslSource = MslSource {
+pub(crate) const FILL_EXTRUSION_INSTANCED: MslSource = mln_gfx::minify_msl_source!(MslSource {
     vertex_main_function: r"vertexMain",
     fragment_main_function: r"fragmentMain",
     source: concat!(
@@ -507,7 +507,7 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_
 "
     ),
     fast_math: true,
-};
+});
 
 /// Unified plain fragment/stage prelude: minimal `FragmentStage` and empty
 /// fragment under `DEPTH_ONLY`, full shading otherwise. Keeps one
@@ -674,7 +674,7 @@ macro_rules! unified_plain_finish_msl {
 
 // Unified flat-roof + wall mesh drawn from storage buffers without vertex
 // attributes (`FILL_EXTRUSION_PULLED`'s `wallVertices` and on).
-pub(crate) const FILL_EXTRUSION_PULLED: MslSource = MslSource {
+pub(crate) const FILL_EXTRUSION_PULLED: MslSource = mln_gfx::minify_msl_source!(MslSource {
     vertex_main_function: r"vertexMain",
     fragment_main_function: r"fragmentMain",
     source: concat!(
@@ -784,10 +784,10 @@ FragmentStage vertex vertexMain(uint vertex_id [[vertex_id]], uint instance_id [
 "
     ),
     fast_math: true,
-};
+});
 
 // Unified flat-roof + wall mesh with compact per-vertex attributes.
-pub(crate) const FILL_EXTRUSION_UNIFIED: MslSource = MslSource {
+pub(crate) const FILL_EXTRUSION_UNIFIED: MslSource = mln_gfx::minify_msl_source!(MslSource {
     vertex_main_function: r"vertexMain",
     fragment_main_function: r"fragmentMain",
     source: concat!(
@@ -835,9 +835,9 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_
 "
     ),
     fast_math: true,
-};
+});
 
-pub(crate) const FILL_EXTRUSION_PATTERN_INSTANCED: MslSource = MslSource {
+pub(crate) const FILL_EXTRUSION_PATTERN_INSTANCED: MslSource = mln_gfx::minify_msl_source!(MslSource {
     vertex_main_function: r"vertexMain",
     fragment_main_function: r"fragmentMain",
     source: concat!(
@@ -1096,9 +1096,9 @@ fragment FragmentOutput fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_
 ",
     ),
     fast_math: true,
-};
+});
 
-pub(crate) const FILL_EXTRUSION_PATTERN: MslSource = MslSource {
+pub(crate) const FILL_EXTRUSION_PATTERN: MslSource = mln_gfx::minify_msl_source!(MslSource {
     vertex_main_function: r"vertexMain",
     fragment_main_function: r"fragmentMain",
     source: concat!(
@@ -1324,9 +1324,9 @@ fragment FragmentOutput fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_
 ",
     ),
     fast_math: true,
-};
+});
 
-pub(crate) const FILL_EXTRUSION: MslSource = MslSource {
+pub(crate) const FILL_EXTRUSION: MslSource = mln_gfx::minify_msl_source!(MslSource {
     vertex_main_function: r"vertexMain",
     fragment_main_function: r"fragmentMain",
     source: concat!(
@@ -1409,12 +1409,12 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_
 ",
     ),
     fast_math: true,
-};
+});
 
 // An instance is a wall, as the instanced walls', and draws a quad on the
 // ground around it. The resolve variant draws the quads onto the frame,
 // which darkens by what the other drew into the layer's target.
-pub(crate) const FILL_EXTRUSION_GROUND_OCCLUSION: MslSource = MslSource {
+pub(crate) const FILL_EXTRUSION_GROUND_OCCLUSION: MslSource = mln_gfx::minify_msl_source!(MslSource {
     vertex_main_function: r"vertexMain",
     fragment_main_function: r"fragmentMain",
     source: concat!(
@@ -1507,4 +1507,4 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS)
 "
     ),
     fast_math: true,
-};
+});

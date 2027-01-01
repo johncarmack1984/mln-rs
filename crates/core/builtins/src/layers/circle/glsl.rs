@@ -315,4 +315,4 @@ void main() {
 
 pub(crate) const CIRCLE: GlslSource = GlslSource { vertex: CIRCLE_VERTEX, fragment: CIRCLE_FRAGMENT };
 
-pub(crate) const CIRCLE_ES: GlslEsSource = CIRCLE.es(&CIRCLE_DECLARATIONS);
+pub(crate) const CIRCLE_ES: GlslEsSource = mln_gfx::glsl_es_source!(CIRCLE, &CIRCLE_DECLARATIONS);

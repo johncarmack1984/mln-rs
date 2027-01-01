@@ -138,12 +138,12 @@ pub(crate) const HEATMAP: GlslSource = GlslSource {
     fragment: HEATMAP_FRAGMENT,
 };
 
-pub(crate) const HEATMAP_ES: GlslEsSource = HEATMAP.es(&HEATMAP_DECLARATIONS);
+pub(crate) const HEATMAP_ES: GlslEsSource = mln_gfx::glsl_es_source!(HEATMAP, &HEATMAP_DECLARATIONS);
 
 pub(crate) const HEATMAP_GRID: GlslSource =
     GlslSource { vertex: heatmap_vertex!("    vec2 unscaled_extrude = a_extrude;"), fragment: HEATMAP_FRAGMENT };
 
-pub(crate) const HEATMAP_GRID_ES: GlslEsSource = HEATMAP_GRID.es(&HEATMAP_DECLARATIONS);
+pub(crate) const HEATMAP_GRID_ES: GlslEsSource = mln_gfx::glsl_es_source!(HEATMAP_GRID, &HEATMAP_DECLARATIONS);
 
 pub(crate) const HEATMAP_TEXTURE: GlslSource = GlslSource {
     vertex: r"
@@ -224,8 +224,10 @@ void main() {
 /// The ground's depth is the bits of `f32`s and the density target can be
 /// `Rgba16Float` with values past `lowp`'s `[-2, 2]` range and sub-`1/256`
 /// tails, so both samplers need `highp`.
-pub(crate) const HEATMAP_TEXTURE_ES: GlslEsSource = HEATMAP_TEXTURE
-    .es(&GlslEsDeclarations { highp_samplers: &["image", "ground_depth"], ..GlslEsDeclarations::DEFAULT });
+pub(crate) const HEATMAP_TEXTURE_ES: GlslEsSource = mln_gfx::glsl_es_source!(
+    HEATMAP_TEXTURE,
+    &GlslEsDeclarations { highp_samplers: &["image", "ground_depth"], ..GlslEsDeclarations::DEFAULT }
+);
 
 pub(crate) const HEATMAP_SHAPE: GlslSource = GlslSource {
     vertex: r"
@@ -437,4 +439,4 @@ const HEATMAP_SHAPE_DECLARATIONS: GlslEsDeclarations = GlslEsDeclarations {
     ..GlslEsDeclarations::DEFAULT
 };
 
-pub(crate) const HEATMAP_SHAPE_ES: GlslEsSource = HEATMAP_SHAPE.es(&HEATMAP_SHAPE_DECLARATIONS);
+pub(crate) const HEATMAP_SHAPE_ES: GlslEsSource = mln_gfx::glsl_es_source!(HEATMAP_SHAPE, &HEATMAP_SHAPE_DECLARATIONS);

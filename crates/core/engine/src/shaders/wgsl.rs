@@ -2,7 +2,7 @@
 
 use mln_gfx::shaders::source::WgslSource;
 
-pub(crate) const ATMOSPHERE: WgslSource = WgslSource {
+pub(crate) const ATMOSPHERE: WgslSource = mln_gfx::minify_wgsl_source!(WgslSource {
     vertex: Some(
         r"
 struct VertexOutput {
@@ -172,9 +172,9 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
 ",
     ),
     prelude: None,
-};
+});
 
-pub(crate) const CLIPPING_MASK: WgslSource = WgslSource {
+pub(crate) const CLIPPING_MASK: WgslSource = mln_gfx::minify_wgsl_source!(WgslSource {
     vertex: Some(
         r"
 struct VertexOutput {
@@ -199,9 +199,9 @@ fn main() -> @location(0) vec4<f32> {
 ",
     ),
     prelude: None,
-};
+});
 
-pub(crate) const GLOBE_DEPTH: WgslSource = WgslSource {
+pub(crate) const GLOBE_DEPTH: WgslSource = mln_gfx::minify_wgsl_source!(WgslSource {
     vertex: Some(
         r"
 struct VertexOutput {
@@ -225,12 +225,12 @@ fn main() -> @location(0) vec4<f32> {
 ",
     ),
     prelude: None,
-};
+});
 
 /// A layer's texture, the size of the frame, composited onto it
 /// texel for texel, with its opacity and, for the blend modes that no blend
 /// function expresses, against a copy of the frame (`backdrop_texture`).
-pub(crate) const LAYER_COMPOSITE: WgslSource = WgslSource {
+pub(crate) const LAYER_COMPOSITE: WgslSource = mln_gfx::minify_wgsl_source!(WgslSource {
     vertex: Some(
         r"
 @vertex
@@ -362,9 +362,9 @@ fn main(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
 ",
     ),
     prelude: None,
-};
+});
 
-pub(crate) const SKY: WgslSource = WgslSource {
+pub(crate) const SKY: WgslSource = mln_gfx::minify_wgsl_source!(WgslSource {
     vertex: Some(
         r"
 struct VertexOutput {
@@ -432,12 +432,12 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
 ",
     ),
     prelude: None,
-};
+});
 
 /// A video frame's planes, drawn into a texture of the frame's size: each
 /// fragment samples the planes where its texel is, and turns a YUV sample
 /// into RGB.
-pub(crate) const VIDEO_FRAME: WgslSource = WgslSource {
+pub(crate) const VIDEO_FRAME: WgslSource = mln_gfx::minify_wgsl_source!(WgslSource {
     vertex: Some(
         r"
 @vertex
@@ -473,4 +473,4 @@ fn main(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
 ",
     ),
     prelude: None,
-};
+});

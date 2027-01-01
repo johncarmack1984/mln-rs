@@ -494,8 +494,8 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {",
     };
 }
 
-pub(crate) const LINE_PATTERN: WgslSource = line_pattern_source!(Map);
-pub(crate) const LINE_PATTERN_VIEWPORT: WgslSource = line_pattern_source!(Viewport);
+pub(crate) const LINE_PATTERN: WgslSource = mln_gfx::minify_wgsl_source!(line_pattern_source!(Map));
+pub(crate) const LINE_PATTERN_VIEWPORT: WgslSource = mln_gfx::minify_wgsl_source!(line_pattern_source!(Viewport));
 
 macro_rules! line_sdf_source {
     ($kind:ident) => {
@@ -767,8 +767,8 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {",
     };
 }
 
-pub(crate) const LINE_SDF: WgslSource = line_sdf_source!(Map);
-pub(crate) const LINE_SDF_VIEWPORT: WgslSource = line_sdf_source!(Viewport);
+pub(crate) const LINE_SDF: WgslSource = mln_gfx::minify_wgsl_source!(line_sdf_source!(Map));
+pub(crate) const LINE_SDF_VIEWPORT: WgslSource = mln_gfx::minify_wgsl_source!(line_sdf_source!(Viewport));
 
 macro_rules! line_source {
     ($kind:ident) => {
@@ -961,5 +961,5 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {",
     };
 }
 
-pub(crate) const LINE: WgslSource = line_source!(Map);
-pub(crate) const LINE_VIEWPORT: WgslSource = line_source!(Viewport);
+pub(crate) const LINE: WgslSource = mln_gfx::minify_wgsl_source!(line_source!(Map));
+pub(crate) const LINE_VIEWPORT: WgslSource = mln_gfx::minify_wgsl_source!(line_source!(Viewport));

@@ -10,12 +10,14 @@ mod hlsl;
 mod msl;
 mod wgsl;
 
-pub(crate) const TEXTURE: VertexPrelude = VertexPrelude::new(wgsl::TEXTURE, msl::TEXTURE, hlsl::TEXTURE, glsl::TEXTURE);
-pub(crate) const BUFFER: VertexPrelude = VertexPrelude::new(wgsl::BUFFER, msl::BUFFER, hlsl::BUFFER, glsl::BUFFER);
+pub(crate) const TEXTURE: VertexPrelude =
+    mln_gfx::vertex_prelude!(wgsl::TEXTURE, msl::TEXTURE, hlsl::TEXTURE, glsl::TEXTURE);
+pub(crate) const BUFFER: VertexPrelude =
+    mln_gfx::vertex_prelude!(wgsl::BUFFER, msl::BUFFER, hlsl::BUFFER, glsl::BUFFER);
 pub(crate) const FIXED_TEXTURE: VertexPrelude =
-    VertexPrelude::new(wgsl::FIXED_TEXTURE, msl::FIXED_TEXTURE, hlsl::FIXED_TEXTURE, glsl::FIXED_TEXTURE);
+    mln_gfx::vertex_prelude!(wgsl::FIXED_TEXTURE, msl::FIXED_TEXTURE, hlsl::FIXED_TEXTURE, glsl::FIXED_TEXTURE);
 pub(crate) const FIXED_BUFFER: VertexPrelude =
-    VertexPrelude::new(wgsl::FIXED_BUFFER, msl::FIXED_BUFFER, hlsl::FIXED_BUFFER, glsl::FIXED_BUFFER);
+    mln_gfx::vertex_prelude!(wgsl::FIXED_BUFFER, msl::FIXED_BUFFER, hlsl::FIXED_BUFFER, glsl::FIXED_BUFFER);
 
 /// A nibble for the stride in texels, then one per field in shader order. Each
 /// unit is one scalar's stops, one float for source rows and two otherwise.

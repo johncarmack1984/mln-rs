@@ -440,8 +440,8 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS)
     };
 }
 
-pub(crate) const LINE_PATTERN: MslSource = line_pattern_source!(Map);
-pub(crate) const LINE_PATTERN_VIEWPORT: MslSource = line_pattern_source!(Viewport);
+pub(crate) const LINE_PATTERN: MslSource = mln_gfx::minify_msl_source!(line_pattern_source!(Map));
+pub(crate) const LINE_PATTERN_VIEWPORT: MslSource = mln_gfx::minify_msl_source!(line_pattern_source!(Viewport));
 
 macro_rules! line_sdf_source {
     ($kind:ident) => {
@@ -655,8 +655,8 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS)
     };
 }
 
-pub(crate) const LINE_SDF: MslSource = line_sdf_source!(Map);
-pub(crate) const LINE_SDF_VIEWPORT: MslSource = line_sdf_source!(Viewport);
+pub(crate) const LINE_SDF: MslSource = mln_gfx::minify_msl_source!(line_sdf_source!(Map));
+pub(crate) const LINE_SDF_VIEWPORT: MslSource = mln_gfx::minify_msl_source!(line_sdf_source!(Viewport));
 
 macro_rules! line_source {
     ($kind:ident) => {
@@ -803,5 +803,5 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS)
     };
 }
 
-pub(crate) const LINE: MslSource = line_source!(Map);
-pub(crate) const LINE_VIEWPORT: MslSource = line_source!(Viewport);
+pub(crate) const LINE: MslSource = mln_gfx::minify_msl_source!(line_source!(Map));
+pub(crate) const LINE_VIEWPORT: MslSource = mln_gfx::minify_msl_source!(line_source!(Viewport));

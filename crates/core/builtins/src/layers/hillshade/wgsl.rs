@@ -175,7 +175,7 @@ fn hillshade_color(deriv: vec2<f32>) -> vec4<f32> {
     };
 }
 
-pub(crate) const HILLSHADE_PREPARE: WgslSource = WgslSource {
+pub(crate) const HILLSHADE_PREPARE: WgslSource = mln_gfx::minify_wgsl_source!(WgslSource {
     vertex: Some(
         r"
 struct VertexOutput {
@@ -256,9 +256,9 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
 ",
     ),
     prelude: None,
-};
+});
 
-pub(crate) const HILLSHADE: WgslSource = WgslSource {
+pub(crate) const HILLSHADE: WgslSource = mln_gfx::minify_wgsl_source!(WgslSource {
     vertex: Some(
         r"
 struct VertexOutput {
@@ -349,16 +349,17 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
 "
     )),
     prelude: None,
-};
+});
 
-pub(crate) const TERRAIN_HILLSHADE: WgslSource = mln_engine::shaders::terrain::wgsl::surface!(
-    r"
+pub(crate) const TERRAIN_HILLSHADE: WgslSource =
+    mln_gfx::minify_wgsl_source!(mln_engine::shaders::terrain::wgsl::surface!(
+        r"
     // Ground stretch along east/south (`xy`) and pole cap weight (`z`).
     @location(3) stretch_cap: vec3<f32>,
     // Adjacent plain drape UVs: `xy` = `drape_below`, `zw` = `drape_above`.
     @location(4) neighbors: vec4<f32>,
 ",
-    r"
+        r"
     let light_idx = globalIndex.value;
     let f0 = lightVector[light_idx].ground_frames[0].zw;
     let f1 = lightVector[light_idx].ground_frames[1].zw;
@@ -377,8 +378,8 @@ pub(crate) const TERRAIN_HILLSHADE: WgslSource = mln_engine::shaders::terrain::w
         tile_pos * above_coords.x + above_coords.yz,
     );
 ",
-    hillshade_shading!(specialize_standard),
-    r"
+        hillshade_shading!(specialize_standard),
+        r"
     let color = textureSample(drape, drape_sampler, in.drape_pos);
     var below = vec4<f32>(0.0);
     if (props.has_below != 0) {
@@ -402,4 +403,4 @@ pub(crate) const TERRAIN_HILLSHADE: WgslSource = mln_engine::shaders::terrain::w
         shaded = above + shaded * (1.0 - above.a);
     }
 "
-);
+    ));

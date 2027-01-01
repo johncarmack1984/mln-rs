@@ -198,7 +198,7 @@ static half4 hillshade_color(float2 deriv, device const HillshadeEvaluatedPropsU
     };
 }
 
-pub(crate) const HILLSHADE_PREPARE: MslSource = MslSource {
+pub(crate) const HILLSHADE_PREPARE: MslSource = mln_gfx::minify_msl_source!(MslSource {
     vertex_main_function: r"vertexMain",
     fragment_main_function: r"fragmentMain",
     source: r"
@@ -288,9 +288,9 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS)
 }
 ",
     fast_math: true,
-};
+});
 
-pub(crate) const HILLSHADE: MslSource = MslSource {
+pub(crate) const HILLSHADE: MslSource = mln_gfx::minify_msl_source!(MslSource {
     vertex_main_function: r"vertexMain",
     fragment_main_function: r"fragmentMain",
     source: concat!(
@@ -375,14 +375,15 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS)
 "
     ),
     fast_math: true,
-};
+});
 
-pub(crate) const TERRAIN_HILLSHADE: MslSource = mln_engine::shaders::terrain::msl::surface!(
-    r"
+pub(crate) const TERRAIN_HILLSHADE: MslSource = mln_gfx::minify_msl_source!(
+    mln_engine::shaders::terrain::msl::surface!(
+        r"
     float3 stretch_cap;
     float4 neighbors;
 ",
-    r"
+        r"
     device const HillshadeTilePropsUBO& light = lightVector[uboIndex];
     const float2 top = light.ground_frames[0].zw + (light.ground_frames[1].zw - light.ground_frames[0].zw) * tile_pos.x;
     const float2 bottom = light.ground_frames[2].zw + (light.ground_frames[3].zw - light.ground_frames[2].zw) * tile_pos.x;
@@ -395,8 +396,8 @@ pub(crate) const TERRAIN_HILLSHADE: MslSource = mln_engine::shaders::terrain::ms
         tile_pos * light.above_coords.x + light.above_coords.yz
     );
 ",
-    hillshade_shading!(specialize_standard),
-    r"
+        hillshade_shading!(specialize_standard),
+        r"
     const float4 color = drape.sample(drape_sampler, in.drape_pos);
     float4 below = float4(0.0);
     if (props.has_below != 0) {
@@ -420,4 +421,5 @@ pub(crate) const TERRAIN_HILLSHADE: MslSource = mln_engine::shaders::terrain::ms
         shaded = above + shaded * (1.0 - above.a);
     }
 "
+    )
 );

@@ -2,7 +2,7 @@
 
 use mln_gfx::shaders::source::MslSource;
 
-pub(crate) const COLOR_RELIEF: MslSource = MslSource {
+pub(crate) const COLOR_RELIEF: MslSource = mln_gfx::minify_msl_source!(MslSource {
     vertex_main_function: r"vertexMain",
     fragment_main_function: r"fragmentMain",
     source: r"
@@ -137,4 +137,4 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS)
 }
 ",
     fast_math: true,
-};
+});

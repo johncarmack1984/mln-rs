@@ -1,50 +1,63 @@
 use mln_gfx::shaders::source::HlslSource;
 
 pub(crate) const CLIPPING_MASK: HlslSource = HlslSource {
-    shared: r"
+    shared: mln_gfx::minify_hlsl!(
+        r"
 struct Varyings {
     float4 position : SV_Position;
 };
-",
-    vertex: &[r"
+"
+    ),
+    vertex: &[mln_gfx::minify_hlsl!(
+        r"
 Varyings main(VertexInput input) {
     Varyings output = (Varyings)0;
     output.position = projectTile(float2(input.a_pos), float2(input.a_pos));
     return output;
 }
-"],
-    fragment: &[r"
+"
+    )],
+    fragment: &[mln_gfx::minify_hlsl!(
+        r"
 float4 main(Varyings input) : SV_Target {
     return (float4)1.0;
 }
-"],
+"
+    )],
 };
 
 pub(crate) const GLOBE_DEPTH: HlslSource = HlslSource {
     shared: CLIPPING_MASK.shared,
-    vertex: &[r"
+    vertex: &[mln_gfx::minify_hlsl!(
+        r"
 Varyings main(VertexInput input) {
     Varyings output = (Varyings)0;
     output.position = projectTileFor3D(float2(input.a_pos), 0.0);
     return output;
 }
-"],
-    fragment: &[r"
+"
+    )],
+    fragment: &[mln_gfx::minify_hlsl!(
+        r"
 float4 main(Varyings input) : SV_Target {
     return (float4)0.0;
 }
-"],
+"
+    )],
 };
 
 pub(crate) const SKY: HlslSource = HlslSource {
-    shared: r"
+    shared: mln_gfx::minify_hlsl!(
+        r"
 struct Varyings {
     float4 position : SV_Position;
     float2 pos : TEXCOORD0;
     float3 view_direction : TEXCOORD1;
 };
-",
-    vertex: &[r"
+"
+    ),
+    vertex: &[mln_gfx::minify_hlsl!(
+        r"
 Varyings main(VertexInput input) {
     Varyings output = (Varyings)0;
     output.pos = float2(input.a_pos);
@@ -53,8 +66,10 @@ Varyings main(VertexInput input) {
     output.position = float4(output.pos, 1.0, 1.0);
     return output;
 }
-"],
-    fragment: &[r"
+"
+    )],
+    fragment: &[mln_gfx::minify_hlsl!(
+        r"
 // The atmosphere's height in the planet's radii: 100 km over the Earth's.
 static const float ATMOSPHERE_HEIGHT = 100000.0 / 6371000.0;
 
@@ -91,17 +106,21 @@ float4 main(Varyings input) : SV_Target {
     }
     return color * lerp(1.0, opacity, sky.sky_blend);
 }
-"],
+"
+    )],
 };
 
 pub(crate) const ATMOSPHERE: HlslSource = HlslSource {
-    shared: r"
+    shared: mln_gfx::minify_hlsl!(
+        r"
 struct Varyings {
     float4 position : SV_Position;
     float3 view_direction : TEXCOORD0;
 };
-",
-    vertex: &[r"
+"
+    ),
+    vertex: &[mln_gfx::minify_hlsl!(
+        r"
 Varyings main(VertexInput input) {
     Varyings output = (Varyings)0;
     float2 pos = float2(input.a_pos);
@@ -111,8 +130,10 @@ Varyings main(VertexInput input) {
     output.position = float4(pos, 0.5, 1.0);
     return output;
 }
-"],
-    fragment: &[r"
+"
+    )],
+    fragment: &[mln_gfx::minify_hlsl!(
+        r"
 static const int PRIMARY_STEPS = 5;
 static const int LIGHT_STEPS = 3;
 static const float EARTH_RADIUS = 6371000.0;
@@ -245,19 +266,23 @@ float4 main(Varyings input) : SV_Target {
     float alpha = max(rayleigh.a + halo.a - rayleigh.a * halo.a, max(rgb.r, max(rgb.g, rgb.b)));
     return float4(rgb, alpha);
 }
-"],
+"
+    )],
 };
 
 pub(crate) const LAYER_COMPOSITE: HlslSource = HlslSource {
     shared: GLOBE_DEPTH.shared,
-    vertex: &[r"
+    vertex: &[mln_gfx::minify_hlsl!(
+        r"
 Varyings main(VertexInput input) {
     Varyings output = (Varyings)0;
     output.position = float4(float2(input.a_pos) * 2.0 - 1.0, 0.0, 1.0);
     return output;
 }
-"],
-    fragment: &[r"
+"
+    )],
+    fragment: &[mln_gfx::minify_hlsl!(
+        r"
 // The blend modes that no blend function expresses, of the W3C compositing
 // spec, on premultiplied colors.
 float lum(float3 c) {
@@ -351,19 +376,23 @@ float4 main(Varyings input) : SV_Target {
     }
     return fragColor;
 }
-"],
+"
+    )],
 };
 
 pub(crate) const VIDEO_FRAME: HlslSource = HlslSource {
     shared: CLIPPING_MASK.shared,
-    vertex: &[r"
+    vertex: &[mln_gfx::minify_hlsl!(
+        r"
 Varyings main(VertexInput input) {
     Varyings output;
     output.position = float4(float2(input.a_pos) * 2.0 - 1.0, 0.0, 1.0);
     return output;
 }
-"],
-    fragment: &[r"
+"
+    )],
+    fragment: &[mln_gfx::minify_hlsl!(
+        r"
 float4 main(Varyings input) : SV_Target {
     float2 uv = input.position.xy / props.size;
     float4 plane0 = plane0_texture.Sample(plane0_sampler, uv);
@@ -384,5 +413,6 @@ float4 main(Varyings input) : SV_Target {
     return float4(channels, plane0.a);
 #endif
 }
-"],
+"
+    )],
 };

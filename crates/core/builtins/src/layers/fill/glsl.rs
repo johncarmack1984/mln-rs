@@ -357,7 +357,7 @@ void main() {",
     ),
 };
 
-pub(crate) const FILL_ES: GlslEsSource = FILL.es(&FILL_DECLARATIONS);
+pub(crate) const FILL_ES: GlslEsSource = mln_gfx::glsl_es_source!(FILL, &FILL_DECLARATIONS);
 
 pub(crate) const FILL_OUTLINE: GlslSource = GlslSource {
     vertex: concat!(
@@ -461,7 +461,7 @@ void main() {",
     ),
 };
 
-pub(crate) const FILL_OUTLINE_ES: GlslEsSource = FILL_OUTLINE.es(&FILL_DECLARATIONS);
+pub(crate) const FILL_OUTLINE_ES: GlslEsSource = mln_gfx::glsl_es_source!(FILL_OUTLINE, &FILL_DECLARATIONS);
 
 pub(crate) const FILL_PATTERN: GlslSource = fill_pattern_shader!(
     kind: fill,
@@ -470,7 +470,7 @@ pub(crate) const FILL_PATTERN: GlslSource = fill_pattern_shader!(
     alpha_mul: "",
 );
 
-pub(crate) const FILL_PATTERN_ES: GlslEsSource = FILL_PATTERN.es(&FILL_PATTERN_DECLARATIONS);
+pub(crate) const FILL_PATTERN_ES: GlslEsSource = mln_gfx::glsl_es_source!(FILL_PATTERN, &FILL_PATTERN_DECLARATIONS);
 
 pub(crate) const FILL_OUTLINE_PATTERN: GlslSource = fill_pattern_shader!(
     kind: outline,
@@ -488,7 +488,8 @@ pub(crate) const FILL_OUTLINE_PATTERN: GlslSource = fill_pattern_shader!(
     alpha_mul: " * alpha",
 );
 
-pub(crate) const FILL_OUTLINE_PATTERN_ES: GlslEsSource = FILL_OUTLINE_PATTERN.es(&FILL_PATTERN_DECLARATIONS);
+pub(crate) const FILL_OUTLINE_PATTERN_ES: GlslEsSource =
+    mln_gfx::glsl_es_source!(FILL_OUTLINE_PATTERN, &FILL_PATTERN_DECLARATIONS);
 
 /// `outline_corner`, the corner of an instanced outline's quad, in OpenGL's
 /// clip space.
@@ -657,7 +658,8 @@ void main() {
     fragment: FILL_OUTLINE.fragment,
 };
 
-pub(crate) const FILL_OUTLINE_INSTANCED_ES: GlslEsSource = FILL_OUTLINE_INSTANCED.es(&FILL_DECLARATIONS);
+pub(crate) const FILL_OUTLINE_INSTANCED_ES: GlslEsSource =
+    mln_gfx::glsl_es_source!(FILL_OUTLINE_INSTANCED, &FILL_DECLARATIONS);
 
 pub(crate) const FILL_OUTLINE_PATTERN_INSTANCED: GlslSource = GlslSource {
     vertex: concat!(
@@ -714,7 +716,7 @@ void main() {
 };
 
 pub(crate) const FILL_OUTLINE_PATTERN_INSTANCED_ES: GlslEsSource =
-    FILL_OUTLINE_PATTERN_INSTANCED.es(&FILL_PATTERN_DECLARATIONS);
+    mln_gfx::glsl_es_source!(FILL_OUTLINE_PATTERN_INSTANCED, &FILL_PATTERN_DECLARATIONS);
 
 /// The outlines of the instanced outlines as quads without vertex
 /// inputs. A vertex reads its segment's ends and paint values from storage

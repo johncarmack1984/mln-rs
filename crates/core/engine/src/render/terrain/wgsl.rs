@@ -235,12 +235,12 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
 /// DEM with its skirts lowered and projected through the tile's entry of
 /// `projectionVector`, in the colors of the tile's drape. A pole's vertices
 /// stand at sea level.
-pub(crate) const TERRAIN: WgslSource = terrain_wgsl_surface!();
+pub(crate) const TERRAIN: WgslSource = mln_gfx::minify_wgsl_source!(terrain_wgsl_surface!());
 
 /// The ground's depth: the surface's grid, raised and projected as
 /// `TERRAIN` does, writing each pixel's eye distance, an `f32`'s bits,
 /// least significant byte first, as the texel's channels.
-pub(crate) const TERRAIN_DEPTH: WgslSource = WgslSource {
+pub(crate) const TERRAIN_DEPTH: WgslSource = mln_gfx::minify_wgsl_source!(WgslSource {
     vertex: Some(
         r"
 struct VertexOutput {
@@ -274,12 +274,12 @@ fn main(@location(0) distance: f32) -> @location(0) vec4<f32> {
 ",
     ),
     prelude: Some(TERRAIN_PRELUDE),
-};
+});
 
 /// The surface's and the probe's prelude: the height rule, which the
 /// terrain's uniform block decodes, and the height of the surface's
 /// vertices.
-pub const TERRAIN_PRELUDE: &str = concat!(
+pub const TERRAIN_PRELUDE: &str = mln_gfx::minify_wgsl!(concat!(
     ground_height!(),
     r"
 // The height of the surface's vertex at `pos`, in tile units of a tile that
@@ -291,4 +291,4 @@ fn surface_height(pos: vec2<f32>, dem_coords: vec4<f32>) -> f32 {
     return ground_height(pos, dem_coords);
 }
 "
-);
+));

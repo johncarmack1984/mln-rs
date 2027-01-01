@@ -1,7 +1,8 @@
 use mln_engine::draw::ground::hlsl::GROUND_VISIBILITY;
 use mln_gfx::shaders::source::HlslSource;
 
-const VERTEX: &str = r"
+const VERTEX: &str = mln_gfx::minify_hlsl!(
+    r"
 Varyings main(VertexInput input) {
     Varyings output = (Varyings)0;
 #if defined(HAS_UNIFORM_u_radius)
@@ -133,10 +134,12 @@ Varyings main(VertexInput input) {
 #endif
     return output;
 }
-";
+"
+);
 
 pub(crate) const CIRCLE: HlslSource = HlslSource {
-    shared: r"
+    shared: mln_gfx::minify_hlsl!(
+        r"
 struct Varyings {
     float4 position : SV_Position;
     float2 extrude : TEXCOORD0;
@@ -169,9 +172,11 @@ struct Varyings {
     float3 globe_normal : TEXCOORD10;
 #endif
 };
-",
+"
+    ),
     vertex: &[GROUND_VISIBILITY, VERTEX],
-    fragment: &[r"
+    fragment: &[mln_gfx::minify_hlsl!(
+        r"
 float4 main(Varyings input) : SV_Target {
     float4 fragColor = 0;
 #if defined(HAS_UNIFORM_u_color)
@@ -227,5 +232,6 @@ float4 main(Varyings input) : SV_Target {
 #endif
     return mln_fog(mln_light(fragColor, ndotl, props.lighting_mix), input.position);
 }
-"],
+"
+    )],
 };

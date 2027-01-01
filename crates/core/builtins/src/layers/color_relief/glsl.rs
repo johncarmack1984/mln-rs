@@ -125,4 +125,4 @@ void main() {
 ",
 };
 
-pub(crate) const COLOR_RELIEF_ES: GlslEsSource = COLOR_RELIEF.es(&COLOR_RELIEF_DECLARATIONS);
+pub(crate) const COLOR_RELIEF_ES: GlslEsSource = mln_gfx::glsl_es_source!(COLOR_RELIEF, &COLOR_RELIEF_DECLARATIONS);

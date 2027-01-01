@@ -34,7 +34,7 @@ void main() {
 ",
 };
 
-pub(crate) const BACKGROUND_ES: GlslEsSource = BACKGROUND.es(&GlslEsDeclarations::DEFAULT);
+pub(crate) const BACKGROUND_ES: GlslEsSource = mln_gfx::glsl_es_source!(BACKGROUND, &GlslEsDeclarations::DEFAULT);
 
 pub(crate) const BACKGROUND_PATTERN: GlslSource = GlslSource {
     vertex: concat!(
@@ -98,4 +98,5 @@ void main() {
 ",
 };
 
-pub(crate) const BACKGROUND_PATTERN_ES: GlslEsSource = BACKGROUND_PATTERN.es(&GlslEsDeclarations::DEFAULT);
+pub(crate) const BACKGROUND_PATTERN_ES: GlslEsSource =
+    mln_gfx::glsl_es_source!(BACKGROUND_PATTERN, &GlslEsDeclarations::DEFAULT);

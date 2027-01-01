@@ -2,7 +2,7 @@
 
 use mln_gfx::shaders::source::WgslSource;
 
-pub(crate) const RASTER: WgslSource = WgslSource {
+pub(crate) const RASTER: WgslSource = mln_gfx::minify_wgsl_source!(WgslSource {
     vertex: Some(
         r"
 struct VertexOutput {
@@ -118,4 +118,4 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
 ",
     ),
     prelude: None,
-};
+});

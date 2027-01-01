@@ -6,7 +6,7 @@ use mln_gfx::shaders::source::MslSource;
 /// For the backend conformance cases: quads at clip positions,
 /// each vertex colored by the texel of `image` it names, which the vertex
 /// function reads.
-pub(crate) const VERTEX_TEXEL: MslSource = MslSource {
+pub(crate) const VERTEX_TEXEL: MslSource = mln_gfx::minify_msl_source!(MslSource {
     vertex_main_function: r"vertexMain",
     fragment_main_function: r"fragmentMain",
     source: r"
@@ -28,13 +28,13 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS)
 }
 ",
     fast_math: true,
-};
+});
 
 /// For the backend conformance cases: probes of the terrain's
 /// height rule. Each probe is a quad at clip positions whose vertices read the
 /// height at a place of a tile, and whose fragments write that height's bits,
 /// least significant byte first, as the texel's channels.
-pub(crate) const TERRAIN_PROBE: MslSource = MslSource {
+pub(crate) const TERRAIN_PROBE: MslSource = mln_gfx::minify_msl_source!(MslSource {
     vertex_main_function: r"vertexMain",
     fragment_main_function: r"fragmentMain",
     source: concat!(
@@ -64,11 +64,11 @@ float4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS
     // the terrain's height rule, which the CPU does one at a time, in order
     // (`mln_engine::tile::dem`).
     fast_math: false,
-};
+});
 
 /// For the backend conformance cases: samples `shadow` with a hardware
 /// comparison sampler at reference depth 0.5.
-pub(crate) const DEPTH_COMPARE: MslSource = MslSource {
+pub(crate) const DEPTH_COMPARE: MslSource = mln_gfx::minify_msl_source!(MslSource {
     vertex_main_function: r"vertexMain",
     fragment_main_function: r"fragmentMain",
     source: r"
@@ -91,4 +91,4 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS)
 }
 ",
     fast_math: true,
-};
+});

@@ -670,7 +670,7 @@ void main() {
 const DECLARATIONS: GlslEsDeclarations =
     GlslEsDeclarations { highp_samplers: &["feature_rows"], ..GlslEsDeclarations::DEFAULT };
 
-pub(crate) const FILL_EXTRUSION_ES: GlslEsSource = FILL_EXTRUSION.es(&DECLARATIONS);
+pub(crate) const FILL_EXTRUSION_ES: GlslEsSource = mln_gfx::glsl_es_source!(FILL_EXTRUSION, &DECLARATIONS);
 
 /// The body of the fill extrusion walls' vertex stages, with `$top`, the
 /// text that gives the wall's `top` ([`wall_top`]), which reads its
@@ -780,7 +780,8 @@ void main() {
     fragment: PLAIN_FRAGMENT,
 };
 
-pub(crate) const FILL_EXTRUSION_INSTANCED_ES: GlslEsSource = FILL_EXTRUSION_INSTANCED.es(&DECLARATIONS);
+pub(crate) const FILL_EXTRUSION_INSTANCED_ES: GlslEsSource =
+    mln_gfx::glsl_es_source!(FILL_EXTRUSION_INSTANCED, &DECLARATIONS);
 
 /// The walls of the instanced walls as quads without vertex
 /// inputs. A vertex reads its wall's outline vertices and paint values from
@@ -947,7 +948,8 @@ void main() {
     fragment: UNIFIED_PLAIN_FRAGMENT,
 };
 
-pub(crate) const FILL_EXTRUSION_UNIFIED_ES: GlslEsSource = FILL_EXTRUSION_UNIFIED.es(&DECLARATIONS);
+pub(crate) const FILL_EXTRUSION_UNIFIED_ES: GlslEsSource =
+    mln_gfx::glsl_es_source!(FILL_EXTRUSION_UNIFIED, &DECLARATIONS);
 
 /// The patterned roofs' and walls' fragment stage.
 const PATTERN_FRAGMENT: &str = concat!(
@@ -1197,7 +1199,8 @@ void main() {
     fragment: PATTERN_FRAGMENT,
 };
 
-pub(crate) const FILL_EXTRUSION_PATTERN_ES: GlslEsSource = FILL_EXTRUSION_PATTERN.es(&DECLARATIONS);
+pub(crate) const FILL_EXTRUSION_PATTERN_ES: GlslEsSource =
+    mln_gfx::glsl_es_source!(FILL_EXTRUSION_PATTERN, &DECLARATIONS);
 
 pub(crate) const FILL_EXTRUSION_PATTERN_INSTANCED: GlslSource = GlslSource {
     vertex: concat!(
@@ -1386,7 +1389,8 @@ void main() {
     fragment: PATTERN_FRAGMENT,
 };
 
-pub(crate) const FILL_EXTRUSION_PATTERN_INSTANCED_ES: GlslEsSource = FILL_EXTRUSION_PATTERN_INSTANCED.es(&DECLARATIONS);
+pub(crate) const FILL_EXTRUSION_PATTERN_INSTANCED_ES: GlslEsSource =
+    mln_gfx::glsl_es_source!(FILL_EXTRUSION_PATTERN_INSTANCED, &DECLARATIONS);
 
 /// The ground's occlusion around the walls: an instance is a wall, as the
 /// instanced walls', and draws a quad that lies on the ground and reaches
@@ -1501,4 +1505,5 @@ void main() {
     ),
 };
 
-pub(crate) const FILL_EXTRUSION_GROUND_OCCLUSION_ES: GlslEsSource = FILL_EXTRUSION_GROUND_OCCLUSION.es(&DECLARATIONS);
+pub(crate) const FILL_EXTRUSION_GROUND_OCCLUSION_ES: GlslEsSource =
+    mln_gfx::glsl_es_source!(FILL_EXTRUSION_GROUND_OCCLUSION, &DECLARATIONS);

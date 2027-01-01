@@ -258,7 +258,7 @@ void main() {
 /// GL stores the drape's rows bottom first, so GL samples it at `1 - v`.
 pub(crate) const TERRAIN: GlslSource = terrain_glsl_surface!();
 
-pub(crate) const TERRAIN_ES: GlslEsSource = TERRAIN.es(&TERRAIN_DECLARATIONS);
+pub(crate) const TERRAIN_ES: GlslEsSource = mln_gfx::glsl_es_source!(TERRAIN, &TERRAIN_DECLARATIONS);
 
 /// The ground's depth: the surface's grid, raised and projected as
 /// `TERRAIN` does, writing each pixel's eye distance, an `f32`'s bits,
@@ -292,4 +292,4 @@ void main() {
 ",
 };
 
-pub(crate) const TERRAIN_DEPTH_ES: GlslEsSource = TERRAIN_DEPTH.es(&TERRAIN_DECLARATIONS);
+pub(crate) const TERRAIN_DEPTH_ES: GlslEsSource = mln_gfx::glsl_es_source!(TERRAIN_DEPTH, &TERRAIN_DECLARATIONS);

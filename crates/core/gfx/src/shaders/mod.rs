@@ -9,6 +9,8 @@ pub mod glsl;
 pub mod layer_ubo;
 #[cfg(any(feature = "glsl", feature = "hlsl", feature = "spirv"))]
 pub mod layout;
+#[doc(hidden)]
+pub mod minify;
 pub mod program;
 pub mod source;
 #[cfg(feature = "spirv")]

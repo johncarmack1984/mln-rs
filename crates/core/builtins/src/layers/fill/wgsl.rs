@@ -275,14 +275,14 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
     };
 }
 
-pub(crate) const FILL_PATTERN: WgslSource = fill_pattern_shader!(
+pub(crate) const FILL_PATTERN: WgslSource = mln_gfx::minify_wgsl_source!(fill_pattern_shader!(
     varyings: pattern_varyings!(fill),
     vertex_outline: "",
     fragment_alpha: "",
     alpha_mul: "",
-);
+));
 
-pub(crate) const FILL_OUTLINE_PATTERN: WgslSource = fill_pattern_shader!(
+pub(crate) const FILL_OUTLINE_PATTERN: WgslSource = mln_gfx::minify_wgsl_source!(fill_pattern_shader!(
     varyings: pattern_varyings!(outline),
     vertex_outline: r"    let ndcXY = clip.xy / clip.w;
     // Fragment positions use a top-left origin, while NDC Y points up.
@@ -294,9 +294,9 @@ pub(crate) const FILL_OUTLINE_PATTERN: WgslSource = fill_pattern_shader!(
     let alpha = 1.0 - smoothstep(0.0, 1.0, dist);
 ",
     alpha_mul: " * alpha",
-);
+));
 
-pub(crate) const FILL_OUTLINE: WgslSource = WgslSource {
+pub(crate) const FILL_OUTLINE: WgslSource = mln_gfx::minify_wgsl_source!(WgslSource {
     vertex: Some(concat!(
         round_corner!(),
         r"
@@ -402,9 +402,9 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {",
 ",
     )),
     prelude: None,
-};
+});
 
-pub(crate) const FILL: WgslSource = WgslSource {
+pub(crate) const FILL: WgslSource = mln_gfx::minify_wgsl_source!(WgslSource {
     vertex: Some(concat!(
         round_corner!(),
         r"
@@ -502,7 +502,7 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {",
 ",
     )),
     prelude: None,
-};
+});
 
 /// `outline_corner`, the quad's corner of the attributes' segment.
 macro_rules! outline_corner {
@@ -627,7 +627,7 @@ struct VertexOutput {
 }
 
 /// The instanced fill outlines.
-pub(crate) const FILL_OUTLINE_INSTANCED: WgslSource = WgslSource {
+pub(crate) const FILL_OUTLINE_INSTANCED: WgslSource = mln_gfx::minify_wgsl_source!(WgslSource {
     vertex: Some(concat!(
         r#"
 "#,
@@ -679,10 +679,10 @@ fn main(in: VertexInput) -> VertexOutput {
     )),
     fragment: FILL_OUTLINE.fragment,
     prelude: None,
-};
+});
 
 /// The pulled fill outlines.
-pub(crate) const FILL_OUTLINE_PULLED: WgslSource = WgslSource {
+pub(crate) const FILL_OUTLINE_PULLED: WgslSource = mln_gfx::minify_wgsl_source!(WgslSource {
     vertex: Some(concat!(
         plain_declarations!(),
         r#"
@@ -741,10 +741,10 @@ fn main(@builtin(vertex_index) vertex_index: u32, @builtin(instance_index) insta
     )),
     fragment: FILL_OUTLINE.fragment,
     prelude: None,
-};
+});
 
 /// The instanced fill outlines of a pattern.
-pub(crate) const FILL_OUTLINE_PATTERN_INSTANCED: WgslSource = WgslSource {
+pub(crate) const FILL_OUTLINE_PATTERN_INSTANCED: WgslSource = mln_gfx::minify_wgsl_source!(WgslSource {
     vertex: Some(concat!(
         pattern_pos!(),
         r#"
@@ -813,4 +813,4 @@ fn main(in: VertexInput) -> VertexOutput {
     )),
     fragment: FILL_OUTLINE_PATTERN.fragment,
     prelude: None,
-};
+});

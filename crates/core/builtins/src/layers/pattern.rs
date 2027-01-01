@@ -90,13 +90,15 @@ pub(crate) use pattern_pos;
 }
 
 /// Reduce the two 16-bit halves separately to retain precision at high zoom.
-pub(crate) const HLSL_PATTERN_POS: &str = r"
+pub(crate) const HLSL_PATTERN_POS: &str = mln_gfx::minify_hlsl!(
+    r"
 float2 get_pattern_pos(const float2 pixel_coord_upper, const float2 pixel_coord_lower,
                      const float2 pattern_size, const float tile_units_to_pixels, const float2 pos) {
     float2 offset = modulo(modulo(modulo(pixel_coord_upper, pattern_size) * 256.0, pattern_size) * 256.0 + pixel_coord_lower, pattern_size);
     return (tile_units_to_pixels * pos + offset) / pattern_size;
 }
-";
+"
+);
 
 #[cfg(test)]
 mod tests {

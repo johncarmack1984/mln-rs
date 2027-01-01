@@ -840,7 +840,7 @@ macro_rules! wall {
 }
 
 /// The fill extrusion roofs.
-pub(crate) const FILL_EXTRUSION: WgslSource = WgslSource {
+pub(crate) const FILL_EXTRUSION: WgslSource = mln_gfx::minify_wgsl_source!(WgslSource {
     vertex: Some(concat!(
         r#"
 "#,
@@ -910,10 +910,10 @@ fn main(in: VertexInput) -> VertexOutput {
     )),
     fragment: Some(FILL_EXTRUSION_FRAGMENT),
     prelude: Some(SHADING),
-};
+});
 
 /// The instanced fill extrusion walls.
-pub(crate) const FILL_EXTRUSION_INSTANCED: WgslSource = WgslSource {
+pub(crate) const FILL_EXTRUSION_INSTANCED: WgslSource = mln_gfx::minify_wgsl_source!(WgslSource {
     vertex: Some(concat!(
         r#"
 "#,
@@ -950,7 +950,7 @@ fn main(in: VertexInput) -> VertexOutput {
     )),
     fragment: Some(FILL_EXTRUSION_FRAGMENT),
     prelude: Some(SHADING),
-};
+});
 
 /// Shared projection, `DEPTH_ONLY` early return, wall occlusion, color/roof
 /// shading, and `ELEVATION_COLOR` roof override for unified plain shaders.
@@ -1038,7 +1038,7 @@ macro_rules! unified_plain_finish {
 }
 
 /// The unified pulled fill extrusion roofs and walls.
-pub(crate) const FILL_EXTRUSION_PULLED: WgslSource = WgslSource {
+pub(crate) const FILL_EXTRUSION_PULLED: WgslSource = mln_gfx::minify_wgsl_source!(WgslSource {
     vertex: Some(concat!(
         unified_plain_declarations!(),
         r#"
@@ -1143,10 +1143,10 @@ fn main(@builtin(vertex_index) vertex_index: u32, @builtin(instance_index) insta
     )),
     fragment: Some(FILL_EXTRUSION_UNIFIED_FRAGMENT),
     prelude: Some(SHADING),
-};
+});
 
 /// The unified vertex-attribute fill extrusion roofs and walls (WebGL 2 / GLES).
-pub(crate) const FILL_EXTRUSION_UNIFIED: WgslSource = WgslSource {
+pub(crate) const FILL_EXTRUSION_UNIFIED: WgslSource = mln_gfx::minify_wgsl_source!(WgslSource {
     vertex: Some(concat!(
         unified_plain_declarations!(),
         r#"
@@ -1196,10 +1196,10 @@ fn main(in: VertexInput) -> VertexOutput {
     )),
     fragment: Some(FILL_EXTRUSION_UNIFIED_FRAGMENT),
     prelude: Some(SHADING),
-};
+});
 
 /// The fill extrusion pattern roofs.
-pub(crate) const FILL_EXTRUSION_PATTERN: WgslSource = WgslSource {
+pub(crate) const FILL_EXTRUSION_PATTERN: WgslSource = mln_gfx::minify_wgsl_source!(WgslSource {
     vertex: Some(concat!(
         pattern_pos!(),
         r#"
@@ -1241,10 +1241,10 @@ fn main(in: VertexInput) -> VertexOutput {
     )),
     fragment: Some(FILL_EXTRUSION_PATTERN_FRAGMENT),
     prelude: Some(SHADING),
-};
+});
 
 /// The instanced fill extrusion pattern walls.
-pub(crate) const FILL_EXTRUSION_PATTERN_INSTANCED: WgslSource = WgslSource {
+pub(crate) const FILL_EXTRUSION_PATTERN_INSTANCED: WgslSource = mln_gfx::minify_wgsl_source!(WgslSource {
     vertex: Some(concat!(
         pattern_pos!(),
         r#"
@@ -1284,7 +1284,7 @@ fn main(in: VertexInput) -> VertexOutput {
     )),
     fragment: Some(FILL_EXTRUSION_PATTERN_FRAGMENT),
     prelude: Some(SHADING),
-};
+});
 
 /// The ground's occlusion around the walls: an instance is a wall, as the
 /// instanced walls', and draws a quad that lies on the ground and reaches
@@ -1292,7 +1292,7 @@ fn main(in: VertexInput) -> VertexOutput {
 /// both ends. A fragment is as dark as it is near the wall; the resolve
 /// variant (`OCCLUSION_RESOLVE`) draws the same quads onto the frame, which
 /// darkens by what the first drew into the layer's target at its pixel.
-pub(crate) const FILL_EXTRUSION_GROUND_OCCLUSION: WgslSource = WgslSource {
+pub(crate) const FILL_EXTRUSION_GROUND_OCCLUSION: WgslSource = mln_gfx::minify_wgsl_source!(WgslSource {
     vertex: Some(concat!(
         r#"
 struct VertexOutput {
@@ -1390,4 +1390,4 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
 ",
     )),
     prelude: None,
-};
+});

@@ -56,6 +56,10 @@ glsl = []
 spirv = ["dep:sha2"]
 hlsl = []
 glsl-es = []
+# Minify WGSL and GLSL ES shaders even in debug builds (release builds minify
+# automatically). Shader-compilation test suites turn this on so debug `cargo
+# test` runs exercise the exact minified sources shipped in release.
+minify-shaders = []
 
 [lints]
 workspace = true

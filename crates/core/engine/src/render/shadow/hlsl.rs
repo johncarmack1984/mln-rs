@@ -1,6 +1,7 @@
 use mln_gfx::shaders::source::HlslSource;
 
-pub const SHADOW_PROJECT: &str = r"
+pub const SHADOW_PROJECT: &str = mln_gfx::minify_hlsl!(
+    r"
 float3 shadow_coord_3d(
     float2 pos,
     float elevation,
@@ -36,12 +37,14 @@ float3 shadow_coord_3d(
     );
 #endif
 }
-";
+"
+);
 
-pub const SHADOW_SAMPLE: &str = mln_plugin::shadow_sample_hlsl_body!();
+pub const SHADOW_SAMPLE: &str = mln_gfx::minify_hlsl!(mln_plugin::shadow_sample_hlsl_body!());
 
 pub(crate) const GROUND_SHADOW: HlslSource = HlslSource {
-    shared: r"
+    shared: mln_gfx::minify_hlsl!(
+        r"
 struct Varyings {
     float4 position : SV_Position;
     float3 shadow_coord : TEXCOORD0;
@@ -49,10 +52,12 @@ struct Varyings {
     float3 globe_normal : TEXCOORD1;
 #endif
 };
-",
+"
+    ),
     vertex: &[
         SHADOW_PROJECT,
-        r"
+        mln_gfx::minify_hlsl!(
+            r"
 Varyings main(VertexInput input) {
     Varyings output = (Varyings)0;
     float2 pos = float2(input.a_pos);
@@ -72,11 +77,13 @@ Varyings main(VertexInput input) {
 #endif
     return output;
 }
-",
+"
+        ),
     ],
     fragment: &[
         SHADOW_SAMPLE,
-        r"
+        mln_gfx::minify_hlsl!(
+            r"
 float4 main(Varyings input) : SV_Target {
 #ifdef PROJECTION_GLOBE
     float daylight = smoothstep(0.0, 0.15, mln_globe_ndotl(input.globe_normal));
@@ -87,6 +94,7 @@ float4 main(Varyings input) : SV_Target {
     float3 factor = (float3)1.0 - props.shadow_params.rgb * occluded;
     return float4(factor, 1.0);
 }
-",
+"
+        ),
     ],
 };

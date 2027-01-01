@@ -2,7 +2,8 @@
 
 /// The start of every program's stages: the engine's helpers, which any
 /// program can use.
-pub const PRELUDE: &str = r"
+pub const PRELUDE: &str = crate::minify_wgsl!(
+    r"
 // Constants
 const PI: f32 = 3.14159265358979323846;
 
@@ -303,11 +304,13 @@ fn projectLineThickness(tileY: f32, projection: ProjectionUBO) -> f32 {
 fn atlas_pos(origin: vec2<f32>, offset: vec2<f32>) -> vec2<f32> {
     return origin + round(offset * 16777216.0) / 16777216.0;
 }
-";
+"
+);
 
 /// Mix a premultiplied color with the sky fog in linear light, preserving
 /// coverage. Perspective depth is affine in the fragment's reciprocal clip w.
-pub(crate) const FOG: &str = r"
+pub(crate) const FOG: &str = crate::minify_wgsl!(
+    r"
 fn mln_fog_at(color: vec4<f32>, inv_w: f32, pixel: vec2<f32>) -> vec4<f32> {
     let near = paintParams.fog_depth_range.x;
     let far = paintParams.fog_depth_range.y;
@@ -363,4 +366,5 @@ fn mln_light(color: vec4<f32>, ndotl: f32, lighting_mix: f32) -> vec4<f32> {
     let factor = mix(vec3<f32>(1.0), lit, lighting_mix);
     return vec4<f32>(color.rgb * factor, color.a);
 }
-";
+"
+);

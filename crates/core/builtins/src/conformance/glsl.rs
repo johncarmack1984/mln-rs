@@ -35,7 +35,7 @@ void main() {
 ",
 };
 
-pub(crate) const VERTEX_TEXEL_ES: GlslEsSource = VERTEX_TEXEL.es(&VERTEX_TEXEL_DECLARATIONS);
+pub(crate) const VERTEX_TEXEL_ES: GlslEsSource = mln_gfx::glsl_es_source!(VERTEX_TEXEL, &VERTEX_TEXEL_DECLARATIONS);
 
 /// For the backend conformance cases: probes of the terrain's
 /// height rule. Each probe is a quad at clip positions whose vertices read
@@ -68,7 +68,7 @@ void main() {
 ",
 };
 
-pub(crate) const TERRAIN_PROBE_ES: GlslEsSource = TERRAIN_PROBE.es(&TERRAIN_PROBE_DECLARATIONS);
+pub(crate) const TERRAIN_PROBE_ES: GlslEsSource = mln_gfx::glsl_es_source!(TERRAIN_PROBE, &TERRAIN_PROBE_DECLARATIONS);
 
 /// For the backend conformance cases: samples `u_shadow` with a hardware
 /// comparison sampler at reference depth 0.5.
@@ -93,4 +93,4 @@ void main() {
 ",
 };
 
-pub(crate) const DEPTH_COMPARE_ES: GlslEsSource = DEPTH_COMPARE.es(&GlslEsDeclarations::DEFAULT);
+pub(crate) const DEPTH_COMPARE_ES: GlslEsSource = mln_gfx::glsl_es_source!(DEPTH_COMPARE, &GlslEsDeclarations::DEFAULT);

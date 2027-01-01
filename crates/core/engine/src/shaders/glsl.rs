@@ -16,7 +16,7 @@ void main() {
 ",
 };
 
-pub(crate) const CLIPPING_MASK_ES: GlslEsSource = CLIPPING_MASK.es(&GlslEsDeclarations::DEFAULT);
+pub(crate) const CLIPPING_MASK_ES: GlslEsSource = mln_gfx::glsl_es_source!(CLIPPING_MASK, &GlslEsDeclarations::DEFAULT);
 
 pub(crate) const GLOBE_DEPTH: GlslSource = GlslSource {
     vertex: r"
@@ -32,7 +32,7 @@ void main() {
 ",
 };
 
-pub(crate) const GLOBE_DEPTH_ES: GlslEsSource = GLOBE_DEPTH.es(&GlslEsDeclarations::DEFAULT);
+pub(crate) const GLOBE_DEPTH_ES: GlslEsSource = mln_gfx::glsl_es_source!(GLOBE_DEPTH, &GlslEsDeclarations::DEFAULT);
 
 /// A layer's texture, the size of the frame, composited onto it
 /// texel for texel, with its opacity and, for the blend modes that no blend
@@ -141,7 +141,8 @@ void main() {
 ",
 };
 
-pub(crate) const LAYER_COMPOSITE_ES: GlslEsSource = LAYER_COMPOSITE.es(&GlslEsDeclarations::DEFAULT);
+pub(crate) const LAYER_COMPOSITE_ES: GlslEsSource =
+    mln_gfx::glsl_es_source!(LAYER_COMPOSITE, &GlslEsDeclarations::DEFAULT);
 
 pub(crate) const SKY: GlslSource = GlslSource {
     vertex: r"
@@ -201,7 +202,7 @@ void main() {
 ",
 };
 
-pub(crate) const SKY_ES: GlslEsSource = SKY.es(&GlslEsDeclarations::DEFAULT);
+pub(crate) const SKY_ES: GlslEsSource = mln_gfx::glsl_es_source!(SKY, &GlslEsDeclarations::DEFAULT);
 
 pub(crate) const ATMOSPHERE: GlslSource = GlslSource {
     vertex: r"
@@ -361,7 +362,7 @@ void main() {
 ",
 };
 
-pub(crate) const ATMOSPHERE_ES: GlslEsSource = ATMOSPHERE.es(&GlslEsDeclarations::DEFAULT);
+pub(crate) const ATMOSPHERE_ES: GlslEsSource = mln_gfx::glsl_es_source!(ATMOSPHERE, &GlslEsDeclarations::DEFAULT);
 
 /// A video frame's planes, drawn into a texture of the frame's size: each
 /// fragment samples the planes where its texel is, and turns a YUV sample
@@ -398,4 +399,4 @@ void main() {
 ",
 };
 
-pub(crate) const VIDEO_FRAME_ES: GlslEsSource = VIDEO_FRAME.es(&GlslEsDeclarations::DEFAULT);
+pub(crate) const VIDEO_FRAME_ES: GlslEsSource = mln_gfx::glsl_es_source!(VIDEO_FRAME, &GlslEsDeclarations::DEFAULT);

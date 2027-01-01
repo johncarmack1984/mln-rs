@@ -1,12 +1,14 @@
 use mln_engine::draw::ground::hlsl::GROUND_VISIBILITY;
 use mln_gfx::shaders::source::HlslSource;
 
-const UNPACK_OPACITY: &str = r"
+const UNPACK_OPACITY: &str = mln_gfx::minify_hlsl!(
+    r"
 float2 unpack_opacity(const float packedOpacity) {
     int intOpacity = int(packedOpacity) / 2;
     return float2(float(intOpacity) / 127.0, modulo(packedOpacity, 2.0));
 }
-";
+"
+);
 
 /// Shared `Varyings` struct for `SYMBOL_SDF` and `SYMBOL_TEXT_AND_ICON`.
 macro_rules! symbol_sdf_varyings {
@@ -346,7 +348,8 @@ float4 main(Varyings input) : SV_Target {
 }
 
 pub(crate) const SYMBOL_ICON: HlslSource = HlslSource {
-    shared: r"
+    shared: mln_gfx::minify_hlsl!(
+        r"
 struct Varyings {
     float4 position : SV_Position;
     nointerpolation float anchor_inv_w : TEXCOORD11;
@@ -357,20 +360,22 @@ struct Varyings {
     float fade_opacity : TEXCOORD1;
     nointerpolation float2 tex_origin : TEXCOORD2;
 };
-",
+"
+    ),
     vertex: &[
         UNPACK_OPACITY,
         GROUND_VISIBILITY,
-        symbol_vertex! {
+        mln_gfx::minify_hlsl!(symbol_vertex! {
             header: "",
             params: "VertexInput input",
             early_cull: "",
             pos_offset: "    float2 posOffset = a_offset * max(float4(input.a_pixeloffset).zw / 256.0, fontScale) / 32.0 + float4(input.a_pixeloffset).xy / 16.0;\n",
             texsize: "drawableVector[ubo_index].texsize",
             tail: "",
-        },
+        }),
     ],
-    fragment: &[r"
+    fragment: &[mln_gfx::minify_hlsl!(
+        r"
 // The texture coordinate is relative to the quad's atlas origin, which
 // atlas_pos adds back.
 
@@ -388,28 +393,29 @@ float4 main(Varyings input) : SV_Target {
 #endif
     return mln_fog_at(mln_light(texture_texture.Sample(texture_sampler, atlas_pos(input.tex_origin, input.tex)) * opacity, ndotl, props.lighting_mix), input.anchor_inv_w, input.position.xy);
 }
-"],
+"
+    )],
 };
 
 pub(crate) const SYMBOL_SDF: HlslSource = HlslSource {
-    shared: symbol_sdf_varyings!(),
+    shared: mln_gfx::minify_hlsl!(symbol_sdf_varyings!()),
     vertex: &[
         UNPACK_OPACITY,
         GROUND_VISIBILITY,
-        symbol_vertex! {
+        mln_gfx::minify_hlsl!(symbol_vertex! {
             header: "#define SDF_PX 8.0\n",
             params: "VertexInput input, uint instance_id : SV_InstanceID",
             early_cull: "    bool is_halo = drawableVector[ubo_index].draws_halo != 0 && (instance_id + first_instance) == 0u;\n",
             pos_offset: concat!(symbol_sdf_offset!(), "    float sdf_scale = fontScale;\n"),
             texsize: "drawableVector[ubo_index].texsize",
             tail: symbol_sdf_vertex_tail!(),
-        },
+        }),
     ],
-    fragment: &[symbol_sdf_fragment!(
+    fragment: &[mln_gfx::minify_hlsl!(symbol_sdf_fragment!(
         "",
         r"    float4 texel = texture_texture.Sample(texture_sampler, uv);
     float dist = is_text ? texel.r : texel.a;"
-    )],
+    ))],
 };
 
 macro_rules! text_and_icon_cull {
@@ -483,7 +489,7 @@ macro_rules! text_and_icon_branch {
 }
 
 pub(crate) const SYMBOL_TEXT_AND_ICON: HlslSource = HlslSource {
-    shared: concat!(
+    shared: mln_gfx::minify_hlsl!(concat!(
         r"float4 linear_paint(float4 color) {
     float3 fg = float4(color).rgb / max(float(color.a), 0.000001);
     float3 fgLinear = lerp(fg / 12.92, pow(max((fg + 0.055) / 1.055, 0.0), 2.4), step(0.04045, fg));
@@ -500,11 +506,11 @@ pub(crate) const SYMBOL_TEXT_AND_ICON: HlslSource = HlslSource {
 #endif
 "
         )
-    ),
+    )),
     vertex: &[
         UNPACK_OPACITY,
         GROUND_VISIBILITY,
-        symbol_vertex! {
+        mln_gfx::minify_hlsl!(symbol_vertex! {
             header: "#define SDF_PX 8.0\n",
             params: "VertexInput input, uint instance_id : SV_InstanceID",
             early_cull: text_and_icon_cull!(),
@@ -521,10 +527,10 @@ pub(crate) const SYMBOL_TEXT_AND_ICON: HlslSource = HlslSource {
             ? linear_paint(row_color(ROW_DATA, input.a_feature, drawableVector[ubo_index].palette_layout, 12u, drawableVector[ubo_index].palette_3_t)) : props.palette_3;
 #endif
 "),
-        },
+        }),
     ],
-    fragment: &[symbol_sdf_fragment!(
+    fragment: &[mln_gfx::minify_hlsl!(symbol_sdf_fragment!(
         text_and_icon_branch!(),
         "    float dist = input.plane_step > 0.0 ? texture_icon_texture.SampleLevel(texture_icon_sampler, uv, 0.0).a : texture_texture.SampleLevel(texture_sampler, uv, 0.0).r;"
-    )],
+    ))],
 };

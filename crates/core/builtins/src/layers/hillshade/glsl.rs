@@ -298,7 +298,7 @@ void main() {
     ),
 };
 
-pub(crate) const HILLSHADE_ES: GlslEsSource = HILLSHADE.es(&GlslEsDeclarations::DEFAULT);
+pub(crate) const HILLSHADE_ES: GlslEsSource = mln_gfx::glsl_es_source!(HILLSHADE, &GlslEsDeclarations::DEFAULT);
 
 pub(crate) const HILLSHADE_PREPARE: GlslSource = GlslSource {
     vertex: r"
@@ -385,7 +385,8 @@ void main() {
 ",
 };
 
-pub(crate) const HILLSHADE_PREPARE_ES: GlslEsSource = HILLSHADE_PREPARE.es(&HILLSHADE_PREPARE_DECLARATIONS);
+pub(crate) const HILLSHADE_PREPARE_ES: GlslEsSource =
+    mln_gfx::glsl_es_source!(HILLSHADE_PREPARE, &HILLSHADE_PREPARE_DECLARATIONS);
 
 pub(crate) const TERRAIN_HILLSHADE: GlslSource = mln_engine::shaders::terrain::glsl::surface!(
     r"
@@ -451,4 +452,5 @@ const TERRAIN_HILLSHADE_DECLARATIONS: GlslEsDeclarations = GlslEsDeclarations {
     ..mln_engine::shaders::terrain::glsl::TERRAIN_DECLARATIONS
 };
 
-pub(crate) const TERRAIN_HILLSHADE_ES: GlslEsSource = TERRAIN_HILLSHADE.es(&TERRAIN_HILLSHADE_DECLARATIONS);
+pub(crate) const TERRAIN_HILLSHADE_ES: GlslEsSource =
+    mln_gfx::glsl_es_source!(TERRAIN_HILLSHADE, &TERRAIN_HILLSHADE_DECLARATIONS);

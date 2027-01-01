@@ -6,7 +6,7 @@ use mln_gfx::shaders::source::WgslSource;
 /// For the backend conformance cases: quads at clip positions,
 /// each vertex colored by the texel of `image` it names, which the
 /// vertex stage loads.
-pub(crate) const VERTEX_TEXEL: WgslSource = WgslSource {
+pub(crate) const VERTEX_TEXEL: WgslSource = mln_gfx::minify_wgsl_source!(WgslSource {
     vertex: Some(
         r"
 struct VertexOutput {
@@ -32,13 +32,13 @@ fn main(@location(0) color: vec4<f32>) -> @location(0) vec4<f32> {
 ",
     ),
     prelude: None,
-};
+});
 
 /// For the backend conformance cases: probes of the terrain's
 /// height rule. Each probe is a quad at clip positions whose vertices read
 /// the height at a place of a tile, and whose fragments write that height's
 /// bits, least significant byte first, as the texel's channels.
-pub(crate) const TERRAIN_PROBE: WgslSource = WgslSource {
+pub(crate) const TERRAIN_PROBE: WgslSource = mln_gfx::minify_wgsl_source!(WgslSource {
     vertex: Some(
         r"
 struct VertexOutput {
@@ -66,11 +66,11 @@ fn main(@location(0) @interpolate(flat) height: f32) -> @location(0) vec4<f32> {
 ",
     ),
     prelude: Some(TERRAIN_PRELUDE),
-};
+});
 
 /// For the backend conformance cases: samples `shadow` with a hardware
 /// comparison sampler at reference depth 0.5.
-pub(crate) const DEPTH_COMPARE: WgslSource = WgslSource {
+pub(crate) const DEPTH_COMPARE: WgslSource = mln_gfx::minify_wgsl_source!(WgslSource {
     vertex: Some(
         r"
 struct VertexOutput {
@@ -97,4 +97,4 @@ fn main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
 ",
     ),
     prelude: None,
-};
+});

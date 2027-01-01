@@ -3,7 +3,8 @@ use mln_gfx::shaders::source::HlslSource;
 
 use crate::layers::pattern::HLSL_PATTERN_POS;
 
-const WALL_NORMAL: &str = r"
+const WALL_NORMAL: &str = mln_gfx::minify_hlsl!(
+    r"
 // The normal at the end of a fill extrusion wall from its outline vertex's
 // packed decimals_ed.x: the one the walls there share, whose angle from -pi
 // its bits 2 to 15 hold where bit 1 is set, or else `own`, the wall's.
@@ -14,9 +15,11 @@ float2 wall_normal(uint bits, float2 own) {
     float angle = float(bits >> 2u) * (6.283185307179586 / 16384.0) - 3.141592653589793;
     return float2(cos(angle), sin(angle));
 }
-";
+"
+);
 
-const SHADE: &str = r"
+const SHADE: &str = mln_gfx::minify_hlsl!(
+    r"
 // Only the increase above the implicit ambient level comes from the sun.
 // The implicit light's minimum color is part of the ambient contribution.
 float3 lit_color(float3 base, float peak, float facing, float gradient, float ambient_visibility) {
@@ -38,9 +41,11 @@ float4 shade(float4 color, float2 light, float opacity, float ambient_visibility
     float3 lit = lit_color(color.rgb + 0.03, peak, light.x, light.y, ambient_visibility);
     return float4(lit, 1.0) * opacity;
 }
-";
+"
+);
 
-const LIGHT_AT: &str = r"
+const LIGHT_AT: &str = mln_gfx::minify_hlsl!(
+    r"
 // The light on a surface at `pos` of the tile, in the frame of the map
 // there, x east, y south and z up: on the flat map, the map's light; on the
 // globe, the light in the unit sphere's frame turned into the frame of the
@@ -57,9 +62,11 @@ float3 light_at(float2 pos) {
     return props.light_position;
 #endif
 }
-";
+"
+);
 
-const PLAIN_COLOR: &str = r"
+const PLAIN_COLOR: &str = mln_gfx::minify_hlsl!(
+    r"
 // The directional light `light` (`light_at`) of a surface facing `normal`,
 // at `t` (0 at the base, 1 at the top) of a wall: how much it faces the
 // light, and the vertical gradient's factor.
@@ -118,9 +125,11 @@ void set_plain_color(inout Varyings output, float4 color, float3 normal, float2 
     output.shadow_coord = extrusion_shadow_coord(pos, world_z, light.x);
 #endif
 }
-";
+"
+);
 
-const WALL_OCCLUSION: &str = r"
+const WALL_OCCLUSION: &str = mln_gfx::minify_hlsl!(
+    r"
 #ifdef WALL_OCCLUSION
 
 // The fraction of ambient light reaching the wall at this height in meters.
@@ -129,7 +138,8 @@ float wall_occlusion(float height) {
     return 1.0 - props.wall_occlusion_intensity * nearness * sqrt(nearness);
 }
 #endif
-";
+"
+);
 
 macro_rules! plain_fragment_hlsl {
     ($elev_base:expr) => {
@@ -216,7 +226,8 @@ float4 main(Varyings input) : SV_Target {
 }
 
 pub(crate) const FILL_EXTRUSION: HlslSource = HlslSource {
-    shared: r"
+    shared: mln_gfx::minify_hlsl!(
+        r"
 struct Varyings {
     float4 position : SV_Position;
 #ifdef PARTIAL_TILE
@@ -240,19 +251,25 @@ struct Varyings {
     float wall_height : TEXCOORD4;
 #endif
 };
-",
+"
+    ),
     vertex: &[
         SHADE,
         LIGHT_AT,
-        r"
+        mln_gfx::minify_hlsl!(
+            r"
 #ifdef SHADOWS
-",
+"
+        ),
         SHADOW_PROJECT,
-        r"
+        mln_gfx::minify_hlsl!(
+            r"
 #endif
-",
+"
+        ),
         PLAIN_COLOR,
-        r"
+        mln_gfx::minify_hlsl!(
+            r"
 Varyings main(VertexInput input) {
     Varyings output = (Varyings)0;
 #if defined(HAS_UNIFORM_u_base)
@@ -360,19 +377,24 @@ Varyings main(VertexInput input) {
 #endif
     return output;
 }
-",
+"
+        ),
     ],
     fragment: &[
         SHADE,
         WALL_OCCLUSION,
-        r"
+        mln_gfx::minify_hlsl!(
+            r"
 #ifdef SHADOWS
-",
+"
+        ),
         SHADOW_SAMPLE,
-        r"
+        mln_gfx::minify_hlsl!(
+            r"
 #endif
-",
-        plain_fragment_hlsl!("elevation_color(input.elevation, input.run)"),
+"
+        ),
+        mln_gfx::minify_hlsl!(plain_fragment_hlsl!("elevation_color(input.elevation, input.run)")),
     ],
 };
 
@@ -382,15 +404,20 @@ pub(crate) const FILL_EXTRUSION_INSTANCED: HlslSource = HlslSource {
         WALL_NORMAL,
         SHADE,
         LIGHT_AT,
-        r"
+        mln_gfx::minify_hlsl!(
+            r"
 #ifdef SHADOWS
-",
+"
+        ),
         SHADOW_PROJECT,
-        r"
+        mln_gfx::minify_hlsl!(
+            r"
 #endif
-",
+"
+        ),
         PLAIN_COLOR,
-        r"
+        mln_gfx::minify_hlsl!(
+            r"
 Varyings main(VertexInput input) {
     Varyings output = (Varyings)0;
 
@@ -492,7 +519,8 @@ Varyings main(VertexInput input) {
     set_plain_color(output, color, normal, light_of(normal, light_at(at), t, base, height), opacity, z - ele, drawableVector[ubo_index].color_t, at, z);
     return output;
 }
-",
+"
+        ),
     ],
     fragment: FILL_EXTRUSION.fragment,
 };
@@ -617,7 +645,8 @@ macro_rules! unified_plain_finish_hlsl {
     };
 }
 
-const UNIFIED_SHARED: &str = r"
+const UNIFIED_SHARED: &str = mln_gfx::minify_hlsl!(
+    r"
 #ifdef DEPTH_ONLY
 struct Varyings {
     float4 position : SV_Position;
@@ -650,53 +679,73 @@ struct Varyings {
 #endif
 };
 #endif
-";
+"
+);
 
 const UNIFIED_FRAGMENT: &[&str] = &[
-    r"
+    mln_gfx::minify_hlsl!(
+        r"
 #ifdef DEPTH_ONLY
 float4 main(Varyings input) : SV_Target {
-#ifdef PARTIAL_TILE",
-    crate::layers::tile_coverage::clip_hlsl!(),
-    r"
+#ifdef PARTIAL_TILE"
+    ),
+    mln_gfx::minify_hlsl!(crate::layers::tile_coverage::clip_hlsl!()),
+    mln_gfx::minify_hlsl!(
+        r"
 #endif
     return (float4)0.0;
 }
 #else
-",
+"
+    ),
     SHADE,
     WALL_OCCLUSION,
-    r"
+    mln_gfx::minify_hlsl!(
+        r"
 #ifdef SHADOWS
-",
+"
+    ),
     SHADOW_SAMPLE,
-    r"
+    mln_gfx::minify_hlsl!(
+        r"
 #endif
-",
-    plain_fragment_hlsl!("input.color.a > 0.0 ? input.color : elevation_color(input.elevation, input.run)"),
-    r"
+"
+    ),
+    mln_gfx::minify_hlsl!(plain_fragment_hlsl!(
+        "input.color.a > 0.0 ? input.color : elevation_color(input.elevation, input.run)"
+    )),
+    mln_gfx::minify_hlsl!(
+        r"
 #endif
-",
+"
+    ),
 ];
 
 pub(crate) const FILL_EXTRUSION_PULLED: HlslSource = HlslSource {
     shared: UNIFIED_SHARED,
     vertex: &[
-        r"
+        mln_gfx::minify_hlsl!(
+            r"
 #ifndef DEPTH_ONLY
-",
+"
+        ),
         WALL_NORMAL,
         SHADE,
         LIGHT_AT,
-        r"
+        mln_gfx::minify_hlsl!(
+            r"
 #ifdef SHADOWS
-",
+"
+        ),
         SHADOW_PROJECT,
-        r"
+        mln_gfx::minify_hlsl!(
+            r"
 #endif
-",
+"
+        ),
         PLAIN_COLOR,
-        r"
+        mln_gfx::minify_hlsl!(
+            r"
 #endif
 
 Varyings main(uint vertex_id : SV_VertexID, uint instance_id : SV_InstanceID) {
@@ -730,9 +779,11 @@ Varyings main(uint vertex_id : SV_VertexID, uint instance_id : SV_InstanceID) {
 #else
     const uint a_feature = 0u;
 #endif
-",
-        coalesced_base_and_height_hlsl!("a_feature"),
-        r"
+"
+        ),
+        mln_gfx::minify_hlsl!(coalesced_base_and_height_hlsl!("a_feature")),
+        mln_gfx::minify_hlsl!(
+            r"
 #if defined(HAS_UNIFORM_u_opacity)
     float opacity = props.opacity;
 #else
@@ -785,14 +836,17 @@ Varyings main(uint vertex_id : SV_VertexID, uint instance_id : SV_InstanceID) {
     float ele = 0.0;
     float z = t > 0.0 ? height : base;
 #endif
-",
-        unified_plain_finish_hlsl!(
+"
+        ),
+        mln_gfx::minify_hlsl!(unified_plain_finish_hlsl!(
             "a_feature",
             "pos_x == 0u ? wallHeights[2u * idx + 1u] : wallHeights[2u * idx + 3u]"
-        ),
-        r"
+        )),
+        mln_gfx::minify_hlsl!(
+            r"
 }
-",
+"
+        ),
     ],
     fragment: UNIFIED_FRAGMENT,
 };
@@ -800,29 +854,38 @@ Varyings main(uint vertex_id : SV_VertexID, uint instance_id : SV_InstanceID) {
 pub(crate) const FILL_EXTRUSION_UNIFIED: HlslSource = HlslSource {
     shared: UNIFIED_SHARED,
     vertex: &[
-        r"
+        mln_gfx::minify_hlsl!(
+            r"
 #ifndef DEPTH_ONLY
-",
+"
+        ),
         SHADE,
         LIGHT_AT,
-        r"
+        mln_gfx::minify_hlsl!(
+            r"
 #ifdef SHADOWS
-",
+"
+        ),
         SHADOW_PROJECT,
-        r"
+        mln_gfx::minify_hlsl!(
+            r"
 #endif
-",
+"
+        ),
         PLAIN_COLOR,
-        r"
+        mln_gfx::minify_hlsl!(
+            r"
 #endif
 
 Varyings main(VertexInput input) {
     Varyings output = (Varyings)0;
     uint packed_normal = uint(input.a_normal_t.x);
     uint feature = uint(input.a_normal_t.y);
-",
-        coalesced_base_and_height_hlsl!("feature"),
-        r"
+"
+        ),
+        mln_gfx::minify_hlsl!(coalesced_base_and_height_hlsl!("feature")),
+        mln_gfx::minify_hlsl!(
+            r"
 #if defined(HAS_UNIFORM_u_opacity)
     float opacity = props.opacity;
 #else
@@ -853,17 +916,21 @@ Varyings main(VertexInput input) {
 #endif
 
     float2 at = float2(input.a_pos);
-",
-        unified_plain_finish_hlsl!("feature", "input.a_ground_height.y"),
-        r"
+"
+        ),
+        mln_gfx::minify_hlsl!(unified_plain_finish_hlsl!("feature", "input.a_ground_height.y")),
+        mln_gfx::minify_hlsl!(
+            r"
 }
-",
+"
+        ),
     ],
     fragment: UNIFIED_FRAGMENT,
 };
 
 pub(crate) const FILL_EXTRUSION_PATTERN: HlslSource = HlslSource {
-    shared: r"
+    shared: mln_gfx::minify_hlsl!(
+        r"
 struct Varyings {
     float4 position : SV_Position;
 #ifdef PARTIAL_TILE
@@ -888,16 +955,20 @@ struct Varyings {
     float wall_height : TEXCOORD5;
 #endif
 };
-",
+"
+    ),
     vertex: &[
         HLSL_PATTERN_POS,
         LIGHT_AT,
         SHADE,
-        r"
+        mln_gfx::minify_hlsl!(
+            r"
 #ifdef SHADOWS
-",
+"
+        ),
         SHADOW_PROJECT,
-        r"
+        mln_gfx::minify_hlsl!(
+            r"
 #endif
 
 Varyings main(VertexInput input) {
@@ -1042,25 +1113,31 @@ Varyings main(VertexInput input) {
     output.pos_b = get_pattern_pos(drawableVector[ubo_index].pixel_coord_upper, drawableVector[ubo_index].pixel_coord_lower, toScale * display_size_b, tileZoomRatio, pos);
     return output;
 }
-",
+"
+        ),
     ],
     fragment: &[
         SHADE,
         WALL_OCCLUSION,
-        r"
+        mln_gfx::minify_hlsl!(
+            r"
 #ifdef SHADOWS
-",
+"
+        ),
         SHADOW_SAMPLE,
-        r"
+        mln_gfx::minify_hlsl!(
+            r"
 #endif
 
 float4 main(Varyings input) : SV_Target {
 #ifdef SHADOWS
     float shadow_weight = props.shadow_params.x * shadow_occluded(input.shadow_coord.xyz, props.shadow_params.y, props.shadow_params.z, input.shadow_coord.w > 0.0, true);
 #endif
-#ifdef PARTIAL_TILE",
-        crate::layers::tile_coverage::clip_hlsl!(),
-        r"
+#ifdef PARTIAL_TILE"
+        ),
+        mln_gfx::minify_hlsl!(crate::layers::tile_coverage::clip_hlsl!()),
+        mln_gfx::minify_hlsl!(
+            r"
 #endif
 #if defined(HAS_UNIFORM_u_pattern_from)
     float4 pattern_from = tilePropsVector[ubo_index].pattern_from;
@@ -1108,7 +1185,8 @@ float4 main(Varyings input) : SV_Target {
     float4 color = lerp(color1, color2, props.fade) * lighting;
     return mln_fog(color, input.position);
 }
-",
+"
+        ),
     ],
 };
 
@@ -1119,11 +1197,14 @@ pub(crate) const FILL_EXTRUSION_PATTERN_INSTANCED: HlslSource = HlslSource {
         WALL_NORMAL,
         LIGHT_AT,
         SHADE,
-        r"
+        mln_gfx::minify_hlsl!(
+            r"
 #ifdef SHADOWS
-",
+"
+        ),
         SHADOW_PROJECT,
-        r"
+        mln_gfx::minify_hlsl!(
+            r"
 #endif
 
 Varyings main(VertexInput input) {
@@ -1289,13 +1370,15 @@ Varyings main(VertexInput input) {
     output.pos_b = get_pattern_pos(drawableVector[ubo_index].pixel_coord_upper, drawableVector[ubo_index].pixel_coord_lower, toScale * display_size_b, tileZoomRatio, pos);
     return output;
 }
-",
+"
+        ),
     ],
     fragment: FILL_EXTRUSION_PATTERN.fragment,
 };
 
 pub(crate) const FILL_EXTRUSION_GROUND_OCCLUSION: HlslSource = HlslSource {
-    shared: r"
+    shared: mln_gfx::minify_hlsl!(
+        r"
 struct Varyings {
     float4 position : SV_Position;
 #ifdef PARTIAL_TILE
@@ -1306,8 +1389,10 @@ struct Varyings {
     nointerpolation float2 wall : TEXCOORD1;
 #endif
 };
-",
-    vertex: &[r"
+"
+    ),
+    vertex: &[mln_gfx::minify_hlsl!(
+        r"
 Varyings main(VertexInput input) {
     Varyings output = (Varyings)0;
     output.position = (float4)0.0;
@@ -1372,13 +1457,17 @@ Varyings main(VertexInput input) {
 #endif
     return output;
 }
-"],
+"
+    )],
     fragment: &[
-        r"
+        mln_gfx::minify_hlsl!(
+            r"
 float4 main(Varyings input) : SV_Target {
-#ifdef PARTIAL_TILE",
-        crate::layers::tile_coverage::clip_hlsl!(),
-        r"
+#ifdef PARTIAL_TILE"
+        ),
+        mln_gfx::minify_hlsl!(crate::layers::tile_coverage::clip_hlsl!()),
+        mln_gfx::minify_hlsl!(
+            r"
 #endif
     float4 fragColor = 0;
 #ifdef OCCLUSION_RESOLVE
@@ -1393,6 +1482,7 @@ float4 main(Varyings input) : SV_Target {
 #endif
     return fragColor;
 }
-",
+"
+        ),
     ],
 };

@@ -119,6 +119,7 @@ pub struct VertexPrelude {
     pub msl: &'static str,
     pub hlsl: &'static str,
     pub glsl: &'static str,
+    pub glsl_es: &'static str,
 }
 
 impl VertexPrelude {
@@ -131,7 +132,8 @@ impl VertexPrelude {
             wgsl: if Sources::WGSL_ENABLED { wgsl } else { "" },
             msl: if Sources::MSL_ENABLED { msl } else { "" },
             hlsl: if Sources::HLSL_ENABLED { hlsl } else { "" },
-            glsl: if Sources::GLSL_ENABLED || Sources::GLSL_ES_ENABLED { glsl } else { "" },
+            glsl: if Sources::GLSL_ENABLED { glsl } else { "" },
+            glsl_es: if Sources::GLSL_ES_ENABLED { glsl } else { "" },
         }
     }
 }

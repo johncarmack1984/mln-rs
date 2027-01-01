@@ -105,21 +105,21 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
 }
 ";
 
-pub(crate) const HEATMAP: WgslSource = WgslSource {
+pub(crate) const HEATMAP: WgslSource = mln_gfx::minify_wgsl_source!(WgslSource {
     vertex: Some(heatmap_vertex!(
         "    let unscaled_extrude = fma(vec2<f32>(f32(in.pos.x & 1), f32(in.pos.y & 1)), vec2<f32>(2.0, 2.0), vec2<f32>(-1.0, -1.0));"
     )),
     fragment: Some(HEATMAP_FRAGMENT),
     prelude: None,
-};
+});
 
-pub(crate) const HEATMAP_GRID: WgslSource = WgslSource {
+pub(crate) const HEATMAP_GRID: WgslSource = mln_gfx::minify_wgsl_source!(WgslSource {
     vertex: Some(heatmap_vertex!("    let unscaled_extrude = in.extrude;")),
     fragment: Some(HEATMAP_FRAGMENT),
     prelude: None,
-};
+});
 
-pub(crate) const HEATMAP_TEXTURE: WgslSource = WgslSource {
+pub(crate) const HEATMAP_TEXTURE: WgslSource = mln_gfx::minify_wgsl_source!(WgslSource {
     vertex: Some(
         r"
 struct VertexOutput {
@@ -196,9 +196,9 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
 "
     )),
     prelude: None,
-};
+});
 
-pub(crate) const HEATMAP_SHAPE: WgslSource = WgslSource {
+pub(crate) const HEATMAP_SHAPE: WgslSource = mln_gfx::minify_wgsl_source!(WgslSource {
     vertex: Some(
         r"
 struct VertexOutput {
@@ -414,4 +414,4 @@ fn main(
 ",
     ),
     prelude: None,
-};
+});

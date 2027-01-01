@@ -115,4 +115,4 @@ void main() {
 ",
 };
 
-pub(crate) const RASTER_ES: GlslEsSource = RASTER.es(&GlslEsDeclarations::DEFAULT);
+pub(crate) const RASTER_ES: GlslEsSource = mln_gfx::glsl_es_source!(RASTER, &GlslEsDeclarations::DEFAULT);

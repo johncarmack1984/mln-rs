@@ -120,4 +120,4 @@ void main() {
     ),
 };
 
-pub(crate) const GROUND_SHADOW_ES: GlslEsSource = GROUND_SHADOW.es(&GlslEsDeclarations::DEFAULT);
+pub(crate) const GROUND_SHADOW_ES: GlslEsSource = mln_gfx::glsl_es_source!(GROUND_SHADOW, &GlslEsDeclarations::DEFAULT);

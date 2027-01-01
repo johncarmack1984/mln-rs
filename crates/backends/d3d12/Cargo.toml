@@ -43,6 +43,7 @@ mln_builtins = { package = "mln-rs-builtins", path = "../../core/builtins", feat
   "gpu-conformance",
 ] }
 mln_engine = { package = "mln-rs-engine", path = "../../core/engine" }
+mln_gfx = { workspace = true, features = ["minify-shaders"] }
 tempfile.workspace = true
 
 [lints]

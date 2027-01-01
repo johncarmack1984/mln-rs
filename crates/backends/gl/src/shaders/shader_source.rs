@@ -49,6 +49,10 @@ pub(crate) fn element_stride(element_size: usize, alignment: usize) -> Result<us
         .ok_or_else(|| format!("a storage buffer of elements of {element_size} bytes overflows alignment"))
 }
 
+const GLSL_VERTEX: &str = mln_gfx::minify_glsl_es!(glsl::VERTEX);
+const GLSL_FRAGMENT: &str = mln_gfx::minify_glsl_es!(glsl::FRAGMENT);
+const GLSL_FOG: &str = mln_gfx::minify_glsl_es!(glsl::FOG);
+
 /// The source of `stage` of `key`'s program, whose GLSL ES `source` is,
 /// after `header`, the `#version` and the defines: the extension of the
 /// external textures that the stage samples, if any, the engine's
@@ -64,8 +68,8 @@ pub(crate) fn compose(
     windows: StorageWindows,
 ) -> Result<String, String> {
     let (prefix, helpers, text) = match stage {
-        Stage::Vertex => (prelude::VERTEX, glsl::VERTEX, source.vertex),
-        Stage::Fragment => (prelude::FRAGMENT, glsl::FRAGMENT, source.fragment),
+        Stage::Vertex => (prelude::VERTEX, GLSL_VERTEX, source.vertex),
+        Stage::Fragment => (prelude::FRAGMENT, GLSL_FRAGMENT, source.fragment),
     };
     let program = key.program();
     let defines = key.define_values();
@@ -78,8 +82,8 @@ pub(crate) fn compose(
         .iter()
         .any(|texture| !texture.is_unused() && stage.reads(texture.stages) && external(texture.name));
     let extension = if samples_external { EXTERNAL_EXTENSION } else { "" };
-    let vertex = if stage == Stage::Vertex { program.sources.vertex_prelude.glsl } else { "" };
-    let fog = if stage == Stage::Fragment && program.fragment_reads_paint_params() { glsl::FOG } else { "" };
+    let vertex = if stage == Stage::Vertex { program.sources.vertex_prelude.glsl_es } else { "" };
+    let fog = if stage == Stage::Fragment && program.fragment_reads_paint_params() { GLSL_FOG } else { "" };
     Ok([header, extension, &engine, prefix, helpers, &declarations, vertex, fog, text].concat())
 }
 

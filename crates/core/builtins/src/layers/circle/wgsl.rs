@@ -274,5 +274,8 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
 }
 ";
 
-pub(crate) const CIRCLE: WgslSource =
-    WgslSource { vertex: Some(CIRCLE_VERTEX), fragment: Some(CIRCLE_FRAGMENT), prelude: None };
+pub(crate) const CIRCLE: WgslSource = mln_gfx::minify_wgsl_source!(WgslSource {
+    vertex: Some(CIRCLE_VERTEX),
+    fragment: Some(CIRCLE_FRAGMENT),
+    prelude: None
+});

@@ -71,7 +71,7 @@ macro_rules! shadow_wgsl_sample {
 }
 
 /// Engine ground-shadow pass over flat Mercator and globe surfaces.
-pub(crate) const GROUND_SHADOW: WgslSource = WgslSource {
+pub(crate) const GROUND_SHADOW: WgslSource = mln_gfx::minify_wgsl_source!(WgslSource {
     vertex: Some(concat!(
         crate::shadow_wgsl_project_body!(),
         r"
@@ -132,4 +132,4 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
 "
     )),
     prelude: None,
-};
+});

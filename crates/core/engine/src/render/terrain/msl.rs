@@ -233,12 +233,12 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS)
 /// `projectionVector`, in the colors of the tile's drape. A pole's vertices
 /// stand at sea level. Rows of a pass's texture are stored north first, as
 /// the drape is read.
-pub(crate) const TERRAIN: MslSource = terrain_msl_surface!();
+pub(crate) const TERRAIN: MslSource = mln_gfx::minify_msl_source!(terrain_msl_surface!());
 
 /// The ground's depth: the surface's grid, raised and projected as
 /// `TERRAIN` does, writing each pixel's eye distance, an `f32`'s bits,
 /// least significant byte first, as the texel's channels.
-pub(crate) const TERRAIN_DEPTH: MslSource = MslSource {
+pub(crate) const TERRAIN_DEPTH: MslSource = mln_gfx::minify_msl_source!(MslSource {
     vertex_main_function: r"vertexMain",
     fragment_main_function: r"fragmentMain",
     source: concat!(
@@ -284,4 +284,4 @@ float4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS
     // the terrain's height rule, which the CPU does one at a time, in order
     // (`crate::tile::dem`).
     fast_math: false,
-};
+});

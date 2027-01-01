@@ -242,9 +242,9 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS)
 ",
 );
 
-pub(crate) const CIRCLE: MslSource = MslSource {
+pub(crate) const CIRCLE: MslSource = mln_gfx::minify_msl_source!(MslSource {
     vertex_main_function: r"vertexMain",
     fragment_main_function: r"fragmentMain",
     source: CIRCLE_SOURCE,
     fast_math: true,
-};
+});

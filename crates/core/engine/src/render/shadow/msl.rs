@@ -71,7 +71,7 @@ macro_rules! shadow_msl_sample {
 }
 
 /// Engine ground-shadow pass over flat Mercator and globe surfaces.
-pub(crate) const GROUND_SHADOW: MslSource = MslSource {
+pub(crate) const GROUND_SHADOW: MslSource = mln_gfx::minify_msl_source!(MslSource {
     vertex_main_function: "vertexMain",
     fragment_main_function: "fragmentMain",
     source: concat!(
@@ -122,4 +122,4 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS)
 "
     ),
     fast_math: true,
-};
+});

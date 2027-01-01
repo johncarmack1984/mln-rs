@@ -238,7 +238,7 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS)
 }
 
 /// The pattern fill outline, drawn as an instance of a quad per segment.
-pub(crate) const FILL_OUTLINE_PATTERN_INSTANCED: MslSource = MslSource {
+pub(crate) const FILL_OUTLINE_PATTERN_INSTANCED: MslSource = mln_gfx::minify_msl_source!(MslSource {
     vertex_main_function: r"vertexMain",
     fragment_main_function: r"fragmentMain",
     source: concat!(
@@ -295,7 +295,7 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_
         pattern_fragment!(outline),
     ),
     fast_math: true,
-};
+});
 
 /// The fill outline, drawn as an instance of a quad per segment.
 // The outlines' fragment stage, and the corner of a segment's quad
@@ -353,7 +353,7 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS)
 // and the end of its segment, which the same vertices and a buffer of the
 // ends provide. The quad's corner is the vertex. Metal draws no lines wider
 // than 1 px, so it draws every outline with these.
-pub(crate) const FILL_OUTLINE_INSTANCED: MslSource = MslSource {
+pub(crate) const FILL_OUTLINE_INSTANCED: MslSource = mln_gfx::minify_msl_source!(MslSource {
     vertex_main_function: r"vertexMain",
     fragment_main_function: r"fragmentMain",
     source: concat!(
@@ -401,12 +401,12 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_
 "
     ),
     fast_math: true,
-};
+});
 
 // The pulled outlines read the same vertices, ends and paint values by
 // vertex index, four vertices a segment, as storage buffers
 // (`FILL_OUTLINE_PULLED`'s `outlineVertices` and on).
-pub(crate) const FILL_OUTLINE_PULLED: MslSource = MslSource {
+pub(crate) const FILL_OUTLINE_PULLED: MslSource = mln_gfx::minify_msl_source!(MslSource {
     vertex_main_function: r"vertexMain",
     fragment_main_function: r"fragmentMain",
     source: concat!(
@@ -450,9 +450,9 @@ FragmentStage vertex vertexMain(uint vertex_id [[vertex_id]], uint instance_id [
 "
     ),
     fast_math: true,
-};
+});
 
-pub(crate) const FILL_PATTERN: MslSource = MslSource {
+pub(crate) const FILL_PATTERN: MslSource = mln_gfx::minify_msl_source!(MslSource {
     vertex_main_function: r"vertexMain",
     fragment_main_function: r"fragmentMain",
     source: concat!(
@@ -494,9 +494,9 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_
         pattern_fragment!(fill),
     ),
     fast_math: true,
-};
+});
 
-pub(crate) const FILL: MslSource = MslSource {
+pub(crate) const FILL: MslSource = mln_gfx::minify_msl_source!(MslSource {
     vertex_main_function: r"vertexMain",
     fragment_main_function: r"fragmentMain",
     source: concat!(
@@ -563,4 +563,4 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS)
 "
     ),
     fast_math: true,
-};
+});

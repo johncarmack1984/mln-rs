@@ -2,7 +2,7 @@
 
 use mln_gfx::shaders::source::MslSource;
 
-pub(crate) const ATMOSPHERE: MslSource = MslSource {
+pub(crate) const ATMOSPHERE: MslSource = mln_gfx::minify_msl_source!(MslSource {
     vertex_main_function: r"vertexMain",
     fragment_main_function: r"fragmentMain",
     source: r"
@@ -169,9 +169,9 @@ half4 fragment fragmentMain(AtmosphereFragmentStage in [[stage_in]] MLN_FRAGMENT
 }
 ",
     fast_math: true,
-};
+});
 
-pub(crate) const CLIPPING_MASK: MslSource = MslSource {
+pub(crate) const CLIPPING_MASK: MslSource = mln_gfx::minify_msl_source!(MslSource {
     vertex_main_function: r"vertexMain",
     fragment_main_function: r"fragmentMain",
     source: r"
@@ -194,9 +194,9 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS)
 }
 ",
     fast_math: true,
-};
+});
 
-pub(crate) const GLOBE_DEPTH: MslSource = MslSource {
+pub(crate) const GLOBE_DEPTH: MslSource = mln_gfx::minify_msl_source!(MslSource {
     vertex_main_function: r"vertexMain",
     fragment_main_function: r"fragmentMain",
     source: r"
@@ -216,12 +216,12 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS)
 }
 ",
     fast_math: true,
-};
+});
 
 /// A layer's texture, the size of the frame, composited onto it
 /// texel for texel, with its opacity and, for the blend modes that no blend
 /// function expresses, against a copy of the frame (`backdrop`).
-pub(crate) const LAYER_COMPOSITE: MslSource = MslSource {
+pub(crate) const LAYER_COMPOSITE: MslSource = mln_gfx::minify_msl_source!(MslSource {
     vertex_main_function: r"vertexMain",
     fragment_main_function: r"fragmentMain",
     source: r"
@@ -328,9 +328,9 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS)
 }
 ",
     fast_math: true,
-};
+});
 
-pub(crate) const SKY: MslSource = MslSource {
+pub(crate) const SKY: MslSource = mln_gfx::minify_msl_source!(MslSource {
     vertex_main_function: r"vertexMain",
     fragment_main_function: r"fragmentMain",
     source: r"
@@ -391,12 +391,12 @@ half4 fragment fragmentMain(SkyFragmentStage in [[stage_in]] MLN_FRAGMENT_BINDIN
 }
 ",
     fast_math: true,
-};
+});
 
 /// A video frame's planes, drawn into a texture of the frame's size: each
 /// fragment samples the planes where its texel is, and turns a YUV sample
 /// into RGB.
-pub(crate) const VIDEO_FRAME: MslSource = MslSource {
+pub(crate) const VIDEO_FRAME: MslSource = mln_gfx::minify_msl_source!(MslSource {
     vertex_main_function: r"vertexMain",
     fragment_main_function: r"fragmentMain",
     source: r"
@@ -433,4 +433,4 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS)
 }
 ",
     fast_math: true,
-};
+});

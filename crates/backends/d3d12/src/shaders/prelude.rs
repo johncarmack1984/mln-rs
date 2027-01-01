@@ -1,6 +1,7 @@
 //! Shared HLSL projection, paint and texture helpers.
 
-pub(super) const COMMON: &str = r"
+pub(super) const COMMON: &str = mln_gfx::minify_hlsl!(
+    r"
 static const float PI = 3.141592653589793;
 #define M_PI 3.1415926535897932384626433832795
 
@@ -12,9 +13,11 @@ int2 texture_size(Texture2D<float4> image) {
     image.GetDimensions(width, height);
     return int2(width, height);
 }
-";
+"
+);
 
-pub(super) const VERTEX: &str = r"
+pub(super) const VERTEX: &str = mln_gfx::minify_hlsl!(
+    r"
 // Unpack a pair of values that have been packed into a single float.
 // The packed values are assumed to be 8-bit unsigned integers, and are
 // packed like so:
@@ -277,9 +280,11 @@ float projectLineThickness(float tileY) {
 }
 
 #endif
-";
+"
+);
 
-pub(super) const FRAGMENT: &str = r"
+pub(super) const FRAGMENT: &str = mln_gfx::minify_hlsl!(
+    r"
 // The atlas texture coordinate of an image's origin plus an offset from it,
 // both normalized by a power-of-two atlas size. Snapping the offset to 2^-24
 // makes the sum exact, so the sampled position, and the pixels, don't depend
@@ -295,11 +300,13 @@ bool clippedAtAntimeridian(float tileX) {
     return tileX < 0.0 || tileX >= 8192.0;
 }
 #endif
-";
+"
+);
 
 /// Mix a premultiplied color with the sky fog in linear light, preserving
 /// coverage. Perspective depth is affine in the fragment's reciprocal clip w.
-pub(crate) const FOG: &str = r"
+pub(crate) const FOG: &str = mln_gfx::minify_hlsl!(
+    r"
 float4 mln_fog_at(float4 color, float inv_w, float2 pixel) {
     float near = paintParams.fog_depth_range.x;
     float far = paintParams.fog_depth_range.y;
@@ -358,4 +365,5 @@ float4 mln_light(float4 color, float ndotl, float lighting_mix) {
     float3 factor = lerp((float3)1.0, lit, lighting_mix);
     return float4(color.rgb * factor, color.a);
 }
-";
+"
+);

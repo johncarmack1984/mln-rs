@@ -493,7 +493,7 @@ void main() {
 ",
 };
 
-pub(crate) const SYMBOL_ICON_ES: GlslEsSource = SYMBOL_ICON.es(&SYMBOL_DECLARATIONS);
+pub(crate) const SYMBOL_ICON_ES: GlslEsSource = mln_gfx::glsl_es_source!(SYMBOL_ICON, &SYMBOL_DECLARATIONS);
 
 pub(crate) const SYMBOL_SDF: GlslSource = GlslSource {
     vertex: symbol_vertex! {
@@ -511,7 +511,7 @@ pub(crate) const SYMBOL_SDF: GlslSource = GlslSource {
     },
 };
 
-pub(crate) const SYMBOL_SDF_ES: GlslEsSource = SYMBOL_SDF.es(&SYMBOL_DECLARATIONS);
+pub(crate) const SYMBOL_SDF_ES: GlslEsSource = mln_gfx::glsl_es_source!(SYMBOL_SDF, &SYMBOL_DECLARATIONS);
 
 macro_rules! linear_paint {
     () => {
@@ -567,4 +567,5 @@ MLN_LOC(8) flat in highp vec4 v_palette_3;
     },
 };
 
-pub(crate) const SYMBOL_TEXT_AND_ICON_ES: GlslEsSource = SYMBOL_TEXT_AND_ICON.es(&SYMBOL_DECLARATIONS);
+pub(crate) const SYMBOL_TEXT_AND_ICON_ES: GlslEsSource =
+    mln_gfx::glsl_es_source!(SYMBOL_TEXT_AND_ICON, &SYMBOL_DECLARATIONS);
