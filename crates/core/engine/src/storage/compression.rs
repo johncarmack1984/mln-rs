@@ -40,15 +40,12 @@ pub(crate) fn is_compressed(v: &[u8]) -> bool {
 /// stream that ends early is an error.
 #[cfg(any(has_cache_database, feature = "pmtiles", test))]
 pub(crate) fn decompress(raw: &[u8]) -> Result<Vec<u8>, String> {
-    if raw.len() >= 2 && raw[0] == 0x1f && raw[1] == 0x8b {
+    let mut inflate = if raw.len() >= 2 && raw[0] == 0x1f && raw[1] == 0x8b {
         // gzip (rfc1952): one member; zlib checks the CRC-32 and size trailer.
-        let mut decoder = flate2::bufread::GzDecoder::new(raw);
-        let mut result = Vec::new();
-        std::io::Read::read_to_end(&mut decoder, &mut result).map_err(|e| e.to_string())?;
-        return Ok(result);
-    }
-
-    let mut inflate = flate2::Decompress::new(true);
+        flate2::Decompress::new_gzip(15)
+    } else {
+        flate2::Decompress::new(true)
+    };
     let mut result = Vec::new();
     let mut out = [0u8; 16384];
     loop {
@@ -110,5 +107,14 @@ mod tests {
         // gzip is detected by its magic bytes.
         assert_eq!(decompress(&GZIP).unwrap(), raw());
         assert!(decompress(&GZIP[..GZIP.len() - 4]).is_err());
+        let mut trailing = GZIP.to_vec();
+        trailing.extend_from_slice(b"garbage");
+        assert_eq!(decompress(&trailing).unwrap(), raw());
+        let mut bad_crc = GZIP;
+        bad_crc[GZIP.len() - 5] ^= 1;
+        assert!(decompress(&bad_crc).is_err());
+        let mut bad_size = GZIP;
+        bad_size[GZIP.len() - 1] ^= 1;
+        assert!(decompress(&bad_size).is_err());
     }
 }
