@@ -102,7 +102,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(test)]
 mod tests {
-    use mln_rs::mln_style::layer::dynamic::{DynamicLayerStyle, DynamicTransitionable};
+    use mln_rs::layer::{LayerStyle, PropValue, Scalar};
 
     use super::*;
 
@@ -111,16 +111,14 @@ mod tests {
         let registry = registry().unwrap();
         let style = Style::from_json(registry.style(), STYLE).unwrap();
 
-        let dots_layer = style.layer("dots").unwrap();
-        assert_eq!(dots_layer.info().name, "org.example.dot");
-        let dots = DynamicLayerStyle::recover(dots_layer.style()).unwrap();
-        let DynamicTransitionable::Float(radius) = &dots.paint[0] else {
-            panic!("expected float paint property for dot-radius");
-        };
-        assert_eq!(Some(&3.0), radius.value.as_constant());
+        let dots: &LayerStyle = style.layer("dots").unwrap().style();
+        assert_eq!(dots.type_name(), "org.example.dot");
+        let radius = dots.schema().paint.find("dot-radius").unwrap();
+        assert_eq!(dots.paint().slot(radius), &PropValue::Constant(Scalar::Float(3.0)));
 
-        let ngons_layer = style.layer("ngons").unwrap();
-        assert_eq!(ngons_layer.info().name, mln_ngon::LAYER_TYPE);
-        assert!(DynamicLayerStyle::recover(ngons_layer.style()).is_some());
+        let ngons: &LayerStyle = style.layer("ngons").unwrap().style();
+        assert_eq!(ngons.type_name(), mln_ngon::LAYER_TYPE);
+        let corners = ngons.schema().paint.find("ngon-corners").unwrap();
+        assert_eq!(ngons.paint().slot(corners), &PropValue::Constant(Scalar::Float(6.0)));
     }
 }

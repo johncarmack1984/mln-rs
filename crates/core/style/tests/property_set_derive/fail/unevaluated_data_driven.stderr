@@ -1,5 +1,0 @@
-error: an `S::Unevaluated<T>` field is a `constant` property
- --> tests/property_set_derive/fail/unevaluated_data_driven.rs:6:16
-  |
-6 |     #[property(data_driven, default = Vec::new())]
-  |                ^^^^^^^^^^^

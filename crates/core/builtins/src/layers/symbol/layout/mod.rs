@@ -25,25 +25,23 @@ use mln_style::collections::VecMap;
 use mln_style::constants::{EXTENT, TILE_SIZE_D};
 use mln_style::crs::WorldMapping;
 use mln_style::error::Error;
-use mln_style::expression::{EvaluationContext, GlobalStateMap};
+use mln_style::expression::{Dependency, EvaluationContext, GlobalStateMap};
 use mln_style::feature::{GeometryCollection, GeometryTileFeature};
 use mln_style::geometry::FeatureType;
 use mln_style::hash::HashSet;
-use mln_style::layers::Symbol;
-use mln_style::layers::symbol_layer_properties::SymbolLayoutProperties;
-use mln_style::property::evaluated::Evaluated;
-use mln_style::property::stage::{PossiblyEvaluated, Unevaluated};
-use mln_style::property::value::PropertyValue;
+use mln_style::layer::LayerStyle;
+use mln_style::layers::symbol_layer_properties::layout_slots;
+use mln_style::layers::{SYMBOL_LAYOUT_SCHEMA, SymbolLayout, SymbolLayoutStyle, SymbolPaint, SymbolPaintStyle};
+use mln_style::property::{DataDriven, EvalProp, EvaluatedProperties, PropValue};
 use mln_style::tile_id::CanonicalTileID;
 use mln_style::types::{
     AlignmentType, SymbolPlacementType, SymbolZOrderType, TextRotationAlignmentType, TextTransformType,
-    TextWritingModeType, VariableAnchorOffsetCollection,
+    TextWritingModeType,
 };
-use mln_style::{PropertyEvaluationParameters, StyleValue as _, i18n};
+use mln_style::{PropertyEvaluationParameters, i18n};
 
 use self::glyph_table::GlyphTypeTables;
 use crate::layers::clip_lines::ClippedLinesScratch;
-use crate::layers::sort_by_sort_key;
 use crate::layers::symbol::anchor::Anchor;
 use crate::layers::symbol::anchors::LineAnchor;
 use crate::layers::symbol::bucket::{CameraFilter, SymbolBucket};
@@ -52,6 +50,7 @@ use crate::layers::symbol::instance::SymbolQuadSet;
 use crate::layers::symbol::merge_lines::merge_joined_lines;
 use crate::layers::symbol::placement::collision::{icon_overlap, text_overlap};
 use crate::layers::symbol::polylabel::PolylabelScratch;
+use crate::layers::{per_feature, sort_by_sort_key};
 
 /// Reusable scratch buffers for line clipping, line anchor resampling, and
 /// polygon label placement within a symbol bucket.
@@ -158,50 +157,68 @@ fn joinable(
 
 /// Whether `text-field` is set: a constant that is not empty, or an
 /// expression.
-fn has_text_field(layout: &SymbolLayoutProperties<PossiblyEvaluated>) -> bool {
-    layout.text_field.constant().is_none_or(|t| !t.is_empty())
+fn has_text_field(layout: SymbolLayout<'_>) -> bool {
+    layout.text_field().constant().is_none_or(|t| !t.is_empty())
 }
-fn has_text_font(layout: &SymbolLayoutProperties<PossiblyEvaluated>) -> bool {
-    layout.text_font.constant().is_none_or(|t| !t.is_empty())
+fn has_text_font(layout: SymbolLayout<'_>) -> bool {
+    layout.text_font().constant().is_none_or(|t| !t.is_empty())
 }
-fn has_icon_image(layout: &SymbolLayoutProperties<PossiblyEvaluated>) -> bool {
-    layout.icon_image.constant().is_none_or(|t| !t.is_empty())
+fn has_icon_image(layout: SymbolLayout<'_>) -> bool {
+    layout.icon_image().constant().is_none_or(|t| !t.is_empty())
 }
 
 fn create_layout(
-    unevaluated: &SymbolLayoutProperties<Unevaluated>,
+    style: &LayerStyle,
     zoom: f64,
     canonical: CanonicalTileID,
     global_state: Option<Arc<GlobalStateMap>>,
-) -> SymbolLayoutProperties<PossiblyEvaluated> {
+) -> EvaluatedProperties {
     let mut evaluation_parameters = PropertyEvaluationParameters::new(zoom);
     evaluation_parameters.global_state = global_state;
     evaluation_parameters.canonical = Some(canonical);
-    let mut layout = unevaluated.evaluate(&evaluation_parameters);
+    let mut layout = style.evaluate_layout(&evaluation_parameters);
 
     // Each icon resolves its own `icon-rotation-alignment`, and the
     // `icon-pitch-alignment` that follows it (`LabelAlignment::icon`).
-    let placement = layout.symbol_placement.clone();
-    if *layout.text_rotation_alignment.uniform() == TextRotationAlignmentType::Auto {
-        layout.text_rotation_alignment = Evaluated::Constant(if *placement.uniform() == SymbolPlacementType::Point {
+    let evaluated = SymbolLayout::new(&layout);
+    let text_rotation = match evaluated.text_rotation_alignment() {
+        TextRotationAlignmentType::Auto if evaluated.symbol_placement() == SymbolPlacementType::Point => {
             TextRotationAlignmentType::Viewport
-        } else {
-            TextRotationAlignmentType::Map
-        });
-    }
+        }
+        TextRotationAlignmentType::Auto => TextRotationAlignmentType::Map,
+        alignment => alignment,
+    };
 
     // If unspecified `text-pitch-alignment` inherits `text-rotation-alignment`,
     // and `viewport-glyph` pitches with the viewport.
-    if *layout.text_pitch_alignment.uniform() == AlignmentType::Auto {
-        layout.text_pitch_alignment =
-            Evaluated::Constant(if *layout.text_rotation_alignment.uniform() == TextRotationAlignmentType::Map {
-                AlignmentType::Map
-            } else {
-                AlignmentType::Viewport
-            });
+    let text_pitch = match evaluated.text_pitch_alignment() {
+        AlignmentType::Auto if text_rotation == TextRotationAlignmentType::Map => AlignmentType::Map,
+        AlignmentType::Auto => AlignmentType::Viewport,
+        alignment => alignment,
+    };
+    for (slot, value) in [
+        (layout_slots::TEXT_ROTATION_ALIGNMENT, EvalProp::constant(text_rotation)),
+        (layout_slots::TEXT_PITCH_ALIGNMENT, EvalProp::constant(text_pitch)),
+    ] {
+        if let Some(property) = layout.get_mut(slot) {
+            *property = value;
+        }
     }
 
     layout
+}
+
+/// The `text-size` or `icon-size` `value`, or `default` where the style sets
+/// none, which the layout and its bucket evaluate at zooms of their own, with
+/// `global_state`.
+fn size_at_any_zoom(value: &PropValue, default: f32, global_state: Option<&Arc<GlobalStateMap>>) -> EvalProp {
+    let mut size = per_feature(value, default);
+    if let EvalProp::PerFeature { expression, .. } = &mut size
+        && expression.dependencies().intersects(Dependency::GLOBAL_STATE)
+    {
+        Arc::make_mut(expression).capture_global_state(global_state.cloned());
+    }
+    size
 }
 
 /// The context to evaluate `feature`'s layout at `zoom` in, in the tile
@@ -217,16 +234,8 @@ fn feature_context<'a>(
         .with_world(Some(world))
 }
 
-fn evaluate_size(value: &PropertyValue<f32>, context: &EvaluationContext<'_>, default: f32) -> f32 {
-    match value {
-        PropertyValue::Undefined => default,
-        PropertyValue::Constant(v) => *v,
-        PropertyValue::Expression(expr) => expr.evaluate(context, default),
-    }
-}
-
-pub(crate) struct SymbolLayout {
-    pub(crate) layer_paint_properties: VecMap<String, Arc<EvaluatedLayer<Symbol>>>,
+pub(crate) struct SymbolTileLayout {
+    pub(crate) layer_paint_properties: VecMap<String, Arc<EvaluatedLayer>>,
     /// Shared by the bucket and the query records of its placed symbols.
     pub(crate) bucket_leader_id: Arc<str>,
 
@@ -253,12 +262,15 @@ pub(crate) struct SymbolLayout {
     text_images: TextImages,
     placement_modes: Vec<TextWritingModeType>,
 
-    text_size: PropertyValue<f32>,
-    icon_size: PropertyValue<f32>,
-    text_radial_offset: PropertyValue<f32>,
-    text_variable_anchor_offset: PropertyValue<VariableAnchorOffsetCollection>,
+    /// The sizes, to evaluate at any zoom ([`size_at_any_zoom`]).
+    text_size: EvalProp,
+    icon_size: EvalProp,
+    /// Whether the style sets `text-radial-offset`.
+    has_text_radial_offset: bool,
+    /// Whether the style sets `text-variable-anchor-offset`.
+    has_text_variable_anchor_offset: bool,
 
-    layout: Arc<SymbolLayoutProperties<PossiblyEvaluated>>,
+    layout: Arc<EvaluatedProperties>,
 
     features: Vec<SymbolFeature>,
 
@@ -272,16 +284,10 @@ pub(crate) struct SymbolLayout {
     has_font_text: bool,
 }
 
-impl SymbolLayout {
+impl SymbolTileLayout {
     /// Selects the features of `cx`'s group, evaluates their text and
     /// icons, and asks for their glyphs and images.
-    fn lay_out(cx: &mut LayoutCx<'_, Symbol>) -> Result<Self, Error> {
-        fn capture<T>(property_value: &mut PropertyValue<T>, global_state: Option<&Arc<GlobalStateMap>>) {
-            if let Some(expression) = property_value.as_expression_mut() {
-                expression.capture_global_state(global_state.cloned());
-            }
-        }
-
+    fn lay_out(cx: &mut LayoutCx<'_>) -> Result<Self, Error> {
         let layers = cx.layers();
         let tile_id = cx.tile();
         let global_state = cx.global_state();
@@ -289,17 +295,21 @@ impl SymbolLayout {
         // Only the indices determine what is baked into the atlas. The
         // evaluated colors and transitions stay in the layer's paint rows.
         let mut channels = [(u16::MAX, None); 3];
-        let layer_colors = &leader.paint.text_override_colors.value;
-        for (channel, key) in channels.iter_mut().zip(layers[0].paint.text_override_colors.entries.keys()) {
-            *channel = (key.parse().unwrap_or(u16::MAX), layer_colors.get(key).is_none().then_some(key.as_str()));
+        let layer_colors = SymbolPaintStyle::new(leader.paint()).text_override_colors().as_map();
+        for (channel, key) in channels.iter_mut().zip(SymbolPaint::new(&layers[0].paint).text_override_colors().keys())
+        {
+            let only_sections = layer_colors.is_none_or(|colors| !colors.contains_key(key));
+            *channel = (key.parse().unwrap_or(u16::MAX), only_sections.then_some(key));
         }
         let overscaling = tile_id.overscale_factor() as f32;
         let zoom = f64::from(tile_id.overscaled_z);
         let tile_size = (TILE_SIZE_D * f64::from(overscaling)) as u32;
         let tile_pixel_ratio = EXTENT as f32 / tile_size as f32;
-        let layout = Arc::new(create_layout(&leader.layout, zoom, tile_id.canonical, global_state.cloned()));
+        let layout = Arc::new(create_layout(leader, zoom, tile_id.canonical, global_state.cloned()));
 
-        let mut this = SymbolLayout {
+        let style_layout = SymbolLayoutStyle::new(leader.layout());
+
+        let mut this = SymbolTileLayout {
             layer_paint_properties: VecMap::new(),
             bucket_leader_id: Arc::from(leader.id.as_str()),
             compare_text: VecMap::new(),
@@ -318,23 +328,23 @@ impl SymbolLayout {
             allow_vertical_placement: false,
             text_images: TextImages::None,
             placement_modes: Vec::new(),
-            text_size: leader.layout.text_size.clone(),
-            icon_size: leader.layout.icon_size.clone(),
-            text_radial_offset: leader.layout.text_radial_offset.clone(),
-            text_variable_anchor_offset: leader.layout.text_variable_anchor_offset.clone(),
+            text_size: size_at_any_zoom(
+                style_layout.text_size(),
+                SYMBOL_LAYOUT_SCHEMA.default_value(layout_slots::TEXT_SIZE),
+                global_state,
+            ),
+            icon_size: size_at_any_zoom(
+                style_layout.icon_size(),
+                SYMBOL_LAYOUT_SCHEMA.default_value(layout_slots::ICON_SIZE),
+                global_state,
+            ),
+            has_text_radial_offset: !style_layout.text_radial_offset().is_undefined(),
+            has_text_variable_anchor_offset: !style_layout.text_variable_anchor_offset().is_undefined(),
             layout,
             features: Vec::new(),
             cut: None,
             has_font_text: false,
         };
-
-        // These property values are retained unevaluated; capture the
-        // global state so that later evaluations can resolve "global-state"
-        // expressions.
-        capture(&mut this.text_size, global_state);
-        capture(&mut this.icon_size, global_state);
-        capture(&mut this.text_radial_offset, global_state);
-        capture(&mut this.text_variable_anchor_offset, global_state);
 
         if leader.filter.reads_camera() {
             this.camera_filter = Some(Box::new(CameraFilter {
@@ -344,28 +354,29 @@ impl SymbolLayout {
             }));
         }
 
-        let layout = Arc::clone(&this.layout);
-        let has_text = has_text_field(&layout) && has_text_font(&layout);
-        let has_icon = has_icon_image(&layout);
+        let evaluated_layout = Arc::clone(&this.layout);
+        let layout = SymbolLayout::new(&evaluated_layout);
+        let has_text = has_text_field(layout) && has_text_font(layout);
+        let has_icon = has_icon_image(layout);
 
         if !has_text && !has_icon {
             return Ok(this);
         }
 
-        let has_symbol_sort_key = !leader.layout.symbol_sort_key.is_undefined();
-        let symbol_z_order = &layout.symbol_z_order;
-        this.sort_features_by_key = *symbol_z_order.uniform() != SymbolZOrderType::ViewportY && has_symbol_sort_key;
-        let z_order_by_viewport_y = *symbol_z_order.uniform() == SymbolZOrderType::ViewportY
-            || (*symbol_z_order.uniform() == SymbolZOrderType::Auto && !this.sort_features_by_key);
+        let has_symbol_sort_key = !style_layout.symbol_sort_key().is_undefined();
+        let symbol_z_order = layout.symbol_z_order();
+        this.sort_features_by_key = symbol_z_order != SymbolZOrderType::ViewportY && has_symbol_sort_key;
+        let z_order_by_viewport_y = symbol_z_order == SymbolZOrderType::ViewportY
+            || (symbol_z_order == SymbolZOrderType::Auto && !this.sort_features_by_key);
         this.sort_features_by_y = z_order_by_viewport_y
-            && (text_overlap(&layout) != Overlap::Never
-                || icon_overlap(&layout) != Overlap::Never
-                || *layout.text_ignore_placement.uniform()
-                || *layout.icon_ignore_placement.uniform());
-        if *layout.symbol_placement.uniform() == SymbolPlacementType::Point {
+            && (text_overlap(layout) != Overlap::Never
+                || icon_overlap(layout) != Overlap::Never
+                || layout.text_ignore_placement()
+                || layout.icon_ignore_placement());
+        if layout.symbol_placement() == SymbolPlacementType::Point {
             // Remove duplicates and preserve order.
             let mut placement_modes = Vec::new();
-            for &placement_mode in layout.text_writing_mode.uniform() {
+            for placement_mode in layout.text_writing_mode().iter() {
                 this.allow_vertical_placement =
                     this.allow_vertical_placement || placement_mode == TextWritingModeType::Vertical;
                 if !placement_modes.contains(&placement_mode) {
@@ -381,36 +392,29 @@ impl SymbolLayout {
         let font_faces = cx.font_faces();
         let available_images = cx.available_images();
         let unavailable_images = cx.unavailable_images();
-        let sizes = |property: &PropertyValue<f32>, default, both_zooms, feature: Option<&dyn GeometryTileFeature>| {
+        let sizes = |size: &EvalProp, both_zooms, feature: Option<&dyn GeometryTileFeature>| {
             let at = |z| {
                 let context = EvaluationContext::with_zoom_feature(z, feature)
                     .with_canonical_tile_id(Some(&canonical_id))
                     .with_world(Some(world));
-                evaluate_size(property, &context, default)
+                DataDriven::<f32>::new(size).evaluate(&context)
             };
             let next = at(zoom + 1.0);
-            let current = if both_zooms && property.as_expression().is_some_and(|e| !e.is_zoom_constant()) {
-                at(zoom)
-            } else {
-                next
-            };
+            let current =
+                if both_zooms && size.expression().is_some_and(|e| !e.is_zoom_constant()) { at(zoom) } else { next };
             [current, next]
         };
-        let text_sizes = |feature: Option<&dyn GeometryTileFeature>| {
-            sizes(&this.text_size, SymbolLayoutProperties::default_text_size(), true, feature)
-        };
+        let text_sizes = |feature: Option<&dyn GeometryTileFeature>| sizes(&this.text_size, true, feature);
         let providers = cx.has_sprite_providers();
-        let icon_sizes = |feature: Option<&dyn GeometryTileFeature>| {
-            sizes(&this.icon_size, SymbolLayoutProperties::default_icon_size(), providers, feature)
-        };
+        let icon_sizes = |feature: Option<&dyn GeometryTileFeature>| sizes(&this.icon_size, providers, feature);
         let uniform_text_sizes =
-            this.text_size.as_expression().is_none_or(|e| e.is_feature_constant()).then(|| text_sizes(None));
-        let uniform_icon_sizes = (has_icon && this.icon_size.as_expression().is_none_or(|e| e.is_feature_constant()))
-            .then(|| icon_sizes(None));
+            this.text_size.expression().is_none_or(|e| e.is_feature_constant()).then(|| text_sizes(None));
+        let uniform_icon_sizes =
+            (has_icon && this.icon_size.expression().is_none_or(|e| e.is_feature_constant())).then(|| icon_sizes(None));
         let context = cx.filter_context().with_font_faces(font_faces.map(|faces| &**faces));
         let selection = cx.select(&geometry_layer, context);
         let mut glyph_type_tables = GlyphTypeTables::new(font_faces.cloned(), cx.has_glyphs());
-        let placement = *layout.symbol_placement.uniform();
+        let placement = layout.symbol_placement();
         let uncut = geometry_layer.uncut();
         this.cut = uncut.map(|uncut| CutTransform { scale: uncut.scale(), origin: uncut.to_cut([0.0, 0.0]) });
         let all_pbf = glyph_type_tables.is_all_pbf();
@@ -423,7 +427,7 @@ impl SymbolLayout {
         let mut add = |mut ft: SymbolFeature, feature: &dyn GeometryTileFeature, joins: bool| {
             ft.text_sizes = uniform_text_sizes.unwrap_or_else(|| text_sizes(Some(feature)));
             if has_text {
-                let formatted = layout.text_field.evaluate(
+                let formatted = layout.text_field().evaluate(
                     &EvaluationContext::with_zoom_feature(zoom, Some(feature))
                         .with_available_images(Some(available_images))
                         .with_unavailable_images(Some(unavailable_images))
@@ -432,14 +436,14 @@ impl SymbolLayout {
                         .with_font_faces(font_faces.map(|faces| &**faces)),
                 );
                 let context = feature_context(zoom, feature, &canonical_id, world);
-                let text_transform = layout.text_transform.evaluate(&context);
-                let language = layout.text_language.evaluate(&context);
+                let text_transform = layout.text_transform().evaluate(&context);
+                let language = layout.text_language().evaluate(&context);
                 ft.text_language = (!language.is_empty()).then(|| Arc::from(language));
                 let evaluated_font_stack;
-                let base_font_stack = if layout.text_font.is_constant() {
-                    layout.text_font.uniform().as_slice()
+                let base_font_stack = if layout.text_font().is_constant() {
+                    layout.text_font().uniform().as_slice()
                 } else {
-                    evaluated_font_stack = layout.text_font.evaluate(&context);
+                    evaluated_font_stack = layout.text_font().evaluate(&context);
                     evaluated_font_stack.as_slice()
                 };
                 let [current, next] = ft.text_sizes;
@@ -452,8 +456,8 @@ impl SymbolLayout {
                 // the device's fonts shape only such a label's complex
                 // scripts.
                 let may_be_vertical = this.allow_vertical_placement
-                    || (*layout.text_rotation_alignment.uniform() != TextRotationAlignmentType::Viewport
-                        && *layout.symbol_placement.uniform() != SymbolPlacementType::Point);
+                    || (layout.text_rotation_alignment() != TextRotationAlignmentType::Viewport
+                        && layout.symbol_placement() != SymbolPlacementType::Point);
                 let upright = may_be_vertical
                     && formatted
                         .sections
@@ -605,7 +609,7 @@ impl SymbolLayout {
             }
 
             if has_icon {
-                let icon = layout.icon_image.evaluate(
+                let icon = layout.icon_image().evaluate(
                     &EvaluationContext::with_zoom_feature(zoom, Some(feature))
                         .with_available_images(Some(available_images))
                         .with_unavailable_images(Some(unavailable_images))
@@ -625,7 +629,7 @@ impl SymbolLayout {
             if ft.formatted_text.is_some() || ft.icon.is_some() {
                 if this.sort_features_by_key {
                     ft.sort_key =
-                        layout.symbol_sort_key.evaluate(&feature_context(zoom, feature, &canonical_id, world));
+                        layout.symbol_sort_key().evaluate(&feature_context(zoom, feature, &canonical_id, world));
                 }
                 this.features.push(ft);
             }
@@ -686,12 +690,14 @@ impl SymbolLayout {
     }
 }
 
-impl Layout<Symbol> for SymbolLayout {
+impl Layout for SymbolTileLayout {
     type Bucket = SymbolBucket;
 
-    fn render_passes(layer: &EvaluatedLayer<Symbol>, bucket: &SymbolBucket) -> Passes {
+    fn render_passes(layer: &EvaluatedLayer, bucket: &SymbolBucket) -> Passes {
         // A font's own colors remain visible even with transparent text-color.
-        if bucket.text_images == TextImages::FixedColor && layer.paint.text_opacity.constant_or(&1.0) > 0.0 {
+        if bucket.text_images == TextImages::FixedColor
+            && SymbolPaint::new(&layer.paint).text_opacity().constant_or(&1.0) > 0.0
+        {
             layer.render_passes | Passes::only(Pass::Translucent)
         } else {
             layer.render_passes
@@ -699,17 +705,17 @@ impl Layout<Symbol> for SymbolLayout {
     }
 
     /// A symbol layout always waits for its glyphs and images.
-    fn needs_resources(_group: &[Arc<EvaluatedLayer<Symbol>>]) -> bool {
+    fn needs_resources(_group: &[Arc<EvaluatedLayer>]) -> bool {
         true
     }
 
-    fn new(cx: &mut LayoutCx<'_, Symbol>) -> Result<Self, Error> {
-        SymbolLayout::lay_out(cx)
+    fn new(cx: &mut LayoutCx<'_>) -> Result<Self, Error> {
+        SymbolTileLayout::lay_out(cx)
     }
 
     /// With `resolved`, applies the shaping of the text that font faces
     /// draw and builds the bucket in one streaming pass over its features.
-    fn build(mut self, cx: &mut BuildCx<'_, Symbol>) -> Result<Option<SymbolBucket>, Error> {
+    fn build(mut self, cx: &mut BuildCx<'_>) -> Result<Option<SymbolBucket>, Error> {
         if self.features.is_empty() {
             return Ok(None);
         }

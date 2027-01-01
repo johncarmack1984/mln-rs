@@ -12,6 +12,11 @@ pub struct NumberArray {
 
 impl NumberArray {
     #[must_use]
+    pub const fn empty() -> Self {
+        NumberArray { values: Vec::new() }
+    }
+
+    #[must_use]
     pub fn new(values: Vec<f32>) -> Self {
         NumberArray { values }
     }

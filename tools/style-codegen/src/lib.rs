@@ -1,9 +1,8 @@
 //! Generates the property declarations in `mln-rs-style` from the style
 //! spec in v8.json.
 //!
-//! Each layer type gets a paint struct and a layout struct that derive
-//! `PropertySet`, plus a test that checks every derived table (layers, light
-//! and sky) against the spec.
+//! Each layer type gets paint and layout schemas and typed views. A shared
+//! test checks the layer, light and sky schemas against the spec.
 //!
 //! The output is checked in, and `generated_code_test` fails when it no
 //! longer matches what the generator writes.

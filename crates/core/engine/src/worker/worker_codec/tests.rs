@@ -9,7 +9,7 @@ use mln_style::conversion::{Convertible, Error as ConversionError};
 use mln_style::crs::WorldMapping;
 use mln_style::layer::dynamic::UrlOrigin;
 use mln_style::layer::{Layer, convert_layer};
-use mln_style::layers::Fill;
+use mln_style::layers::FillPaint;
 use mln_style::property::evaluation::PropertyEvaluationParameters;
 use mln_style::property::transition::{PropertyTransition, TransitionParameters};
 use mln_style::subdivision_granularity::SubdivisionGranularitySetting;
@@ -21,7 +21,7 @@ use super::worker_side::WorkerCodec;
 use super::{Encoded, TileWorkerHost, envelope, fields};
 use crate::draw::dynamic_texture_atlas::DynamicTextureAtlas;
 use crate::image::image_store::{ImageMap, ImageType};
-use crate::layer::layer_type::{ErasedEvaluatedLayer, EvaluatedLayer};
+use crate::layer::layer_type::EvaluatedLayer;
 use crate::layer::tile_layout::{Dependencies, LayoutParams, Resolved};
 use crate::map::MapMode;
 use crate::text::glyph::{GlyphFont, GlyphMap, GlyphRange};
@@ -55,12 +55,12 @@ fn convert(json: &str) -> Layer {
 
 /// A layer from its style JSON, evaluated at `z` by its render layer, as
 /// the `RenderOrchestrator` evaluates it.
-fn layer(json: &str, z: f64) -> Arc<dyn ErasedEvaluatedLayer> {
+fn layer(json: &str, z: f64) -> Arc<EvaluatedLayer> {
     layer_of(&crate::tests::registry(), json, z)
 }
 
 /// [`layer`], of the type that `registry` registers under its type's name.
-fn layer_of(registry: &crate::Registry, json: &str, z: f64) -> Arc<dyn ErasedEvaluatedLayer> {
+fn layer_of(registry: &crate::Registry, json: &str, z: f64) -> Arc<EvaluatedLayer> {
     let style = convert(json);
     let layer_type = registry.layer_type(style.style().type_name()).expect("a layer type of the registry");
     let mut render_layer = layer_type.create_render_layer(style.style()).expect("a layer of its type");
@@ -68,16 +68,16 @@ fn layer_of(registry: &crate::Registry, json: &str, z: f64) -> Arc<dyn ErasedEva
     Arc::clone(&render_layer.base().evaluated_properties)
 }
 
-fn layers(jsons: &[&str]) -> Vec<Arc<dyn ErasedEvaluatedLayer>> {
+fn layers(jsons: &[&str]) -> Vec<Arc<EvaluatedLayer>> {
     jsons.iter().map(|json| layer(json, 0.0)).collect()
 }
 
-fn style(layers: &[Arc<dyn ErasedEvaluatedLayer>]) -> Arc<SourceStyle> {
+fn style(layers: &[Arc<EvaluatedLayer>]) -> Arc<SourceStyle> {
     style_in(layers, WorldMapping::default())
 }
 
 /// [`style`], of a map drawn in `world`.
-fn style_in(layers: &[Arc<dyn ErasedEvaluatedLayer>], world: WorldMapping) -> Arc<SourceStyle> {
+fn style_in(layers: &[Arc<EvaluatedLayer>], world: WorldMapping) -> Arc<SourceStyle> {
     Arc::new(SourceStyle {
         version: 0,
         layers: layers.to_vec(),
@@ -247,16 +247,12 @@ fn comparable(result: &LayoutResult) -> [Vec<u8>; 2] {
 /// directly (in that order: decoding MLT data drops its bytes, and a tile
 /// sends its data before anything decodes it), checks that both layouts
 /// are the same, and returns the one that crossed.
-fn cross(layers: &[Arc<dyn ErasedEvaluatedLayer>], data: &TileData) -> LayoutResult {
+fn cross(layers: &[Arc<EvaluatedLayer>], data: &TileData) -> LayoutResult {
     cross_of(&crate::tests::registry(), layers, data)
 }
 
 /// [`cross`], through the codec of `registry`'s types.
-fn cross_of(
-    registry: &Arc<crate::Registry>,
-    layers: &[Arc<dyn ErasedEvaluatedLayer>],
-    data: &TileData,
-) -> LayoutResult {
+fn cross_of(registry: &Arc<crate::Registry>, layers: &[Arc<EvaluatedLayer>], data: &TileData) -> LayoutResult {
     let mut codec = ThroughCodec::of(registry);
     let style = style(layers);
     let result = lay_out(&style, data, |run| codec.run(&run)).result;
@@ -347,7 +343,7 @@ fn every_geometry_layer_type_crosses() {
     let layers: Vec<_> = layers_of_type.iter().flat_map(|(_, jsons)| jsons).map(|json| layer(json, 0.0)).collect();
     let result = cross(&layers, &tile_data());
     for (layer_id, render_data) in result.layer_render_data.iter() {
-        let sent = layers.iter().find(|layer| &layer.style().base().id == layer_id).unwrap();
+        let sent = layers.iter().find(|layer| &layer.style.base().id == layer_id).unwrap();
         assert!(std::ptr::addr_eq(render_data.layer, &raw const **sent));
         // A bucket read from a worker is new to the side that reads it.
         assert!(render_data.bucket.needs_upload());
@@ -542,7 +538,7 @@ fn properties_cross_while_a_paint_property_transitions() {
     render_layer.restyle(&TransitionParameters::new(Some(start), transition), convert(&constant).style());
     render_layer.evaluate(&at(start + Duration::from_millis(100)));
     let transitioning = Arc::clone(&render_layer.base().evaluated_properties);
-    assert!(!EvaluatedLayer::<Fill>::recover(&transitioning).unwrap().paint.fill_color.is_constant());
+    assert!(!FillPaint::new(&transitioning.paint).fill_color().is_constant());
 
     let mut codec = ThroughCodec::new();
     let style = style(std::slice::from_ref(&transitioning));
@@ -601,7 +597,7 @@ fn styles_and_layers_are_defined_once() {
 
     // Evaluated again (another zoom), the line layer's properties travel
     // again, but not the layer or its expressions, and the fill layer by key.
-    let mut line = crate::tests::render_layer(&layers[1].shared_style());
+    let mut line = crate::tests::render_layer(&layers[1].style);
     line.evaluate(&PropertyEvaluationParameters::new(1.0));
     let again = style(&[Arc::clone(&layers[0]), Arc::clone(&line.base().evaluated_properties)]);
     drop(line);
@@ -649,54 +645,6 @@ fn answers_cross_without_pixels() {
     // hundreds.
     let extra = frame_len(&resumed) - frame_len(&empty);
     assert!(extra < 256 * 40, "{extra} bytes");
-}
-
-/// Evaluated values without a wire form.
-struct Unknown(Arc<dyn mln_style::layer::ErasedLayerStyle>, Arc<dyn crate::layer::layer_type::ErasedLayerType>);
-
-impl ErasedEvaluatedLayer for Unknown {
-    fn entry(&self) -> &dyn crate::layer::layer_type::ErasedLayerType {
-        &*self.1
-    }
-    fn style(&self) -> &dyn mln_style::layer::ErasedLayerStyle {
-        &*self.0
-    }
-    fn shared_style(&self) -> Arc<dyn mln_style::layer::ErasedLayerStyle> {
-        Arc::clone(&self.0)
-    }
-    fn constants_mask(&self) -> u64 {
-        0
-    }
-    fn evaluated_dependencies(&self) -> mln_style::expression::Dependency {
-        mln_style::expression::Dependency::NONE
-    }
-    fn collect_evaluated_global_state_refs(&self, _refs: &mut VecSet<String>) {}
-    fn write(&self, w: &mut mln_wire::Writer<'_>) {
-        w.fail("no wire form".to_owned());
-    }
-}
-
-/// A job that can't be encoded defines nothing: a layer that was new in it
-/// is still defined with the next job.
-#[test]
-fn failed_jobs_define_nothing() {
-    let mut map = MapCodec::new(crate::tests::registry());
-    let fill = layer(FILL, 0.0);
-    let unknown: Arc<dyn ErasedEvaluatedLayer> = Arc::new(Unknown(
-        layer(LINE, 0.0).shared_style(),
-        crate::layer::layer_type::entry::<crate::tests::types::layers::TestFeatures<mln_style::layers::Line>>(),
-    ));
-    let failed = style(&[Arc::clone(&fill), unknown]);
-    assert!(map.encode_run(&job(&failed, DataInput::Cached(key(1)), Resolved::default())).is_err());
-
-    // Decoded without the failed job, the next one defines the layer.
-    let request = map.encode_run(&job(&style(&[fill]), DataInput::Cached(key(1)), Resolved::default())).unwrap();
-    let (_, body) = envelope::read_job_id(&request.bytes).unwrap();
-    let Job::Layout(job) = WorkerCodec::new(crate::tests::registry()).decode_job(body, request.payloads).unwrap()
-    else {
-        panic!("not a layout job");
-    };
-    assert_eq!(job.style.layers[0].style().base().id, "water");
 }
 
 /// A worker whose registry lacks a layer type that a job names fails that
@@ -923,16 +871,14 @@ fn resource_decodes_cross() {
     use mln_style::layer::{LayerTypeInfo, PropertyScope, SourceKind};
 
     use crate::RegistryBuilder;
-    use crate::layer::dynamic::{
-        DynamicLayerConfig, DynamicLayerHandler, DynamicLayerInstance, DynamicLayerType, DynamicLayerValues,
-    };
+    use crate::layer::dynamic::{DynamicLayerConfig, DynamicLayerHandler, DynamicLayerInstance, DynamicLayerType};
     use crate::layer::layer_resource::ResourceDecodeBuilder;
 
     struct WireResourceHandler;
     struct EmptyInstance;
     impl DynamicLayerInstance for EmptyInstance {}
     impl DynamicLayerHandler for WireResourceHandler {
-        fn create_instance(&self, _values: &DynamicLayerValues) -> Box<dyn DynamicLayerInstance> {
+        fn create_instance(&self, _values: &crate::layer::LayerValues) -> Box<dyn DynamicLayerInstance> {
             Box::new(EmptyInstance)
         }
 
@@ -1020,7 +966,6 @@ fn layout_resources_cross_without_reparsing() {
     use crate::RegistryBuilder;
     use crate::layer::dynamic::{
         DynamicBucket, DynamicBuildCx, DynamicLayerConfig, DynamicLayerHandler, DynamicLayerInstance, DynamicLayerType,
-        DynamicLayerValues,
     };
     use crate::layer::layer_resource::{LayoutResource, LayoutResourceKey, ResourceDecodeBuilder};
 
@@ -1030,7 +975,7 @@ fn layout_resources_cross_without_reparsing() {
     struct EmptyInstance;
     impl DynamicLayerInstance for EmptyInstance {}
     impl DynamicLayerHandler for LayoutOnlyHandler {
-        fn create_instance(&self, _values: &DynamicLayerValues) -> Box<dyn DynamicLayerInstance> {
+        fn create_instance(&self, _values: &crate::layer::LayerValues) -> Box<dyn DynamicLayerInstance> {
             Box::new(EmptyInstance)
         }
 
@@ -1175,4 +1120,37 @@ fn source_style_stays_stable_across_zoom_only_constant_paint_changes() {
     assert_eq!(s2.version, s1.version + 1);
     assert!(Arc::ptr_eq(&s2.layers[0], &s0.layers[0]));
     assert!(!Arc::ptr_eq(&s2.layers[1], &s0.layers[1]));
+}
+
+/// A dash array of a zoom step cross-fades above the step and is constant a
+/// zoom later: the tiles are laid out alike, as the draws read its value.
+#[test]
+fn source_style_stays_stable_while_a_zoom_stepped_dasharray_fades() {
+    use mln_style::layers::line_layer_properties::paint_slots;
+    use mln_style::property::EvalProp;
+
+    let json = r#"{
+        "id": "road", "type": "line", "source": "s", "source-layer": "road",
+        "paint": {"line-dasharray": ["step", ["zoom"], ["literal", [1, 1]], 10, ["literal", [2, 2]]]}
+    }"#;
+    let [before, fading, after] = [9.5, 10.5, 11.5].map(|zoom| layer(json, zoom));
+    let dashes = |layer: &EvaluatedLayer| layer.paint.slot(paint_slots::LINE_DASHARRAY).clone();
+    assert!(matches!(dashes(&before), EvalProp::Constant(_)));
+    assert!(matches!(dashes(&fading), EvalProp::CrossFaded(_)));
+    assert!(matches!(dashes(&after), EvalProp::Constant(_)));
+    for (a, b) in [(&before, &fading), (&fading, &after), (&before, &after)] {
+        assert!(dashes(a).same_for_layout(&dashes(b)));
+        assert!(dashes(b).same_for_layout(&dashes(a)));
+    }
+
+    let transforms = crate::layer::feature_transform::SourceTransforms::default();
+    let resolve = |previous: Option<&Arc<SourceStyle>>, layer: &Arc<EvaluatedLayer>| {
+        let style = Arc::clone(&before.style);
+        let layer_type = crate::tests::registry().layer_type("line").expect("the line type");
+        let layer = Arc::new(EvaluatedLayer::with_paint(style, layer.paint.clone(), layer_type));
+        SourceStyle::resolve(previous, &[layer], &transforms, None, None, "", &WorldMapping::default())
+    };
+    let first = resolve(None, &before);
+    assert!(Arc::ptr_eq(&first, &resolve(Some(&first), &fading)));
+    assert!(Arc::ptr_eq(&first, &resolve(Some(&first), &after)));
 }

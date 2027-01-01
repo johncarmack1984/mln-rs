@@ -11,7 +11,7 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 
 use mln_style::bitmap::PremultipliedImage;
-use mln_style::layer::{SourceKind, StyleLayerType};
+use mln_style::layer::SourceKind;
 
 use crate::draw::identity::SimpleIdentity;
 use crate::draw::tile_render_data::TileAtlasTextures;
@@ -28,31 +28,31 @@ use crate::tile_store::contents::GeometryContents;
 use crate::tile_store::dem::DemContents;
 use crate::tile_store::raster::{RasterContents, RasterImage};
 
-/// What a layer of the style half `T` draws from: a kind of tile and what
+/// What a layer draws from: a kind of tile and what
 /// such a tile holds for the layer, its [`Data`](Self::Data).
 #[expect(private_bounds, reason = "the engine's tile kinds are the only ones: `input::Find` seals the trait")]
-pub trait TileInput<T: StyleLayerType>: input::Find<T> + 'static {
+pub trait TileInput: input::Find + 'static {
     /// What a frame's tile holds for the layer.
     type Data<'a>: Copy;
 }
 
 /// What a frame's tile holds for a layer of the type `L`: its
 /// [`Layer::Input`]'s [`Data`](TileInput::Data).
-pub type TileData<'a, L> = <<L as Layer>::Input as TileInput<<L as Layer>::Style>>::Data<'a>;
+pub type TileData<'a, L> = <<L as Layer>::Input as TileInput>::Data<'a>;
 
 /// The tiles of a geometry source, whose features the layout `L` turns into
 /// a bucket per tile. A tile's data is its [`LayerBucket`].
 pub struct Features<L>(PhantomData<fn() -> L>);
 
-impl<T: StyleLayerType, L: Layout<T>> TileInput<T> for Features<L> {
-    type Data<'a> = LayerBucket<'a, T, L::Bucket>;
+impl<L: Layout> TileInput for Features<L> {
+    type Data<'a> = LayerBucket<'a, L::Bucket>;
 }
 
 /// No tiles, for a layer without a source, which picks what it draws
 /// itself.
 pub enum NoTiles {}
 
-impl<T: StyleLayerType> TileInput<T> for NoTiles {
+impl TileInput for NoTiles {
     type Data<'a> = std::convert::Infallible;
 }
 
@@ -60,21 +60,21 @@ impl<T: StyleLayerType> TileInput<T> for NoTiles {
 /// image in the tiles it covers. A tile's data is its [`RasterTile`].
 pub enum RasterTiles {}
 
-impl<T: StyleLayerType> TileInput<T> for RasterTiles {
+impl TileInput for RasterTiles {
     type Data<'a> = RasterTile<'a>;
 }
 
 /// The tiles of a raster-dem source. A tile's data is its DEM.
 pub enum DemTiles {}
 
-impl<T: StyleLayerType> TileInput<T> for DemTiles {
+impl TileInput for DemTiles {
     type Data<'a> = &'a DemContents;
 }
 
-/// A bucket of a layer of the type `T` in a tile's layout, of the bucket
+/// A bucket of a layer in a tile's layout, of the bucket
 /// type `B`, with the layer's values it was laid out with and the rest of
 /// what the layout's contents hold for the tile's draws.
-pub struct LayerBucket<'a, T: StyleLayerType, B> {
+pub struct LayerBucket<'a, B> {
     pub bucket: &'a B,
     /// The bucket's identity, which tells apart what layers made of it.
     pub(crate) id: SimpleIdentity,
@@ -82,35 +82,34 @@ pub struct LayerBucket<'a, T: StyleLayerType, B> {
     /// [`BucketKey`](crate::placement::BucketKey) names.
     pub bucket_index: usize,
     /// The values of the layer that the bucket was laid out with.
-    pub layer: &'a EvaluatedLayer<T>,
+    pub layer: &'a EvaluatedLayer,
     contents: &'a GeometryContents,
 }
 
-impl<T: StyleLayerType, B> Clone for LayerBucket<'_, T, B> {
+impl<B> Clone for LayerBucket<'_, B> {
     fn clone(&self) -> Self {
         *self
     }
 }
 
-impl<T: StyleLayerType, B> Copy for LayerBucket<'_, T, B> {}
+impl<B> Copy for LayerBucket<'_, B> {}
 
-impl<'a, T: StyleLayerType, B: Bucket> LayerBucket<'a, T, B> {
+impl<'a, B: Bucket> LayerBucket<'a, B> {
     /// The bucket of the layer at `index` among those `contents` laid out,
-    /// if the layout laid it out as a layer of the type `T` into a `B`.
+    /// if the layout laid it out into a `B`.
     pub(crate) fn laid(contents: &'a GeometryContents, index: usize) -> Option<Self> {
         let laid = contents.result.layer_render_data.laid(index)?;
-        let layer: &dyn std::any::Any = laid.layer;
         Some(LayerBucket {
             bucket: laid.bucket.downcast_ref::<B>()?,
             id: laid.bucket.id(),
             bucket_index: laid.bucket_index,
-            layer: layer.downcast_ref()?,
+            layer: laid.layer,
             contents,
         })
     }
 }
 
-impl<'a, T: StyleLayerType, B> LayerBucket<'a, T, B> {
+impl<'a, B> LayerBucket<'a, B> {
     /// The bucket's identity, shared across every world copy of its tile.
     #[must_use]
     pub fn id(self) -> SimpleIdentity {
@@ -232,12 +231,12 @@ pub(crate) mod input {
     use mln_wire::Reader;
 
     use super::{
-        DemTiles, Features, LayerBucket, NoTiles, RasterTile, RasterTiles, SourceKind, StyleLayerType, TileContent,
-        TileInput, ViewPlace,
+        DemTiles, Features, LayerBucket, NoTiles, RasterTile, RasterTiles, SourceKind, TileContent, TileInput,
+        ViewPlace,
     };
     use crate::layer::bucket::{ErasedBucket, Stored};
     use crate::layer::layer_drawing::MadeFrom;
-    use crate::layer::layer_type::{self, ErasedEvaluatedLayer, ErasedLayout};
+    use crate::layer::layer_type::{self, ErasedLayout, EvaluatedLayer};
     use crate::layer::layout::{Layout, LayoutParameters};
     use crate::render::pass::Passes;
     use crate::tile_store::contents::{Contents, GeometryContents};
@@ -246,13 +245,13 @@ pub(crate) mod input {
     /// hold it, the layout of a tile's features for an input that lays
     /// out, and what a frame's tile holds for a layer of it. It seals
     /// [`TileInput`].
-    pub(crate) trait Find<T: StyleLayerType> {
+    pub(crate) trait Find {
         /// The kind of source whose tiles hold the input.
         const KIND: SourceKind;
 
         /// [`Layout::needs_resources`] of `group`, for an input that lays
         /// out; false otherwise.
-        fn needs_resources(_group: &[Arc<dyn ErasedEvaluatedLayer>]) -> bool {
+        fn needs_resources(_group: &[Arc<EvaluatedLayer>]) -> bool {
             false
         }
 
@@ -261,7 +260,7 @@ pub(crate) mod input {
         /// `None` for an input that doesn't lay out. Fails for a layer of
         /// another type.
         fn create_layout(
-            _group: &[Arc<dyn ErasedEvaluatedLayer>],
+            _group: &[Arc<EvaluatedLayer>],
             _parameters: LayoutParameters<'_>,
         ) -> Result<Option<Box<dyn ErasedLayout>>, Error> {
             Ok(None)
@@ -274,80 +273,80 @@ pub(crate) mod input {
 
         /// What `contents`, a tile's layout, holds for the layer `layer_id`,
         /// for an input that lays out.
-        fn laid<'a>(_contents: &'a GeometryContents, _layer_id: &str) -> Option<<Self as TileInput<T>>::Data<'a>>
+        fn laid<'a>(_contents: &'a GeometryContents, _layer_id: &str) -> Option<<Self as TileInput>::Data<'a>>
         where
-            Self: TileInput<T>,
+            Self: TileInput,
         {
             None
         }
 
         /// What `content` holds for the layer `layer_id`, if anything, and
         /// where it is in it.
-        fn find<'a>(content: TileContent<'a>, layer_id: &str) -> Option<(<Self as TileInput<T>>::Data<'a>, ViewPlace)>
+        fn find<'a>(content: TileContent<'a>, layer_id: &str) -> Option<(<Self as TileInput>::Data<'a>, ViewPlace)>
         where
-            Self: TileInput<T>;
+            Self: TileInput;
 
         /// What `content` holds at `place`, where [`find`](Self::find)
         /// found what it holds for a layer in the same content.
-        fn at(content: TileContent<'_>, place: ViewPlace) -> Option<<Self as TileInput<T>>::Data<'_>>
+        fn at(content: TileContent<'_>, place: ViewPlace) -> Option<<Self as TileInput>::Data<'_>>
         where
-            Self: TileInput<T>;
+            Self: TileInput;
 
         /// What a layer's value of a tile that holds `data` is made from:
         /// [`TileContent::stamp`] of where the tile holds it.
-        fn made_from(data: <Self as TileInput<T>>::Data<'_>, mask: &crate::tile_store::tile_mask::TileMask) -> MadeFrom
+        fn made_from(data: <Self as TileInput>::Data<'_>, mask: &crate::tile_store::tile_mask::TileMask) -> MadeFrom
         where
-            Self: TileInput<T>;
+            Self: TileInput;
 
         /// Whether `data` is what a tile holds for the layer `layer_id`,
         /// rather than for another layer.
-        fn is_for(_data: <Self as TileInput<T>>::Data<'_>, _layer_id: &str) -> bool
+        fn is_for(_data: <Self as TileInput>::Data<'_>, _layer_id: &str) -> bool
         where
-            Self: TileInput<T>,
+            Self: TileInput,
         {
             true
         }
 
         /// The passes that `data` was laid out to draw in, which its layer
         /// draws in too; none for data that isn't laid out.
-        fn passes(_data: <Self as TileInput<T>>::Data<'_>) -> Passes
+        fn passes(_data: <Self as TileInput>::Data<'_>) -> Passes
         where
-            Self: TileInput<T>,
+            Self: TileInput,
         {
             Passes::EMPTY
         }
     }
 
-    impl<T: StyleLayerType, L: Layout<T>> Find<T> for Features<L> {
+    impl<L: Layout> Find for Features<L> {
         const KIND: SourceKind = SourceKind::Geometry;
 
-        fn needs_resources(group: &[Arc<dyn ErasedEvaluatedLayer>]) -> bool {
-            layer_type::needs_resources::<T, L>(group)
+        fn needs_resources(group: &[Arc<EvaluatedLayer>]) -> bool {
+            layer_type::needs_resources::<L>(group)
         }
 
         fn create_layout(
-            group: &[Arc<dyn ErasedEvaluatedLayer>],
+            group: &[Arc<EvaluatedLayer>],
             parameters: LayoutParameters<'_>,
         ) -> Result<Option<Box<dyn ErasedLayout>>, Error> {
-            layer_type::create_layout::<T, L>(group, parameters).map(Some)
+            layer_type::create_layout::<L>(group, parameters).map(Some)
         }
 
         fn read_bucket(r: &mut Reader<'_>) -> Option<Box<dyn ErasedBucket>> {
             Some(Box::new(Stored::new(<L::Bucket as mln_wire::Wire>::read(r)?)))
         }
 
-        fn laid<'a>(contents: &'a GeometryContents, layer_id: &str) -> Option<<Self as TileInput<T>>::Data<'a>> {
+        fn laid<'a>(contents: &'a GeometryContents, layer_id: &str) -> Option<<Self as TileInput>::Data<'a>> {
             LayerBucket::laid(contents, contents.result.layer_render_data.find(layer_id)?)
         }
 
-        fn find<'a>(content: TileContent<'a>, layer_id: &str) -> Option<(<Self as TileInput<T>>::Data<'a>, ViewPlace)> {
+        fn find<'a>(content: TileContent<'a>, layer_id: &str) -> Option<(<Self as TileInput>::Data<'a>, ViewPlace)> {
             let TileContent::Tile(contents) = content else { return None };
             let contents = contents.geometry()?;
             let index = contents.result.layer_render_data.find(layer_id)?;
             Some((LayerBucket::laid(contents, index)?, ViewPlace::Laid(index)))
         }
 
-        fn at(content: TileContent<'_>, place: ViewPlace) -> Option<<Self as TileInput<T>>::Data<'_>> {
+        fn at(content: TileContent<'_>, place: ViewPlace) -> Option<<Self as TileInput>::Data<'_>> {
             let ViewPlace::Laid(index) = place else {
                 debug_assert!(false, "a tile's own contents' place for a laid-out layer");
                 return None;
@@ -356,33 +355,27 @@ pub(crate) mod input {
             LayerBucket::laid(contents.geometry()?, index)
         }
 
-        fn made_from(
-            data: <Self as TileInput<T>>::Data<'_>,
-            _mask: &crate::tile_store::tile_mask::TileMask,
-        ) -> MadeFrom {
+        fn made_from(data: <Self as TileInput>::Data<'_>, _mask: &crate::tile_store::tile_mask::TileMask) -> MadeFrom {
             (data.id, [0, 0])
         }
 
-        fn is_for(data: <Self as TileInput<T>>::Data<'_>, layer_id: &str) -> bool {
+        fn is_for(data: <Self as TileInput>::Data<'_>, layer_id: &str) -> bool {
             data.layer.style.id == layer_id
         }
 
-        fn passes(data: <Self as TileInput<T>>::Data<'_>) -> Passes {
+        fn passes(data: <Self as TileInput>::Data<'_>) -> Passes {
             L::render_passes(data.layer, data.bucket)
         }
     }
 
-    impl<T: StyleLayerType> Find<T> for RasterTiles {
+    impl Find for RasterTiles {
         const KIND: SourceKind = SourceKind::Raster;
 
-        fn find<'a>(
-            content: TileContent<'a>,
-            _layer_id: &str,
-        ) -> Option<(<Self as TileInput<T>>::Data<'a>, ViewPlace)> {
-            Some((<Self as Find<T>>::at(content, ViewPlace::Own)?, ViewPlace::Own))
+        fn find<'a>(content: TileContent<'a>, _layer_id: &str) -> Option<(<Self as TileInput>::Data<'a>, ViewPlace)> {
+            Some((<Self as Find>::at(content, ViewPlace::Own)?, ViewPlace::Own))
         }
 
-        fn at(content: TileContent<'_>, place: ViewPlace) -> Option<<Self as TileInput<T>>::Data<'_>> {
+        fn at(content: TileContent<'_>, place: ViewPlace) -> Option<<Self as TileInput>::Data<'_>> {
             debug_assert_eq!(place, ViewPlace::Own, "a laid-out layer's place for a tile's own contents");
             match content {
                 TileContent::Tile(Contents::Raster(raster)) => Some(RasterTile::Tile(raster)),
@@ -391,10 +384,7 @@ pub(crate) mod input {
             }
         }
 
-        fn made_from(
-            data: <Self as TileInput<T>>::Data<'_>,
-            mask: &crate::tile_store::tile_mask::TileMask,
-        ) -> MadeFrom {
+        fn made_from(data: <Self as TileInput>::Data<'_>, mask: &crate::tile_store::tile_mask::TileMask) -> MadeFrom {
             match data {
                 RasterTile::Tile(raster) => raster.stamp(mask),
                 RasterTile::Image(image) => image.stamp(),
@@ -402,17 +392,14 @@ pub(crate) mod input {
         }
     }
 
-    impl<T: StyleLayerType> Find<T> for DemTiles {
+    impl Find for DemTiles {
         const KIND: SourceKind = SourceKind::RasterDem;
 
-        fn find<'a>(
-            content: TileContent<'a>,
-            _layer_id: &str,
-        ) -> Option<(<Self as TileInput<T>>::Data<'a>, ViewPlace)> {
-            Some((<Self as Find<T>>::at(content, ViewPlace::Own)?, ViewPlace::Own))
+        fn find<'a>(content: TileContent<'a>, _layer_id: &str) -> Option<(<Self as TileInput>::Data<'a>, ViewPlace)> {
+            Some((<Self as Find>::at(content, ViewPlace::Own)?, ViewPlace::Own))
         }
 
-        fn at(content: TileContent<'_>, place: ViewPlace) -> Option<<Self as TileInput<T>>::Data<'_>> {
+        fn at(content: TileContent<'_>, place: ViewPlace) -> Option<<Self as TileInput>::Data<'_>> {
             debug_assert_eq!(place, ViewPlace::Own, "a laid-out layer's place for a tile's own contents");
             match content {
                 TileContent::Tile(Contents::Dem(dem)) => Some(dem),
@@ -420,32 +407,23 @@ pub(crate) mod input {
             }
         }
 
-        fn made_from(
-            data: <Self as TileInput<T>>::Data<'_>,
-            mask: &crate::tile_store::tile_mask::TileMask,
-        ) -> MadeFrom {
+        fn made_from(data: <Self as TileInput>::Data<'_>, mask: &crate::tile_store::tile_mask::TileMask) -> MadeFrom {
             data.stamp(mask)
         }
     }
 
-    impl<T: StyleLayerType> Find<T> for NoTiles {
+    impl Find for NoTiles {
         const KIND: SourceKind = SourceKind::None;
 
-        fn find<'a>(
-            _content: TileContent<'a>,
-            _layer_id: &str,
-        ) -> Option<(<Self as TileInput<T>>::Data<'a>, ViewPlace)> {
+        fn find<'a>(_content: TileContent<'a>, _layer_id: &str) -> Option<(<Self as TileInput>::Data<'a>, ViewPlace)> {
             None
         }
 
-        fn at(_content: TileContent<'_>, _place: ViewPlace) -> Option<<Self as TileInput<T>>::Data<'_>> {
+        fn at(_content: TileContent<'_>, _place: ViewPlace) -> Option<<Self as TileInput>::Data<'_>> {
             None
         }
 
-        fn made_from(
-            data: <Self as TileInput<T>>::Data<'_>,
-            _mask: &crate::tile_store::tile_mask::TileMask,
-        ) -> MadeFrom {
+        fn made_from(data: <Self as TileInput>::Data<'_>, _mask: &crate::tile_store::tile_mask::TileMask) -> MadeFrom {
             match data {}
         }
     }

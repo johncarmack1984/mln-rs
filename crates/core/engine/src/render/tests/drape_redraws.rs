@@ -1067,7 +1067,7 @@ fn a_repaint_requested_during_prepare_preserves_coverage_and_refines_on_time() {
     use crate::layer::OnTerrain;
     use crate::layer::dynamic::{
         DynamicFrameTile, DynamicLayerConfig, DynamicLayerHandler, DynamicLayerInstance, DynamicLayerType,
-        DynamicLayerValues, DynamicPrepareCx,
+        DynamicPrepareCx,
     };
 
     #[derive(Clone, Copy)]
@@ -1076,7 +1076,7 @@ fn a_repaint_requested_during_prepare_preserves_coverage_and_refines_on_time() {
     }
 
     impl DynamicLayerHandler for Overlay {
-        fn create_instance(&self, _: &DynamicLayerValues) -> Box<dyn DynamicLayerInstance> {
+        fn create_instance(&self, _: &crate::layer::LayerValues) -> Box<dyn DynamicLayerInstance> {
             Box::new(*self)
         }
     }

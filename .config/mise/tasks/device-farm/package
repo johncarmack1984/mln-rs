@@ -109,13 +109,9 @@ metadata = json.loads((work / "metadata.json").read_text())
 root = pathlib.Path(metadata["workspace_root"])
 packages = {package["id"]: package for package in metadata["packages"]}
 binaries = []
-# Host-only compile tests (trybuild invokes `cargo`) that nextest's
-# `[profile.target]` excludes in .config/nextest.toml.
-skip_binaries = {"mln-rs-style::property_set_derive"}
 for binary in json.loads((work / "binaries.json").read_text())["rust-binaries"].values():
-    # Not proc-macros' tests, which are built for the host, nor excluded
-    # host-only test binaries.
-    if binary["build-platform"] != "target" or binary["binary-id"] in skip_binaries:
+    # Not proc-macros' tests, which are built for the host.
+    if binary["build-platform"] != "target":
         continue
     path = pathlib.Path(binary["binary-path"])
     # MH_DYLIB, as tools/ios-test-host/linker links it.

@@ -72,7 +72,7 @@ fn cleared_and_probed(gpu: &mut dyn Gpu, context: &mut Context) -> Result<Vec<u8
         ..CameraOptions::default()
     });
     assert!(transform.view().is_globe());
-    let frame = Frame::new(transform.view(), false, None);
+    let frame = Frame::of_view(transform.view());
     let (mut clip_masks, mut layer_composite) = (ClipMasks::default(), LayerComposite::default());
     let target = PaintTarget {
         pixel_ratio: 1.0,

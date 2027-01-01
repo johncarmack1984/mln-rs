@@ -1,9 +1,9 @@
 //! Sky fog for ground and standing layers.
 
 use mln_style::color::Color;
+use mln_style::sky::SkyPaint;
 
 use crate::camera::{VerticalPerspectiveProjection, View};
-use crate::render::sky::EvaluatedSky;
 
 /// Frame-wide inputs to the fragment shader's `mln_fog` helper.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -47,13 +47,13 @@ impl Fog {
 ///
 /// At low pitch the far plane sits just beyond the top of the viewport,
 /// so fade in from 60° to 70° to avoid fogging nearby ground.
-pub(crate) fn evaluate(sky: Option<&EvaluatedSky>, view: &View) -> Fog {
+pub(crate) fn evaluate(sky: Option<SkyPaint<'_>>, view: &View) -> Fog {
     let Some(sky) = sky else {
         return Fog::NONE;
     };
     let pitch = view.upright_pitch_and_roll().0.to_degrees();
     let mut opacity = ((pitch - 60.0) / 10.0).clamp(0.0, 1.0);
-    let ground_blend = sky.fog_ground_blend.uniform().clamp(0.0, 1.0);
+    let ground_blend = sky.fog_ground_blend().clamp(0.0, 1.0);
     if opacity <= 0.0 || ground_blend >= 1.0 {
         return Fog::NONE;
     }
@@ -64,7 +64,7 @@ pub(crate) fn evaluate(sky: Option<&EvaluatedSky>, view: &View) -> Fog {
     if globe > 0.0 {
         let camera = view.globe_camera_position().length();
         let altitude = super::sky_pass::atmosphere_altitude_blend(camera - 1.0);
-        let atmosphere = sky.atmosphere_blend.uniform().clamp(0.0, 1.0).max(sky.resolved_atmosphere_rim_blend());
+        let atmosphere = sky.atmosphere_blend().clamp(0.0, 1.0).max(sky.resolved_atmosphere_rim_blend());
         let visible = (1.0 - altitude) * (1.0 - altitude * f64::from(atmosphere));
 
         // The ray to the limb is tangent to the surface. When the center
@@ -78,7 +78,7 @@ pub(crate) fn evaluate(sky: Option<&EvaluatedSky>, view: &View) -> Fog {
                 // Curved ground can extend into the flat sky. Continue
                 // its gradient past the flat far plane, fading its slope
                 // as the flat horizon gives way to the globe's limb.
-                let band = f64::from(*sky.sky_horizon_blend.uniform()) * f64::from(view.size().height) * 0.5;
+                let band = f64::from(sky.sky_horizon_blend()) * f64::from(view.size().height) * 0.5;
                 let scale = (1.0 - globe) / band.max(1e-6);
                 let normal = view.up_the_map() * scale;
                 sky_gradient =
@@ -94,13 +94,13 @@ pub(crate) fn evaluate(sky: Option<&EvaluatedSky>, view: &View) -> Fog {
     }
     let opacity = opacity as f32;
     Fog {
-        fog_color: linear(sky.fog_color.uniform(), opacity),
-        horizon_color: linear(sky.horizon_color.uniform(), opacity),
-        sky_color: sky.sky_color.uniform().to_premultiplied().map(|v| v * opacity),
+        fog_color: linear(sky.fog_color(), opacity),
+        horizon_color: linear(sky.horizon_color(), opacity),
+        sky_color: sky.sky_color().to_premultiplied().map(|v| v * opacity),
         sky_gradient,
         depth_range: range.map(|v| v as f32),
         ground_blend,
-        horizon_blend: sky.horizon_fog_blend.uniform().clamp(0.0, 1.0),
+        horizon_blend: sky.horizon_fog_blend().clamp(0.0, 1.0),
     }
 }
 
@@ -118,7 +118,7 @@ fn blend_depth_ranges(flat: [f64; 2], curved: [f64; 2], t: f64) -> [f64; 2] {
 
 /// `color` in linear sRGB components through a gamma of 2.2, premultiplied by
 /// its alpha times `opacity`.
-fn linear(color: &Color, opacity: f32) -> [f32; 4] {
+fn linear(color: Color, opacity: f32) -> [f32; 4] {
     let [r, g, b, a] = color.to_srgb();
     let alpha = a * opacity;
     if alpha <= 0.0 {
@@ -132,22 +132,28 @@ mod tests {
     use approx::assert_abs_diff_eq;
     use mln_style::MapProjection;
     use mln_style::geo::UnwrappedLatLng;
-    use mln_style::property::evaluated::Evaluated;
+    use mln_style::property::{EvalProp, EvaluatedProperties};
     use mln_style::size::Size;
+    use mln_style::sky::slots;
 
     use super::*;
     use crate::camera::{CameraLimits, TransformState, ViewProjection};
+    use crate::render::sky::evaluated_sky;
 
     /// A sky of a translucent orange fog that starts halfway through the
     /// depth, toward a blue horizon from 0.8.
-    fn sky() -> EvaluatedSky {
-        EvaluatedSky {
-            fog_color: Evaluated::Constant(Color::rgba(1.0, 0.5, 0.0, 0.5)),
-            horizon_color: Evaluated::Constant(Color::rgba(0.0, 0.0, 1.0, 1.0)),
-            fog_ground_blend: Evaluated::Constant(0.5),
-            horizon_fog_blend: Evaluated::Constant(0.8),
-            ..EvaluatedSky::default()
-        }
+    fn sky_with(overrides: impl IntoIterator<Item = (usize, EvalProp)>) -> EvaluatedProperties {
+        let base = [
+            (slots::FOG_COLOR, EvalProp::constant(Color::rgba(1.0, 0.5, 0.0, 0.5))),
+            (slots::HORIZON_COLOR, EvalProp::constant(Color::rgba(0.0, 0.0, 1.0, 1.0))),
+            (slots::FOG_GROUND_BLEND, EvalProp::constant(0.5_f32)),
+            (slots::HORIZON_FOG_BLEND, EvalProp::constant(0.8_f32)),
+        ];
+        evaluated_sky(base.into_iter().chain(overrides))
+    }
+
+    fn sky() -> EvaluatedProperties {
+        sky_with([])
     }
 
     /// A view of terrain pitched `pitch` degrees, its center 1 km up.
@@ -181,7 +187,7 @@ mod tests {
         for (sky, pitch, projection, expected) in cases {
             let mut state = pitched(pitch);
             state.set_projection(projection.clone());
-            let fog = evaluate(sky.as_ref(), state.view());
+            let fog = evaluate(sky.as_ref().map(SkyPaint::new), state.view());
             match expected {
                 Some(opacity) => assert_abs_diff_eq!(fog.horizon_color[3], opacity, epsilon = 1e-6),
                 None => assert_eq!(Fog::NONE, fog, "pitch {pitch}, {projection:?}"),
@@ -193,20 +199,19 @@ mod tests {
     /// unpremultiplying it.
     #[test]
     fn a_transparent_fog_color_has_no_color() {
-        let sky = EvaluatedSky { fog_color: Evaluated::Constant(Color::default()), ..sky() };
-        assert_eq!([0.0; 4], evaluate(Some(&sky), pitched(75.0).view()).fog_color);
+        let sky = sky_with([(slots::FOG_COLOR, EvalProp::constant(Color::default()))]);
+        assert_eq!([0.0; 4], evaluate(Some(SkyPaint::new(&sky)), pitched(75.0).view()).fog_color);
     }
 
     /// The blends are clamped to 0..=1, since the style's sky passes on
     /// whatever its expressions evaluate to.
     #[test]
     fn the_blends_are_clamped_to_0_and_1() {
-        let sky = EvaluatedSky {
-            fog_ground_blend: Evaluated::Constant(-0.5),
-            horizon_fog_blend: Evaluated::Constant(1.5),
-            ..sky()
-        };
-        let fog = evaluate(Some(&sky), pitched(75.0).view());
+        let sky = sky_with([
+            (slots::FOG_GROUND_BLEND, EvalProp::constant(-0.5_f32)),
+            (slots::HORIZON_FOG_BLEND, EvalProp::constant(1.5_f32)),
+        ]);
+        let fog = evaluate(Some(SkyPaint::new(&sky)), pitched(75.0).view());
         assert_eq!((0.0, 1.0), (fog.ground_blend, fog.horizon_blend));
     }
 }

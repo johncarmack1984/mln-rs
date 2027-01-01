@@ -7,6 +7,8 @@ pub struct Rotation {
 }
 
 impl Rotation {
+    pub const ZERO: Self = Self { angle: 0.0 };
+
     #[must_use]
     pub fn new(angle: f64) -> Self {
         Rotation { angle: crate::math::wrap(angle, 0.0, Self::PERIOD) }

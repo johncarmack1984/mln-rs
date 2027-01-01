@@ -11,7 +11,6 @@ fn convert(json: &str) -> Result<Projection, String> {
 }
 
 use crate::feature::Value;
-use crate::property::table::Kind;
 
 fn definition(name: &str) -> ProjectionDefinition {
     ProjectionDefinition::new(name)
@@ -144,7 +143,7 @@ fn a_registered_projection_is_its_name() {
     projection.set_name("globe").unwrap();
     assert_eq!(Some("globe"), projection.plain_name());
 
-    projection.set_type(PropertyValue::Constant(definition("globe")));
+    projection.set_type(ProjectionKind::Constant(definition("globe")));
     assert_eq!(Some("globe"), projection.plain_name());
     assert_eq!(Value::String("globe".to_owned()), *projection.property("type").value());
 

@@ -32,16 +32,16 @@ use mln_plugin::{
     TextureFormat, TextureSlot as PluginTextureSlot, TextureWrap, TileId, Vec2 as PluginVec2,
     VertexBinding as PluginVertexBinding, VertexBuffer as PluginVertexBuffer,
 };
+use mln_style::collections::VecMap;
 use mln_style::color::Color;
 use mln_style::crs::GroundFrame;
 use mln_style::feature::Identifier;
 use mln_style::geo::{LatLng, WrapMode};
 use mln_style::geometry::FeatureType;
-use mln_style::layer::ErasedLayerStyle;
-use mln_style::layer::dynamic::{DynamicDefault, DynamicEvaluated, DynamicMapValue};
+use mln_style::property::{EvalProp, PropertySpec, Scalar, ScalarType, ValueKind};
 use mln_style::tile_id::CanonicalTileID;
 use mln_style::time::Instant;
-use mln_style::types::{AlignmentType, CirclePitchScaleType, LayerBlendType, TranslateAnchorType};
+use mln_style::types::{AlignmentType, CirclePitchScaleType, LayerBlendType, Rotation, TranslateAnchorType};
 
 use crate::draw::draws::SubLayer;
 use crate::draw::ground::GroundHeights;
@@ -49,7 +49,7 @@ use crate::draw::{
     Depth, Draw, DrawRange, IndexBuffer, Mesh, Target, Texture, VertexAttribute, VertexBinding, VertexBuffer,
 };
 use crate::layer::binders::PaintAttributes;
-use crate::layer::dynamic::DynamicEvaluatedLayer;
+use crate::layer::layer_type::EvaluatedLayer as LayerEvaluation;
 use crate::layer::render_layer::{DynamicPlacementParams, Evaluation};
 use crate::map::MapMode;
 use crate::placement::Overlap;
@@ -658,222 +658,216 @@ pub fn validate_vertex_bytes(bytes: &[u8], vertex_count: usize, stride: u32) -> 
 
 // EvaluatedLayer backends
 
-#[must_use]
-pub fn eval_paint_is_constant(layer: &DynamicEvaluatedLayer, slot: u32) -> bool {
-    layer.paint.get(slot as usize).is_some_and(DynamicEvaluated::is_constant)
+/// The spec and value of the paint property at `slot` of `layer`, if it is
+/// a property of `kind` and not a map.
+fn paint_at(layer: &LayerEvaluation, slot: u32, kind: ValueKind) -> Option<(&PropertySpec, &EvalProp)> {
+    let slot = slot as usize;
+    let spec = layer.style.schema().paint.get(slot).filter(|spec| spec.kind == kind && !spec.is_map())?;
+    Some((spec, layer.paint.get(slot)?))
 }
 
-pub fn eval_paint_f32(layer: &DynamicEvaluatedLayer, slot: u32) -> PluginResult<f32> {
-    layer
-        .paint
-        .get(slot as usize)
-        .and_then(DynamicEvaluated::uniform_float)
+/// The value for every feature of the paint property at `slot` of `layer`,
+/// a property of `T`.
+fn uniform_at<T: ScalarType>(layer: &LayerEvaluation, slot: u32) -> Option<T> {
+    paint_at(layer, slot, T::KIND)?.1.uniform_scalar().and_then(T::from_scalar)
+}
+
+/// The constant of the paint property at `slot` of `layer`, a property of
+/// `T`, or `fallback` where it differs by feature. `name` names `T` for
+/// the error of a property of another type.
+fn constant_or_at<T: ScalarType>(layer: &LayerEvaluation, slot: u32, fallback: T, name: &str) -> PluginResult<T> {
+    if layer.paint.get(slot as usize).is_none() {
+        return Err(PluginError::invalid_argument(format!("paint slot {slot} out of range")));
+    }
+    let (_, value) = paint_at(layer, slot, T::KIND)
+        .ok_or_else(|| PluginError::invalid_argument(format!("paint slot {slot} is not a {name} property")))?;
+    Ok(value.as_constant_scalar().and_then(T::from_scalar).unwrap_or(fallback))
+}
+
+/// The name of the variant `value` of an enum property of `spec`.
+fn enum_name(spec: &PropertySpec, value: &Scalar) -> Option<String> {
+    let index = value.as_enum_index()?;
+    spec.enum_spec.as_ref()?.name(index).map(str::to_owned)
+}
+
+#[must_use]
+pub fn eval_paint_is_constant(layer: &LayerEvaluation, slot: u32) -> bool {
+    layer.paint.get(slot as usize).is_some_and(EvalProp::is_constant)
+}
+
+pub fn eval_paint_f32(layer: &LayerEvaluation, slot: u32) -> PluginResult<f32> {
+    uniform_at(layer, slot)
         .ok_or_else(|| PluginError::invalid_argument(format!("paint slot {slot} is not a float property")))
 }
 
-pub fn eval_paint_f32_constant_or(layer: &DynamicEvaluatedLayer, slot: u32, fallback: f32) -> PluginResult<f32> {
-    let prop = layer
-        .paint
-        .get(slot as usize)
-        .ok_or_else(|| PluginError::invalid_argument(format!("paint slot {slot} out of range")))?;
-    if prop.as_float().is_none() {
-        return Err(PluginError::invalid_argument(format!("paint slot {slot} is not a float property")));
-    }
-    Ok(prop.constant_or_float(fallback))
+pub fn eval_paint_f32_constant_or(layer: &LayerEvaluation, slot: u32, fallback: f32) -> PluginResult<f32> {
+    constant_or_at(layer, slot, fallback, "float")
 }
 
-pub fn eval_paint_bool(layer: &DynamicEvaluatedLayer, slot: u32) -> PluginResult<bool> {
-    layer
-        .paint
-        .get(slot as usize)
-        .and_then(DynamicEvaluated::uniform_bool)
+pub fn eval_paint_bool(layer: &LayerEvaluation, slot: u32) -> PluginResult<bool> {
+    uniform_at(layer, slot)
         .ok_or_else(|| PluginError::invalid_argument(format!("paint slot {slot} is not a bool property")))
 }
 
-pub fn eval_paint_color(layer: &DynamicEvaluatedLayer, slot: u32) -> PluginResult<PluginColor> {
-    layer
-        .paint
-        .get(slot as usize)
-        .and_then(DynamicEvaluated::uniform_color)
+pub fn eval_paint_color(layer: &LayerEvaluation, slot: u32) -> PluginResult<PluginColor> {
+    uniform_at(layer, slot)
         .map(from_color)
         .ok_or_else(|| PluginError::invalid_argument(format!("paint slot {slot} is not a color property")))
 }
 
 pub fn eval_paint_color_constant_or(
-    layer: &DynamicEvaluatedLayer,
+    layer: &LayerEvaluation,
     slot: u32,
     fallback: PluginColor,
 ) -> PluginResult<PluginColor> {
-    let prop = layer
-        .paint
-        .get(slot as usize)
-        .ok_or_else(|| PluginError::invalid_argument(format!("paint slot {slot} out of range")))?;
-    if prop.as_color().is_none() {
-        return Err(PluginError::invalid_argument(format!("paint slot {slot} is not a color property")));
-    }
-    Ok(from_color(prop.constant_or_color(to_color(fallback))))
+    constant_or_at(layer, slot, to_color(fallback), "color").map(from_color)
 }
 
-pub fn eval_paint_vec2(layer: &DynamicEvaluatedLayer, slot: u32) -> PluginResult<PluginVec2> {
-    let [x, y] = layer
-        .paint
-        .get(slot as usize)
-        .and_then(DynamicEvaluated::uniform_vec2)
+pub fn eval_paint_vec2(layer: &LayerEvaluation, slot: u32) -> PluginResult<PluginVec2> {
+    let [x, y] = uniform_at(layer, slot)
         .ok_or_else(|| PluginError::invalid_argument(format!("paint slot {slot} is not a vec2 property")))?;
     Ok(PluginVec2::new(x, y))
 }
 
-pub fn eval_paint_lat_lng(layer: &DynamicEvaluatedLayer, slot: u32) -> PluginResult<PluginLatLng> {
-    layer
-        .paint
-        .get(slot as usize)
-        .and_then(DynamicEvaluated::uniform_lat_lng)
+pub fn eval_paint_lat_lng(layer: &LayerEvaluation, slot: u32) -> PluginResult<PluginLatLng> {
+    uniform_at(layer, slot)
         .map(from_lat_lng)
         .ok_or_else(|| PluginError::invalid_argument(format!("paint slot {slot} is not a lat_lng property")))
 }
 
-pub fn eval_paint_rotation_degrees(layer: &DynamicEvaluatedLayer, slot: u32) -> PluginResult<f32> {
-    layer
-        .paint
-        .get(slot as usize)
-        .and_then(DynamicEvaluated::uniform_rotation)
+pub fn eval_paint_rotation_degrees(layer: &LayerEvaluation, slot: u32) -> PluginResult<f32> {
+    uniform_at::<Rotation>(layer, slot)
         .map(|r| r.angle() as f32)
         .ok_or_else(|| PluginError::invalid_argument(format!("paint slot {slot} is not a rotation property")))
 }
 
-pub fn eval_paint_str(layer: &DynamicEvaluatedLayer, slot: u32) -> PluginResult<&str> {
-    layer
-        .paint
-        .get(slot as usize)
-        .and_then(|v| v.uniform_str())
-        .ok_or_else(|| PluginError::invalid_argument(format!("paint slot {slot} is not a string/enum property")))
+pub fn eval_paint_str(layer: &LayerEvaluation, slot: u32) -> PluginResult<&str> {
+    let uniform = |kind| {
+        let (spec, value) = paint_at(layer, slot, kind)?;
+        Some((spec, value.uniform_scalar()?))
+    };
+    let label = match uniform(ValueKind::String) {
+        Some((_, value)) => value.as_str(),
+        None => uniform(ValueKind::Enum).and_then(|(spec, value)| {
+            let index = value.as_enum_index()?;
+            spec.enum_spec.as_ref()?.name(index)
+        }),
+    };
+    label.ok_or_else(|| PluginError::invalid_argument(format!("paint slot {slot} is not a string/enum property")))
 }
 
-pub fn eval_paint_enum(layer: &DynamicEvaluatedLayer, slot: u32) -> PluginResult<u32> {
-    let idx = slot as usize;
-    let desc = layer
-        .style
-        .dynamic_type()
-        .paint_property(idx)
-        .ok_or_else(|| PluginError::invalid_argument(format!("paint slot {slot} out of range")))?;
-    let DynamicDefault::Enum { variants, default } = &desc.default else {
-        return Err(PluginError::invalid_argument(format!("paint slot {slot} is not an enum property")));
-    };
-    layer
-        .paint
-        .get(idx)
-        .and_then(|v| v.enum_index(variants, *default))
+pub fn eval_paint_enum(layer: &LayerEvaluation, slot: u32) -> PluginResult<u32> {
+    if layer.style.schema().paint.get(slot as usize).is_none() {
+        return Err(PluginError::invalid_argument(format!("paint slot {slot} out of range")));
+    }
+    paint_at(layer, slot, ValueKind::Enum)
+        .and_then(|(_, value)| value.uniform_scalar()?.as_enum_index())
+        .map(u32::from)
         .ok_or_else(|| PluginError::invalid_argument(format!("paint slot {slot} is not an enum property")))
 }
 
-fn paint_map_at(
-    layer: &DynamicEvaluatedLayer,
-    slot: u32,
-) -> PluginResult<&DynamicMapValue<mln_style::property::stage::PossiblyEvaluated>> {
+/// The spec and entries of the map property at `slot` of `layer`.
+fn paint_map_at(layer: &LayerEvaluation, slot: u32) -> PluginResult<(&PropertySpec, &VecMap<String, EvalProp>)> {
+    let index = slot as usize;
     layer
+        .style
+        .schema()
         .paint
-        .get(slot as usize)
-        .and_then(DynamicEvaluated::as_map)
+        .get(index)
+        .filter(|spec| spec.is_map())
+        .zip(layer.paint.get(index).and_then(EvalProp::as_map))
         .ok_or_else(|| PluginError::invalid_argument(format!("paint slot {slot} is not a map property")))
 }
 
-pub fn eval_paint_map_keys(layer: &DynamicEvaluatedLayer, slot: u32) -> PluginResult<Vec<String>> {
-    Ok(paint_map_at(layer, slot)?.keys())
+/// The constant of the entry `key` of the map property at `slot` of
+/// `layer`, a map of `kind`, if it is constant. `name` names `kind` for the
+/// error of a map of another type.
+fn map_constant_at<'a>(
+    layer: &'a LayerEvaluation,
+    slot: u32,
+    key: &str,
+    kinds: &[ValueKind],
+    name: &str,
+) -> PluginResult<(&'a PropertySpec, Option<&'a Scalar>)> {
+    let (spec, map) = paint_map_at(layer, slot)?;
+    if !kinds.contains(&spec.kind) {
+        return Err(PluginError::invalid_argument(format!("paint slot {slot} is not a {name} map property")));
+    }
+    Ok((spec, map.get(key).and_then(EvalProp::as_constant_scalar)))
+}
+
+/// [`map_constant_at`] of a map of `T`.
+fn map_constant<T: ScalarType>(layer: &LayerEvaluation, slot: u32, key: &str, name: &str) -> PluginResult<Option<T>> {
+    let (_, value) = map_constant_at(layer, slot, key, &[T::KIND], name)?;
+    Ok(value.and_then(T::from_scalar))
+}
+
+pub fn eval_paint_map_keys(layer: &LayerEvaluation, slot: u32) -> PluginResult<Vec<String>> {
+    Ok(paint_map_at(layer, slot)?.1.keys().cloned().collect())
 }
 
 #[must_use]
-pub fn eval_paint_map_is_constant(layer: &DynamicEvaluatedLayer, slot: u32, key: &str) -> bool {
-    layer.paint.get(slot as usize).is_none_or(|v| v.map_is_constant(key))
+pub fn eval_paint_map_is_constant(layer: &LayerEvaluation, slot: u32, key: &str) -> bool {
+    layer
+        .paint
+        .get(slot as usize)
+        .and_then(EvalProp::as_map)
+        .and_then(|map| map.get(key))
+        .is_none_or(EvalProp::is_constant)
 }
 
-pub fn eval_paint_map_f32(layer: &DynamicEvaluatedLayer, slot: u32, key: &str) -> PluginResult<Option<f32>> {
-    let DynamicMapValue::Float(m) = paint_map_at(layer, slot)? else {
-        return Err(PluginError::invalid_argument(format!("paint slot {slot} is not a float map property")));
-    };
-    Ok(m.constant(key))
+pub fn eval_paint_map_f32(layer: &LayerEvaluation, slot: u32, key: &str) -> PluginResult<Option<f32>> {
+    map_constant(layer, slot, key, "float")
 }
 
-pub fn eval_paint_map_bool(layer: &DynamicEvaluatedLayer, slot: u32, key: &str) -> PluginResult<Option<bool>> {
-    let DynamicMapValue::Bool(m) = paint_map_at(layer, slot)? else {
-        return Err(PluginError::invalid_argument(format!("paint slot {slot} is not a bool map property")));
-    };
-    Ok(m.constant(key))
+pub fn eval_paint_map_bool(layer: &LayerEvaluation, slot: u32, key: &str) -> PluginResult<Option<bool>> {
+    map_constant(layer, slot, key, "bool")
 }
 
-pub fn eval_paint_map_color(layer: &DynamicEvaluatedLayer, slot: u32, key: &str) -> PluginResult<Option<PluginColor>> {
-    let DynamicMapValue::Color(m) = paint_map_at(layer, slot)? else {
-        return Err(PluginError::invalid_argument(format!("paint slot {slot} is not a color map property")));
-    };
-    Ok(m.constant(key).filter(|c| *c != Color::NONE).map(from_color))
+pub fn eval_paint_map_color(layer: &LayerEvaluation, slot: u32, key: &str) -> PluginResult<Option<PluginColor>> {
+    Ok(map_constant::<Color>(layer, slot, key, "color")?.filter(|c| *c != Color::NONE).map(from_color))
 }
 
-pub fn eval_paint_map_vec2(layer: &DynamicEvaluatedLayer, slot: u32, key: &str) -> PluginResult<Option<PluginVec2>> {
-    let DynamicMapValue::Vec2(m) = paint_map_at(layer, slot)? else {
-        return Err(PluginError::invalid_argument(format!("paint slot {slot} is not a vec2 map property")));
-    };
-    Ok(m.constant(key).map(|[x, y]| PluginVec2::new(x, y)))
+pub fn eval_paint_map_vec2(layer: &LayerEvaluation, slot: u32, key: &str) -> PluginResult<Option<PluginVec2>> {
+    Ok(map_constant::<[f32; 2]>(layer, slot, key, "vec2")?.map(|[x, y]| PluginVec2::new(x, y)))
 }
 
-pub fn eval_paint_map_lat_lng(
-    layer: &DynamicEvaluatedLayer,
-    slot: u32,
-    key: &str,
-) -> PluginResult<Option<PluginLatLng>> {
-    let DynamicMapValue::LatLng(m) = paint_map_at(layer, slot)? else {
-        return Err(PluginError::invalid_argument(format!("paint slot {slot} is not a lat_lng map property")));
-    };
-    Ok(m.constant(key).map(from_lat_lng))
+pub fn eval_paint_map_lat_lng(layer: &LayerEvaluation, slot: u32, key: &str) -> PluginResult<Option<PluginLatLng>> {
+    Ok(map_constant::<LatLng>(layer, slot, key, "lat_lng")?.map(from_lat_lng))
 }
 
-pub fn eval_paint_map_rotation_degrees(
-    layer: &DynamicEvaluatedLayer,
-    slot: u32,
-    key: &str,
-) -> PluginResult<Option<f32>> {
-    let DynamicMapValue::Rotation(m) = paint_map_at(layer, slot)? else {
-        return Err(PluginError::invalid_argument(format!("paint slot {slot} is not a rotation map property")));
-    };
-    Ok(m.constant(key).map(|r| r.angle() as f32))
+pub fn eval_paint_map_rotation_degrees(layer: &LayerEvaluation, slot: u32, key: &str) -> PluginResult<Option<f32>> {
+    Ok(map_constant::<Rotation>(layer, slot, key, "rotation")?.map(|r| r.angle() as f32))
 }
 
-pub fn eval_paint_map_string(layer: &DynamicEvaluatedLayer, slot: u32, key: &str) -> PluginResult<Option<String>> {
-    let (DynamicMapValue::String(m) | DynamicMapValue::Enum(m)) = paint_map_at(layer, slot)? else {
-        return Err(PluginError::invalid_argument(format!("paint slot {slot} is not a string/enum map property")));
-    };
-    Ok(m.constant(key))
+pub fn eval_paint_map_string(layer: &LayerEvaluation, slot: u32, key: &str) -> PluginResult<Option<String>> {
+    let (spec, value) = map_constant_at(layer, slot, key, &[ValueKind::String, ValueKind::Enum], "string/enum")?;
+    Ok(value.and_then(|value| match spec.kind {
+        ValueKind::Enum => enum_name(spec, value),
+        _ => value.as_str().map(str::to_owned),
+    }))
 }
 
-pub fn eval_paint_map_enum(layer: &DynamicEvaluatedLayer, slot: u32, key: &str) -> PluginResult<Option<u32>> {
-    let idx = slot as usize;
-    let desc = layer
-        .style
-        .dynamic_type()
-        .paint_property(idx)
-        .ok_or_else(|| PluginError::invalid_argument(format!("paint slot {slot} out of range")))?;
-    let DynamicDefault::Map(inner) = &desc.default else {
-        return Err(PluginError::invalid_argument(format!("paint slot {slot} is not an enum map property")));
-    };
-    let DynamicDefault::Enum { variants, default } = inner.as_ref() else {
-        return Err(PluginError::invalid_argument(format!("paint slot {slot} is not an enum map property")));
-    };
-    let DynamicMapValue::Enum(m) = paint_map_at(layer, slot)? else {
-        return Err(PluginError::invalid_argument(format!("paint slot {slot} is not an enum map property")));
-    };
-    Ok(m.constant(key).map(|s| variants.iter().position(|v| v.as_ref() == s).map_or(*default, |i| i as u32)))
+pub fn eval_paint_map_enum(layer: &LayerEvaluation, slot: u32, key: &str) -> PluginResult<Option<u32>> {
+    if layer.style.schema().paint.get(slot as usize).is_none() {
+        return Err(PluginError::invalid_argument(format!("paint slot {slot} out of range")));
+    }
+    let (_, value) = map_constant_at(layer, slot, key, &[ValueKind::Enum], "enum")?;
+    Ok(value.and_then(Scalar::as_enum_index).map(u32::from))
 }
 
-/// Wrapper backing both owned (`Arc<DynamicEvaluatedLayer>`, supporting
-/// `as_any` for `Tile::paint_attributes`) and borrowed (`&DynamicEvaluatedLayer`)
+/// Wrapper backing both owned (`Arc<LayerEvaluation>`, supporting
+/// `as_any` for `Tile::paint_attributes`) and borrowed (`&LayerEvaluation`)
 /// evaluated layers through a single [`EvaluatedLayerBackend`] implementation.
 pub(super) struct EngineEvaluatedLayer<T> {
     pub(super) inner: T,
 }
 
-pub(super) type EngineArcEvaluatedLayer = EngineEvaluatedLayer<Arc<DynamicEvaluatedLayer>>;
-pub(super) type EngineRefEvaluatedLayer<'a> = EngineEvaluatedLayer<&'a DynamicEvaluatedLayer>;
+pub(super) type EngineArcEvaluatedLayer = EngineEvaluatedLayer<Arc<LayerEvaluation>>;
+pub(super) type EngineRefEvaluatedLayer<'a> = EngineEvaluatedLayer<&'a LayerEvaluation>;
 
 pub(super) trait EvaluatedLayerHolder {
-    fn layer(&self) -> &DynamicEvaluatedLayer;
+    fn layer(&self) -> &LayerEvaluation;
     fn as_any_holder(_wrapper: &EngineEvaluatedLayer<Self>) -> Option<&dyn Any>
     where
         Self: Sized,
@@ -882,8 +876,8 @@ pub(super) trait EvaluatedLayerHolder {
     }
 }
 
-impl EvaluatedLayerHolder for Arc<DynamicEvaluatedLayer> {
-    fn layer(&self) -> &DynamicEvaluatedLayer {
+impl EvaluatedLayerHolder for Arc<LayerEvaluation> {
+    fn layer(&self) -> &LayerEvaluation {
         self
     }
     fn as_any_holder(wrapper: &EngineEvaluatedLayer<Self>) -> Option<&dyn Any> {
@@ -891,8 +885,8 @@ impl EvaluatedLayerHolder for Arc<DynamicEvaluatedLayer> {
     }
 }
 
-impl EvaluatedLayerHolder for &DynamicEvaluatedLayer {
-    fn layer(&self) -> &DynamicEvaluatedLayer {
+impl EvaluatedLayerHolder for &LayerEvaluation {
+    fn layer(&self) -> &LayerEvaluation {
         self
     }
 }

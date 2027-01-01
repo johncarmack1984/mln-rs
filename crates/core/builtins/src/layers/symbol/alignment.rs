@@ -1,7 +1,6 @@
 //! How a label's glyphs or icon align with the map or the viewport.
 
-use mln_style::layers::symbol_layer_properties::SymbolLayoutProperties;
-use mln_style::property::stage::PossiblyEvaluated;
+use mln_style::layers::SymbolLayout;
 use mln_style::types::{AlignmentType, SymbolPlacementType, TextRotationAlignmentType};
 
 /// What a label aligns with: the map or the viewport.
@@ -22,13 +21,13 @@ impl LabelAlignment {
     /// The alignment of the text of `layout`, whose `auto` alignments the
     /// layout resolved.
     #[must_use]
-    pub(crate) fn text(layout: &SymbolLayoutProperties<PossiblyEvaluated>) -> Self {
+    pub(crate) fn text(layout: SymbolLayout<'_>) -> Self {
         LabelAlignment {
-            pitch: match *layout.text_pitch_alignment.uniform() {
+            pitch: match layout.text_pitch_alignment() {
                 AlignmentType::Map => Alignment::Map,
                 AlignmentType::Viewport | AlignmentType::Auto => Alignment::Viewport,
             },
-            rotation: match *layout.text_rotation_alignment.uniform() {
+            rotation: match layout.text_rotation_alignment() {
                 TextRotationAlignmentType::Map => Alignment::Map,
                 _ => Alignment::Viewport,
             },
@@ -39,8 +38,8 @@ impl LabelAlignment {
     /// they pitch as `icon-pitch-alignment` says, or where that is `auto`,
     /// as they rotate.
     #[must_use]
-    pub(crate) fn icon(layout: &SymbolLayoutProperties<PossiblyEvaluated>, rotation: Alignment) -> Self {
-        let pitch = match *layout.icon_pitch_alignment.uniform() {
+    pub(crate) fn icon(layout: SymbolLayout<'_>, rotation: Alignment) -> Self {
+        let pitch = match layout.icon_pitch_alignment() {
             AlignmentType::Map => Alignment::Map,
             AlignmentType::Viewport => Alignment::Viewport,
             AlignmentType::Auto => rotation,

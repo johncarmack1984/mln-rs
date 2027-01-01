@@ -5,6 +5,7 @@ use mln_gfx::gpu::{Gpu, Scissor, ShaderKey};
 use mln_gfx::projection_variant::ProjectionVariant;
 use mln_gfx::{AttributeDataType, DepthMaskType, DrawMode, Size};
 use mln_style::color::Color;
+use mln_style::sky::SkyPaint;
 
 use crate::camera::View;
 use crate::draw::context::Context;
@@ -16,7 +17,6 @@ use crate::draw::range::DrawRange;
 use crate::draw::vertex_attribute::Uniforms;
 use crate::render::light::GroundLight;
 use crate::render::paint_parameters::PaintParameters;
-use crate::render::sky::EvaluatedSky;
 use crate::render::static_data::RenderStaticData;
 use crate::shaders::programs;
 use crate::shaders::ubo::{AtmospherePropsUBO, SkyPropsUBO};
@@ -193,7 +193,7 @@ pub(super) fn atmosphere_altitude_blend(altitude: f64) -> f64 {
     x * x * (3.0 - 2.0 * x)
 }
 
-fn color_components(color: &Color) -> [f32; 4] {
+fn color_components(color: Color) -> [f32; 4] {
     color.to_premultiplied()
 }
 
@@ -240,7 +240,7 @@ impl SkyPass {
         &mut self,
         gpu: &mut dyn Gpu,
         parameters: &mut PaintParameters<'_>,
-        evaluated: Option<&EvaluatedSky>,
+        evaluated: Option<SkyPaint<'_>>,
     ) {
         let state = parameters.view();
         let viewport_size = parameters.renderable_size;
@@ -260,12 +260,12 @@ impl SkyPass {
         let globe_camera = state.is_globe().then(|| state.globe_camera_position());
         let camera_altitude = globe_camera.map(|camera| camera.length() - 1.0);
         let altitude_fade = camera_altitude.map_or(0.0, atmosphere_altitude_blend) as f32;
-        let surface_blend = evaluated.atmosphere_blend.uniform().clamp(0.0, 1.0) * altitude_fade;
+        let surface_blend = evaluated.atmosphere_blend().clamp(0.0, 1.0) * altitude_fade;
         let rim_blend = evaluated.resolved_atmosphere_rim_blend() * altitude_fade;
         let sky_atmosphere_blend = surface_blend.max(rim_blend);
 
-        let sky_color = color_components(evaluated.sky_color.uniform());
-        let horizon_color = color_components(evaluated.horizon_color.uniform());
+        let sky_color = color_components(evaluated.sky_color());
+        let horizon_color = color_components(evaluated.horizon_color());
         let horizon_distance = state.sky_horizon() * f64::from(pixel_ratio);
         let normal_dvec = state.up_the_map();
 
@@ -303,7 +303,7 @@ impl SkyPass {
                 horizon,
                 horizon_normal: normal,
                 viewport_size: [viewport_size.width as f32, viewport_size.height as f32],
-                sky_horizon_blend: *evaluated.sky_horizon_blend.uniform() * viewport_size.height as f32 * 0.5,
+                sky_horizon_blend: evaluated.sky_horizon_blend() * viewport_size.height as f32 * 0.5,
                 sky_blend,
                 inv_view_projection: inv_view_projection.as_mat4().to_cols_array(),
                 globe_center: globe_center.to_array(),
@@ -318,11 +318,10 @@ impl SkyPass {
         let surface_blend = surface_blend * sky_blend;
         let rim_blend = rim_blend * sky_blend;
         let halo_fade = altitude_fade * sky_blend;
-        let halo_raw = color_components(evaluated.atmosphere_halo_color.uniform());
+        let halo_raw = color_components(evaluated.atmosphere_halo_color());
         let halo_color =
             [halo_raw[0] * halo_fade, halo_raw[1] * halo_fade, halo_raw[2] * halo_fade, halo_raw[3] * halo_fade];
-        let halo_size =
-            if halo_color[3] > 0.0 { evaluated.atmosphere_halo_size.uniform().clamp(0.0, 0.5) } else { 0.0 };
+        let halo_size = if halo_color[3] > 0.0 { evaluated.atmosphere_halo_size().clamp(0.0, 0.5) } else { 0.0 };
         let has_rayleigh = surface_blend > 0.0 || rim_blend > 0.0;
         let has_halo = halo_color[3] > 0.0 && halo_size > 0.0;
         let extra_radius = (if has_rayleigh { ATMOSPHERE_HEIGHT } else { 0.0 }).max(f64::from(halo_size));
@@ -387,12 +386,14 @@ mod tests {
     use std::f64::consts::PI;
 
     use mln_style::geo::UnwrappedLatLng;
-    use mln_style::property::evaluated::Evaluated;
+    use mln_style::property::EvalProp;
+    use mln_style::sky::slots;
     use rstest::rstest;
 
     use super::*;
     use crate::camera::{NorthOrientation, TransformState, ViewProjection};
     use crate::geo::EdgeInsets;
+    use crate::render::sky::evaluated_sky;
 
     #[rstest]
     #[case::horizon_at_top_edge(Scissor { x: 0, y: 0, width: 512, height: 512 }, (0.0, 1.0), 256.0, None)]
@@ -530,13 +531,12 @@ mod tests {
         use crate::render::layer_composite::LayerComposite;
         use crate::render::paint_parameters::PaintTarget;
 
-        let sky = EvaluatedSky {
-            sky_color: Evaluated::Constant(Color::rgba(0.2, 0.4, 0.8, alpha)),
-            horizon_color: Evaluated::Constant(Color::rgba(0.8, 0.9, 1.0, alpha)),
-            sky_horizon_blend: Evaluated::Constant(0.5),
-            atmosphere_blend: Evaluated::Constant(1.0),
-            ..EvaluatedSky::default()
-        };
+        let sky = evaluated_sky([
+            (slots::SKY_COLOR, EvalProp::constant(Color::rgba(0.2, 0.4, 0.8, alpha))),
+            (slots::HORIZON_COLOR, EvalProp::constant(Color::rgba(0.8, 0.9, 1.0, alpha))),
+            (slots::SKY_HORIZON_BLEND, EvalProp::constant(0.5_f32)),
+            (slots::ATMOSPHERE_BLEND, EvalProp::constant(1.0_f32)),
+        ]);
 
         crate::tests::with_context(|gpu, context| {
             let size = Size::new(512, 512);
@@ -558,9 +558,9 @@ mod tests {
             }
             state.set_pitch(pitch_deg.to_radians());
 
-            let frame = Frame::new(state.view(), false, None);
+            let frame = Frame::of_view(state.view());
             let mut params = PaintParameters::new(context, &mut clip_masks, &mut layer_composite, &frame, target);
-            sky_pass.update(gpu, &mut params, Some(&sky));
+            sky_pass.update(gpu, &mut params, Some(SkyPaint::new(&sky)));
 
             assert_eq!(sky_pass.sky.scissor.is_some(), expect_sky);
             if let Some(scissor) = sky_pass.sky.scissor {
@@ -599,30 +599,28 @@ mod tests {
                 scissor_rect: Scissor::whole(size),
                 composites_with_frame_depth: false,
             };
-            let frame = Frame::new(state.view(), false, None);
+            let frame = Frame::of_view(state.view());
 
             // Interior blend 0 + rim blend 1 still draws the Rayleigh limb.
-            let rim_only = EvaluatedSky {
-                atmosphere_blend: Evaluated::Constant(0.0),
-                atmosphere_rim_blend: Evaluated::Constant(1.0),
-                atmosphere_halo_color: Evaluated::Constant(Color::rgba(0.0, 0.0, 0.0, 0.0)),
-                atmosphere_halo_size: Evaluated::Constant(0.08),
-                ..EvaluatedSky::default()
-            };
+            let rim_only = evaluated_sky([
+                (slots::ATMOSPHERE_BLEND, EvalProp::constant(0.0_f32)),
+                (slots::ATMOSPHERE_RIM_BLEND, EvalProp::constant(1.0_f32)),
+                (slots::ATMOSPHERE_HALO_COLOR, EvalProp::constant(Color::rgba(0.0, 0.0, 0.0, 0.0))),
+                (slots::ATMOSPHERE_HALO_SIZE, EvalProp::constant(0.08_f32)),
+            ]);
             let mut params = PaintParameters::new(context, &mut clip_masks, &mut layer_composite, &frame, target);
-            sky_pass.update(gpu, &mut params, Some(&rim_only));
+            sky_pass.update(gpu, &mut params, Some(SkyPaint::new(&rim_only)));
             let rim_scissor = sky_pass.atmosphere.scissor.expect("rim-only should draw atmosphere");
 
             // Adding an 8% halo widens the scissor beyond the 1.57% Rayleigh shell.
-            let with_halo = EvaluatedSky {
-                atmosphere_blend: Evaluated::Constant(0.0),
-                atmosphere_rim_blend: Evaluated::Constant(0.0),
-                atmosphere_halo_color: Evaluated::Constant(Color::rgba(0.4, 0.7, 1.0, 0.5)),
-                atmosphere_halo_size: Evaluated::Constant(0.08),
-                ..EvaluatedSky::default()
-            };
+            let with_halo = evaluated_sky([
+                (slots::ATMOSPHERE_BLEND, EvalProp::constant(0.0_f32)),
+                (slots::ATMOSPHERE_RIM_BLEND, EvalProp::constant(0.0_f32)),
+                (slots::ATMOSPHERE_HALO_COLOR, EvalProp::constant(Color::rgba(0.4, 0.7, 1.0, 0.5))),
+                (slots::ATMOSPHERE_HALO_SIZE, EvalProp::constant(0.08_f32)),
+            ]);
             let mut params = PaintParameters::new(context, &mut clip_masks, &mut layer_composite, &frame, target);
-            sky_pass.update(gpu, &mut params, Some(&with_halo));
+            sky_pass.update(gpu, &mut params, Some(SkyPaint::new(&with_halo)));
             let halo_scissor = sky_pass.atmosphere.scissor.expect("halo-only should draw atmosphere");
             assert!(
                 halo_scissor.width > rim_scissor.width && halo_scissor.height > rim_scissor.height,

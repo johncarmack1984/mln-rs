@@ -13,8 +13,7 @@ pub(crate) use mln_engine::placement::{CollisionBoundaries, IntersectStatus, pro
 use mln_engine::query::IndexedSubfeature;
 use mln_engine::text::constants::ONE_EM;
 use mln_style::geometry::Point;
-use mln_style::layers::symbol_layer_properties::SymbolLayoutProperties;
-use mln_style::property::stage::PossiblyEvaluated;
+use mln_style::layers::SymbolLayout;
 use mln_style::types::IconOverlapType;
 
 use super::collision_feature::{CollisionBox, CollisionFeature, LineCollision};
@@ -29,14 +28,14 @@ use crate::layers::symbol::projection::{
 
 /// The overlap of a symbol layer's text: its `text-overlap`, or its
 /// `text-allow-overlap` when `text-overlap` isn't set.
-pub(crate) fn text_overlap(layout: &SymbolLayoutProperties<PossiblyEvaluated>) -> Overlap {
-    overlap(*layout.text_overlap.uniform(), *layout.text_allow_overlap.uniform())
+pub(crate) fn text_overlap(layout: SymbolLayout<'_>) -> Overlap {
+    overlap(layout.text_overlap(), layout.text_allow_overlap())
 }
 
 /// The overlap of a symbol layer's icon: its `icon-overlap`, or its
 /// `icon-allow-overlap` when `icon-overlap` isn't set.
-pub(crate) fn icon_overlap(layout: &SymbolLayoutProperties<PossiblyEvaluated>) -> Overlap {
-    overlap(*layout.icon_overlap.uniform(), *layout.icon_allow_overlap.uniform())
+pub(crate) fn icon_overlap(layout: SymbolLayout<'_>) -> Overlap {
+    overlap(layout.icon_overlap(), layout.icon_allow_overlap())
 }
 
 fn overlap(overlap: IconOverlapType, allow_overlap: bool) -> Overlap {

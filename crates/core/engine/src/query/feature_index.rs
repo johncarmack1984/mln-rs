@@ -111,7 +111,7 @@ impl QueryRegion<'_> {
     #[must_use]
     pub fn data<L: crate::layer::Layer>(&self, layer_id: &str) -> Option<crate::layer::TileData<'_, L>> {
         use crate::layer::tile_input::input::Find;
-        <L::Input as Find<L::Style>>::laid(self.contents, layer_id)
+        <L::Input as Find>::laid(self.contents, layer_id)
     }
 
     /// The height of the ground under `point` of the tile, in meters; 0

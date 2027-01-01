@@ -1,12 +1,14 @@
 use std::sync::Arc;
 
-use crate::conversion::to_value::make_style_property;
+use crate::collections::VecSet;
+use crate::conversion::to_value::ValueFactory;
 use crate::conversion::{Convertible, Error};
 use crate::crs::{Crs, MERCATOR, WorldMapping};
-use crate::expression::{EvaluationContext, Functions, GlobalStateMap};
-use crate::property::convert::{ParseOptions, check_elevation, convert_property_value};
-use crate::property::table::StyleProperty;
-use crate::property::value::{PropertyValue, StyleValue as _};
+use crate::expression::{
+    Dependency, EvaluationContext, Expr, Functions, GlobalStateMap, Value, ValueConverter, collect_global_state_refs,
+};
+use crate::property::convert::{ParseOptions, ParsedTyped, check_elevation, parse_typed_value};
+use crate::property::schema::{Kind, StyleProperty};
 use crate::subdivision_granularity::SubdivisionGranularitySetting;
 use crate::types::{
     ProjectionDefinition, ProjectionName, is_interpolable_projection_name, is_plain_only_projection_name,
@@ -116,6 +118,90 @@ impl MapProjection {
     }
 }
 
+/// Expression-valued `projection.type`.
+#[derive(Clone, Debug)]
+pub struct ProjectionExpr {
+    expression: Arc<Expr>,
+    default_value: Option<Value>,
+    captured_global_state: Option<Arc<GlobalStateMap>>,
+    global_state_refs: Option<Arc<VecSet<String>>>,
+}
+
+impl PartialEq for ProjectionExpr {
+    fn eq(&self, other: &Self) -> bool {
+        let same_gs = match (&self.captured_global_state, &other.captured_global_state) {
+            (None, None) => true,
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a == b,
+            _ => false,
+        };
+        same_gs
+            && self.default_value == other.default_value
+            && (Arc::ptr_eq(&self.expression, &other.expression) || self.expression == other.expression)
+    }
+}
+
+impl ProjectionExpr {
+    fn new(expression: Arc<Expr>, default_value: Option<Value>) -> Self {
+        let global_state_refs = if expression.has(Dependency::GLOBAL_STATE) {
+            let mut refs = VecSet::new();
+            collect_global_state_refs(expression.as_ref(), &mut refs);
+            Some(Arc::new(refs))
+        } else {
+            None
+        };
+        Self { expression, default_value, captured_global_state: None, global_state_refs }
+    }
+
+    #[must_use]
+    pub fn expression(&self) -> &Expr {
+        self.expression.as_ref()
+    }
+
+    #[must_use]
+    pub fn is_zoom_constant(&self) -> bool {
+        !self.expression.has(Dependency::ZOOM)
+    }
+
+    fn evaluate(&self, zoom: f64) -> ProjectionDefinition {
+        let context = EvaluationContext::new(zoom).with_global_state(self.captured_global_state.as_deref());
+        ProjectionDefinition::evaluate(&self.expression, &context)
+            .or_else(|| self.default_value.as_ref().and_then(ProjectionDefinition::from_expression_value))
+            .unwrap_or_default()
+    }
+}
+
+/// Value of the style's `projection.type` property.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum ProjectionKind {
+    #[default]
+    Undefined,
+    Constant(ProjectionDefinition),
+    Expression(ProjectionExpr),
+}
+
+impl ProjectionKind {
+    #[must_use]
+    pub const fn is_undefined(&self) -> bool {
+        matches!(self, Self::Undefined)
+    }
+
+    #[must_use]
+    pub fn as_constant(&self) -> Option<&ProjectionDefinition> {
+        match self {
+            Self::Constant(def) => Some(def),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub fn as_expression(&self) -> Option<&ProjectionExpr> {
+        match self {
+            Self::Expression(expr) => Some(expr),
+            _ => None,
+        }
+    }
+}
+
 /// The style's root `projection` object.
 ///
 /// Its `type` is a projection name, the `globe` preset, or a transition or
@@ -125,7 +211,7 @@ impl MapProjection {
 /// never inside transitions or expressions.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Projection {
-    kind: PropertyValue<ProjectionDefinition>,
+    kind: ProjectionKind,
 }
 
 impl Projection {
@@ -156,7 +242,11 @@ impl Projection {
         if name != "type" {
             return StyleProperty::default();
         }
-        make_style_property(&self.kind)
+        match &self.kind {
+            ProjectionKind::Undefined => StyleProperty::default(),
+            ProjectionKind::Constant(def) => StyleProperty::new(def.make_value(), Kind::Constant),
+            ProjectionKind::Expression(expr) => StyleProperty::new(expr.expression.serialize(), Kind::Expression),
+        }
     }
 
     #[must_use]
@@ -167,12 +257,12 @@ impl Projection {
     /// The `type` property value: undefined (defaults to `mercator`), a
     /// constant [`ProjectionDefinition`], or an expression.
     #[must_use]
-    pub fn kind(&self) -> PropertyValue<ProjectionDefinition> {
+    pub fn kind(&self) -> ProjectionKind {
         self.kind.clone()
     }
 
     /// Sets `type` to a constant projection definition or an expression.
-    pub fn set_type(&mut self, kind: PropertyValue<ProjectionDefinition>) {
+    pub fn set_type(&mut self, kind: ProjectionKind) {
         self.kind = kind;
     }
 
@@ -196,7 +286,7 @@ impl Projection {
                  namespaced name with a colon or dot"
             )));
         }
-        self.kind = PropertyValue::Constant(ProjectionDefinition::new(name));
+        self.kind = ProjectionKind::Constant(ProjectionDefinition::new(name));
         Ok(())
     }
 
@@ -204,7 +294,7 @@ impl Projection {
     /// global state property when `name` is `None`.
     #[must_use]
     pub(crate) fn reads_global_state(&self, name: Option<&str>) -> bool {
-        let refs = self.kind.as_expression().and_then(|expression| expression.global_state_refs());
+        let refs = self.kind.as_expression().and_then(|e| e.global_state_refs.as_deref());
         match (refs, name) {
             (None, _) => false,
             (Some(_), None) => true,
@@ -215,8 +305,10 @@ impl Projection {
     /// Makes [`evaluate`](Self::evaluate) read `global-state` from
     /// `global_state`.
     pub(crate) fn capture_global_state(&mut self, global_state: &Arc<GlobalStateMap>) {
-        if let Some(expression) = self.kind.as_expression_mut() {
-            expression.capture_global_state(Some(Arc::clone(global_state)));
+        if let ProjectionKind::Expression(expr) = &mut self.kind
+            && expr.expression.has(Dependency::GLOBAL_STATE)
+        {
+            expr.captured_global_state = Some(Arc::clone(global_state));
         }
     }
 
@@ -242,11 +334,9 @@ impl Projection {
     #[must_use]
     pub fn evaluate(&self, zoom: f64) -> ProjectionDefinition {
         let definition = match &self.kind {
-            PropertyValue::Undefined => Projection::default_type(),
-            PropertyValue::Constant(definition) => definition.clone(),
-            PropertyValue::Expression(expression) => {
-                expression.evaluate(&EvaluationContext::new(zoom), Projection::default_type())
-            }
+            ProjectionKind::Undefined => Projection::default_type(),
+            ProjectionKind::Constant(definition) => definition.clone(),
+            ProjectionKind::Expression(expression) => expression.evaluate(zoom),
         };
         definition.at_zoom(zoom)
     }
@@ -259,20 +349,26 @@ impl Projection {
             && !is_interpolable_projection_name(&name)
             && is_plain_only_projection_name(&name)
         {
-            self.kind = PropertyValue::Constant(ProjectionDefinition::new(name));
+            self.kind = ProjectionKind::Constant(ProjectionDefinition::new(name));
             return Some(());
         }
-        let kind = convert_property_value::<ProjectionDefinition>(
+        let parsed = parse_typed_value::<ProjectionDefinition>(
             value,
-            error,
             ParseOptions { allow_data_expressions: false, convert_tokens: false, interpolated: true },
             functions,
+            error,
         )?;
-        if let Err(elevation) = check_elevation(kind.dependencies(), false) {
-            *error = elevation;
-            return None;
+        match parsed {
+            ParsedTyped::Undefined => self.kind = ProjectionKind::Undefined,
+            ParsedTyped::Constant(def) => self.kind = ProjectionKind::Constant(def),
+            ParsedTyped::Expression { expr, default } => {
+                if let Err(elevation) = check_elevation(expr.dependencies(), false) {
+                    *error = elevation;
+                    return None;
+                }
+                self.kind = ProjectionKind::Expression(ProjectionExpr::new(expr, default));
+            }
         }
-        self.set_type(kind);
         Some(())
     }
 }

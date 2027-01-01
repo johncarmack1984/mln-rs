@@ -13,6 +13,11 @@ pub struct ColorArray {
 
 impl ColorArray {
     #[must_use]
+    pub const fn empty() -> Self {
+        ColorArray { values: Vec::new() }
+    }
+
+    #[must_use]
     pub fn new(values: Vec<Color>) -> Self {
         ColorArray { values }
     }

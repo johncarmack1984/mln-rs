@@ -15,7 +15,7 @@ use crate::Registry;
 use crate::layer::bucket::ErasedBucket;
 use crate::layer::feature_transform::SourceTransforms;
 use crate::layer::layer_resource::LayoutResource;
-use crate::layer::layer_type::ErasedEvaluatedLayer;
+use crate::layer::layer_type::EvaluatedLayer;
 use crate::query::feature_index::FeatureIndex;
 use crate::tile::cut::SharedAncestor;
 use crate::tile_store::contents::{LayoutBuckets, LayoutResult};
@@ -27,21 +27,21 @@ use crate::worker::job::SourceStyle;
 pub(crate) struct SharedEvaluatedLayer;
 
 impl shared::Kind for SharedEvaluatedLayer {
-    type Value = dyn ErasedEvaluatedLayer;
+    type Value = EvaluatedLayer;
 
-    fn write(layer: &dyn ErasedEvaluatedLayer, w: &mut Writer<'_>) {
-        mln_wire::write_str(w, layer.style().type_name());
+    fn write(layer: &EvaluatedLayer, w: &mut Writer<'_>) {
+        mln_wire::write_str(w, layer.style.type_name());
         layer.write(w);
     }
 
-    fn read(r: &mut Reader<'_>) -> Option<Arc<dyn ErasedEvaluatedLayer>> {
+    fn read(r: &mut Reader<'_>) -> Option<Arc<EvaluatedLayer>> {
         let name = mln_wire::read_str(r)?;
         let layer_type = match r.context::<Registry>() {
             None => Err("a layer without a registry to resolve its type against"),
             Some(registry) => registry.layer_type(name).ok_or("unknown layer type"),
         };
         match layer_type {
-            Ok(layer_type) => layer_type.read_evaluated(r),
+            Ok(layer_type) => EvaluatedLayer::read(layer_type, r).map(Arc::new),
             Err(message) => r.fail(message),
         }
     }
@@ -193,7 +193,7 @@ impl Context for Tables {
 
 /// A bucket and the ids of the layers that render it with the properties
 /// they were laid out with.
-type RenderedBucket<'a> = (&'a dyn ErasedBucket, Vec<(&'a String, &'a Arc<dyn ErasedEvaluatedLayer>)>);
+type RenderedBucket<'a> = (&'a dyn ErasedBucket, Vec<(&'a String, &'a Arc<EvaluatedLayer>)>);
 
 impl LayoutResult {
     /// Each bucket with the layers that render it, in layer id order.

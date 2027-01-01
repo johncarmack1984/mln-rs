@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use mln_style::Style;
 use mln_style::expression::functions::{DynamicEvaluator, DynamicOverload, Params, register_builtin_functions};
 use mln_style::expression::{Dependency, EvaluationContext, EvaluationResult, Expr, Type, Value};
-use mln_style::layer::{LayerTypeInfo, NoProperties, SourceKind, StyleLayerType};
-use mln_style::property::stage::{PropertySet, Stage, Transitionable};
+use mln_style::layer::{SourceKind, StyleLayerType};
+use mln_style::property::{ConstDefault, LayerSchema, PropertyFlags, PropertySpec, Scalar, ValueKind};
 use mln_style::size::Size;
 use parking_lot::Mutex;
 
@@ -21,21 +21,27 @@ use crate::layer::{EvaluateCx, Evaluation, FrameTile, Layer, LayerValues, NoTile
 use crate::map::MapMode;
 use crate::render::update_parameters::{HostExpressionEpochs, UpdateParameters};
 
-#[derive(Clone, Debug, Default, PartialEq, PropertySet)]
-#[property_set(paint)]
-struct ProbePaint<S: Stage = Transitionable> {
-    #[property(default = 0.0_f32)]
-    probe_value: S::Of<f32>,
-}
+static PROBE_PAINT: [PropertySpec; 1] =
+    [PropertySpec::paint("probe-value", ValueKind::Float, ConstDefault::Value(Scalar::Float(0.0)))
+        .with_flags(PropertyFlags::INTERPOLATED.union(PropertyFlags::TRANSITIONS))];
+static PROBE_PAINT_BY_NAME: [u8; 1] = [0];
+static PROBE_SCHEMA: LayerSchema = mln_style::static_layer_schema!(
+    "test.expr-probe",
+    SourceKind::None,
+    true,
+    &PROBE_PAINT,
+    &PROBE_PAINT_BY_NAME,
+    &[],
+    &[],
+);
 
+#[derive(Default)]
 struct ProbeStyle;
 
 impl StyleLayerType for ProbeStyle {
-    const INFO: LayerTypeInfo = LayerTypeInfo::borrowed("test.expr-probe", SourceKind::None, true);
-
-    type LayoutProperties = NoProperties;
-    type PaintProperties = ProbePaint;
-    type Extra = ();
+    fn schema(&self) -> &LayerSchema {
+        &PROBE_SCHEMA
+    }
 }
 
 #[derive(Default)]
@@ -54,12 +60,12 @@ impl Layer for ProbeLayer {
     type Input = NoTiles;
     type Tile = ();
 
-    fn new(values: &LayerValues<Self::Style>) -> Self {
+    fn new(values: &LayerValues) -> Self {
         ProbeLayer { id: values.style.id.clone() }
     }
 
-    fn evaluate(&mut self, cx: EvaluateCx<'_, Self>) -> Evaluation {
-        let val = *cx.evaluated.paint.probe_value.uniform();
+    fn evaluate(&mut self, cx: EvaluateCx<'_>) -> Evaluation {
+        let val: f32 = cx.evaluated.paint.slot(0).uniform_copy();
         RECORDED.lock().values.push((self.id.clone(), val));
         Evaluation::TRANSLUCENT
     }

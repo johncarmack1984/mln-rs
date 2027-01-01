@@ -4,7 +4,7 @@ use mln_engine::layer::{BuildCx, Layout, LayoutCx};
 use mln_style::error::Error;
 use mln_style::feature::GeometryTileFeature as _;
 use mln_style::geometry::FeatureType;
-use mln_style::layers::Heatmap;
+use mln_style::layers::HeatmapLayoutStyle;
 use mln_style::types::HeatmapGeometryModeType;
 
 use super::shape::{Shape, ShapeBucket};
@@ -15,24 +15,28 @@ pub(crate) struct HeatmapLayout {
     features: Vec<usize>,
 }
 
-impl Layout<Heatmap> for HeatmapLayout {
+impl Layout for HeatmapLayout {
     type Bucket = HeatmapBucket;
 
-    fn new(cx: &mut LayoutCx<'_, Heatmap>) -> Result<Self, Error> {
+    fn new(cx: &mut LayoutCx<'_>) -> Result<Self, Error> {
         let tile_layer = cx.source_layer()?;
         let context = cx.filter_context();
         let selection = cx.select(&tile_layer, context);
         Ok(HeatmapLayout { features: selection.indexes(&tile_layer)? })
     }
 
-    fn build(self, cx: &mut BuildCx<'_, Heatmap>) -> Result<Option<HeatmapBucket>, Error> {
+    fn build(self, cx: &mut BuildCx<'_>) -> Result<Option<HeatmapBucket>, Error> {
         let source_layer = cx.source_layer()?;
         let mut bucket = HeatmapBucket { paint_property_binders: cx.binders(), ..HeatmapBucket::default() };
 
         let mode = cx
             .layers()
             .first()
-            .and_then(|layer| layer.style.layout.heatmap_geometry_mode.as_constant())
+            .and_then(|layer| {
+                HeatmapLayoutStyle::new(layer.style.layout())
+                    .heatmap_geometry_mode()
+                    .as_constant::<HeatmapGeometryModeType>()
+            })
             .copied()
             .unwrap_or_default();
         // A standalone tile has no neighbours to supply the heat from

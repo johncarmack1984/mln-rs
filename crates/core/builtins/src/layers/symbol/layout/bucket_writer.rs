@@ -17,12 +17,11 @@ use mln_style::expression::Value;
 use mln_style::expression::formatted::K_FORMATTED_SECTION_TEXT_COLOR;
 use mln_style::feature::GeometryCoordinate;
 use mln_style::hash::HashMap;
-use mln_style::layers::Symbol;
 use mln_style::range::Range;
 use mln_style::tile_id::CanonicalTileID;
 
 use super::instances::FeatureSymbols;
-use super::{SymbolBuildScratch, SymbolLayout};
+use super::{SymbolBuildScratch, SymbolTileLayout};
 use crate::layers::segments::Indexed;
 use crate::layers::symbol::alignment::Alignment;
 use crate::layers::symbol::anchor::Anchor;
@@ -91,7 +90,7 @@ enum SectionPaint {
 
 /// Adds laid-out symbols' quads to a bucket's buffers, as runs.
 pub(super) struct BucketWriter<'a, 'cx> {
-    pub(super) cx: &'a mut BuildCx<'cx, Symbol>,
+    pub(super) cx: &'a mut BuildCx<'cx>,
     text: &'a mut Buffer,
     icon: &'a mut Buffer,
     sdf_icon: &'a mut Buffer,
@@ -379,13 +378,13 @@ fn add_quad(buffer: &mut Buffer, run: &RunInfo, quad: &SymbolQuad) -> usize {
     triangles.add_keyed(buffer.attribute_data.get_mut(), first, run.sort_key, [[0, 1, 2], [1, 2, 3]])
 }
 
-impl SymbolLayout {
+impl SymbolTileLayout {
     pub(super) fn build_bucket(
         &mut self,
         source_layer: &TileLayer<'_>,
         glyphs: &GlyphPositions,
         icons: &ImagePositions,
-        cx: &mut BuildCx<'_, Symbol>,
+        cx: &mut BuildCx<'_>,
     ) -> Result<Option<SymbolBucket>, Error> {
         let canonical = cx.canonical();
         let world = cx.world();

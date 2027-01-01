@@ -21,27 +21,27 @@ use mln_wire::{Reader, Wire, Writer};
 
 use crate::StyleRegistry;
 use crate::expression::Expr;
-use crate::layer::ErasedLayerStyle;
+use crate::layer::LayerStyle;
 
 /// The `shared::Kind` of layers' style data.
 pub struct SharedLayer;
 
 impl Kind for SharedLayer {
-    type Value = dyn ErasedLayerStyle;
+    type Value = LayerStyle;
 
-    fn write(style: &dyn ErasedLayerStyle, w: &mut Writer<'_>) {
+    fn write(style: &LayerStyle, w: &mut Writer<'_>) {
         mln_wire::write_str(w, style.type_name());
-        style.write(w);
+        style.write_wire(w);
     }
 
-    fn read(r: &mut Reader<'_>) -> Option<Arc<dyn ErasedLayerStyle>> {
+    fn read(r: &mut Reader<'_>) -> Option<Arc<LayerStyle>> {
         let name = mln_wire::read_str(r)?;
         let layer_type = match r.context::<StyleRegistry>() {
             None => Err("a layer without a registry to resolve its type against"),
             Some(registry) => registry.layer_type(name).ok_or("unknown layer type"),
         };
         match layer_type {
-            Ok(layer_type) => layer_type.read_style(r),
+            Ok(layer_type) => LayerStyle::read_wire(layer_type, r).map(Arc::new),
             Err(message) => r.fail(message),
         }
     }
@@ -59,6 +59,19 @@ impl Kind for SharedExpression {
 
     fn read(r: &mut Reader<'_>) -> Option<Arc<Expr>> {
         Expr::read(r).map(Arc::new)
+    }
+}
+
+/// `#[wire(with)]` for an `Arc<Expr>`, by key.
+pub(crate) mod shared_expression {
+    use super::{Arc, Expr, Reader, SharedExpression, Writer, shared};
+
+    pub(crate) fn write(expression: &Arc<Expr>, w: &mut Writer<'_>) {
+        shared::write::<SharedExpression>(expression, w);
+    }
+
+    pub(crate) fn read(r: &mut Reader<'_>) -> Option<Arc<Expr>> {
+        shared::read::<SharedExpression>(r)
     }
 }
 

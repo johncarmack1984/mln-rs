@@ -1,29 +1,58 @@
 use super::*;
+use crate::color::Color;
+use crate::expression::EvaluationContext;
 use crate::expression::dsl::{format, get, literal_str};
-use crate::expression::{EvaluationContext, Formatted};
 use crate::feature::Value;
+use crate::padding::Padding;
+use crate::property::evaluated::EvalProp;
+use crate::property::scalar::{ConstDefault, ScalarType};
+use crate::property::view::DataDriven;
 use crate::tests::util::{StubGeometryTileFeature, parse_json, property_map};
-use crate::types::{FillExtrusionRoofShapeType, LineJoinType, VariableAnchorOffsetCollection};
+use crate::types::{ColorArray, FillExtrusionRoofShapeType, LineJoinType, NumberArray, VariableAnchorOffsetCollection};
 
-fn convert_json<T>(json: &str, allow_data_expressions: bool) -> Result<PropertyValue<T>, String>
-where
-    T: Converter + ValueConverter + Clone,
-{
-    let mut error = Error::default();
+fn test_spec(kind: ValueKind, allow_data_expressions: bool) -> PropertySpec {
+    let mut flags = PropertyFlags::NONE;
+    if allow_data_expressions {
+        flags |= PropertyFlags::DATA_DRIVEN;
+    }
+    if kind.is_interpolated_default() {
+        flags |= PropertyFlags::INTERPOLATED;
+    }
+    let default = match kind {
+        ValueKind::Float => ConstDefault::Value(Scalar::Float(0.0)),
+        ValueKind::Vec2 => ConstDefault::Value(Scalar::Vec2([0.0, 0.0])),
+        ValueKind::Color => ConstDefault::Value(Scalar::Color(Color::NONE)),
+        ValueKind::Padding => ConstDefault::Value(Scalar::Padding(Padding::uniform(0.0))),
+        ValueKind::NumberArray => ConstDefault::Value(Scalar::NumberArray(NumberArray::empty())),
+        ValueKind::ColorArray => ConstDefault::Value(Scalar::ColorArray(ColorArray::empty())),
+        ValueKind::Formatted => ConstDefault::Value(Scalar::Formatted(crate::expression::Formatted::empty())),
+        ValueKind::VariableAnchorOffsetCollection => {
+            ConstDefault::Value(Scalar::VariableAnchorOffsetCollection(VariableAnchorOffsetCollection::empty()))
+        }
+        _ => ConstDefault::Value(Scalar::Bool(false)),
+    };
+    PropertySpec::paint("test", kind, default).with_flags(flags)
+}
+
+fn convert_with_spec(spec: &PropertySpec, json: &str) -> Result<PropValue, String> {
     let value = parse_json(json);
-    convert_property_value::<T>(
-        &Convertible::from(&value),
-        &mut error,
-        ParseOptions { allow_data_expressions, convert_tokens: false, interpolated: T::INTERPOLATED },
-        &Functions::with_builtins(),
-    )
-    .ok_or(error.message)
+    convert_prop_value(spec, &Convertible::from(&value), &Functions::with_builtins(), false).map_err(|e| e.message)
+}
+
+fn convert_kind(kind: ValueKind, json: &str, allow_data_expressions: bool) -> Result<PropValue, String> {
+    convert_with_spec(&test_spec(kind, allow_data_expressions), json)
+}
+
+fn eval_prop_expr<T: ScalarType>(prop: &PropValue, cx: &EvaluationContext<'_>, default: T) -> T {
+    let expression = Arc::clone(prop.as_expression().expect("expected expression"));
+    let eval = EvalProp::PerFeature { expression, default: default.into_scalar() };
+    DataDriven::<T>::new(&eval).evaluate(cx)
 }
 
 #[test]
 fn a_constant_expression_becomes_a_constant() {
-    let converted = convert_json::<[f32; 2]>(r#"["literal", [1, 2]]"#, false).unwrap();
-    assert_eq!(Some(&[1.0, 2.0]), converted.as_constant());
+    let converted = convert_kind(ValueKind::Vec2, r#"["literal", [1, 2]]"#, false).unwrap();
+    assert_eq!(Some(&[1.0, 2.0]), converted.as_constant::<[f32; 2]>());
 }
 
 /// A number expression that evaluates to NaN or infinity takes the property's
@@ -45,8 +74,8 @@ fn non_finite_takes_the_default() {
         r#"["^", 10, 100]"#,
         r#"["^", 10, ["get", "huge"]]"#,
     ] {
-        let converted = convert_json::<f32>(json, true).unwrap_or_else(|error| panic!("{json}: {error}"));
-        assert_eq!(converted.as_expression().expect(json).evaluate(&context, 16.0), 16.0, "{json}");
+        let converted = convert_kind(ValueKind::Float, json, true).unwrap_or_else(|error| panic!("{json}: {error}"));
+        assert_eq!(eval_prop_expr(&converted, &context, 16.0_f32), 16.0, "{json}");
     }
 }
 
@@ -64,26 +93,29 @@ fn an_invalid_value_is_refused_with_a_reason() {
         (r#"{"stops":[[0,0]],"default":"x"}"#, r#"wrong type for "default": value must be a number"#),
         (r#"["get", "x"]"#, "data expressions not supported"),
     ] {
-        assert_eq!(Err(error.to_owned()), convert_json::<f32>(json, false).map(|_| ()), "{json}");
+        assert_eq!(Err(error.to_owned()), convert_kind(ValueKind::Float, json, false).map(|_| ()), "{json}");
     }
-    assert!(convert_json::<f32>(r#"{"stops":[[-1,-1]]}"#, false).is_ok());
+    assert!(convert_kind(ValueKind::Float, r#"{"stops":[[-1,-1]]}"#, false).is_ok());
 }
 
 /// A roof shape that the spec doesn't have is a flat roof, as a constant and
 /// as what an expression gives a feature, rather than an error.
 #[test]
 fn a_roof_shape_the_spec_lacks_is_flat() {
+    let spec = crate::layers::FILL_EXTRUSION_LAYOUT_SCHEMA
+        .get(crate::layers::fill_extrusion_layer_properties::layout_slots::FILL_EXTRUSION_ROOF_SHAPE)
+        .unwrap();
     let constant =
-        |json: &str| convert_json::<FillExtrusionRoofShapeType>(json, true).map(|v| v.as_constant().copied());
+        |json: &str| convert_with_spec(spec, json).map(|v| v.as_constant::<FillExtrusionRoofShapeType>().copied());
     assert_eq!(constant(r#""gabled""#), Ok(Some(FillExtrusionRoofShapeType::Gabled)));
     assert_eq!(constant(r#""onion""#), Ok(Some(FillExtrusionRoofShapeType::Flat)));
     assert_eq!(constant("3"), Err("value must be a string".to_owned()));
 
-    let by_feature = convert_json::<FillExtrusionRoofShapeType>(r#"["get", "shape"]"#, true).unwrap();
+    let by_feature = convert_with_spec(spec, r#"["get", "shape"]"#).unwrap();
     let shape = |name: &str| {
         let feature = StubGeometryTileFeature::new(property_map(&[("shape", Value::String(name.to_owned()))]));
         let context = EvaluationContext::from_feature(Some(&feature));
-        by_feature.as_expression().unwrap().evaluate(&context, FillExtrusionRoofShapeType::Flat)
+        eval_prop_expr(&by_feature, &context, FillExtrusionRoofShapeType::Flat)
     };
     assert_eq!(shape("hipped"), FillExtrusionRoofShapeType::Hipped);
     assert_eq!(shape("onion"), FillExtrusionRoofShapeType::Flat);
@@ -92,7 +124,7 @@ fn a_roof_shape_the_spec_lacks_is_flat() {
 /// A formatted property's identity function formats the property it reads.
 #[test]
 fn a_formatted_identity_function_formats_the_property() {
-    let converted = convert_json::<Formatted>(r#"{"property": "name", "type": "identity"}"#, true).unwrap();
+    let converted = convert_kind(ValueKind::Formatted, r#"{"property": "name", "type": "identity"}"#, true).unwrap();
     assert_eq!(
         converted.as_expression().unwrap().expression().serialize(),
         format(get(literal_str("name"))).serialize()
@@ -106,17 +138,20 @@ fn an_identity_default_replaces_a_value_that_doesnt_convert() {
     let feature = StubGeometryTileFeature::new(property_map(&[("p", Value::String("bogus".to_owned()))]));
     let context = EvaluationContext::from_feature(Some(&feature));
 
-    let join = convert_json::<LineJoinType>(r#"{"type": "identity", "property": "p", "default": "bevel"}"#, true);
-    assert_eq!(join.unwrap().as_expression().unwrap().evaluate(&context, LineJoinType::Miter), LineJoinType::Bevel);
+    let join_spec = PropertySpec::layout_enum("line-join", LineJoinType::Miter as u16, LineJoinType::SPEC)
+        .with_flags(PropertyFlags::DATA_DRIVEN);
+    let join = convert_with_spec(&join_spec, r#"{"type": "identity", "property": "p", "default": "bevel"}"#).unwrap();
+    assert_eq!(eval_prop_expr(&join, &context, LineJoinType::Miter), LineJoinType::Bevel);
 
     let default = parse_json(r#"["left", [1, 2]]"#);
     let default = convert::<VariableAnchorOffsetCollection>(&Convertible::from(&default), &mut Error::default());
-    let offsets = convert_json::<VariableAnchorOffsetCollection>(
+    let offsets = convert_kind(
+        ValueKind::VariableAnchorOffsetCollection,
         r#"{"type": "identity", "property": "p", "default": ["left", [1, 2]]}"#,
         true,
-    );
-    let evaluated =
-        offsets.unwrap().as_expression().unwrap().evaluate(&context, VariableAnchorOffsetCollection::default());
+    )
+    .unwrap();
+    let evaluated = eval_prop_expr(&offsets, &context, VariableAnchorOffsetCollection::default());
     assert_eq!(Some(evaluated), default);
 }
 
@@ -126,9 +161,9 @@ fn an_identity_default_replaces_a_value_that_doesnt_convert() {
 #[test]
 fn array_properties_interpolate_and_coerce_as_their_spec_says() {
     use crate::layer::Layer;
-    use crate::layers::{Hillshade, Line};
-    use crate::tests::util::{new_layer, style_of};
-    use crate::types::{ColorArray, NumberArray};
+    use crate::layers::hillshade_layer_properties::paint_slots;
+    use crate::layers::{LineLayoutStyle, LinePaintStyle};
+    use crate::tests::util::new_layer;
 
     let set = |layer: &mut Layer, name: &str, json: &str| {
         let value = parse_json(json);
@@ -145,25 +180,26 @@ fn array_properties_interpolate_and_coerce_as_their_spec_says() {
     ] {
         assert!(set(&mut hillshade, property, json).is_none(), "{property}: {json}");
     }
-    let paint = &style_of::<Hillshade>(&hillshade).paint;
-    assert_eq!(paint.hillshade_illumination_direction.value.as_constant(), Some(&NumberArray::new(vec![180.0])));
+    let paint = hillshade.style().paint();
     assert_eq!(
-        paint
-            .hillshade_illumination_altitude
-            .value
-            .as_expression()
-            .unwrap()
-            .evaluate(&EvaluationContext::new(5.0), NumberArray::default()),
+        paint.slot(paint_slots::HILLSHADE_ILLUMINATION_DIRECTION).as_constant::<NumberArray>(),
+        Some(&NumberArray::new(vec![180.0]))
+    );
+    assert_eq!(
+        eval_prop_expr(
+            paint.slot(paint_slots::HILLSHADE_ILLUMINATION_ALTITUDE),
+            &EvaluationContext::new(5.0),
+            NumberArray::default()
+        ),
         NumberArray::new(vec![30.0])
     );
-    let gray = crate::color::Color::rgba(0.5, 0.5, 0.5, 1.0);
+    let gray = Color::rgba(0.5, 0.5, 0.5, 1.0);
     assert_eq!(
-        paint
-            .hillshade_shadow_color
-            .value
-            .as_expression()
-            .unwrap()
-            .evaluate(&EvaluationContext::new(5.0), ColorArray::default()),
+        eval_prop_expr(
+            paint.slot(paint_slots::HILLSHADE_SHADOW_COLOR),
+            &EvaluationContext::new(5.0),
+            ColorArray::default()
+        ),
         ColorArray::new(vec![gray, gray])
     );
 
@@ -184,36 +220,34 @@ fn array_properties_interpolate_and_coerce_as_their_spec_says() {
             "{property} steps through a function without a type"
         );
     }
-    let line = style_of::<Line>(&line);
+    let line_paint = LinePaintStyle::new(line.style().paint());
+    let line_layout = LineLayoutStyle::new(line.style().layout());
     assert_eq!(
-        line.paint.line_dasharray.value.as_expression().unwrap().evaluate(&EvaluationContext::new(5.0), Vec::new()),
+        eval_prop_expr(line_paint.line_dasharray(), &EvaluationContext::new(5.0), Vec::<f32>::new()),
         vec![1.0, 1.0]
     );
-    assert_eq!(line.layout.line_sort_key.as_expression().unwrap().evaluate(&EvaluationContext::new(5.0), -1.0), 0.0);
+    assert_eq!(eval_prop_expr(line_layout.line_sort_key(), &EvaluationContext::new(5.0), -1.0_f32), 0.0);
 
     // The arrays' implicit coercions keep their operators' names, and an
     // interpolated colorArray keeps its exact colors through serializing and
     // parsing again.
-    let global = convert_json::<NumberArray>(r#"["global-state", "altitude"]"#, false).unwrap();
+    let global = convert_kind(ValueKind::NumberArray, r#"["global-state", "altitude"]"#, false).unwrap();
     assert_eq!(global.as_expression().unwrap().expression().operator(), "to-number-array");
-    let global = convert_json::<ColorArray>(r#"["global-state", "highlight"]"#, false).unwrap();
+    let global = convert_kind(ValueKind::ColorArray, r#"["global-state", "highlight"]"#, false).unwrap();
     assert_eq!(global.as_expression().unwrap().expression().operator(), "to-color-array");
-    let interpolated = convert_json::<ColorArray>(
+    let color_array_spec = test_spec(ValueKind::ColorArray, false);
+    let interpolated = convert_with_spec(
+        &color_array_spec,
         r#"["interpolate", ["linear"], ["zoom"], 0, ["rgba", 127.5, 127.5, 127.5, 1], 10, "white"]"#,
-        false,
     )
     .unwrap();
-    let before = interpolated.as_expression().unwrap().evaluate(&EvaluationContext::new(0.0), ColorArray::default());
+    let before = eval_prop_expr(&interpolated, &EvaluationContext::new(0.0), ColorArray::default());
     let serialized = interpolated.as_expression().unwrap().expression().serialize();
-    let reparsed = convert_property_value::<ColorArray>(
-        &Convertible::from(&serialized),
-        &mut Error::default(),
-        ParseOptions { allow_data_expressions: false, convert_tokens: false, interpolated: true },
-        &Functions::with_builtins(),
-    )
-    .unwrap();
+    let reparsed =
+        convert_prop_value(&color_array_spec, &Convertible::from(&serialized), &Functions::with_builtins(), false)
+            .unwrap();
     assert_eq!(before, ColorArray::new(vec![gray]));
-    assert_eq!(reparsed.as_expression().unwrap().evaluate(&EvaluationContext::new(0.0), ColorArray::default()), before);
+    assert_eq!(eval_prop_expr(&reparsed, &EvaluationContext::new(0.0), ColorArray::default()), before);
 }
 
 /// Wide-gamut stops and `["rgba", ...]` stops preserve exact interpolation and
@@ -221,29 +255,26 @@ fn array_properties_interpolate_and_coerce_as_their_spec_says() {
 /// `colorArray` properties, while `to-string` stays clipped to integer sRGB.
 #[test]
 fn wide_gamut_and_rgba_stops_round_trip_through_json() {
-    use crate::color::Color;
     use crate::expression::value::{Value as ExprValue, to_string};
-    use crate::types::ColorArray;
+
+    let color_spec = test_spec(ValueKind::Color, false);
+    let color_array_spec = test_spec(ValueKind::ColorArray, false);
 
     for op in ["interpolate", "interpolate-hcl", "interpolate-lab", "interpolate-oklch", "interpolate-oklab"] {
         let color_json = format!(
             r#"["{op}", ["linear"], ["zoom"], 0, "color(display-p3 0 1 0)", 10, "color(display-p3 -0.1 -0.1 -0.1)"]"#
         );
-        let original = convert_json::<Color>(&color_json, false).unwrap();
+        let original = convert_with_spec(&color_spec, &color_json).unwrap();
         let serialized = original.as_expression().unwrap().expression().serialize();
-        let reparsed = convert_property_value::<Color>(
-            &Convertible::from(&serialized),
-            &mut Error::default(),
-            ParseOptions { allow_data_expressions: false, convert_tokens: false, interpolated: true },
-            &Functions::with_builtins(),
-        )
-        .unwrap();
+        let reparsed =
+            convert_prop_value(&color_spec, &Convertible::from(&serialized), &Functions::with_builtins(), false)
+                .unwrap();
         assert_eq!(reparsed.as_expression().unwrap().expression().serialize(), serialized, "{op}");
         for zoom in [0.0, 5.0, 10.0] {
             let cx = EvaluationContext::new(zoom);
             assert_eq!(
-                reparsed.as_expression().unwrap().evaluate(&cx, Color::default()),
-                original.as_expression().unwrap().evaluate(&cx, Color::default()),
+                eval_prop_expr(&reparsed, &cx, Color::default()),
+                eval_prop_expr(&original, &cx, Color::default()),
                 "{op} color at zoom {zoom}"
             );
         }
@@ -251,21 +282,17 @@ fn wide_gamut_and_rgba_stops_round_trip_through_json() {
         let array_json = format!(
             r#"["{op}", ["linear"], ["zoom"], 0, ["literal", ["color(display-p3 0 1 0)", "rgba(9,0,0,0.2)"]], 10, ["literal", ["white", "color(display-p3 0 1 0 / 0)"]]]"#
         );
-        let original = convert_json::<ColorArray>(&array_json, false).unwrap();
+        let original = convert_with_spec(&color_array_spec, &array_json).unwrap();
         let serialized = original.as_expression().unwrap().expression().serialize();
-        let reparsed = convert_property_value::<ColorArray>(
-            &Convertible::from(&serialized),
-            &mut Error::default(),
-            ParseOptions { allow_data_expressions: false, convert_tokens: false, interpolated: true },
-            &Functions::with_builtins(),
-        )
-        .unwrap();
+        let reparsed =
+            convert_prop_value(&color_array_spec, &Convertible::from(&serialized), &Functions::with_builtins(), false)
+                .unwrap();
         assert_eq!(reparsed.as_expression().unwrap().expression().serialize(), serialized, "{op}");
         for zoom in [0.0, 5.0, 10.0] {
             let cx = EvaluationContext::new(zoom);
             assert_eq!(
-                reparsed.as_expression().unwrap().evaluate(&cx, ColorArray::default()),
-                original.as_expression().unwrap().evaluate(&cx, ColorArray::default()),
+                eval_prop_expr(&reparsed, &cx, ColorArray::default()),
+                eval_prop_expr(&original, &cx, ColorArray::default()),
                 "{op} colorArray at zoom {zoom}"
             );
         }
@@ -273,28 +300,18 @@ fn wide_gamut_and_rgba_stops_round_trip_through_json() {
 
     // `["rgba", 9, 0, 0, 0.2]` matches `"rgba(9,0,0,0.2)"` bit-for-bit across
     // `ColorArray` round-trips.
-    let rgba_expr = convert_json::<ColorArray>(
+    let rgba_expr = convert_with_spec(
+        &color_array_spec,
         r#"["interpolate", ["linear"], ["zoom"], 0, ["rgba", 9, 0, 0, 0.2], 10, "white"]"#,
-        false,
     )
     .unwrap();
     let expected = ColorArray::new(vec![Color::parse("rgba(9,0,0,0.2)").unwrap()]);
     let serialized = rgba_expr.as_expression().unwrap().expression().serialize();
-    let reparsed = convert_property_value::<ColorArray>(
-        &Convertible::from(&serialized),
-        &mut Error::default(),
-        ParseOptions { allow_data_expressions: false, convert_tokens: false, interpolated: true },
-        &Functions::with_builtins(),
-    )
-    .unwrap();
-    assert_eq!(
-        rgba_expr.as_expression().unwrap().evaluate(&EvaluationContext::new(0.0), ColorArray::default()),
-        expected
-    );
-    assert_eq!(
-        reparsed.as_expression().unwrap().evaluate(&EvaluationContext::new(0.0), ColorArray::default()),
-        expected
-    );
+    let reparsed =
+        convert_prop_value(&color_array_spec, &Convertible::from(&serialized), &Functions::with_builtins(), false)
+            .unwrap();
+    assert_eq!(eval_prop_expr(&rgba_expr, &EvaluationContext::new(0.0), ColorArray::default()), expected);
+    assert_eq!(eval_prop_expr(&reparsed, &EvaluationContext::new(0.0), ColorArray::default()), expected);
 
     // `to-string` of a `ColorArray` stays sRGB-clipped with integer channels.
     let wide = ColorArray::new(vec![
@@ -304,49 +321,48 @@ fn wide_gamut_and_rgba_stops_round_trip_through_json() {
     assert_eq!(to_string(&ExprValue::ColorArray(wide)), r#"["rgba(0,255,0,1)","rgba(127,0,0,0.5)"]"#);
 }
 
-/// `json`, a zoom expression of a `T` property, and what its serialization
-/// parses back to.
-fn through_json<T>(json: &str) -> [PropertyValue<T>; 2]
-where
-    T: Converter + ValueConverter + Clone,
-{
-    let original = convert_json::<T>(json, false).unwrap();
-    let serialized = original.as_expression().unwrap().expression().serialize();
-    let mut error = Error::default();
-    let reparsed = convert_property_value::<T>(
-        &Convertible::from(&serialized),
-        &mut error,
-        ParseOptions { allow_data_expressions: false, convert_tokens: false, interpolated: T::INTERPOLATED },
-        &Functions::with_builtins(),
-    )
-    .unwrap_or_else(|| panic!("{serialized:?}: {}", error.message));
-    [original, reparsed]
-}
-
 /// A padding and a transition between two projections are arrays in JSON,
 /// which an expression takes for a call unless `literal` holds them.
 #[test]
 fn padding_and_projection_literals_round_trip_through_json() {
-    use crate::padding::Padding;
     use crate::types::ProjectionDefinition;
 
-    let [original, reparsed] =
-        through_json::<Padding>(r#"["step", ["zoom"], ["literal", [4, 4, 4, 4]], 10, ["literal", [2, 1]]]"#);
+    let padding_spec = test_spec(ValueKind::Padding, false);
+    let original =
+        convert_with_spec(&padding_spec, r#"["step", ["zoom"], ["literal", [4, 4, 4, 4]], 10, ["literal", [2, 1]]]"#)
+            .unwrap();
+    let serialized = original.as_expression().unwrap().expression().serialize();
+    let reparsed =
+        convert_prop_value(&padding_spec, &Convertible::from(&serialized), &Functions::with_builtins(), false).unwrap();
     for (zoom, padding) in [(0.0, Padding::uniform(4.0)), (10.0, Padding::new(2.0, 1.0, 2.0, 1.0))] {
         let cx = EvaluationContext::new(zoom);
-        assert_eq!(original.as_expression().unwrap().evaluate(&cx, Padding::default()), padding, "zoom {zoom}");
-        assert_eq!(reparsed.as_expression().unwrap().evaluate(&cx, Padding::default()), padding, "zoom {zoom}");
+        assert_eq!(eval_prop_expr(&original, &cx, Padding::default()), padding, "zoom {zoom}");
+        assert_eq!(eval_prop_expr(&reparsed, &cx, Padding::default()), padding, "zoom {zoom}");
     }
 
-    let [original, reparsed] = through_json::<ProjectionDefinition>(
-        r#"["step", ["zoom"], ["literal", ["mercator", "vertical-perspective", 0.5]], 10, "mercator"]"#,
-    );
+    let proj_json =
+        parse_json(r#"["step", ["zoom"], ["literal", ["mercator", "vertical-perspective", 0.5]], 10, "mercator"]"#);
+    let options = ParseOptions { allow_data_expressions: false, convert_tokens: false, interpolated: true };
+    let functions = Functions::with_builtins();
+    let mut err = Error::default();
+    let ParsedTyped::Expression { expr: orig_expr, .. } =
+        parse_typed_value::<ProjectionDefinition>(&Convertible::from(&proj_json), options, &functions, &mut err)
+            .unwrap()
+    else {
+        panic!("expected expression");
+    };
+    let serialized = orig_expr.serialize();
+    let ParsedTyped::Expression { expr: reparsed_expr, .. } =
+        parse_typed_value::<ProjectionDefinition>(&Convertible::from(&serialized), options, &functions, &mut err)
+            .unwrap()
+    else {
+        panic!("expected reparsed expression");
+    };
     let between = ProjectionDefinition::between("mercator", "vertical-perspective", 0.5);
     for (zoom, projection) in [(0.0, between), (10.0, ProjectionDefinition::new("mercator"))] {
         let cx = EvaluationContext::new(zoom);
-        let default = ProjectionDefinition::new("vertical-perspective");
-        assert_eq!(original.as_expression().unwrap().evaluate(&cx, default.clone()), projection, "zoom {zoom}");
-        assert_eq!(reparsed.as_expression().unwrap().evaluate(&cx, default), projection, "zoom {zoom}");
+        assert_eq!(ProjectionDefinition::evaluate(&orig_expr, &cx), Some(projection.clone()), "zoom {zoom}");
+        assert_eq!(ProjectionDefinition::evaluate(&reparsed_expr, &cx), Some(projection), "zoom {zoom}");
     }
 }
 

@@ -5,13 +5,12 @@ use mln_engine::draw::rows::FeatureRowVertex;
 use mln_engine::layer::binders::{LayerBinders, PaintPropertyBinder};
 use mln_engine::layer::{Bucket, EvaluatedLayer, GeometryVec, Upload};
 use mln_style::color::Color;
-use mln_style::layers::Circle;
-use mln_style::layers::circle_layer_properties::CirclePaintProperties;
-use mln_style::property::stage::PossiblyEvaluated;
+use mln_style::layers::circle_layer_properties::paint_slots;
+use mln_style::layers::{CIRCLE_PAINT_SCHEMA, CirclePaint};
 
 mln_engine::paint_property_binders!(
     [rows]
-    pub struct CircleBinders for CirclePaintProperties<PossiblyEvaluated> {
+    pub struct CircleBinders for CirclePaint {
         // Colors come first so neither of their two components can straddle a texel.
         circle_color: PaintPropertyBinder<Color> => ["color"],
         circle_stroke_color: PaintPropertyBinder<Color> => ["stroke_color"],
@@ -57,20 +56,20 @@ pub(crate) struct CircleBucket {
 impl CircleBucket {
     /// How far outside a feature a query for `layer` still hits it, from
     /// the layer's current values and the bucket's statistics of them.
-    pub(crate) fn query_radius(&self, layer: &EvaluatedLayer<Circle>) -> f32 {
-        let evaluated = &layer.paint;
+    pub(crate) fn query_radius(&self, layer: &EvaluatedLayer) -> f32 {
+        let evaluated = CirclePaint::new(&layer.paint);
         let binders = self.paint_property_binders.get(&layer.style.id);
         let radius = radius_or_width(
-            evaluated.circle_radius.constant(),
-            CirclePaintProperties::default_circle_radius(),
+            evaluated.circle_radius().constant(),
+            CIRCLE_PAINT_SCHEMA.default_value(paint_slots::CIRCLE_RADIUS),
             binders.and_then(|b| b.circle_radius.statistics.max()),
         );
         let stroke = radius_or_width(
-            evaluated.circle_stroke_width.constant(),
-            CirclePaintProperties::default_circle_stroke_width(),
+            evaluated.circle_stroke_width().constant(),
+            CIRCLE_PAINT_SCHEMA.default_value(paint_slots::CIRCLE_STROKE_WIDTH),
             binders.and_then(|b| b.circle_stroke_width.statistics.max()),
         );
-        let translate = evaluated.circle_translate.uniform();
+        let translate = evaluated.circle_translate();
         // The translation's length, in `f32`.
         radius + stroke + (translate[0] * translate[0] + translate[1] * translate[1]).sqrt()
     }

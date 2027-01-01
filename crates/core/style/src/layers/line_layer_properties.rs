@@ -3,66 +3,499 @@
 
 use crate::color::Color;
 use crate::expression::Image;
-use crate::property::stage::{PropertySet, Stage, Transitionable, Unevaluated};
+use crate::property::{
+    ColorRampRef, ConstDefault, CrossFaded, DataDriven, EvaluatedProperties,
+    LayoutValues, PaintValues, PropValue, PropertyFlags, PropertySetSchema, PropertySpec,
+    Scalar, ValueKind,
+};
 use crate::types::{
     AlignmentType, LayerBlendType, LineCapType, LineJoinType, TranslateAnchorType,
 };
-/// The layout properties of a line layer.
-#[derive(Clone, Debug, Default, PartialEq, PropertySet)]
-#[property_set(layout, crate = crate)]
-pub struct LineLayoutProperties<S: Stage = Unevaluated> {
-    #[property(data_driven, default = LineCapType::Butt)]
-    pub line_cap: S::Of<LineCapType>,
-    #[property(data_driven, default = LineJoinType::Miter)]
-    pub line_join: S::Of<LineJoinType>,
-    #[property(data_driven, default = 2.0_f32)]
-    pub line_miter_limit: S::Of<f32>,
-    #[property(data_driven, default = 1.05_f32)]
-    pub line_round_limit: S::Of<f32>,
-    #[property(data_driven, interpolated = false, default = 0.0_f32)]
-    pub line_sort_key: S::Of<f32>,
-    #[property(
-        name = "org.maplibre.mlnrs:line-pitch-alignment",
-        default = AlignmentType::Map
-    )]
-    pub line_pitch_alignment: S::Of<AlignmentType>,
+pub mod layout_slots {
+    pub const LINE_CAP: usize = 0;
+    pub const LINE_JOIN: usize = 1;
+    pub const LINE_MITER_LIMIT: usize = 2;
+    pub const LINE_ROUND_LIMIT: usize = 3;
+    pub const LINE_SORT_KEY: usize = 4;
+    pub const LINE_PITCH_ALIGNMENT: usize = 5;
 }
-/// The paint properties of a line layer.
-#[derive(Clone, Debug, Default, PartialEq, PropertySet)]
-#[property_set(paint, crate = crate)]
-pub struct LinePaintProperties<S: Stage = Transitionable> {
-    #[property(data_driven, default = 0.0_f32)]
-    pub line_blur: S::Of<f32>,
-    #[property(data_driven, default = Color::black())]
-    pub line_color: S::Of<Color>,
-    #[property(cross_faded_or_data_driven, default = Vec::new())]
-    pub line_dasharray: S::Of<Vec<f32>>,
-    #[property(data_driven, default = 0.0_f32)]
-    pub line_gap_width: S::Of<f32>,
-    #[property(color_ramp, default = Color::default())]
-    pub line_gradient: S::ColorRamp,
-    #[property(default = LayerBlendType::Normal)]
-    pub line_layer_blend: S::Of<LayerBlendType>,
-    #[property(default = 1.0_f32)]
-    pub line_layer_opacity: S::Of<f32>,
-    #[property(data_driven, default = 0.0_f32)]
-    pub line_offset: S::Of<f32>,
-    #[property(data_driven, default = 1.0_f32)]
-    pub line_opacity: S::Of<f32>,
-    #[property(cross_faded_data_driven, default = Image::default())]
-    pub line_pattern: S::Of<Image>,
-    #[property(default = [0.0_f32, 0.0_f32])]
-    pub line_translate: S::Of<[f32; 2]>,
-    #[property(default = TranslateAnchorType::Map)]
-    pub line_translate_anchor: S::Of<TranslateAnchorType>,
-    #[property(data_driven, default = 1.0_f32)]
-    pub line_width: S::Of<f32>,
-    #[property(
-        name = "org.maplibre.mlnrs:line-lighting-mix",
-        default = crate::interpolate::NO_NUMBER
-    )]
-    pub line_lighting_mix: S::Of<f32>,
+pub(crate) static LINE_LAYOUT_PROPERTIES: [PropertySpec; 6] = [
+    PropertySpec::layout_enum("line-cap", LineCapType::Butt as u16, LineCapType::SPEC)
+        .with_flags(PropertyFlags::DATA_DRIVEN),
+    PropertySpec::layout_enum(
+            "line-join",
+            LineJoinType::Miter as u16,
+            LineJoinType::SPEC,
+        )
+        .with_flags(PropertyFlags::DATA_DRIVEN),
+    PropertySpec::layout(
+            "line-miter-limit",
+            ValueKind::Float,
+            ConstDefault::Value(Scalar::Float(2f32)),
+        )
+        .with_flags(PropertyFlags::DATA_DRIVEN.union(PropertyFlags::INTERPOLATED)),
+    PropertySpec::layout(
+            "line-round-limit",
+            ValueKind::Float,
+            ConstDefault::Value(Scalar::Float(1.05f32)),
+        )
+        .with_flags(PropertyFlags::DATA_DRIVEN.union(PropertyFlags::INTERPOLATED)),
+    PropertySpec::layout(
+            "line-sort-key",
+            ValueKind::Float,
+            ConstDefault::Value(Scalar::Float(0.0_f32)),
+        )
+        .with_flags(PropertyFlags::DATA_DRIVEN),
+    PropertySpec::layout_enum(
+        "org.maplibre.mlnrs:line-pitch-alignment",
+        AlignmentType::Map as u16,
+        AlignmentType::SPEC,
+    ),
+];
+pub(crate) static LINE_LAYOUT_BY_NAME: [u8; 6] = [0, 1, 2, 3, 4, 5];
+pub static LINE_LAYOUT_SCHEMA: PropertySetSchema = crate::static_property_set_schema!(
+    & LINE_LAYOUT_PROPERTIES, & LINE_LAYOUT_BY_NAME
+);
+/// Zero-cost typed view of a line layer's evaluated layout properties.
+#[derive(Clone, Copy, Debug)]
+pub struct LineLayout<'a> {
+    values: &'a EvaluatedProperties,
+}
+impl<'a> LineLayout<'a> {
+    #[inline]
+    #[must_use]
+    pub const fn new(values: &'a EvaluatedProperties) -> Self {
+        Self { values }
+    }
+    #[inline]
+    #[must_use]
+    pub const fn raw(self) -> &'a EvaluatedProperties {
+        self.values
+    }
+    #[inline]
+    #[must_use]
+    pub fn line_cap(self) -> DataDriven<'a, LineCapType> {
+        DataDriven::new(self.values.slot(layout_slots::LINE_CAP))
+    }
+    #[inline]
+    #[must_use]
+    pub fn line_join(self) -> DataDriven<'a, LineJoinType> {
+        DataDriven::new(self.values.slot(layout_slots::LINE_JOIN))
+    }
+    #[inline]
+    #[must_use]
+    pub fn line_miter_limit(self) -> DataDriven<'a, f32> {
+        DataDriven::new(self.values.slot(layout_slots::LINE_MITER_LIMIT))
+    }
+    #[inline]
+    #[must_use]
+    pub fn line_round_limit(self) -> DataDriven<'a, f32> {
+        DataDriven::new(self.values.slot(layout_slots::LINE_ROUND_LIMIT))
+    }
+    #[inline]
+    #[must_use]
+    pub fn line_sort_key(self) -> DataDriven<'a, f32> {
+        DataDriven::new(self.values.slot(layout_slots::LINE_SORT_KEY))
+    }
+    #[inline]
+    #[must_use]
+    pub fn line_pitch_alignment(self) -> AlignmentType {
+        self.values.slot(layout_slots::LINE_PITCH_ALIGNMENT).uniform_copy()
+    }
+}
+/// Zero-cost typed view of a line layer's unevaluated layout properties.
+#[derive(Clone, Copy, Debug)]
+pub struct LineLayoutStyle<'a> {
+    values: &'a LayoutValues,
+}
+impl<'a> LineLayoutStyle<'a> {
+    #[inline]
+    #[must_use]
+    pub const fn new(values: &'a LayoutValues) -> Self {
+        Self { values }
+    }
+    #[inline]
+    #[must_use]
+    pub const fn raw(self) -> &'a LayoutValues {
+        self.values
+    }
+    /// The style value of `line-cap`.
+    #[inline]
+    #[must_use]
+    pub fn line_cap(self) -> &'a PropValue {
+        self.values.slot(layout_slots::LINE_CAP)
+    }
+    /// The style value of `line-join`.
+    #[inline]
+    #[must_use]
+    pub fn line_join(self) -> &'a PropValue {
+        self.values.slot(layout_slots::LINE_JOIN)
+    }
+    /// The style value of `line-miter-limit`.
+    #[inline]
+    #[must_use]
+    pub fn line_miter_limit(self) -> &'a PropValue {
+        self.values.slot(layout_slots::LINE_MITER_LIMIT)
+    }
+    /// The style value of `line-round-limit`.
+    #[inline]
+    #[must_use]
+    pub fn line_round_limit(self) -> &'a PropValue {
+        self.values.slot(layout_slots::LINE_ROUND_LIMIT)
+    }
+    /// The style value of `line-sort-key`.
+    #[inline]
+    #[must_use]
+    pub fn line_sort_key(self) -> &'a PropValue {
+        self.values.slot(layout_slots::LINE_SORT_KEY)
+    }
+    /// The style value of `org.maplibre.mlnrs:line-pitch-alignment`.
+    #[inline]
+    #[must_use]
+    pub fn line_pitch_alignment(self) -> &'a PropValue {
+        self.values.slot(layout_slots::LINE_PITCH_ALIGNMENT)
+    }
+}
+pub mod paint_slots {
+    pub const LINE_BLUR: usize = 0;
+    pub const LINE_COLOR: usize = 1;
+    pub const LINE_DASHARRAY: usize = 2;
+    pub const LINE_GAP_WIDTH: usize = 3;
+    pub const LINE_GRADIENT: usize = 4;
+    pub const LINE_LAYER_BLEND: usize = 5;
+    pub const LINE_LAYER_OPACITY: usize = 6;
+    pub const LINE_OFFSET: usize = 7;
+    pub const LINE_OPACITY: usize = 8;
+    pub const LINE_PATTERN: usize = 9;
+    pub const LINE_TRANSLATE: usize = 10;
+    pub const LINE_TRANSLATE_ANCHOR: usize = 11;
+    pub const LINE_WIDTH: usize = 12;
+    pub const LINE_LIGHTING_MIX: usize = 13;
+    pub const LINE_FLOOR_WIDTH: usize = 14;
+}
+pub(crate) static LINE_PAINT_PROPERTIES: [PropertySpec; 15] = [
+    PropertySpec::paint(
+            "line-blur",
+            ValueKind::Float,
+            ConstDefault::Value(Scalar::Float(0f32)),
+        )
+        .with_flags(
+            PropertyFlags::DATA_DRIVEN
+                .union(PropertyFlags::INTERPOLATED)
+                .union(PropertyFlags::TRANSITIONS),
+        ),
+    PropertySpec::paint(
+            "line-color",
+            ValueKind::Color,
+            ConstDefault::Value(Scalar::Color(Color::black())),
+        )
+        .with_flags(
+            PropertyFlags::DATA_DRIVEN
+                .union(PropertyFlags::INTERPOLATED)
+                .union(PropertyFlags::TRANSITIONS),
+        ),
+    PropertySpec::paint(
+            "line-dasharray",
+            ValueKind::FloatVec,
+            ConstDefault::Value(Scalar::FloatVec(Vec::new())),
+        )
+        .with_flags(
+            PropertyFlags::DATA_DRIVEN
+                .union(PropertyFlags::CROSS_FADED_OR_DATA_DRIVEN)
+                .union(PropertyFlags::TRANSITIONS),
+        ),
+    PropertySpec::paint(
+            "line-gap-width",
+            ValueKind::Float,
+            ConstDefault::Value(Scalar::Float(0f32)),
+        )
+        .with_flags(
+            PropertyFlags::DATA_DRIVEN
+                .union(PropertyFlags::INTERPOLATED)
+                .union(PropertyFlags::TRANSITIONS),
+        ),
+    PropertySpec::paint("line-gradient", ValueKind::ColorRamp, ConstDefault::ColorRamp)
+        .with_flags(PropertyFlags::INTERPOLATED),
+    PropertySpec::paint_enum(
+            "line-layer-blend",
+            LayerBlendType::Normal as u16,
+            LayerBlendType::SPEC,
+        )
+        .with_flags(PropertyFlags::TRANSITIONS),
+    PropertySpec::paint(
+            "line-layer-opacity",
+            ValueKind::Float,
+            ConstDefault::Value(Scalar::Float(1f32)),
+        )
+        .with_flags(PropertyFlags::INTERPOLATED.union(PropertyFlags::TRANSITIONS)),
+    PropertySpec::paint(
+            "line-offset",
+            ValueKind::Float,
+            ConstDefault::Value(Scalar::Float(0f32)),
+        )
+        .with_flags(
+            PropertyFlags::DATA_DRIVEN
+                .union(PropertyFlags::INTERPOLATED)
+                .union(PropertyFlags::TRANSITIONS),
+        ),
+    PropertySpec::paint(
+            "line-opacity",
+            ValueKind::Float,
+            ConstDefault::Value(Scalar::Float(1f32)),
+        )
+        .with_flags(
+            PropertyFlags::DATA_DRIVEN
+                .union(PropertyFlags::INTERPOLATED)
+                .union(PropertyFlags::TRANSITIONS),
+        ),
+    PropertySpec::paint(
+            "line-pattern",
+            ValueKind::Image,
+            ConstDefault::Value(Scalar::Image(Image::empty())),
+        )
+        .with_flags(
+            PropertyFlags::DATA_DRIVEN
+                .union(PropertyFlags::CROSS_FADED)
+                .union(PropertyFlags::TRANSITIONS),
+        ),
+    PropertySpec::paint(
+            "line-translate",
+            ValueKind::Vec2,
+            ConstDefault::Value(Scalar::Vec2([0f32, 0f32])),
+        )
+        .with_flags(PropertyFlags::INTERPOLATED.union(PropertyFlags::TRANSITIONS)),
+    PropertySpec::paint_enum(
+            "line-translate-anchor",
+            TranslateAnchorType::Map as u16,
+            TranslateAnchorType::SPEC,
+        )
+        .with_flags(PropertyFlags::TRANSITIONS),
+    PropertySpec::paint(
+            "line-width",
+            ValueKind::Float,
+            ConstDefault::Value(Scalar::Float(1f32)),
+        )
+        .with_flags(
+            PropertyFlags::DATA_DRIVEN
+                .union(PropertyFlags::INTERPOLATED)
+                .union(PropertyFlags::TRANSITIONS),
+        ),
+    PropertySpec::paint(
+            "org.maplibre.mlnrs:line-lighting-mix",
+            ValueKind::Float,
+            ConstDefault::Value(Scalar::Float(crate::interpolate::NO_NUMBER)),
+        )
+        .with_flags(PropertyFlags::INTERPOLATED.union(PropertyFlags::TRANSITIONS)),
+    PropertySpec::paint(
+            "line-floor-width",
+            ValueKind::Float,
+            ConstDefault::Value(Scalar::Float(1.0_f32)),
+        )
+        .with_derived_from(paint_slots::LINE_WIDTH as u8)
+        .with_flags(
+            PropertyFlags::DATA_DRIVEN
+                .union(PropertyFlags::INTEGER_ZOOM)
+                .union(PropertyFlags::INTERPOLATED)
+                .union(PropertyFlags::TRANSITIONS),
+        ),
+];
+pub(crate) static LINE_PAINT_BY_NAME: [u8; 14] = [
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13,
+];
+pub static LINE_PAINT_SCHEMA: PropertySetSchema = crate::static_property_set_schema!(
+    & LINE_PAINT_PROPERTIES, & LINE_PAINT_BY_NAME
+);
+/// Zero-cost typed view of a line layer's evaluated paint properties.
+#[derive(Clone, Copy, Debug)]
+pub struct LinePaint<'a> {
+    values: &'a EvaluatedProperties,
+}
+impl<'a> LinePaint<'a> {
+    #[inline]
+    #[must_use]
+    pub const fn new(values: &'a EvaluatedProperties) -> Self {
+        Self { values }
+    }
+    #[inline]
+    #[must_use]
+    pub const fn raw(self) -> &'a EvaluatedProperties {
+        self.values
+    }
+    #[inline]
+    #[must_use]
+    pub fn line_blur(self) -> DataDriven<'a, f32> {
+        DataDriven::new(self.values.slot(paint_slots::LINE_BLUR))
+    }
+    #[inline]
+    #[must_use]
+    pub fn line_color(self) -> DataDriven<'a, Color> {
+        DataDriven::new(self.values.slot(paint_slots::LINE_COLOR))
+    }
+    #[inline]
+    #[must_use]
+    pub fn line_dasharray(self) -> CrossFaded<'a, Vec<f32>> {
+        CrossFaded::new(self.values.slot(paint_slots::LINE_DASHARRAY))
+    }
+    #[inline]
+    #[must_use]
+    pub fn line_gap_width(self) -> DataDriven<'a, f32> {
+        DataDriven::new(self.values.slot(paint_slots::LINE_GAP_WIDTH))
+    }
+    #[inline]
+    #[must_use]
+    pub fn line_gradient(self) -> ColorRampRef<'a> {
+        ColorRampRef::from_eval(self.values.slot(paint_slots::LINE_GRADIENT))
+    }
+    #[inline]
+    #[must_use]
+    pub fn line_layer_blend(self) -> LayerBlendType {
+        self.values.slot(paint_slots::LINE_LAYER_BLEND).uniform_copy()
+    }
+    #[inline]
+    #[must_use]
+    pub fn line_layer_opacity(self) -> f32 {
+        self.values.slot(paint_slots::LINE_LAYER_OPACITY).uniform_copy()
+    }
+    #[inline]
+    #[must_use]
+    pub fn line_offset(self) -> DataDriven<'a, f32> {
+        DataDriven::new(self.values.slot(paint_slots::LINE_OFFSET))
+    }
+    #[inline]
+    #[must_use]
+    pub fn line_opacity(self) -> DataDriven<'a, f32> {
+        DataDriven::new(self.values.slot(paint_slots::LINE_OPACITY))
+    }
+    #[inline]
+    #[must_use]
+    pub fn line_pattern(self) -> CrossFaded<'a, Image> {
+        CrossFaded::new(self.values.slot(paint_slots::LINE_PATTERN))
+    }
+    #[inline]
+    #[must_use]
+    pub fn line_translate(self) -> [f32; 2] {
+        self.values.slot(paint_slots::LINE_TRANSLATE).uniform_copy()
+    }
+    #[inline]
+    #[must_use]
+    pub fn line_translate_anchor(self) -> TranslateAnchorType {
+        self.values.slot(paint_slots::LINE_TRANSLATE_ANCHOR).uniform_copy()
+    }
+    #[inline]
+    #[must_use]
+    pub fn line_width(self) -> DataDriven<'a, f32> {
+        DataDriven::new(self.values.slot(paint_slots::LINE_WIDTH))
+    }
+    #[inline]
+    #[must_use]
+    pub fn line_lighting_mix(self) -> f32 {
+        self.values.slot(paint_slots::LINE_LIGHTING_MIX).uniform_copy()
+    }
     /// `line-width` at the integer zoom below.
-    #[property(integer_zoom, default = 1.0_f32, derived_from = line_width)]
-    pub line_floor_width: S::Derived<f32>,
+    #[inline]
+    #[must_use]
+    pub fn line_floor_width(self) -> DataDriven<'a, f32> {
+        DataDriven::new(self.values.slot(paint_slots::LINE_FLOOR_WIDTH))
+    }
+}
+/// Zero-cost typed view of a line layer's unevaluated paint properties.
+#[derive(Clone, Copy, Debug)]
+pub struct LinePaintStyle<'a> {
+    values: &'a PaintValues,
+}
+impl<'a> LinePaintStyle<'a> {
+    #[inline]
+    #[must_use]
+    pub const fn new(values: &'a PaintValues) -> Self {
+        Self { values }
+    }
+    #[inline]
+    #[must_use]
+    pub const fn raw(self) -> &'a PaintValues {
+        self.values
+    }
+    /// The style value of `line-blur`.
+    #[inline]
+    #[must_use]
+    pub fn line_blur(self) -> &'a PropValue {
+        self.values.slot(paint_slots::LINE_BLUR)
+    }
+    /// The style value of `line-color`.
+    #[inline]
+    #[must_use]
+    pub fn line_color(self) -> &'a PropValue {
+        self.values.slot(paint_slots::LINE_COLOR)
+    }
+    /// The style value of `line-dasharray`.
+    #[inline]
+    #[must_use]
+    pub fn line_dasharray(self) -> &'a PropValue {
+        self.values.slot(paint_slots::LINE_DASHARRAY)
+    }
+    /// The style value of `line-gap-width`.
+    #[inline]
+    #[must_use]
+    pub fn line_gap_width(self) -> &'a PropValue {
+        self.values.slot(paint_slots::LINE_GAP_WIDTH)
+    }
+    /// The style value of `line-gradient`.
+    #[inline]
+    #[must_use]
+    pub fn line_gradient(self) -> &'a PropValue {
+        self.values.slot(paint_slots::LINE_GRADIENT)
+    }
+    /// The style value of `line-layer-blend`.
+    #[inline]
+    #[must_use]
+    pub fn line_layer_blend(self) -> &'a PropValue {
+        self.values.slot(paint_slots::LINE_LAYER_BLEND)
+    }
+    /// The style value of `line-layer-opacity`.
+    #[inline]
+    #[must_use]
+    pub fn line_layer_opacity(self) -> &'a PropValue {
+        self.values.slot(paint_slots::LINE_LAYER_OPACITY)
+    }
+    /// The style value of `line-offset`.
+    #[inline]
+    #[must_use]
+    pub fn line_offset(self) -> &'a PropValue {
+        self.values.slot(paint_slots::LINE_OFFSET)
+    }
+    /// The style value of `line-opacity`.
+    #[inline]
+    #[must_use]
+    pub fn line_opacity(self) -> &'a PropValue {
+        self.values.slot(paint_slots::LINE_OPACITY)
+    }
+    /// The style value of `line-pattern`.
+    #[inline]
+    #[must_use]
+    pub fn line_pattern(self) -> &'a PropValue {
+        self.values.slot(paint_slots::LINE_PATTERN)
+    }
+    /// The style value of `line-translate`.
+    #[inline]
+    #[must_use]
+    pub fn line_translate(self) -> &'a PropValue {
+        self.values.slot(paint_slots::LINE_TRANSLATE)
+    }
+    /// The style value of `line-translate-anchor`.
+    #[inline]
+    #[must_use]
+    pub fn line_translate_anchor(self) -> &'a PropValue {
+        self.values.slot(paint_slots::LINE_TRANSLATE_ANCHOR)
+    }
+    /// The style value of `line-width`.
+    #[inline]
+    #[must_use]
+    pub fn line_width(self) -> &'a PropValue {
+        self.values.slot(paint_slots::LINE_WIDTH)
+    }
+    /// The style value of `org.maplibre.mlnrs:line-lighting-mix`.
+    #[inline]
+    #[must_use]
+    pub fn line_lighting_mix(self) -> &'a PropValue {
+        self.values.slot(paint_slots::LINE_LIGHTING_MIX)
+    }
 }

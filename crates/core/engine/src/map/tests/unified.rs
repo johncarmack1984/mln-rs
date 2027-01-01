@@ -292,14 +292,14 @@ pub(super) mod gpu_tests {
         type Input = NoTiles;
         type Tile = ();
 
-        fn new(_values: &LayerValues<Background>) -> Self {
+        fn new(_values: &LayerValues) -> Self {
             SolidBackground
         }
 
-        fn evaluate(&mut self, cx: EvaluateCx<'_, Self>) -> Evaluation {
-            let evaluated = &cx.evaluated.paint;
-            let opacity = *evaluated.background_opacity.uniform();
-            let color = *evaluated.background_color.uniform();
+        fn evaluate(&mut self, cx: EvaluateCx<'_>) -> Evaluation {
+            let paint = mln_style::layers::BackgroundPaint::new(&cx.evaluated.paint);
+            let opacity = paint.background_opacity();
+            let color = paint.background_color();
             let solid = (opacity > 0.0).then(|| color * opacity);
             Evaluation { solid, ..Evaluation::OPAQUE }
         }
@@ -316,11 +316,11 @@ pub(super) mod gpu_tests {
         type Input = Features<crate::tests::types::layers::TestLayout<Fill>>;
         type Tile = ();
 
-        fn new(_values: &LayerValues<Fill>) -> Self {
+        fn new(_values: &LayerValues) -> Self {
             QueryableFill
         }
 
-        fn evaluate(&mut self, _cx: EvaluateCx<'_, Self>) -> Evaluation {
+        fn evaluate(&mut self, _cx: EvaluateCx<'_>) -> Evaluation {
             Evaluation::TRANSLUCENT
         }
 
@@ -328,7 +328,7 @@ pub(super) mod gpu_tests {
 
         fn hit(
             &self,
-            _values: &LayerValues<Fill>,
+            _values: &LayerValues,
             _region: &QueryRegion<'_>,
             _feature: &dyn mln_style::feature::GeometryTileFeature,
             _geometry: mln_style::feature::GeometryRef<'_>,

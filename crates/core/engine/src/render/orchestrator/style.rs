@@ -9,7 +9,7 @@ use mln_style::diff::{ItemChanges, LayerChange, LayerChanges};
 use mln_style::expression::{Dependency, GlobalStateMap, host_function_refs_intersect};
 use mln_style::hash::{HashMap, HashSet};
 use mln_style::image::StyleImage;
-use mln_style::layer::{ErasedLayerStyle, SourceKind};
+use mln_style::layer::{LayerStyle, SourceKind};
 use mln_style::range::Range;
 use mln_style::time::Instant;
 use mln_style::{
@@ -69,7 +69,7 @@ fn is_visible_at(layer: &dyn RenderLayer, zoom: f64) -> bool {
 /// The render layer of the layer `style`, from its type in `registry`. A
 /// type that the registry lacks breaks the contract that a map and its
 /// renderer register alike; the layer isn't drawn.
-fn create_render_layer(registry: &Registry, style: &Arc<dyn ErasedLayerStyle>) -> Option<Box<dyn RenderLayer>> {
+fn create_render_layer(registry: &Registry, style: &Arc<LayerStyle>) -> Option<Box<dyn RenderLayer>> {
     let name = style.type_name();
     let render_layer = registry.layer_type(name).and_then(|layer_type| layer_type.create_render_layer(style));
     debug_assert!(render_layer.is_some(), "the renderer's registry has no layer type '{name}'");
@@ -637,7 +637,7 @@ impl RenderOrchestrator {
                     if let Some(source_idx) = layer_source_index.get(render_idx).copied().flatten() {
                         source_filtered_dirty[source_idx] = true;
                     }
-                    if !previous_evaluated.style().repaints_rows()
+                    if !previous_evaluated.style.repaints_rows()
                         && !previous_evaluated.has_same_constants(layer.base().evaluated_properties.as_ref())
                     {
                         if constants_mask_changed.is_empty() {
@@ -997,7 +997,7 @@ impl RenderOrchestrator {
                     {
                         let layer_id = style.base().id.as_str();
                         for contents in tiles.cover().filter_map(|tile| tile.contents()) {
-                            if let Some(bucket) = contents.bucket(&**style) {
+                            if let Some(bucket) = contents.bucket(style) {
                                 let elevation = bucket.min_elevation(layer_id);
                                 if elevation < source_min_elevation {
                                     source_min_elevation = elevation;
@@ -1049,7 +1049,7 @@ impl RenderOrchestrator {
                     if let Some(tiles) = source_key.and_then(|key| self.tile_store.source(key))
                         && height_shadow_layers
                             .iter()
-                            .any(|&idx| tiles.height_range(&*self.layers[idx].base().evaluated_properties).is_some())
+                            .any(|&idx| tiles.height_range(&self.layers[idx].base().evaluated_properties).is_some())
                     {
                         tile_parameters.shadow_displacement = displacement;
                     }

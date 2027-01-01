@@ -23,6 +23,11 @@ pub struct VariableAnchorOffsetCollection {
 
 impl VariableAnchorOffsetCollection {
     #[must_use]
+    pub const fn empty() -> Self {
+        VariableAnchorOffsetCollection { anchor_offsets: Vec::new() }
+    }
+
+    #[must_use]
     pub fn new(values: Vec<AnchorOffsetPair>) -> Self {
         VariableAnchorOffsetCollection { anchor_offsets: values }
     }
@@ -123,8 +128,12 @@ mod tests {
     use super::*;
     use crate::conversion::{Converter, Convertible, Error};
     use crate::expression::{EvaluationContext, Functions};
-    use crate::property::convert::{ParseOptions, convert_property_value};
-    use crate::property::value::PropertyValue;
+    use crate::property::convert::convert_prop_value;
+    use crate::property::evaluated::EvalProp;
+    use crate::property::scalar::{ConstDefault, Scalar, ValueKind};
+    use crate::property::schema::{PropertyFlags, PropertySpec};
+    use crate::property::value::PropValue;
+    use crate::property::view::DataDriven;
 
     fn json(text: &str) -> mln_wire::json::Value {
         mln_wire::json::parse_str(text).unwrap_or_else(|e| panic!("{text}: {e}"))
@@ -175,21 +184,25 @@ mod tests {
     /// that names the bad value.
     #[test]
     fn converts_an_expression_of_collections() {
+        let spec = PropertySpec::layout(
+            "text-variable-anchor-offset",
+            ValueKind::VariableAnchorOffsetCollection,
+            ConstDefault::Value(Scalar::VariableAnchorOffsetCollection(VariableAnchorOffsetCollection::empty())),
+        )
+        .with_flags(PropertyFlags::DATA_DRIVEN | PropertyFlags::INTERPOLATED);
         let convert = |text: &str| {
-            let mut error = Error::default();
-            convert_property_value::<VariableAnchorOffsetCollection>(
-                &Convertible::from(&json(text)),
-                &mut error,
-                ParseOptions { allow_data_expressions: true, convert_tokens: false, interpolated: true },
-                &Functions::with_builtins(),
-            )
-            .ok_or(error.message)
+            convert_prop_value(&spec, &Convertible::from(&json(text)), &Functions::with_builtins(), false)
+                .map_err(|e| e.message)
         };
         let interpolated = convert(
             r#"["interpolate", ["linear"], ["zoom"], 0, ["literal", ["left", [0, 0]]], 1, ["literal", ["left", [10, 20]]]]"#,
         );
-        let Ok(PropertyValue::Expression(expression)) = interpolated else { panic!("{interpolated:?}") };
-        let evaluated = expression.evaluate(&EvaluationContext::new(0.5), VariableAnchorOffsetCollection::default());
+        let Ok(PropValue::Expression(expression)) = interpolated else { panic!("{interpolated:?}") };
+        let eval = EvalProp::PerFeature {
+            expression,
+            default: Scalar::VariableAnchorOffsetCollection(VariableAnchorOffsetCollection::default()),
+        };
+        let evaluated = DataDriven::<VariableAnchorOffsetCollection>::new(&eval).evaluate(&EvaluationContext::new(0.5));
         assert_eq!(evaluated, collection(&[(SymbolAnchorType::Left, [5.0, 10.0])]));
 
         for (start, message) in [

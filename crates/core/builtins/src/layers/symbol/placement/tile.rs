@@ -63,9 +63,8 @@ impl Placer<'_> {
             return (None, None);
         }
         let borders = collision::project_tile_boundaries(self.index, matrix);
-        let layout = &*bucket.layout;
-        let avoided =
-            *layout.symbol_avoid_edges.uniform() || *layout.symbol_placement.uniform() == SymbolPlacementType::Line;
+        let layout = bucket.layout();
+        let avoided = layout.symbol_avoid_edges() || layout.symbol_placement() == SymbolPlacementType::Line;
         (Some(borders), avoided.then_some(borders))
     }
 
@@ -236,7 +235,7 @@ impl Placer<'_> {
     /// Each bucket of point symbols that may cross takes the next priority.
     fn intersections(&mut self, ctx: &PlacementContext<'_>, ctx_index: usize) -> Vec<Intersection> {
         let layout = ctx.layout();
-        if ctx.along_line() || *layout.symbol_avoid_edges.uniform() {
+        if ctx.along_line() || layout.symbol_avoid_edges() {
             return Vec::new();
         }
         let Some(tile) = self.tile_state() else {

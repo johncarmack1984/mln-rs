@@ -101,8 +101,8 @@ impl Placer<'_> {
 
         // Each part waits for the other, unless it is optional or missing.
         let layout = ctx.layout();
-        let text_needs_icon = symbol.has_icon() && !*layout.icon_optional.uniform();
-        let icon_needs_text = symbol.has_text() && !*layout.text_optional.uniform();
+        let text_needs_icon = symbol.has_icon() && !layout.icon_optional();
+        let icon_needs_text = symbol.has_text() && !layout.text_optional();
         let mut place_text = text_result.placed;
         let mut place_icon = icon_result.placed;
         if text_needs_icon && icon_needs_text {
@@ -127,7 +127,7 @@ impl Placer<'_> {
                 symbol,
                 &self.run.text_boxes,
                 ctx.text_overlap_mode,
-                *layout.text_ignore_placement.uniform(),
+                layout.text_ignore_placement(),
                 ctx,
                 text_result.stands_at,
             );
@@ -138,7 +138,7 @@ impl Placer<'_> {
                 symbol,
                 &self.run.icon_boxes,
                 ctx.icon_overlap_mode,
-                *layout.icon_ignore_placement.uniform(),
+                layout.icon_ignore_placement(),
                 ctx,
                 icon_result.stands_at,
             );

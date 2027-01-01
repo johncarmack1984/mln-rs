@@ -7,9 +7,6 @@ use crate::range::Range;
 
 /// A value that blends toward another: `t` is 0 at `self` and 1 at `to`.
 pub trait Interpolate: Sized {
-    /// Whether indexed paint rows can interpolate this value per feature.
-    const FEATURE_TRANSITION: bool = false;
-
     #[must_use]
     fn interpolate(&self, to: &Self, t: f64) -> Self;
 }
@@ -30,7 +27,6 @@ pub const NO_NUMBER: f32 = f32::MIN;
 /// In `f64`, rounded to `f32` once. Nothing blends with [`NO_NUMBER`]: the
 /// result is `to`.
 impl Interpolate for f32 {
-    const FEATURE_TRANSITION: bool = true;
     fn interpolate(&self, to: &Self, t: f64) -> Self {
         if *self <= NO_NUMBER || *to <= NO_NUMBER {
             return *to;
@@ -56,7 +52,6 @@ impl<T: Interpolate, const N: usize> Interpolate for [T; N] {
 /// Interpolates in RGB: the straight channels blend. Nothing blends with
 /// [`Color::NONE`]: the result is `to`.
 impl Interpolate for Color {
-    const FEATURE_TRANSITION: bool = true;
     fn interpolate(&self, to: &Self, t: f64) -> Self {
         if *self == Color::NONE || *to == Color::NONE {
             return *to;

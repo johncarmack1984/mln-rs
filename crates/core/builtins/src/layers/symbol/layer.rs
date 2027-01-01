@@ -26,27 +26,26 @@ use mln_gfx::shaders::bindings::{TextureSlot, VerticesBinding};
 use mln_gfx::shaders::layer_ubo::ProjectionUBO;
 use mln_gfx::shaders::program::{Program, Variants};
 use mln_gfx::{AttributeDataType, ColorMode, CullFaceMode, DrawMode};
-use mln_style::StyleValue as _;
 use mln_style::color::Color;
-use mln_style::layers::Symbol;
-use mln_style::layers::symbol_layer_properties::{SymbolLayoutProperties, SymbolPaintProperties};
-use mln_style::property::stage::PossiblyEvaluated;
+use mln_style::layers::symbol_layer_properties::paint_slots;
+use mln_style::layers::{SYMBOL_PAINT_SCHEMA, Symbol, SymbolLayout, SymbolLayoutStyle, SymbolPaint};
+use mln_style::property::DataDriven;
 use mln_style::types::{IconTextFitType, SymbolPlacementType, TextRotationAlignmentType};
 
 use crate::layers::atlas_binding::AtlasBinding;
-use crate::layers::compare_sort_keys;
 use crate::layers::segments::SegmentBase;
 use crate::layers::symbol::alignment::{Alignment, LabelAlignment};
 use crate::layers::symbol::bucket::{
     Buffer, PaintProperties, SymbolBucket, SymbolDynamicLayoutVertex, SymbolIconBinders, SymbolOpacityVertex,
     SymbolTextBinders, ZoomEvaluatedSize,
 };
-use crate::layers::symbol::layout::SymbolLayout;
+use crate::layers::symbol::layout::SymbolTileLayout;
 use crate::layers::symbol::placement::SymbolPlacement;
 use crate::layers::symbol::placement::state::{BufferPlacementState, SymbolPlacementState};
 use crate::layers::symbol::programs;
 use crate::layers::symbol::projection::{gl_coord_matrix, label_plane_matrix};
 use crate::layers::symbol::ubo::{SymbolDrawableUBO, SymbolEvaluatedPropsUBO};
+use crate::layers::{compare_sort_keys, is_undefined};
 
 /// The slots of the programs' textures that the draws bind.
 const ROW_TEXTURE: TextureSlot = programs::SYMBOL_SDF.texture_slot("feature_rows");
@@ -144,22 +143,19 @@ impl SymbolDrawData {
 
 /// The values of the icons of `layout` that rotate in `rotation`.
 #[must_use]
-pub(crate) fn icon_property_values(
-    layout: &SymbolLayoutProperties<PossiblyEvaluated>,
-    rotation: Alignment,
-) -> SymbolPropertyValues {
+pub(crate) fn icon_property_values(layout: SymbolLayout<'_>, rotation: Alignment) -> SymbolPropertyValues {
     SymbolPropertyValues {
         alignment: LabelAlignment::icon(layout, rotation),
-        along_line: rotation == Alignment::Map && *layout.symbol_placement.uniform() != SymbolPlacementType::Point,
+        along_line: rotation == Alignment::Map && layout.symbol_placement() != SymbolPlacementType::Point,
     }
 }
 
 #[must_use]
-pub(crate) fn text_property_values(layout: &SymbolLayoutProperties<PossiblyEvaluated>) -> SymbolPropertyValues {
+pub(crate) fn text_property_values(layout: SymbolLayout<'_>) -> SymbolPropertyValues {
     SymbolPropertyValues {
         alignment: LabelAlignment::text(layout),
-        along_line: *layout.text_rotation_alignment.uniform() != TextRotationAlignmentType::Viewport
-            && *layout.symbol_placement.uniform() != SymbolPlacementType::Point,
+        along_line: layout.text_rotation_alignment() != TextRotationAlignmentType::Viewport
+            && layout.symbol_placement() != SymbolPlacementType::Point,
     }
 }
 
@@ -168,16 +164,16 @@ pub(crate) fn text_property_values(layout: &SymbolLayoutProperties<PossiblyEvalu
 /// every moving frame.
 #[must_use]
 pub(crate) fn uses_gpu_variable_anchors(bucket: &SymbolBucket) -> bool {
-    let layout = &*bucket.layout;
-    if *layout.symbol_placement.uniform() != SymbolPlacementType::Point
+    let layout = bucket.layout();
+    if layout.symbol_placement() != SymbolPlacementType::Point
         || !bucket.has_variable_text_anchors()
         || !bucket.has_text_data()
     {
         return false;
     }
     let alignment = LabelAlignment::text(layout);
-    let fit_icons = *layout.icon_text_fit.uniform() != IconTextFitType::None
-        && (bucket.has_icon_data() || bucket.has_sdf_icon_data());
+    let fit_icons =
+        layout.icon_text_fit() != IconTextFitType::None && (bucket.has_icon_data() || bucket.has_sdf_icon_data());
     alignment.pitch == Alignment::Viewport && alignment.rotation == Alignment::Viewport && !fit_icons
 }
 
@@ -618,19 +614,19 @@ struct DrawUniformsCache<'l, 'b> {
 }
 
 impl<'l, 'b> DrawUniformsCache<'l, 'b> {
-    fn new(layer_id: &'l str, layer: &EvaluatedLayer<Symbol>, frame: &LayerFrame<'_>) -> Self {
+    fn new(layer_id: &'l str, layer: &EvaluatedLayer, frame: &LayerFrame<'_>) -> Self {
         let state = frame.view;
-        let evaluated = &layer.paint;
+        let evaluated = SymbolPaint::new(&layer.paint);
         Self {
             layer_id,
             zoom: state.zoom() as f32,
             zoom_f64: state.zoom(),
             pitched_scale: state.projection().map_aligned_scale(state) as f32,
             map_gamma_scale: (state.pitch().cos() * state.camera_to_center_distance()) as f32,
-            text_translate: *evaluated.text_translate.uniform(),
-            text_translate_anchor: *evaluated.text_translate_anchor.uniform(),
-            icon_translate: *evaluated.icon_translate.uniform(),
-            icon_translate_anchor: *evaluated.icon_translate_anchor.uniform(),
+            text_translate: evaluated.text_translate(),
+            text_translate_anchor: evaluated.text_translate_anchor(),
+            icon_translate: evaluated.icon_translate(),
+            icon_translate_anchor: evaluated.icon_translate_anchor(),
             matrices: None,
             paint_bucket: None,
             size_cache: None,
@@ -896,35 +892,35 @@ impl RenderSymbolLayer {
             out.main().push_at(&draw.mesh, tile_id, &projection, frame_draw, blocks);
         }
 
-        out.main().block(&props(&layer.paint));
+        out.main().block(&props(SymbolPaint::new(&layer.paint)));
     }
 }
 
 /// The block that the frame's draws of a layer of the paint values
 /// `evaluated` share.
-fn props(evaluated: &SymbolPaintProperties<PossiblyEvaluated>) -> SymbolEvaluatedPropsUBO {
+fn props(evaluated: SymbolPaint<'_>) -> SymbolEvaluatedPropsUBO {
     SymbolEvaluatedPropsUBO {
         palette_1: evaluated.palette_color(0).uniform().to_linear_premultiplied(),
         palette_2: evaluated.palette_color(1).uniform().to_linear_premultiplied(),
         palette_3: evaluated.palette_color(2).uniform().to_linear_premultiplied(),
-        text_fill_color: evaluated.text_color.uniform().to_premultiplied(),
-        text_halo_color: evaluated.text_halo_color.uniform().to_premultiplied(),
-        text_opacity: *evaluated.text_opacity.uniform(),
-        text_halo_width: *evaluated.text_halo_width.uniform(),
-        text_halo_blur: *evaluated.text_halo_blur.uniform(),
-        lighting_mix: evaluated.symbol_lighting_mix.uniform().clamp(0.0, 1.0),
-        icon_fill_color: evaluated.icon_color.uniform().to_premultiplied(),
-        icon_halo_color: evaluated.icon_halo_color.uniform().to_premultiplied(),
-        icon_opacity: *evaluated.icon_opacity.uniform(),
-        icon_halo_width: *evaluated.icon_halo_width.uniform(),
-        icon_halo_blur: *evaluated.icon_halo_blur.uniform(),
+        text_fill_color: evaluated.text_color().uniform().to_premultiplied(),
+        text_halo_color: evaluated.text_halo_color().uniform().to_premultiplied(),
+        text_opacity: *evaluated.text_opacity().uniform(),
+        text_halo_width: *evaluated.text_halo_width().uniform(),
+        text_halo_blur: *evaluated.text_halo_blur().uniform(),
+        lighting_mix: evaluated.symbol_lighting_mix().clamp(0.0, 1.0),
+        icon_fill_color: evaluated.icon_color().uniform().to_premultiplied(),
+        icon_halo_color: evaluated.icon_halo_color().uniform().to_premultiplied(),
+        icon_opacity: *evaluated.icon_opacity().uniform(),
+        icon_halo_width: *evaluated.icon_halo_width().uniform(),
+        icon_halo_blur: *evaluated.icon_halo_blur().uniform(),
         pad2: 0.0,
     }
 }
 
 impl Layer for RenderSymbolLayer {
     type Style = Symbol;
-    type Input = Features<SymbolLayout>;
+    type Input = Features<SymbolTileLayout>;
     type Tile = SymbolTile;
     const RETAIN_DRAWS: bool = true;
 
@@ -942,23 +938,24 @@ impl Layer for RenderSymbolLayer {
     /// anchors.
     const TERRAIN: OnTerrain = OnTerrain::Stands(GroundDepth::Occlusion);
 
-    fn new(_values: &LayerValues<Symbol>) -> Self {
+    fn new(_values: &LayerValues) -> Self {
         RenderSymbolLayer { ordered_draws: Vec::new(), draws_passes: Passes::EMPTY }
     }
 
-    fn evaluate(&mut self, cx: EvaluateCx<'_, Self>) -> Evaluation {
-        let evaluated = &cx.evaluated.paint;
-        let has_icon_opacity = evaluated.icon_color.constant_or(&SymbolPaintProperties::default_icon_color()).alpha()
-            > 0.0
-            || evaluated.icon_halo_color.constant_or(&SymbolPaintProperties::default_icon_halo_color()).alpha() > 0.0;
-        let has_text_opacity = evaluated.text_color.constant_or(&SymbolPaintProperties::default_text_color()).alpha()
-            > 0.0
-            || evaluated.text_halo_color.constant_or(&SymbolPaintProperties::default_text_halo_color()).alpha() > 0.0;
+    fn evaluate(&mut self, cx: EvaluateCx<'_>) -> Evaluation {
+        let evaluated = SymbolPaint::new(&cx.evaluated.paint);
+        let shows = |color: DataDriven<'_, Color>, slot| {
+            color.constant().unwrap_or_else(|| SYMBOL_PAINT_SCHEMA.default_value(slot)).alpha() > 0.0
+        };
+        let has_icon_opacity = shows(evaluated.icon_color(), paint_slots::ICON_COLOR)
+            || shows(evaluated.icon_halo_color(), paint_slots::ICON_HALO_COLOR);
+        let has_text_opacity = shows(evaluated.text_color(), paint_slots::TEXT_COLOR)
+            || shows(evaluated.text_halo_color(), paint_slots::TEXT_HALO_COLOR);
 
-        if (evaluated.icon_opacity.constant_or(&1.0) > 0.0 && has_icon_opacity)
-            || (evaluated.text_opacity.constant_or(&1.0) > 0.0 && has_text_opacity)
+        if (evaluated.icon_opacity().constant_or(&1.0) > 0.0 && has_icon_opacity)
+            || (evaluated.text_opacity().constant_or(&1.0) > 0.0 && has_text_opacity)
         {
-            Evaluation { lighting_mix: Some(*evaluated.symbol_lighting_mix.uniform()), ..Evaluation::TRANSLUCENT }
+            Evaluation { lighting_mix: Some(evaluated.symbol_lighting_mix()), ..Evaluation::TRANSLUCENT }
         } else {
             Evaluation::NONE
         }
@@ -968,11 +965,12 @@ impl Layer for RenderSymbolLayer {
     /// inline icons) and the icons', where the layer has them, of the variants
     /// that read the constant paint values from uniforms; the icons' of SDF
     /// icons too where the layer colors its icons.
-    fn shaders(&self, cx: &mut ShadersCx<'_, '_, Self>) {
-        let has_text = !cx.values.style.layout.text_field.is_undefined();
-        let has_icon = !cx.values.style.layout.icon_image.is_undefined();
-        let sdf_icon = !cx.values.transitioning.icon_color.is_undefined()
-            || !cx.values.transitioning.icon_halo_color.is_undefined();
+    fn shaders(&self, cx: &mut ShadersCx<'_, '_>) {
+        let layout = SymbolLayoutStyle::new(cx.values.style.layout());
+        let has_text = !layout.text_field().is_undefined();
+        let has_icon = !layout.icon_image().is_undefined();
+        let sdf_icon = !is_undefined(&cx.values.transitioning, paint_slots::ICON_COLOR)
+            || !is_undefined(&cx.values.transitioning, paint_slots::ICON_HALO_COLOR);
         let projection = cx.projection;
         let paint = &cx.values.evaluated.paint;
         if has_text {
@@ -1022,11 +1020,11 @@ impl Layer for RenderSymbolLayer {
         }
 
         let layer = &*cx.values.evaluated;
-        let layout = &cx.values.style.layout;
-        let sort_features_by_key = layout.symbol_sort_key.is_expression();
-        let constant_sort_key = layout.symbol_sort_key.is_constant();
+        let layout = SymbolLayoutStyle::new(cx.values.style.layout());
+        let sort_features_by_key = layout.symbol_sort_key().is_expression();
+        let constant_sort_key = layout.symbol_sort_key().is_constant();
         let projection = cx.base.projection_variant;
-        let is_offset = !layout.icon_offset.is_undefined();
+        let is_offset = !layout.icon_offset().is_undefined();
         let color_mode =
             if passes.contains(Pass::Translucent) { ColorMode::alpha_blended() } else { ColorMode::unblended() };
         let placement = cx.placement::<SymbolPlacement>();
@@ -1051,9 +1049,9 @@ impl Layer for RenderSymbolLayer {
             // index or still read a uniform that has moved to a feature row.
             let stale_palette =
                 bucket.text_images == TextImages::FixedColor && !std::ptr::eq(render_data.layer, layer) && {
-                    let old = &render_data.layer.paint.text_override_colors;
-                    let new = &layer.paint.text_override_colors;
-                    old.entries.keys().ne(new.entries.keys()) || !old.non_constant_keys_eq(new)
+                    let old = SymbolPaint::new(&render_data.layer.paint).text_override_colors();
+                    let new = SymbolPaint::new(&layer.paint).text_override_colors();
+                    old.keys().ne(new.keys()) || !old.raw().non_constant_keys_eq(new.raw())
                 };
 
             let placed = placement.and_then(|p| p.bucket_state(render_data.id(), tile_id.wrap));
@@ -1087,9 +1085,9 @@ impl Layer for RenderSymbolLayer {
             // this tile is hidden or clipped offscreen; it will be built on
             // the first frame any symbol becomes visible.
             if let Some(placed) = placed {
-                let along_line = *bucket.layout.symbol_placement.uniform() != SymbolPlacementType::Point;
-                let text_along_line = along_line
-                    && *bucket.layout.text_rotation_alignment.uniform() != TextRotationAlignmentType::Viewport;
+                let along_line = bucket.layout().symbol_placement() != SymbolPlacementType::Point;
+                let text_along_line =
+                    along_line && bucket.layout().text_rotation_alignment() != TextRotationAlignmentType::Viewport;
                 let buf_invisible = |buf: &Buffer, state: &BufferPlacementState, pure_line: bool| {
                     !buf.has_triangles()
                         || (!state.opacity_attribute_data.is_empty()
@@ -1111,14 +1109,14 @@ impl Layer for RenderSymbolLayer {
                 }
             }
 
-            let evaluated = &render_data.layer.paint;
-            let bucket_layout = &*bucket.layout;
+            let evaluated = SymbolPaint::new(&render_data.layer.paint);
+            let bucket_layout = bucket.layout();
             let atlases = render_data.atlas_textures();
 
             // A bucket laid out before a layout change can still have the
             // previous sort-key expression until it is rebuilt.
             let sort_segments =
-                sort_features_by_key || (constant_sort_key && !bucket.layout.symbol_sort_key.is_constant());
+                sort_features_by_key || (constant_sort_key && !bucket.layout().symbol_sort_key().is_constant());
             let mut tile_groups: Vec<(SymbolType, bool, f32, Option<usize>)> = Vec::new();
             let mut collect = |buffer: &Buffer, kind: SymbolType| {
                 // Icons of both alignments draw each segment of either apart,
@@ -1153,13 +1151,13 @@ impl Layer for RenderSymbolLayer {
                 collect(&bucket.text, SymbolType::Text);
             }
 
-            let text_halo = evaluated.text_halo_color.constant_or(&Color::black()).alpha() > 0.0
-                && evaluated.text_halo_width.constant_or(&1.0) != 0.0;
-            let text_fill = evaluated.text_color.constant_or(&Color::black()).alpha() > 0.0
+            let text_halo = evaluated.text_halo_color().constant_or(&Color::black()).alpha() > 0.0
+                && evaluated.text_halo_width().constant_or(&1.0) != 0.0;
+            let text_fill = evaluated.text_color().constant_or(&Color::black()).alpha() > 0.0
                 || bucket.text_images == TextImages::FixedColor;
-            let icon_halo = evaluated.icon_halo_color.constant_or(&Color::black()).alpha() > 0.0
-                && evaluated.icon_halo_width.constant_or(&1.0) != 0.0;
-            let icon_fill = evaluated.icon_color.constant_or(&Color::black()).alpha() > 0.0;
+            let icon_halo = evaluated.icon_halo_color().constant_or(&Color::black()).alpha() > 0.0
+                && evaluated.icon_halo_width().constant_or(&1.0) != 0.0;
+            let icon_fill = evaluated.icon_color().constant_or(&Color::black()).alpha() > 0.0;
             let has_variable_placement = placed.is_some_and(|p| p.has_variable_placement);
 
             let mut tile_atlases = TileAtlases::default();
@@ -1203,7 +1201,7 @@ impl Layer for RenderSymbolLayer {
                     let program = kind.program(bucket.text_images != TextImages::None, cx.res.caps());
                     let (uniforms, source_only, row_layout, palette_layout, values) = if is_text {
                         let b = &bucket_paint_properties.text_binders;
-                        let uniforms = SymbolTextBinders::palette_uniforms(b.row_uniforms(evaluated));
+                        let uniforms = SymbolTextBinders::palette_uniforms(b.row_uniforms(evaluated.raw()));
                         (
                             uniforms,
                             b.source_rows(),
@@ -1213,7 +1211,13 @@ impl Layer for RenderSymbolLayer {
                         )
                     } else {
                         let b = &bucket_paint_properties.icon_binders;
-                        (b.row_uniforms(evaluated), b.source_rows(), b.row_layout(), 0, &b.interleaved_vertex_buffer)
+                        (
+                            b.row_uniforms(evaluated.raw()),
+                            b.source_rows(),
+                            b.row_layout(),
+                            0,
+                            &b.interleaved_vertex_buffer,
+                        )
                     };
                     let shader = row_shader(cx.res.shader_key(program, uniforms, projection), source_only);
                     let indexed = shader.includes(Variants::PerVertex);
@@ -1253,7 +1257,8 @@ impl Layer for RenderSymbolLayer {
                     })
                 } else {
                     tile_atlases.icons[usize::from(map_aligned)].get_or_insert_with(|| {
-                        let icon_scaled = bucket_layout.icon_size.constant_or(&1.0) != 1.0 || bucket.icons_need_linear;
+                        let icon_scaled =
+                            bucket_layout.icon_size().constant_or(&1.0) != 1.0 || bucket.icons_need_linear;
                         AtlasBinding::icon(
                             atlases,
                             TEXTURE_ICON_SLOT,
@@ -1283,7 +1288,7 @@ impl Layer for RenderSymbolLayer {
                         symbol_type: kind,
                         alignment: values.alignment,
                         along_line: values.along_line,
-                        text_fit: *bucket_layout.icon_text_fit.uniform(),
+                        text_fit: bucket_layout.icon_text_fit(),
                         is_offset,
                         map_aligned,
                         segment,

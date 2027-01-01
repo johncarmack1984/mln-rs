@@ -11,12 +11,12 @@ use std::sync::Arc;
 
 use mln_style::StyleRegistry;
 use mln_style::conversion::{Convertible, Error};
-use mln_style::layer::{ErasedLayerStyle, Layer, convert_layer};
+use mln_style::layer::{Layer, LayerStyle, convert_layer};
 use mln_style::wire::SharedLayer;
 use mln_wire::shared;
 
 #[derive(mln_wire::Wire)]
-struct Crossing(#[wire(with = "shared::ByKey::<SharedLayer>")] Arc<dyn ErasedLayerStyle>);
+struct Crossing(#[wire(with = "shared::ByKey::<SharedLayer>")] Arc<LayerStyle>);
 
 /// The style of every test of the suites.
 fn every_style() -> Vec<PathBuf> {

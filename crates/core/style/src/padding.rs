@@ -65,12 +65,17 @@ impl std::ops::Mul<f32> for Padding {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
-    use crate::conversion::{Convertible, Error};
+    use crate::conversion::Convertible;
     use crate::expression::{EvaluationContext, Functions};
     use crate::feature::Value as FeatureValue;
-    use crate::property::convert::{ParseOptions, convert_property_value};
-    use crate::property::expression::PropertyExpression;
+    use crate::property::convert::convert_prop_value;
+    use crate::property::evaluated::EvalProp;
+    use crate::property::scalar::{ConstDefault, Scalar, ValueKind};
+    use crate::property::schema::{PropertyFlags, PropertySpec};
+    use crate::property::view::DataDriven;
     use crate::tests::util::{StubGeometryTileFeature, property_map};
 
     #[test]
@@ -92,16 +97,21 @@ mod tests {
 
     /// Padding interpolates side by side, after a number or a shorter array
     /// expands to four sides.
-    fn expression(json: &str) -> PropertyExpression<Padding> {
+    fn eval_expression(json: &str, cx: &EvaluationContext<'_>) -> Padding {
         let value: mln_wire::json::Value = mln_wire::json::parse_str(json).unwrap();
-        let mut error = Error::default();
-        let converted = convert_property_value::<Padding>(
-            &Convertible::from(&value),
-            &mut error,
-            ParseOptions { allow_data_expressions: true, convert_tokens: false, interpolated: true },
-            &Functions::with_builtins(),
-        );
-        converted.unwrap_or_else(|| panic!("{json}: {}", error.message)).as_expression().unwrap().clone()
+        let spec = PropertySpec::paint(
+            "padding",
+            ValueKind::Padding,
+            ConstDefault::Value(Scalar::Padding(Padding::uniform(0.0))),
+        )
+        .with_flags(PropertyFlags::DATA_DRIVEN | PropertyFlags::INTERPOLATED);
+        let converted = convert_prop_value(&spec, &Convertible::from(&value), &Functions::with_builtins(), false)
+            .unwrap_or_else(|error| panic!("{json}: {}", error.message));
+        let eval = EvalProp::PerFeature {
+            expression: Arc::clone(converted.as_expression().unwrap()),
+            default: Scalar::Padding(Padding::default()),
+        };
+        DataDriven::<Padding>::new(&eval).evaluate(cx)
     }
 
     #[test]
@@ -114,11 +124,7 @@ mod tests {
             (function, 5.0, Padding::new(2.0, 3.2, 2.0, 4.0)),
             (function, 11.0, Padding::new(2.0, 5.0, 2.0, 7.0)),
         ] {
-            assert_eq!(
-                expression(json).evaluate(&EvaluationContext::new(zoom), Padding::default()),
-                padding,
-                "{json} at {zoom}"
-            );
+            assert_eq!(eval_expression(json, &EvaluationContext::new(zoom)), padding, "{json} at {zoom}");
         }
     }
 
@@ -127,7 +133,7 @@ mod tests {
     /// the function's default.
     #[test]
     fn identity_function_expands_the_feature_value_or_takes_its_default() {
-        let expression = expression(r#"{"type": "identity", "property": "foo", "default": [3, 7, 9, 11]}"#);
+        let expr_json = r#"{"type": "identity", "property": "foo", "default": [3, 7, 9, 11]}"#;
         let numbers = |values: &[f64]| FeatureValue::Array(values.iter().map(|&v| FeatureValue::Double(v)).collect());
         for (properties, padding) in [
             (vec![("foo", numbers(&[2.0, 4.0, 6.0]))], Padding::new(2.0, 4.0, 6.0, 4.0)),
@@ -137,7 +143,7 @@ mod tests {
         ] {
             let feature = StubGeometryTileFeature::new(property_map(&properties));
             assert_eq!(
-                expression.evaluate(&EvaluationContext::with_zoom_feature(0.0, Some(&feature)), Padding::default()),
+                eval_expression(expr_json, &EvaluationContext::with_zoom_feature(0.0, Some(&feature))),
                 padding,
                 "{properties:?}"
             );

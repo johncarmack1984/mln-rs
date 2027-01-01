@@ -4,15 +4,14 @@ use mln_engine::layer::binders::{LayerBinders, PopulateContext};
 use mln_engine::layer::{Bucket as _, BucketGeometry, EvaluatedLayer, Upload, bucket_indexes};
 use mln_engine::text::atlas::ImagePositions;
 use mln_engine::tile::OverscaledTileID;
+use mln_style::PropertyEvaluationParameters;
 use mln_style::conversion::{Convertible, Error as ConversionError};
 use mln_style::crs::WorldMapping;
 use mln_style::feature::Value;
 use mln_style::geometry::FeatureType;
-use mln_style::layer::{LayerStyle, convert_layer};
-use mln_style::layers::Line;
-use mln_style::layers::line_layer_properties::{LineLayoutProperties, LinePaintProperties};
-use mln_style::property::evaluated::Evaluated;
-use mln_style::property::stage::PossiblyEvaluated;
+use mln_style::layer::convert_layer;
+use mln_style::layers::LINE_LAYOUT_SCHEMA;
+use mln_style::property::EvaluatedProperties;
 use mln_style::subdivision_granularity::SubdivisionGranularitySetting;
 use mln_style::tile_id::CanonicalTileID;
 
@@ -23,7 +22,7 @@ use crate::layers::test_support::{TestFeature, collection, with_resources};
 /// A line bucket of a tile at zoom 10 with each line of `features`.
 fn line_bucket(features: &[(FeatureType, &[(i16, i16)])]) -> LineBucket {
     let tile = OverscaledTileID::new(10, 0, CanonicalTileID::new(10, 0, 0));
-    let layout = LineLayoutProperties::<PossiblyEvaluated>::default();
+    let layout = EvaluatedProperties::defaults(&LINE_LAYOUT_SCHEMA);
     let mut bucket =
         LineBucket::new(layout, LayerBinders::default(), tile, SubdivisionGranularitySetting::none(), false);
     for &(kind, line) in features {
@@ -55,7 +54,7 @@ fn a_line_bucket_with_a_clipped_line_has_progress_for_every_vertex() {
     ];
     for (clips, rows) in cases {
         let tile = OverscaledTileID::new(10, 0, CanonicalTileID::new(10, 0, 0));
-        let layout = LineLayoutProperties::<PossiblyEvaluated>::default();
+        let layout = EvaluatedProperties::defaults(&LINE_LAYOUT_SCHEMA);
         let mut bucket =
             LineBucket::new(layout, LayerBinders::default(), tile, SubdivisionGranularitySetting::none(), false);
         for clip in clips {
@@ -116,24 +115,21 @@ fn line_draws_build_from_the_counts_of_freed_indexes() {
     });
 }
 
-/// The values of a line layer whose `line-offset` is its features' `offset`.
-fn layer_offset_by_feature() -> Arc<EvaluatedLayer<Line>> {
+/// The values of a line layer without a width, whose `line-offset` is its
+/// features' `offset`.
+fn layer_offset_by_feature() -> Arc<EvaluatedLayer> {
     let json = mln_wire::json!({
-        "type": "line", "id": "line", "source": "s", "paint": {"line-offset": ["get", "offset"]},
+        "type": "line", "id": "line", "source": "s",
+        "paint": {"line-offset": ["get", "offset"], "line-width": 0},
     });
     let mut error = ConversionError::default();
     let layer = convert_layer(crate::registry().style(), &Convertible::from(&json), &mut error)
         .unwrap_or_else(|| panic!("{}", error.message));
-    let style = LayerStyle::<Line>::recover_ref(&**layer.style()).expect("a line layer");
-    let evaluated = LinePaintProperties::<PossiblyEvaluated> {
-        line_offset: Evaluated::PerFeature {
-            expression: style.paint.line_offset.value.as_expression().expect("an expression").clone(),
-            default: LinePaintProperties::default_line_offset(),
-        },
-        ..LinePaintProperties::<PossiblyEvaluated>::default()
-    };
-    Arc::new(EvaluatedLayer::<Line>::with_paint(
-        LayerStyle::recover(layer.style()).unwrap(),
+    let style = Arc::clone(layer.style());
+    let evaluated =
+        style.untransitioned_paint().evaluate(&style.schema().paint, &PropertyEvaluationParameters::new(10.0));
+    Arc::new(EvaluatedLayer::with_paint(
+        style,
         evaluated,
         crate::registry().layer_type("line").expect("the line layer type"),
     ))
@@ -143,7 +139,7 @@ fn layer_offset_by_feature() -> Arc<EvaluatedLayer<Line>> {
 fn a_query_reaches_the_lines_offset_farthest_either_way() {
     let layer = layer_offset_by_feature();
     let tile = OverscaledTileID::new(10, 0, CanonicalTileID::new(10, 0, 0));
-    let layout = LineLayoutProperties::<PossiblyEvaluated>::default();
+    let layout = EvaluatedProperties::defaults(&LINE_LAYOUT_SCHEMA);
     let binders = LayerBinders::new(&[Arc::clone(&layer)], 10.0);
     let mut bucket = LineBucket::new(layout, binders, tile, SubdivisionGranularitySetting::none(), false);
     let (canonical, world, positions) =

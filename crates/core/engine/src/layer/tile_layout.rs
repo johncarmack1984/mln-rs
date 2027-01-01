@@ -258,7 +258,7 @@ pub(crate) fn discover(input: &LayoutInput<'_>) -> Result<Discovered, Error> {
     let mut seen: Vec<(&str, FilterKeys<'_>, bool)> = Vec::new();
     let collect_planned = data.supports_planned_filter_keys();
     for layers in input.groups {
-        let base = layers[0].style().base();
+        let base = layers[0].style.base();
         let in_zoom = zoom >= base.min_zoom.floor() && zoom < base.max_zoom.ceil();
         if !in_zoom || !data.has_layer(&base.source_layer)? {
             continue;
@@ -284,7 +284,7 @@ pub(crate) fn discover(input: &LayoutInput<'_>) -> Result<Discovered, Error> {
     if collect_planned && seen.iter().any(|(_, _, multi)| *multi) {
         let mut planned: HashMap<String, Vec<String>> = HashMap::default();
         for layers in &active_groups {
-            let base = layers[0].style().base();
+            let base = layers[0].style.base();
             if !seen.iter().any(|(n, _, multi)| *multi && *n == base.source_layer.as_str()) {
                 continue;
             }
@@ -321,7 +321,7 @@ pub(crate) fn discover(input: &LayoutInput<'_>) -> Result<Discovered, Error> {
     };
     let mut transform_cache: Vec<CachedTransform> = Vec::new();
     for layers in active_groups {
-        let base = layers[0].style().base();
+        let base = layers[0].style.base();
         let transformed = if let Some(chain) = input.transforms.for_layer(&base.id) {
             if let Some(cached) =
                 transform_cache.iter().find(|entry| entry.source_layer == base.source_layer && *entry.chain == **chain)
@@ -409,8 +409,8 @@ pub(crate) fn build(discovered: Discovered, input: &LayoutInput<'_>, resolved: &
 
     let mut waiting: Vec<WaitingLayout> = Vec::new();
     for DiscoveredGroup { layers, layout, transformed } in groups {
-        let leader = layers[0].style();
-        let layer_ids: Vec<String> = layers.iter().map(|layer| layer.style().base().id.clone()).collect();
+        let leader = &layers[0].style;
+        let layer_ids: Vec<String> = layers.iter().map(|layer| layer.style.base().id.clone()).collect();
         built.feature_index.set_bucket_layer_ids(&leader.base().id, &layer_ids);
         if let Some(edits) = &transformed {
             built.feature_index.set_transformed_layer(&leader.base().id, Arc::clone(edits));

@@ -12,12 +12,13 @@ use crate::error::Error;
 use crate::expression::GlobalStateMap;
 use crate::feature::Value;
 use crate::layer::{Layer, SourceKind, convert_layer};
-use crate::light::{Light, convert_light_with};
+use crate::light::{LIGHT_SCHEMA, Light, convert_light_with};
 use crate::member::is_extension_member;
 use crate::projection::{Projection, convert_projection};
-use crate::property::table::{Kind, Properties, StyleProperty, defined_properties};
+use crate::property::schema::{Kind, PropertySetSchema, StyleProperty};
+use crate::property::set::PaintValues;
 use crate::property::transition::PropertyTransition;
-use crate::sky::convert_sky_with;
+use crate::sky::{SKY_SCHEMA, convert_sky_with};
 use crate::style::Style;
 use crate::style::edit::Edit;
 use crate::terrain::convert_terrain;
@@ -245,10 +246,11 @@ impl Style {
             return Ok(self.members().json(name).map(json_text));
         }
         let value = match name {
-            "light" => defined_properties_json(&**self.light()),
-            "sky" => {
-                self.sky().map(|sky| defined_properties_json(&**sky).unwrap_or_else(|| Json::Object(JsonObject::new())))
-            }
+            "light" => defined_paint_properties_json(&self.light().properties, &LIGHT_SCHEMA),
+            "sky" => self.sky().map(|sky| {
+                defined_paint_properties_json(&sky.properties, &SKY_SCHEMA)
+                    .unwrap_or_else(|| Json::Object(JsonObject::new()))
+            }),
             "terrain" => self.terrain().map(|terrain| {
                 let mut obj = JsonObject::with_capacity(2);
                 obj.insert("source".to_owned(), Json::String(terrain.source.clone()));
@@ -338,13 +340,18 @@ fn require_root_property(name: &str) -> Result<(), Error> {
     }
 }
 
-/// An object of the properties of `owner` that are set, or `None` when none
-/// is.
-fn defined_properties_json<S: Properties>(owner: &S) -> Option<Json> {
-    let members: JsonObject = defined_properties(owner)
-        .into_iter()
-        .map(|(name, _, property)| (name, value_to_json(property.value())))
-        .collect();
+/// An object of the paint properties that are set, or `None` when none is.
+fn defined_paint_properties_json(paint: &PaintValues, schema: &PropertySetSchema) -> Option<Json> {
+    let values = schema.styled_properties().iter().zip(paint.as_slice()).filter_map(|(spec, prop)| {
+        let property = prop.style_property(spec.enum_spec.as_ref(), false);
+        (property.kind() != Kind::Undefined).then(|| (spec.name.as_ref().to_owned(), value_to_json(property.value())))
+    });
+    let transitions = schema.styled_properties().iter().zip(paint.as_slice()).filter_map(|(spec, prop)| {
+        let property = prop.style_property(spec.enum_spec.as_ref(), true);
+        (property.kind() != Kind::Undefined)
+            .then(|| (format!("{}-transition", spec.name), value_to_json(property.value())))
+    });
+    let members: JsonObject = values.chain(transitions).collect();
     (!members.is_empty()).then_some(Json::Object(members))
 }
 

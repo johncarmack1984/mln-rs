@@ -1,22 +1,35 @@
-//! How the style's properties work.
+//! The style property system.
 //!
-//! [`value`], [`expression`] and [`color_ramp`] hold a value as the style
-//! sets it, and [`convert`] reads it from style JSON, with legacy functions
-//! in [`function`]. [`transition`] moves a value from its old setting to its
-//! new one, and [`evaluation`] and [`evaluated`] evaluate it for a frame.
-//! [`set`] and [`stage`] group the properties of a layer type, the light or
-//! the sky into sets, and [`table`] finds them by their style-spec name.
+//! All built-in layers, light, sky, and runtime-defined dynamic plugin layers
+//! share one concrete, non-generic property representation:
+//! - [`scalar`]: [`Scalar`], [`ValueKind`], [`EnumSpec`], [`ConstDefault`], [`ScalarType`].
+//! - [`schema`]: [`PropertyFlags`], [`PropertySpec`], [`PropertySetSchema`], [`LayerSchema`], [`StyleProperty`].
+//! - [`expression`]: [`StyleExpr`], [`PropertyExpressionInner`].
+//! - [`value`]: [`PropValue`], [`TransitionableProp`].
+//! - [`evaluated`]: [`EvalProp`], [`Faded`], [`FadedScalar`], [`EvalTransition`].
+//! - [`set`]: [`TransitioningProp`], [`LayoutValues`], [`PaintValues`], [`TransitioningProperties`], [`EvaluatedProperties`].
+//! - [`view`]: zero-cost `Copy` typed views ([`DataDriven`], [`CrossFaded`], [`ColorRampRef`], [`PropMapView`], [`EnumVecView`]).
+//! - [`convert`] and [`function`]: style JSON and legacy function parsing.
+//! - [`evaluation`] and [`transition`]: frame evaluation and transition parameters.
 
-pub mod color_ramp;
 pub mod convert;
 pub mod evaluated;
 pub mod evaluation;
 pub mod expression;
 pub mod function;
-pub mod map;
+pub mod scalar;
+pub mod schema;
 pub mod set;
-pub mod stage;
-#[doc(hidden)]
-pub mod table;
 pub mod transition;
 pub mod value;
+pub mod view;
+
+pub use evaluated::{EvalProp, EvalTransition, Faded, FadedScalar};
+pub use expression::{PropertyExpressionInner, StyleExpr};
+pub use scalar::{ConstDefault, EnumSpec, Scalar, ScalarType, StyleEnum, ValueKind};
+pub use schema::{
+    Kind, LayerSchema, PropertyFlags, PropertySetSchema, PropertySpec, SchemaError, SetPropertyError, StyleProperty,
+};
+pub use set::{EvaluatedProperties, LayoutValues, PaintValues, TransitioningProp, TransitioningProperties};
+pub use value::{PropValue, TransitionableProp};
+pub use view::{ColorRampRef, CrossFaded, DataDriven, EnumVecView, PropMapView};

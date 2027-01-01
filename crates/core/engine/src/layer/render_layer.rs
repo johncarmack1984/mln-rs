@@ -16,7 +16,8 @@ use mln_gfx::projection_variant::ProjectionVariant;
 use mln_gfx::types::TextureChannelDataType;
 use mln_style::color::Color;
 use mln_style::expression::Dependency;
-use mln_style::layer::{ErasedLayerStyle, LayerStyle, PaintSet, SourceKind, StyleLayerType};
+use mln_style::layer::{LayerStyle, SourceKind, StyleLayerType};
+use mln_style::property::TransitioningProperties;
 use mln_style::tile_id::CanonicalTileID;
 use mln_style::time::Instant;
 use mln_style::types::{LayerBlendType, TranslateAnchorType, VisibilityType};
@@ -36,7 +37,7 @@ use crate::layer::bucket::ErasedBucket;
 use crate::layer::dynamic::DynamicLayerType;
 use crate::layer::layer_drawing::{ChangedBuckets, TileMap};
 use crate::layer::layer_resource::{DrawResourceRef, HeldResources};
-use crate::layer::layer_type::{ErasedEvaluatedLayer, EvaluatedLayer, entry};
+use crate::layer::layer_type::{ErasedLayerType, EvaluatedLayer, entry};
 use crate::layer::tile_input::input::Find;
 use crate::layer::tile_input::{TileData, TileInput};
 use crate::placement::{Overlap, Placement, Placements};
@@ -63,7 +64,7 @@ pub(crate) struct ErasedLayerBucket<'a> {
     /// The index of the bucket among the layout's buckets.
     pub(crate) bucket_index: usize,
     /// The values of the layer that the bucket was laid out with.
-    pub(crate) layer: &'a dyn ErasedEvaluatedLayer,
+    pub(crate) layer: &'a EvaluatedLayer,
 }
 
 /// A source's render tiles in a frame, with what each of them shows, and
@@ -181,7 +182,7 @@ impl<'a> FrameSourceTiles<'a> {
         let mut first_active = None;
         for (pos, &index) in order.iter().enumerate() {
             let Some(tile) = self.tiles.get(index) else { continue };
-            let entry = self.content(index).and_then(|content| <L::Input as Find<L::Style>>::find(content, layer_id));
+            let entry = self.content(index).and_then(|content| L::Input::find(content, layer_id));
             if entry.is_some() || tile.fade.is_some() {
                 first_active = Some((pos, index, entry));
                 break;
@@ -196,7 +197,7 @@ impl<'a> FrameSourceTiles<'a> {
             }
         }
         if let Some((data, place)) = first_entry {
-            passes |= <L::Input as Find<L::Style>>::passes(data);
+            passes |= L::Input::passes(data);
             found.push(FoundTile { tile: first_index, view: Some(place) });
         } else {
             found.push(FoundTile { tile: first_index, view: None });
@@ -205,10 +206,8 @@ impl<'a> FrameSourceTiles<'a> {
             if self.tiles.get(index).is_none() {
                 continue;
             }
-            if let Some((data, place)) =
-                self.content(index).and_then(|content| <L::Input as Find<L::Style>>::find(content, layer_id))
-            {
-                passes |= <L::Input as Find<L::Style>>::passes(data);
+            if let Some((data, place)) = self.content(index).and_then(|content| L::Input::find(content, layer_id)) {
+                passes |= L::Input::passes(data);
                 found.push(FoundTile { tile: index, view: Some(place) });
             } else {
                 found.push(FoundTile { tile: index, view: None });
@@ -444,8 +443,8 @@ impl<'a> LayerUpdateParameters<'a> {
 
 /// What every render layer has, whatever its type.
 pub struct RenderLayerBase {
-    pub(crate) evaluated_properties: Arc<dyn ErasedEvaluatedLayer>,
-    pub style: Arc<dyn ErasedLayerStyle>,
+    pub(crate) evaluated_properties: Arc<EvaluatedLayer>,
+    pub style: Arc<LayerStyle>,
 
     pub(crate) passes: Passes,
     /// What the layer's last evaluation said of how it draws.
@@ -497,8 +496,8 @@ impl RenderLayerBase {
         self.found = found;
     }
 
-    pub(crate) fn new(properties: Arc<dyn ErasedEvaluatedLayer>) -> Self {
-        let style = properties.shared_style();
+    pub(crate) fn new(properties: Arc<EvaluatedLayer>) -> Self {
+        let style = Arc::clone(&properties.style);
         RenderLayerBase {
             evaluated_properties: properties,
             style,
@@ -517,38 +516,38 @@ impl RenderLayerBase {
     }
 }
 
-/// A layer's values of its style half `T`: its style, its paint values in
+/// A layer's values, whichever its type: its style, its paint values in
 /// transition, and their evaluation for the last frame.
-pub struct LayerValues<T: StyleLayerType> {
-    pub style: Arc<LayerStyle<T>>,
-    pub transitioning: <T::PaintProperties as PaintSet>::Transitioning,
-    pub evaluated: Arc<EvaluatedLayer<T>>,
+pub struct LayerValues {
+    pub style: Arc<LayerStyle>,
+    pub transitioning: TransitioningProperties,
+    pub evaluated: Arc<EvaluatedLayer>,
 }
 
-impl<T: StyleLayerType> LayerValues<T> {
+impl LayerValues {
     /// The values of the layer `style` of `layer_type`, before any
     /// transition, and the base of a render layer that holds them.
-    pub(crate) fn new(
-        style: Arc<LayerStyle<T>>,
-        layer_type: Arc<dyn crate::layer::layer_type::ErasedLayerType>,
-    ) -> (RenderLayerBase, Self) {
-        let transitioning = T::paint_for_evaluation(&style).untransitioned();
+    pub(crate) fn new(style: Arc<LayerStyle>, layer_type: Arc<dyn ErasedLayerType>) -> (RenderLayerBase, Self) {
+        let transitioning = style.untransitioned_paint();
         let evaluated = Arc::new(EvaluatedLayer::new(Arc::clone(&style), layer_type));
-        let mut base = RenderLayerBase::new(Arc::<EvaluatedLayer<T>>::clone(&evaluated));
-        base.style_dependencies = T::PaintProperties::dependencies(&transitioning);
+        let mut base = RenderLayerBase::new(Arc::clone(&evaluated));
+        base.style_dependencies = transitioning.dependencies();
         (base, LayerValues { style, transitioning, evaluated })
+    }
+
+    /// Begins transitions for the paint values that changed since the last
+    /// frame, to those of the layer's style.
+    pub(crate) fn transition(&mut self, parameters: &TransitionParameters) {
+        let prior = std::mem::take(&mut self.transitioning);
+        self.transitioning = self.style.transitioned_paint(parameters, prior);
     }
 
     /// The paint values evaluated for a frame, copying from the last
     /// evaluation each value that can't have changed, with the frame's
     /// cross-fade where the type `crossfades`, and no render passes yet.
-    pub(crate) fn evaluate(
-        &mut self,
-        parameters: &PropertyEvaluationParameters,
-        crossfades: bool,
-    ) -> EvaluatedLayer<T> {
-        let paint =
-            T::PaintProperties::evaluate_with_previous(&mut self.transitioning, parameters, &self.evaluated.paint);
+    pub(crate) fn evaluate(&mut self, parameters: &PropertyEvaluationParameters, crossfades: bool) -> EvaluatedLayer {
+        let schema = &self.style.schema().paint;
+        let paint = self.transitioning.evaluate_with_previous(schema, parameters, &self.evaluated.paint);
         let layer_type = Arc::clone(&self.evaluated.layer_type);
         let mut evaluated = EvaluatedLayer::with_paint(Arc::clone(&self.style), paint, layer_type);
         if crossfades {
@@ -558,10 +557,10 @@ impl<T: StyleLayerType> LayerValues<T> {
     }
 
     /// Makes `evaluated` the layer's values, drawing in `base`'s passes.
-    pub(crate) fn set_evaluated(&mut self, base: &mut RenderLayerBase, mut evaluated: EvaluatedLayer<T>) {
+    pub(crate) fn set_evaluated(&mut self, base: &mut RenderLayerBase, mut evaluated: EvaluatedLayer) {
         evaluated.render_passes = base.passes;
         self.evaluated = Arc::new(evaluated);
-        base.evaluated_properties = Arc::<EvaluatedLayer<T>>::clone(&self.evaluated);
+        base.evaluated_properties = Arc::clone(&self.evaluated);
     }
 }
 
@@ -692,18 +691,18 @@ impl Evaluation {
 }
 
 /// What a layer's [`Layer::evaluate`] reads and completes.
-pub struct EvaluateCx<'a, L: Layer> {
+pub struct EvaluateCx<'a> {
     /// The layer's values before the evaluation: its style, its paint values
     /// in transition and their last evaluation.
-    pub values: &'a LayerValues<L::Style>,
+    pub values: &'a LayerValues,
     /// What the values were evaluated for.
     pub parameters: &'a PropertyEvaluationParameters,
     /// The new evaluation of the values, which becomes the layer's once the
     /// hook returns.
-    pub evaluated: &'a mut EvaluatedLayer<L::Style>,
+    pub evaluated: &'a mut EvaluatedLayer,
 }
 
-impl<L: Layer> EvaluateCx<'_, L> {
+impl EvaluateCx<'_> {
     /// The frame's time, from the host's clock; `None` in still modes, which
     /// have no clock and show transitions and animations as ended.
     #[must_use]
@@ -760,7 +759,7 @@ impl OnTerrain {
 /// frame it makes its draws for, the map's or a drape's.
 pub struct PrepareCx<'a, 'f, L: Layer> {
     pub base: &'a RenderLayerBase,
-    pub values: &'a LayerValues<L::Style>,
+    pub values: &'a LayerValues,
     pub tiles: &'a mut TileMap<L::Tile>,
     /// For a layer that picks its tiles ([`Layer::PICKS_TILES`]),
     /// those the frame draws, in id order: those it picked, or a drape's
@@ -821,9 +820,9 @@ impl<'a, L: Layer> PrepareCx<'a, '_, L> {
 }
 
 /// What a layer's [`Layer::tile`] reads to make a tile's value.
-pub struct TileCx<'a, 'f, L: Layer> {
+pub struct TileCx<'a, 'f> {
     pub base: &'a RenderLayerBase,
-    pub values: &'a LayerValues<L::Style>,
+    pub values: &'a LayerValues,
     /// What the layer makes its meshes and targets with.
     pub res: Resources<'a>,
     /// The frame the value is made in: the map's, or for a layer that
@@ -842,9 +841,9 @@ pub struct ShaderEnv {
 }
 
 /// What a layer's [`Layer::shaders`] reads, and the keys it adds.
-pub struct ShadersCx<'a, 'r, L: Layer> {
+pub struct ShadersCx<'a, 'r> {
     pub base: &'a RenderLayerBase,
-    pub values: &'a LayerValues<L::Style>,
+    pub values: &'a LayerValues,
     /// What the layer makes the keys with
     /// ([`Resources::shader_key`]).
     pub res: Resources<'r>,
@@ -856,7 +855,7 @@ pub struct ShadersCx<'a, 'r, L: Layer> {
     keys: &'a mut Vec<ShaderKey>,
 }
 
-impl<L: Layer> ShadersCx<'_, '_, L> {
+impl ShadersCx<'_, '_> {
     /// Whether the frame's projection is the globe.
     #[must_use]
     pub fn is_globe(&self) -> bool {
@@ -903,15 +902,17 @@ impl<L: Layer> ShadersCx<'_, '_, L> {
 }
 
 /// What a layer's [`Layer::update`] reads, besides its tiles.
-pub struct UpdateCx<'a, 'p, L: Layer> {
-    pub values: &'a LayerValues<L::Style>,
+pub struct UpdateCx<'a, 'p> {
+    pub values: &'a LayerValues,
     pub parameters: &'a mut LayerUpdateParameters<'p>,
     picked: &'a mut Vec<OverscaledTileID>,
+    /// Whether the layer's type picks its tiles ([`Layer::PICKS_TILES`]).
+    picks_tiles: bool,
     draws_dirty: &'a mut bool,
     image_dependencies: &'a mut ImageDependencies,
 }
 
-impl<L: Layer> UpdateCx<'_, '_, L> {
+impl UpdateCx<'_, '_> {
     /// Looks up style image `id` and records a layer-level dependency on it as
     /// `kind`, so on-demand sprite providers resolve and update it.
     #[must_use]
@@ -934,7 +935,7 @@ impl<L: Layer> UpdateCx<'_, '_, L> {
     /// Makes `tiles` those that a layer that picks its tiles
     /// ([`Layer::PICKS_TILES`]) draws in the map's frame.
     pub fn pick_tiles(&mut self, tiles: impl IntoIterator<Item = OverscaledTileID>) {
-        debug_assert!(L::PICKS_TILES, "a layer that doesn't pick its tiles picked some");
+        debug_assert!(self.picks_tiles, "a layer that doesn't pick its tiles picked some");
         self.picked.clear();
         self.picked.extend(tiles);
         self.picked.sort();
@@ -983,15 +984,15 @@ enum DrawsFor<'d> {
 pub trait Layer: Sized + 'static {
     /// The type's style half: its name, its kind of source and its
     /// properties.
-    type Style: StyleLayerType;
+    type Style: StyleLayerType + Default;
 
     /// What the type's layers draw from: the features of a geometry
     /// source's tiles, which a layout lays out into a bucket per tile
     /// ([`Features`](crate::layer::tile_input::Features)), a raster or
     /// raster-dem source's tiles, or none, for a type without a source
-    /// ([`NoTiles`](crate::layer::tile_input::NoTiles)). Of another kind of
-    /// source than the style half names, the registration doesn't compile.
-    type Input: TileInput<Self::Style>;
+    /// ([`NoTiles`](crate::layer::tile_input::NoTiles)), of the kind of
+    /// source the style half names.
+    type Input: TileInput;
 
     /// What the engine keeps of each tile the layer draws for it, from when
     /// the layer makes it ([`tile`](Self::tile)) until what the tile shows
@@ -1031,7 +1032,8 @@ pub trait Layer: Sized + 'static {
     /// Whether this layer currently uses cross-faded properties (such as a
     /// pattern or line dasharray) whose evaluation takes the frame's
     /// cross-fade.
-    fn crossfades(_values: &LayerValues<Self::Style>) -> bool {
+    #[must_use]
+    fn crossfades(_values: &LayerValues) -> bool {
         false
     }
 
@@ -1043,7 +1045,8 @@ pub trait Layer: Sized + 'static {
     /// it can draw, from the tile it replaces or from nothing, and a tile it
     /// replaces takes to fade out (`FrameTile::fade`); zero for none, the
     /// default. A source's tiles fade for the longest of its layers'.
-    fn tile_fade(_values: &EvaluatedLayer<Self::Style>) -> Duration {
+    #[must_use]
+    fn tile_fade(_values: &EvaluatedLayer) -> Duration {
         Duration::ZERO
     }
 
@@ -1061,13 +1064,13 @@ pub trait Layer: Sized + 'static {
     const RETAIN_DRAWS: bool = false;
 
     /// The layer of the values `values`, before they transition.
-    fn new(values: &LayerValues<Self::Style>) -> Self;
+    fn new(values: &LayerValues) -> Self;
 
     /// Called once the layer's paint values are evaluated for a frame,
     /// before they become the layer's: the layer derives the values of
     /// `cx.evaluated` that its type derives from others, remakes what it
     /// makes of them, such as a color ramp, and says how it draws with them.
-    fn evaluate(&mut self, _cx: EvaluateCx<'_, Self>) -> Evaluation {
+    fn evaluate(&mut self, _cx: EvaluateCx<'_>) -> Evaluation {
         Evaluation::TRANSLUCENT
     }
 
@@ -1075,11 +1078,7 @@ pub trait Layer: Sized + 'static {
     /// whose draws then put view-independent data in them while
     /// [`LayerFrame::drape_lit`] is true; `None` for a layer whose drapes
     /// hold its final colors.
-    fn surface_shading(
-        &mut self,
-        _values: &LayerValues<Self::Style>,
-        _frame: &LayerFrame<'_>,
-    ) -> Option<&mut dyn SurfaceShading> {
+    fn surface_shading(&mut self, _values: &LayerValues, _frame: &LayerFrame<'_>) -> Option<&mut dyn SurfaceShading> {
         None
     }
 
@@ -1091,12 +1090,12 @@ pub trait Layer: Sized + 'static {
     /// draws where the backend can (`Gpu::prepare_shader`). A guess: a key
     /// that no draw uses costs a compile, and a draw of a key not added
     /// compiles it as it draws. None by default.
-    fn shaders(&self, _cx: &mut ShadersCx<'_, '_, Self>) {}
+    fn shaders(&self, _cx: &mut ShadersCx<'_, '_>) {}
 
     /// Whether [`update`](Self::update) needs to run with the frame's tiles.
     /// Layers whose `update` is a no-op (or currently inactive) can return
     /// `false` so the engine skips materializing `FrameTiles` during update.
-    fn wants_update(&self, _values: &LayerValues<Self::Style>) -> bool {
+    fn wants_update(&self, _values: &LayerValues) -> bool {
         true
     }
 
@@ -1108,12 +1107,12 @@ pub trait Layer: Sized + 'static {
     /// collects what it places in its participant instead
     /// (`Placement::collect`). One
     /// without a source that picks its tiles picks them here.
-    fn update(&mut self, _cx: UpdateCx<'_, '_, Self>, _tiles: &[FrameTile<'_, Self>]) {}
+    fn update(&mut self, _cx: UpdateCx<'_, '_>, _tiles: &[FrameTile<'_, Self>]) {}
 
     /// Whether `tile`, a tile's value the layer made, still draws the tile
     /// in the current frame. The engine retires a value
     /// the layer doesn't keep before the layer makes the frame's draws.
-    fn keeps(&self, _cx: &TileCx<'_, '_, Self>, _tile: &Self::Tile) -> bool {
+    fn keeps(&self, _cx: &TileCx<'_, '_>, _tile: &Self::Tile) -> bool {
         true
     }
 
@@ -1134,7 +1133,7 @@ pub trait Layer: Sized + 'static {
     /// rather than making them again.
     fn tile(
         &mut self,
-        _cx: &mut TileCx<'_, '_, Self>,
+        _cx: &mut TileCx<'_, '_>,
         _tile: FrameTile<'_, Self>,
         _data: TileData<'_, Self>,
         _previous: Option<Self::Tile>,
@@ -1174,7 +1173,7 @@ pub trait Layer: Sized + 'static {
     /// query still hits it, from `layer`'s current values and the bucket's
     /// statistics of them. The engine asks only a type whose input lays
     /// out.
-    fn query_radius(_data: TileData<'_, Self>, _layer: &EvaluatedLayer<Self::Style>) -> f32 {
+    fn query_radius(_data: TileData<'_, Self>, _layer: &EvaluatedLayer) -> f32 {
         0.0
     }
 
@@ -1188,7 +1187,7 @@ pub trait Layer: Sized + 'static {
     /// ([`Hit::At`]).
     fn hit(
         &self,
-        _values: &LayerValues<Self::Style>,
+        _values: &LayerValues,
         _region: &QueryRegion<'_>,
         _feature: &dyn mln_style::feature::GeometryTileFeature,
         _geometry: mln_style::feature::GeometryRef<'_>,
@@ -1205,22 +1204,22 @@ pub trait Layer: Sized + 'static {
     /// so a layer answers from `query` rather than from what it kept from
     /// drawing. The engine names the features' layer and source and keeps
     /// those that the query's filter takes.
-    fn hit_frame(&self, _query: &FrameQuery<'_, Self>, _hits: &mut Vec<Feature>) {}
+    fn hit_frame(&self, _query: &FrameQuery<'_>, _hits: &mut Vec<Feature>) {}
 }
 
 /// A rendered-feature query of a layer `L`, for what it shows other than
 /// its tiles' features, as of the last update ([`Layer::hit_frame`]).
-pub struct FrameQuery<'a, L: Layer> {
-    values: &'a LayerValues<L::Style>,
-    view: &'a View,
-    geometry: &'a [ScreenCoordinate],
-    ground: Option<&'a TerrainElevation>,
+pub struct FrameQuery<'a> {
+    pub(crate) values: &'a LayerValues,
+    pub(crate) view: &'a View,
+    pub(crate) geometry: &'a [ScreenCoordinate],
+    pub(crate) ground: Option<&'a TerrainElevation>,
 }
 
-impl<'a, L: Layer> FrameQuery<'a, L> {
+impl<'a> FrameQuery<'a> {
     /// The layer's values of the last update.
     #[must_use]
-    pub fn values(&self) -> &'a LayerValues<L::Style> {
+    pub fn values(&self) -> &'a LayerValues {
         self.values
     }
 
@@ -1251,7 +1250,7 @@ impl<'a, L: Layer> FrameQuery<'a, L> {
 /// map's frame.
 pub(crate) struct Hosted<L: Layer> {
     base: RenderLayerBase,
-    values: LayerValues<L::Style>,
+    values: LayerValues,
     tiles: TileMap<L::Tile>,
     /// The tiles that a layer that picks its tiles picked in its update,
     /// in id order, which it draws in the map's frame.
@@ -1283,7 +1282,7 @@ pub(crate) struct Hosted<L: Layer> {
 
 impl<L: Layer> Hosted<L> {
     /// The render layer of the layer `style`, before its values transition.
-    pub(crate) fn new(style: Arc<LayerStyle<L::Style>>) -> Self {
+    pub(crate) fn new(style: Arc<LayerStyle>) -> Self {
         let (base, values) = LayerValues::new(style, entry::<L>());
         let layer = L::new(&values);
         Hosted {
@@ -1316,14 +1315,14 @@ impl<L: Layer> Hosted<L> {
     }
 
     /// [`new`](Self::new), boxed as a [`RenderLayer`].
-    pub(crate) fn boxed(style: Arc<LayerStyle<L::Style>>) -> Box<dyn RenderLayer> {
+    pub(crate) fn boxed(style: Arc<LayerStyle>) -> Box<dyn RenderLayer> {
         Box::new(Self::new(style))
     }
 
     /// The layer and its values, which benchmarks fill as the layer's
     /// update would.
     #[cfg(feature = "bench")]
-    pub(crate) fn layer_mut(&mut self) -> (&mut L, &LayerValues<L::Style>) {
+    pub(crate) fn layer_mut(&mut self) -> (&mut L, &LayerValues) {
         (&mut self.layer, &self.values)
     }
 
@@ -1558,7 +1557,7 @@ fn lend<L: Layer>(layer: &mut L, gpu: &mut dyn Gpu, parameters: &mut PaintParame
 /// Whether layers of `L`'s type draw from their source's tiles: false for a
 /// type without a source.
 fn has_tiles<L: Layer>() -> bool {
-    <L::Input as Find<L::Style>>::KIND != SourceKind::None
+    <L::Input as Find>::KIND != SourceKind::None
 }
 
 /// How the layer participates in the scene's depth ordering this frame.
@@ -1606,7 +1605,7 @@ pub trait RenderLayer {
     /// them ([`Layer::RESTYLE_KEEPS_TILES`]), and begins transitions to
     /// the new values. A style of another type leaves the layer's. The next
     /// encode builds the draws again from the tiles' buckets.
-    fn restyle(&mut self, parameters: &TransitionParameters, style: &Arc<dyn ErasedLayerStyle>);
+    fn restyle(&mut self, parameters: &TransitionParameters, style: &Arc<LayerStyle>);
 
     /// Begins transitions for the paint values that changed since the last
     /// frame, to those of the layer's style.
@@ -1901,7 +1900,7 @@ impl<L: Layer> RenderLayer for Hosted<L> {
         L::TILE_ORDER
     }
 
-    fn restyle(&mut self, parameters: &TransitionParameters, style: &Arc<dyn ErasedLayerStyle>) {
+    fn restyle(&mut self, parameters: &TransitionParameters, style: &Arc<LayerStyle>) {
         self.shaders_added = None;
         self.deferred_shaders_added = None;
         if L::RESTYLE_KEEPS_TILES {
@@ -1912,26 +1911,23 @@ impl<L: Layer> RenderLayer for Hosted<L> {
         } else {
             self.retire_draws();
         }
-        if let Some(recovered) = LayerStyle::recover(style) {
-            self.values.style = recovered;
+        if style.schema().same_schema(self.values.style.schema()) {
+            self.values.style = Arc::clone(style);
             self.base.style = Arc::clone(style);
         }
         self.transition(parameters);
     }
 
     fn transition(&mut self, parameters: &TransitionParameters) {
-        let values = &mut self.values;
-        let prior = std::mem::take(&mut values.transitioning);
-        values.transitioning = L::Style::paint_for_evaluation(&values.style).transitioned(parameters, prior);
-        self.base.style_dependencies =
-            <L::Style as StyleLayerType>::PaintProperties::dependencies(&values.transitioning);
+        self.values.transition(parameters);
+        self.base.style_dependencies = self.values.transitioning.dependencies();
     }
 
     fn evaluate(&mut self, parameters: &PropertyEvaluationParameters) {
         let mut evaluated = self.values.evaluate(parameters, L::crossfades(&self.values));
         let mut evaluation =
             self.layer.evaluate(EvaluateCx { values: &self.values, parameters, evaluated: &mut evaluated });
-        evaluation.blend = L::Style::layer_blend(&evaluated.paint);
+        evaluation.blend = evaluated.style.layer_blend(&evaluated.paint);
         let changed = evaluation.changed;
         let passes = evaluation.passes();
         self.base.passes = passes;
@@ -1951,7 +1947,7 @@ impl<L: Layer> RenderLayer for Hosted<L> {
     }
 
     fn has_transition(&self) -> bool {
-        <L::Style as StyleLayerType>::PaintProperties::has_transition(&self.values.transitioning)
+        self.values.transitioning.has_transition()
     }
 
     fn uses_crossfade(&self) -> bool {
@@ -1983,7 +1979,14 @@ impl<L: Layer> RenderLayer for Hosted<L> {
                 map.clear_offscreen();
             }
             layer.update(
-                UpdateCx { values, parameters, picked, draws_dirty, image_dependencies: &mut base.image_dependencies },
+                UpdateCx {
+                    values,
+                    parameters,
+                    picked,
+                    picks_tiles: L::PICKS_TILES,
+                    draws_dirty,
+                    image_dependencies: &mut base.image_dependencies,
+                },
                 &[],
             );
             return;
@@ -2041,6 +2044,7 @@ impl<L: Layer> RenderLayer for Hosted<L> {
                         values,
                         parameters,
                         picked,
+                        picks_tiles: L::PICKS_TILES,
                         draws_dirty,
                         image_dependencies: &mut base.image_dependencies,
                     },
@@ -2053,13 +2057,20 @@ impl<L: Layer> RenderLayer for Hosted<L> {
             }
         } else {
             for data in tiles.iter().filter_map(|tile| tile.data()) {
-                base.passes |= <L::Input as Find<L::Style>>::passes(data);
+                base.passes |= L::Input::passes(data);
             }
             if base.passes != prev_passes {
                 *draws_dirty = true;
             }
             layer.update(
-                UpdateCx { values, parameters, picked, draws_dirty, image_dependencies: &mut base.image_dependencies },
+                UpdateCx {
+                    values,
+                    parameters,
+                    picked,
+                    picks_tiles: L::PICKS_TILES,
+                    draws_dirty,
+                    image_dependencies: &mut base.image_dependencies,
+                },
                 &tiles,
             );
             if map.set_tiles_with_cache(tiles.iter().map(|tile| tile.id()), parameters.retain_offscreen) {

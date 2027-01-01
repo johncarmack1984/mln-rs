@@ -1,10 +1,20 @@
 use std::time::Duration;
 
+use mln_wire::{Reader, Wire as _, Writer};
 use rstest::rstest;
 
 use super::*;
-use crate::feature::{PropertyMap, Value};
-use crate::property::set::TransitionableValue;
+use crate::conversion::Convertible;
+use crate::expression::{EvaluationContext, Functions};
+use crate::feature::{PropertyMap, Value, ValueObject};
+use crate::layer::LayerStyle;
+use crate::property::Kind;
+use crate::property::convert::convert_prop_value;
+use crate::property::evaluation::PropertyEvaluationParameters;
+use crate::property::set::EvaluatedProperties;
+use crate::property::transition::{PropertyTransition, TransitionParameters};
+use crate::property::value::PropValue;
+use crate::property::view::{DataDriven, PropMapView};
 use crate::registry::StyleRegistry;
 use crate::style::Style;
 use crate::tests::util::StubGeometryTileFeature;
@@ -60,7 +70,7 @@ fn validation_rejects_invalid_descriptors() {
     };
     let invalid_resource = |reason| DynamicLayerError::InvalidResource { property: "model".to_owned(), reason };
 
-    let cases: [(&str, DynamicLayerDesc, DynamicLayerError); 22] = [
+    let cases: [(&str, DynamicLayerDesc, DynamicLayerError); 23] = [
         (
             "empty layer name",
             DynamicLayerDesc {
@@ -105,6 +115,11 @@ fn validation_rejects_invalid_descriptors() {
             "empty enum variants",
             base_desc(vec![prop("mode", PropertyScope::Paint, enum_default(&[], 0))]),
             DynamicLayerError::EmptyEnumVariants("mode".to_owned()),
+        ),
+        (
+            "more enum variants than a `u16` indexes",
+            base_desc(vec![prop("mode", PropertyScope::Paint, enum_default(&["a"; MAX_ENUM_VARIANTS + 1], 0))]),
+            DynamicLayerError::TooManyEnumVariants { property: "mode".to_owned(), count: MAX_ENUM_VARIANTS + 1 },
         ),
         (
             "duplicate enum variant",
@@ -284,7 +299,7 @@ fn all_types_layer_type() -> DynamicStyleLayerType {
 }
 
 fn registry_with(layer_type: &DynamicStyleLayerType) -> Arc<StyleRegistry> {
-    let types: [Arc<dyn ErasedStyleLayerType>; 1] = [Arc::new(layer_type.clone())];
+    let types: [Arc<dyn StyleLayerType>; 1] = [Arc::new(layer_type.clone())];
     Arc::new(StyleRegistry::new(Functions::with_builtins(), types, [], [], []))
 }
 
@@ -315,10 +330,10 @@ fn style_json_parsing_serialization_wire_and_layout_diff_work_for_dynamic_layers
     }"##;
     let style = Style::from_json(&registry, style_json).unwrap();
     let layer = style.layer("dyn-1").unwrap();
-    let dyn_style = DynamicLayerStyle::recover(layer.style()).unwrap();
-    assert_eq!(dyn_style.dynamic_type().info().name, "test:all-types");
-    assert_eq!(layer_type.resolve("p-float"), Some((PropertyScope::Paint, 0, false)));
-    assert_eq!(layer_type.resolve("l-size"), Some((PropertyScope::Layout, 0, false)));
+    let dyn_style = layer.style();
+    assert_eq!(dyn_style.info().name, "test:all-types");
+    assert_eq!(layer_type.find_property("p-float"), Some((PropertyScope::Paint, 0)));
+    assert_eq!(layer_type.find_property("l-size"), Some((PropertyScope::Layout, 0)));
 
     // Property readback & serialization.
     assert_ne!(dyn_style.property("p-float").kind(), Kind::Undefined);
@@ -340,13 +355,12 @@ fn style_json_parsing_serialization_wire_and_layout_diff_work_for_dynamic_layers
 
     // Wire roundtrip.
     let mut w = Writer::new();
-    dyn_style.write(&mut w);
+    dyn_style.write_wire(&mut w);
     let bytes = w.finish().unwrap();
     let mut r = Reader::new(&bytes);
-    let decoded = layer_type.read_style(&mut r).unwrap();
-    let decoded_dyn = DynamicLayerStyle::recover(&decoded).unwrap();
-    assert_eq!(decoded_dyn.layout, dyn_style.layout);
-    assert_eq!(decoded_dyn.paint, dyn_style.paint);
+    let decoded = LayerStyle::read_wire(Arc::new(layer_type), &mut r).unwrap();
+    assert_eq!(decoded.layout(), dyn_style.layout());
+    assert_eq!(decoded.paint(), dyn_style.paint());
 
     // Invalid enum constant is rejected.
     let bad_enum = r#"{
@@ -423,9 +437,10 @@ fn a_string_property_says_where_its_url_comes_from() {
         data_driven: true,
         ..prop("model", PropertyScope::Paint, DynamicDefault::String(Cow::Borrowed("")))
     };
+    let spec = desc.to_spec().unwrap();
     let functions = Arc::new(Functions::with_builtins());
     let origin = |json: mln_wire::json::Value| {
-        DynamicPropertyValue::convert(&desc, &Convertible::from(&json), &functions).unwrap().url_origin()
+        convert_prop_value(&spec, &Convertible::from(&json), &functions, false).unwrap().url_origin()
     };
     assert_eq!(origin(mln_wire::json!(["get", "url"])), UrlOrigin::TileData);
     assert_eq!(origin(mln_wire::json!("car.glb")), UrlOrigin::Style);
@@ -443,13 +458,14 @@ fn a_paint_resource_switches_urls_at_once_and_cant_follow_the_camera() {
         reports_content_elevation: false,
     })
     .unwrap();
+    let paint_schema = &layer_type.schema().paint;
     let registry = registry_with(&layer_type);
     let style_of = |model: &str| {
         let json = format!(
             r#"{{"version": 8, "sources": {{}}, "transition": {{"duration": 1000}},
                 "layers": [{{"id": "l", "type": "test:paint-resource", "paint": {{"model": {model}}}}}]}}"#
         );
-        DynamicLayerStyle::recover(Style::from_json(&registry, &json).unwrap().layer("l").unwrap().style()).unwrap()
+        Arc::clone(Style::from_json(&registry, &json).unwrap().layer("l").unwrap().style())
     };
 
     let t0 = Instant::now();
@@ -464,23 +480,20 @@ fn a_paint_resource_switches_urls_at_once_and_cant_follow_the_camera() {
     let mut transitioned = truck.transitioned_paint(&parameters, car.untransitioned_paint());
     assert!(!transitioned.has_transition(), "the URL switches at once");
     let evaluated = transitioned.evaluate_with_previous(
-        &layer_type,
+        paint_schema,
         &eval_params(t0 + Duration::from_millis(1)),
-        &layer_type.default_evaluated_paint(),
+        &EvaluatedProperties::defaults(paint_schema),
     );
-    assert_eq!(evaluated.get(0).and_then(DynamicEvaluated::uniform_str), Some("truck.glb"));
+    assert_eq!(DataDriven::<String>::new(evaluated.slot(0)).as_constant().map(String::as_str), Some("truck.glb"));
 
     let pitched = style_of(r#"["case", [">", ["pitch"], 30], "car.glb", "truck.glb"]"#);
-    assert_eq!(
-        pitched.paint[0],
-        DynamicTransitionable::String(TransitionableValue::default()),
-        "camera URLs are refused"
-    );
+    assert_eq!(pitched.paint().slot(0), &PropValue::Undefined, "camera URLs are refused");
 }
 
 #[test]
 fn transitions_constants_mask_and_feature_evaluation_use_held_clock() {
     let layer_type = all_types_layer_type();
+    let paint_schema = &layer_type.schema().paint;
     let registry = registry_with(&layer_type);
     let json_a = r##"{
         "version": 8,
@@ -512,18 +525,16 @@ fn transitions_constants_mask_and_feature_evaluation_use_held_clock() {
             }
         }]
     }"#;
-    let style_a =
-        DynamicLayerStyle::recover(Style::from_json(&registry, json_a).unwrap().layer("l").unwrap().style()).unwrap();
-    let style_b =
-        DynamicLayerStyle::recover(Style::from_json(&registry, json_b).unwrap().layer("l").unwrap().style()).unwrap();
+    let style_a = Arc::clone(Style::from_json(&registry, json_a).unwrap().layer("l").unwrap().style());
+    let style_b = Arc::clone(Style::from_json(&registry, json_b).unwrap().layer("l").unwrap().style());
 
     let t0 = Instant::now();
-    let default_eval = layer_type.default_evaluated_paint();
+    let default_eval = EvaluatedProperties::defaults(paint_schema);
     let mut uneval = style_a.untransitioned_paint();
-    let eval_t0 = uneval.evaluate_with_previous(&layer_type, &eval_params(t0), &default_eval);
-    assert_eq!(eval_t0.get(0).and_then(DynamicEvaluated::uniform_float), Some(0.0));
+    let eval_t0 = uneval.evaluate_with_previous(paint_schema, &eval_params(t0), &default_eval);
+    assert_eq!(DataDriven::<f32>::new(eval_t0.slot(0)).constant(), Some(0.0));
     // p-float (dd bit 0) constant, p-color (dd bit 1) constant, p-enum (dd bit 2) data-driven.
-    assert_eq!(eval_t0.constants_mask(&layer_type), 0b011);
+    assert_eq!(eval_t0.constants_mask(paint_schema), 0b011);
 
     let trans_params = TransitionParameters {
         now: Some(t0),
@@ -536,31 +547,31 @@ fn transitions_constants_mask_and_feature_evaluation_use_held_clock() {
 
     // Midpoint at t0 + 500ms -> ~50.0.
     let eval_mid =
-        transitioned.evaluate_with_previous(&layer_type, &eval_params(t0 + Duration::from_millis(500)), &eval_t0);
-    let mid_float = eval_mid.get(0).and_then(DynamicEvaluated::uniform_float).unwrap();
+        transitioned.evaluate_with_previous(paint_schema, &eval_params(t0 + Duration::from_millis(500)), &eval_t0);
+    let mid_float = DataDriven::<f32>::new(eval_mid.slot(0)).constant().unwrap();
     assert!((mid_float - 50.0).abs() < 1.0, "expected midpoint near 50, got {mid_float}");
     // p-color is now data-driven so only bit 0 (p-float) is constant.
-    assert_eq!(eval_mid.constants_mask(&layer_type), 0b001);
+    assert_eq!(eval_mid.constants_mask(paint_schema), 0b001);
 
     // End of transition at t0 + 1000ms -> 100.0 and no active transition.
     let eval_end =
-        transitioned.evaluate_with_previous(&layer_type, &eval_params(t0 + Duration::from_millis(1000)), &eval_mid);
-    assert_eq!(eval_end.get(0).and_then(DynamicEvaluated::uniform_float), Some(100.0));
+        transitioned.evaluate_with_previous(paint_schema, &eval_params(t0 + Duration::from_millis(1000)), &eval_mid);
+    assert_eq!(DataDriven::<f32>::new(eval_end.slot(0)).constant(), Some(100.0));
     assert!(!transitioned.has_transition());
 
     // Feature evaluation of p-enum: known variant resolves to index, unknown falls back to default (0).
+    let enum_spec = layer_type.paint_property(7).unwrap();
     let mut props_known = PropertyMap::new();
     props_known.insert("mode".to_owned(), Value::String("raised".to_owned()));
     let f_known = StubGeometryTileFeature::new(props_known);
     let ctx_known = EvaluationContext::with_zoom_feature(0.0, Some(&f_known));
-    let variants = ["flat", "raised"];
-    assert_eq!(eval_end.get(7).and_then(|v| v.evaluate_enum_index(&ctx_known, &variants, 0)), Some(1));
+    assert_eq!(eval_end.slot(7).evaluate_scalar(enum_spec, &ctx_known), Scalar::Enum(1));
 
     let mut props_bad = PropertyMap::new();
     props_bad.insert("mode".to_owned(), Value::String("bogus".to_owned()));
     let f_bad = StubGeometryTileFeature::new(props_bad);
     let ctx_bad = EvaluationContext::with_zoom_feature(0.0, Some(&f_bad));
-    assert_eq!(eval_end.get(7).and_then(|v| v.evaluate_enum_index(&ctx_bad, &variants, 0)), Some(0));
+    assert_eq!(eval_end.slot(7).evaluate_scalar(enum_spec, &ctx_bad), Scalar::Enum(0));
 }
 
 #[test]
@@ -592,6 +603,7 @@ fn transitions_disabled_snaps_immediately_and_reports_content_elevation() {
         reports_content_elevation: true,
     })
     .unwrap();
+    let paint_schema = &layer_type.schema().paint;
     let registry = registry_with(&layer_type);
     let style_a = Style::from_json(
         &registry,
@@ -606,13 +618,13 @@ fn transitions_disabled_snaps_immediately_and_reports_content_elevation() {
     let layer_a = style_a.layer("l").unwrap();
     assert!(layer_a.style().reports_bucket_elevation());
 
-    let dyn_a = DynamicLayerStyle::recover(layer_a.style()).unwrap();
-    let dyn_b = DynamicLayerStyle::recover(style_b.layer("l").unwrap().style()).unwrap();
+    let dyn_a = layer_a.style();
+    let dyn_b = style_b.layer("l").unwrap().style();
 
     let t0 = Instant::now();
-    let default_eval = layer_type.default_evaluated_paint();
+    let default_eval = EvaluatedProperties::defaults(paint_schema);
     let mut uneval = dyn_a.untransitioned_paint();
-    let eval_t0 = uneval.evaluate_with_previous(&layer_type, &eval_params(t0), &default_eval);
+    let eval_t0 = uneval.evaluate_with_previous(paint_schema, &eval_params(t0), &default_eval);
 
     let trans_params = TransitionParameters {
         now: Some(t0),
@@ -622,11 +634,11 @@ fn transitions_disabled_snaps_immediately_and_reports_content_elevation() {
     };
     let mut transitioned = dyn_b.transitioned_paint(&trans_params, uneval);
     let eval_mid =
-        transitioned.evaluate_with_previous(&layer_type, &eval_params(t0 + Duration::from_millis(500)), &eval_t0);
+        transitioned.evaluate_with_previous(paint_schema, &eval_params(t0 + Duration::from_millis(500)), &eval_t0);
     // `snap-val` has transitions: false, so it snaps to 100 immediately.
-    assert_eq!(eval_mid.get(0).and_then(DynamicEvaluated::uniform_float), Some(100.0));
+    assert_eq!(DataDriven::<f32>::new(eval_mid.slot(0)).constant(), Some(100.0));
     // `smooth-val` interpolates to ~50 at midpoint.
-    let smooth_mid = eval_mid.get(1).and_then(DynamicEvaluated::uniform_float).unwrap();
+    let smooth_mid = DataDriven::<f32>::new(eval_mid.slot(1)).constant().unwrap();
     assert!((smooth_mid - 50.0).abs() < 1.0, "expected midpoint near 50, got {smooth_mid}");
 }
 
@@ -791,12 +803,12 @@ fn map_property_layout_diff_tracks_only_data_driven_entries() {
     let style_a = Style::from_json(&registry, MAP_STYLE_A).unwrap();
     let style_b = Style::from_json(&registry, MAP_STYLE_B_CONST_EDIT).unwrap();
     let style_c = Style::from_json(&registry, json_c_dd_edit).unwrap();
-    let dyn_a = DynamicLayerStyle::recover(style_a.layer("l").unwrap().style()).unwrap();
-    let dyn_b = DynamicLayerStyle::recover(style_b.layer("l").unwrap().style()).unwrap();
-    let dyn_c = DynamicLayerStyle::recover(style_c.layer("l").unwrap().style()).unwrap();
+    let dyn_a = style_a.layer("l").unwrap().style();
+    let dyn_b = style_b.layer("l").unwrap().style();
+    let dyn_c = style_c.layer("l").unwrap().style();
 
-    assert!(!dyn_a.layout_difference(&*dyn_b));
-    assert!(dyn_b.layout_difference(&*dyn_c));
+    assert!(!dyn_a.layout_difference(dyn_b));
+    assert!(dyn_b.layout_difference(dyn_c));
 }
 
 #[test]
@@ -804,7 +816,7 @@ fn map_property_serialization_omits_null_entries() {
     let layer_type = map_layer_type();
     let registry = registry_with(&layer_type);
     let style = Style::from_json(&registry, MAP_STYLE_A).unwrap();
-    let dyn_a = DynamicLayerStyle::recover(style.layer("l").unwrap().style()).unwrap();
+    let dyn_a = style.layer("l").unwrap().style();
 
     let prop = dyn_a.property("part-colors");
     assert_eq!(prop.kind(), Kind::Expression);
@@ -820,32 +832,45 @@ fn map_property_serialization_omits_null_entries() {
 #[test]
 fn map_property_evaluates_color_float_enum_and_global_state() {
     let layer_type = map_layer_type();
+    let paint_schema = &layer_type.schema().paint;
     let registry = registry_with(&layer_type);
     let style = Style::from_json(&registry, MAP_STYLE_A).unwrap();
-    let dyn_a = DynamicLayerStyle::recover(style.layer("l").unwrap().style()).unwrap();
+    let dyn_a = style.layer("l").unwrap().style();
 
     let t0 = Instant::now();
-    let default_eval = layer_type.default_evaluated_paint();
+    let default_eval = EvaluatedProperties::defaults(paint_schema);
     let mut uneval = dyn_a.untransitioned_paint();
-    let eval_t0 = uneval.evaluate_with_previous(&layer_type, &eval_params(t0), &default_eval);
+    let eval_t0 = uneval.evaluate_with_previous(paint_schema, &eval_params(t0), &default_eval);
 
-    let colors_t0 = eval_t0.get(0).unwrap().as_map().unwrap();
-    assert_eq!(colors_t0.constant_color("body"), Some(Color::red()));
-    assert_eq!(colors_t0.constant_color("glass"), Some(Color::rgba(0.0, 0.0, 1.0, 0.5)));
-    assert_eq!(colors_t0.constant_color("trim"), None);
+    let colors_t0 = PropMapView::<Color>::new(eval_t0.slot(0));
+    assert_eq!(colors_t0.constant("body"), Some(Color::red()));
+    assert_eq!(colors_t0.constant("glass"), Some(Color::rgba(0.0, 0.0, 1.0, 0.5)));
+    assert_eq!(colors_t0.constant("trim"), None);
     assert!(!colors_t0.is_key_constant("trim"));
     assert!(colors_t0.is_key_constant("body"));
     assert!(colors_t0.is_key_constant("missing"));
-    assert_eq!(colors_t0.constant_color("accent"), None);
-    assert_eq!(colors_t0.keys(), vec!["body", "glass", "trim"]);
+    assert_eq!(colors_t0.constant("accent"), None);
+    assert_eq!(colors_t0.keys().collect::<Vec<_>>(), vec!["body", "glass", "trim"]);
 
-    let opacity_t0 = eval_t0.get(1).unwrap().as_map().unwrap();
-    assert_eq!(opacity_t0.constant_float("glass"), Some(1.0));
-    assert_eq!(opacity_t0.constant_float("fade"), Some(0.2));
-    assert_eq!(opacity_t0.constant_float("missing"), None);
-    assert_eq!(opacity_t0.keys(), vec!["fade", "glass"]);
-    assert_eq!(eval_t0.get(2).unwrap().as_map().unwrap().constant_str("top"), Some("flat"));
-    assert_eq!(eval_t0.constants_mask(&layer_type), 0b10);
+    let opacity_t0 = PropMapView::<f32>::new(eval_t0.slot(1));
+    assert_eq!(opacity_t0.constant("glass"), Some(1.0));
+    assert_eq!(opacity_t0.constant("fade"), Some(0.2));
+    assert_eq!(opacity_t0.constant("missing"), None);
+    assert_eq!(opacity_t0.keys().collect::<Vec<_>>(), vec!["fade", "glass"]);
+    let mode_spec = layer_type.paint_property(2).unwrap();
+    let top_enum = eval_t0
+        .slot(2)
+        .as_map()
+        .unwrap()
+        .get("top")
+        .and_then(|v| v.as_constant_scalar())
+        .and_then(|s| match *s {
+            Scalar::Enum(idx) => Some(idx),
+            _ => None,
+        })
+        .and_then(|idx| mode_spec.enum_spec.as_ref()?.name(idx));
+    assert_eq!(top_enum, Some("flat"));
+    assert_eq!(eval_t0.constants_mask(paint_schema), 0b10);
 
     let mut gs_params = eval_params(t0);
     let mut gs = crate::expression::GlobalStateMap::new();
@@ -853,13 +878,14 @@ fn map_property_evaluates_color_float_enum_and_global_state() {
     gs_params.global_state = Some(Arc::new(gs));
     gs_params.global_state_changed = true;
     gs_params.changed_global_state_keys = Some(Arc::new(VecSet::from_iter(["accent".to_owned()])));
-    let eval_gs = uneval.evaluate_with_previous(&layer_type, &gs_params, &eval_t0);
-    assert_eq!(eval_gs.get(0).unwrap().as_map().unwrap().constant_color("accent"), Some(Color::green()));
+    let eval_gs = uneval.evaluate_with_previous(paint_schema, &gs_params, &eval_t0);
+    assert_eq!(PropMapView::<Color>::new(eval_gs.slot(0)).constant("accent"), Some(Color::green()));
 }
 
 #[test]
 fn map_property_per_key_constancy_tracks_individual_key_flips() {
     let layer_type = map_layer_type();
+    let paint_schema = &layer_type.schema().paint;
     let registry = registry_with(&layer_type);
     let json_d_extra_dd = r#"{
         "version": 8,
@@ -880,35 +906,36 @@ fn map_property_per_key_constancy_tracks_individual_key_flips() {
     let style_a = Style::from_json(&registry, MAP_STYLE_A).unwrap();
     let style_b = Style::from_json(&registry, MAP_STYLE_B_CONST_EDIT).unwrap();
     let style_d = Style::from_json(&registry, json_d_extra_dd).unwrap();
-    let dyn_a = DynamicLayerStyle::recover(style_a.layer("l").unwrap().style()).unwrap();
-    let dyn_b = DynamicLayerStyle::recover(style_b.layer("l").unwrap().style()).unwrap();
-    let dyn_d = DynamicLayerStyle::recover(style_d.layer("l").unwrap().style()).unwrap();
+    let dyn_a = style_a.layer("l").unwrap().style();
+    let dyn_b = style_b.layer("l").unwrap().style();
+    let dyn_d = style_d.layer("l").unwrap().style();
 
     let t0 = Instant::now();
-    let default_eval = layer_type.default_evaluated_paint();
-    let eval_a = dyn_a.untransitioned_paint().evaluate_with_previous(&layer_type, &eval_params(t0), &default_eval);
-    let eval_b = dyn_b.untransitioned_paint().evaluate_with_previous(&layer_type, &eval_params(t0), &default_eval);
-    let eval_d = dyn_d.untransitioned_paint().evaluate_with_previous(&layer_type, &eval_params(t0), &default_eval);
+    let default_eval = EvaluatedProperties::defaults(paint_schema);
+    let eval_a = dyn_a.untransitioned_paint().evaluate_with_previous(paint_schema, &eval_params(t0), &default_eval);
+    let eval_b = dyn_b.untransitioned_paint().evaluate_with_previous(paint_schema, &eval_params(t0), &default_eval);
+    let eval_d = dyn_d.untransitioned_paint().evaluate_with_previous(paint_schema, &eval_params(t0), &default_eval);
 
-    assert_eq!(eval_a.constants_mask(&layer_type), eval_b.constants_mask(&layer_type));
-    assert_eq!(eval_a.constants_mask(&layer_type), eval_d.constants_mask(&layer_type));
-    assert!(eval_a.has_same_constants(&layer_type, &eval_b));
-    assert!(!eval_a.has_same_constants(&layer_type, &eval_d));
+    assert_eq!(eval_a.constants_mask(paint_schema), eval_b.constants_mask(paint_schema));
+    assert_eq!(eval_a.constants_mask(paint_schema), eval_d.constants_mask(paint_schema));
+    assert!(eval_a.has_same_constants(paint_schema, &eval_b));
+    assert!(!eval_a.has_same_constants(paint_schema, &eval_d));
 }
 
 #[test]
 fn map_property_transitions_interpolate_and_snap_per_key() {
     let layer_type = map_layer_type();
+    let paint_schema = &layer_type.schema().paint;
     let registry = registry_with(&layer_type);
     let style_a = Style::from_json(&registry, MAP_STYLE_A).unwrap();
     let style_b = Style::from_json(&registry, MAP_STYLE_B_CONST_EDIT).unwrap();
-    let dyn_a = DynamicLayerStyle::recover(style_a.layer("l").unwrap().style()).unwrap();
-    let dyn_b = DynamicLayerStyle::recover(style_b.layer("l").unwrap().style()).unwrap();
+    let dyn_a = style_a.layer("l").unwrap().style();
+    let dyn_b = style_b.layer("l").unwrap().style();
 
     let t0 = Instant::now();
-    let default_eval = layer_type.default_evaluated_paint();
+    let default_eval = EvaluatedProperties::defaults(paint_schema);
     let mut uneval = dyn_a.untransitioned_paint();
-    let eval_t0 = uneval.evaluate_with_previous(&layer_type, &eval_params(t0), &default_eval);
+    let eval_t0 = uneval.evaluate_with_previous(paint_schema, &eval_params(t0), &default_eval);
 
     let trans_params = TransitionParameters {
         now: Some(t0),
@@ -920,44 +947,44 @@ fn map_property_transitions_interpolate_and_snap_per_key() {
     assert!(transitioned.has_transition());
 
     let eval_mid =
-        transitioned.evaluate_with_previous(&layer_type, &eval_params(t0 + Duration::from_millis(500)), &eval_t0);
-    let body_mid = eval_mid.get(0).unwrap().as_map().unwrap().constant_color("body").unwrap();
+        transitioned.evaluate_with_previous(paint_schema, &eval_params(t0 + Duration::from_millis(500)), &eval_t0);
+    let body_mid = PropMapView::<Color>::new(eval_mid.slot(0)).constant("body").unwrap();
     let [r, _, b, _] = body_mid.straight_rgba();
     assert!(r > 0.2 && r < 0.8 && b > 0.2 && b < 0.8, "expected midpoint red->blue, got {body_mid:?}");
-    assert_eq!(eval_mid.get(0).unwrap().as_map().unwrap().constant_color("glass"), None);
-    assert_eq!(eval_mid.get(0).unwrap().as_map().unwrap().constant_color("added"), Some(Color::green()));
-    let fade_mid = eval_mid.get(1).unwrap().as_map().unwrap().constant_float("fade").unwrap();
+    assert_eq!(PropMapView::<Color>::new(eval_mid.slot(0)).constant("glass"), None);
+    assert_eq!(PropMapView::<Color>::new(eval_mid.slot(0)).constant("added"), Some(Color::green()));
+    let fade_mid = PropMapView::<f32>::new(eval_mid.slot(1)).constant("fade").unwrap();
     assert!((fade_mid - 0.6).abs() < 0.05, "expected fade midpoint ~0.6, got {fade_mid}");
 
     let eval_end =
-        transitioned.evaluate_with_previous(&layer_type, &eval_params(t0 + Duration::from_millis(1000)), &eval_mid);
-    assert_eq!(eval_end.get(0).unwrap().as_map().unwrap().constant_color("body"), Some(Color::blue()));
-    assert_eq!(eval_end.get(1).unwrap().as_map().unwrap().constant_float("fade"), None);
-    assert_eq!(eval_end.get(1).unwrap().as_map().unwrap().constant_float("glass"), Some(1.0));
+        transitioned.evaluate_with_previous(paint_schema, &eval_params(t0 + Duration::from_millis(1000)), &eval_mid);
+    assert_eq!(PropMapView::<Color>::new(eval_end.slot(0)).constant("body"), Some(Color::blue()));
+    assert_eq!(PropMapView::<f32>::new(eval_end.slot(1)).constant("fade"), None);
+    assert_eq!(PropMapView::<f32>::new(eval_end.slot(1)).constant("glass"), Some(1.0));
     assert!(!transitioned.has_transition());
 }
 
 #[test]
 fn map_property_style_and_evaluated_paint_round_trip_wire() {
     let layer_type = map_layer_type();
+    let paint_schema = &layer_type.schema().paint;
     let registry = registry_with(&layer_type);
     let style = Style::from_json(&registry, MAP_STYLE_A).unwrap();
-    let dyn_a = DynamicLayerStyle::recover(style.layer("l").unwrap().style()).unwrap();
+    let dyn_a = style.layer("l").unwrap().style();
 
     let t0 = Instant::now();
-    let default_eval = layer_type.default_evaluated_paint();
-    let eval_a = dyn_a.untransitioned_paint().evaluate_with_previous(&layer_type, &eval_params(t0), &default_eval);
+    let default_eval = EvaluatedProperties::defaults(paint_schema);
+    let eval_a = dyn_a.untransitioned_paint().evaluate_with_previous(paint_schema, &eval_params(t0), &default_eval);
 
     let mut writer = Writer::new();
-    dyn_a.write(&mut writer);
+    dyn_a.write_wire(&mut writer);
     eval_a.write(&mut writer);
     let bytes = writer.finish().unwrap();
     let mut ctx = &*registry;
     let mut reader = Reader::new(&bytes).with_context(&mut ctx);
-    let decoded_style = layer_type.read_style(&mut reader).unwrap();
-    let decoded_eval = DynamicEvaluatedPaint::read(&mut reader).unwrap();
+    let decoded_style = LayerStyle::read_wire(Arc::new(layer_type.clone()), &mut reader).unwrap();
+    let decoded_eval = EvaluatedProperties::read(&mut reader).unwrap();
     assert_eq!(reader.rest(), b"");
-    let decoded_dyn = DynamicLayerStyle::recover(&decoded_style).unwrap();
-    assert_eq!(decoded_dyn.paint, dyn_a.paint);
+    assert_eq!(decoded_style.paint(), dyn_a.paint());
     assert_eq!(decoded_eval, eval_a);
 }

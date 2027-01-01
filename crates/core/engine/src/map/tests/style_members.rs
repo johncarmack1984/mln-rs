@@ -8,7 +8,7 @@ use mln_gfx::frame::FrameTarget;
 use mln_gfx::offscreen_target::OffscreenTarget;
 use mln_style::conversion::Error;
 use mln_style::expression::functions::{RegisterError, register_builtin_functions};
-use mln_style::layer::{Layer as StyleLayer, LayerStyle, LayerTypeInfo, NoProperties, SourceKind, StyleLayerType};
+use mln_style::layer::{Layer as StyleLayer, LayerStyle, SourceKind, StyleLayerType};
 use mln_style::member::Member;
 use mln_style::size::Size;
 use parking_lot::Mutex;
@@ -37,14 +37,15 @@ struct Seen {
     theme: Mutex<Option<String>>,
 }
 
+#[derive(Default)]
 struct Seeing;
 
 impl StyleLayerType for Seeing {
-    const INFO: LayerTypeInfo = LayerTypeInfo::borrowed("test.seen", SourceKind::None, false);
-
-    type LayoutProperties = NoProperties;
-    type PaintProperties = NoProperties;
-    type Extra = Arc<Seen>;
+    fn schema(&self) -> &mln_style::property::LayerSchema {
+        static SCHEMA: mln_style::property::LayerSchema =
+            mln_style::static_layer_schema!("test.seen", SourceKind::None, false, &[], &[], &[], &[]);
+        &SCHEMA
+    }
 }
 
 struct SeeingLayer(Arc<Seen>);
@@ -54,16 +55,16 @@ impl Layer for SeeingLayer {
     type Input = NoTiles;
     type Tile = ();
 
-    fn new(values: &LayerValues<Seeing>) -> Self {
-        SeeingLayer(Arc::clone(&values.style.extra))
+    fn new(values: &LayerValues) -> Self {
+        SeeingLayer(values.style.extra_ref().cloned().unwrap_or_default())
     }
 
-    fn evaluate(&mut self, cx: EvaluateCx<'_, Self>) -> Evaluation {
+    fn evaluate(&mut self, cx: EvaluateCx<'_>) -> Evaluation {
         *self.0.group.lock() = cx.values.style.members().get(&GROUP).map(|group| group.0.clone());
         Evaluation::TRANSLUCENT
     }
 
-    fn update(&mut self, cx: UpdateCx<'_, '_, Self>, _tiles: &[FrameTile<'_, Self>]) {
+    fn update(&mut self, cx: UpdateCx<'_, '_>, _tiles: &[FrameTile<'_, Self>]) {
         let theme = cx.parameters.update_parameters.style.members().get(&THEME);
         *self.0.theme.lock() = theme.map(|theme| theme.0.clone());
     }
@@ -111,8 +112,8 @@ impl Session {
         renderer.set_event_queue(Some(map.renderer_events()));
         map.load_style_json(STYLE);
         let seen = Arc::new(Seen::default());
-        let mut style = LayerStyle::<Seeing>::new("seen".to_owned(), String::new());
-        style.extra = Arc::clone(&seen);
+        let mut style = LayerStyle::new(mln_style::layer::style_entry::<Seeing>(), "seen".to_owned(), String::new());
+        style.set_extra(Arc::clone(&seen));
         map.edit_style(|style_| {
             let layer = StyleLayer::from_style(Arc::new(style), style_.registry());
             style_.add_layer(layer, None)

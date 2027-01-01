@@ -27,7 +27,7 @@ use mln_wire::{Reader, Wire, Writer};
 
 use crate::Registry;
 use crate::exec::panic;
-use crate::layer::layer_type::ErasedEvaluatedLayer;
+use crate::layer::layer_type::EvaluatedLayer;
 use crate::tile::{OverscaledTileID, TileData, TileLayer};
 use crate::worker::job::SourceKey;
 
@@ -613,7 +613,7 @@ impl TransformPlanning {
     /// function.
     pub(crate) fn aux_filter_needs_relayout(
         &self,
-        layers: &[Arc<dyn ErasedEvaluatedLayer>],
+        layers: &[Arc<EvaluatedLayer>],
         global_state_changed: bool,
         changed_global_state_keys: Option<&VecSet<String>>,
         host_changed: bool,
@@ -623,7 +623,7 @@ impl TransformPlanning {
             return false;
         }
         for layer in layers {
-            let Some(planned) = self.by_layer.get(&layer.style().base().id) else { continue };
+            let Some(planned) = self.by_layer.get(&layer.style.base().id) else { continue };
             for item in planned {
                 let Some(filter) = item.aux.as_ref().and_then(|a| a.filter.as_deref()) else { continue };
                 let Some(expr) = &filter.expression else { continue };
@@ -664,7 +664,7 @@ impl TransformPlanning {
         target_source_key: SourceKey,
         target_max_zoom: Option<u8>,
         zoom: f64,
-        layers: &[Arc<dyn ErasedEvaluatedLayer>],
+        layers: &[Arc<EvaluatedLayer>],
         aux_source: impl Fn(&str) -> Option<(SourceKey, Option<u8>)>,
     ) -> SourceTransforms {
         if self.by_layer.is_empty() {
@@ -674,7 +674,7 @@ impl TransformPlanning {
         let mut external_aux: Vec<SourceKey> = Vec::new();
         let mut runs_on_empty_aux: Vec<SourceKey> = Vec::new();
         for layer in layers {
-            let layer_id = &layer.style().base().id;
+            let layer_id = &layer.style.base().id;
             let Some(planned) = self.by_layer.get(layer_id) else { continue };
             let mut chain = Vec::with_capacity(planned.len());
             for item in planned {

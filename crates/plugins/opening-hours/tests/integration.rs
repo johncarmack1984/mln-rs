@@ -2,12 +2,13 @@ use std::sync::Arc;
 
 use mln_engine::RegistryBuilder;
 use mln_opening_hours::{IS_OPEN_NOW_EXPRESSION, IsOpenNowPlugin, OpeningHoursClock};
-use mln_style::StyleValue as _;
+use mln_style::collections::VecSet;
 use mln_style::conversion::Convertible;
 use mln_style::expression::functions::register_builtin_functions;
 use mln_style::expression::{EvaluationContext, Expr, Functions, ParsingContext, Value};
-use mln_style::property::table::PropertyInfo;
-use mln_style::property::value::PropertyValue;
+use mln_style::layers::circle_layer_properties::CIRCLE_PAINT_SCHEMA;
+use mln_style::layers::circle_layer_properties::paint_slots::CIRCLE_OPACITY;
+use mln_style::property::convert::convert_prop_value;
 
 /// 2026-06-08T10:30:00 (Monday 10:30 local time).
 const MONDAY_10_30: i64 = 1_780_914_600;
@@ -50,10 +51,12 @@ fn is_open_now_tracks_host_clock_and_errors_on_invalid_syntax() {
     assert!(err.message().contains("invalid opening_hours"), "unexpected error: {}", err.message());
 
     // HOST expressions are allowed in paint and layout and record host_function_refs.
-    let paint = PropertyInfo::paint("circle-opacity");
+    let paint = &CIRCLE_PAINT_SCHEMA.properties()[CIRCLE_OPACITY];
     let host_prop_json = mln_wire::json!(["case", [IS_OPEN_NOW_EXPRESSION, "Mo-Fr 09:00-17:00"], 1.0, 0.3]);
-    let host_prop = PropertyValue::<f32>::convert(&Convertible::from(&host_prop_json), &paint, functions).unwrap();
-    assert!(host_prop.host_function_refs().is_some_and(|refs| refs.contains(IS_OPEN_NOW_EXPRESSION)));
+    let host_prop = convert_prop_value(paint, &Convertible::from(&host_prop_json), functions, false).unwrap();
+    let mut refs = VecSet::new();
+    host_prop.collect_host_function_refs(&mut refs);
+    assert!(refs.contains(IS_OPEN_NOW_EXPRESSION));
 }
 
 /// 9999-12-31T23:59:59, the last second of the dates that `opening_hours`

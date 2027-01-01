@@ -13,7 +13,7 @@ use mln_style::collections::VecMap;
 use mln_style::crs::Crs;
 use mln_style::expression::Functions;
 use mln_style::expression::functions::RegisterError;
-use mln_style::layer::{ErasedStyleLayerType, layer_type_name, layer_type_source};
+use mln_style::layer::StyleLayerType;
 use mln_style::member::{ErasedMember, Member, Place};
 use mln_style::{MapProjection, Source, StyleRegistry};
 
@@ -98,17 +98,16 @@ impl RegistryBuilder {
     }
 
     /// Adds the layer type `L`, both its halves, under its style half's
-    /// name. Fails for a name that an earlier type took. A type whose input
-    /// is of another kind of source than its style half names doesn't
-    /// compile.
+    /// name. Fails for a name that an earlier type took. Its input must be of
+    /// the kind of source its style half names.
     pub fn add_layer_type<L: Layer>(&mut self) -> Result<(), RegisterError> {
-        const {
-            assert!(
-                layer_type_source::<L::Style>() as u8 == <L::Input as Find<L::Style>>::KIND as u8,
-                "a layer type draws from the kind of source its style half names"
-            );
-        }
-        let name = layer_type_name::<L::Style>();
+        let style = L::Style::default();
+        debug_assert_eq!(
+            style.info().source,
+            <L::Input as Find>::KIND,
+            "a layer type draws from the kind of source its style half names"
+        );
+        let name = style.name();
         if self.layer_types.contains_key(name) {
             return Err(RegisterError::Duplicate(name.to_owned()));
         }
@@ -123,7 +122,7 @@ impl RegistryBuilder {
         const { assert!(<P::Layer as Layer>::PLACES, "a placing layer type says that it places") }
         self.add_layer_type::<P::Layer>()?;
         self.placing_types.insert(
-            Arc::from(layer_type_name::<<P::Layer as Layer>::Style>()),
+            Arc::from(<P::Layer as Layer>::Style::default().name()),
             PlacementFactory::Static(participant::<P>),
         );
         Ok(())
@@ -416,7 +415,7 @@ pub fn register_builtin_projections(builder: &mut RegistryBuilder) -> Result<(),
     builder.insert_projection(MapProjection::identity())
 }
 
-fn style_half(layer_type: &Arc<dyn ErasedLayerType>) -> Arc<dyn ErasedStyleLayerType> {
+fn style_half(layer_type: &Arc<dyn ErasedLayerType>) -> Arc<dyn StyleLayerType> {
     layer_type.style()
 }
 

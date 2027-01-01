@@ -472,7 +472,7 @@ impl Renderer {
     }
 
     #[cfg(test)]
-    pub(crate) fn layer_evaluated(&self, id: &str) -> Option<&Arc<dyn crate::layer::layer_type::ErasedEvaluatedLayer>> {
+    pub(crate) fn layer_evaluated(&self, id: &str) -> Option<&Arc<crate::layer::layer_type::EvaluatedLayer>> {
         self.orchestrator.layer_evaluated(id)
     }
 

@@ -50,6 +50,8 @@ mod tile_coverage;
 
 use std::cmp::Ordering;
 use std::f64::consts::PI;
+#[cfg(any(feature = "layer-fill-extrusion", feature = "layer-symbol"))]
+use std::sync::Arc;
 
 use glam::DVec2;
 use mln_engine::RegistryBuilder;
@@ -64,6 +66,9 @@ use mln_style::crs::WorldMapping;
 use mln_style::expression::functions::RegisterError;
 use mln_style::geometry::Point;
 use mln_style::interpolate::NO_NUMBER;
+#[cfg(any(feature = "layer-fill-extrusion", feature = "layer-symbol"))]
+use mln_style::property::{EvalProp, PropValue, ScalarType};
+use mln_style::property::{TransitioningProp, TransitioningProperties};
 use mln_style::sort;
 use mln_style::tile_id::CanonicalTileID;
 
@@ -78,6 +83,30 @@ pub(crate) fn draped_lighting_mix(raw: f32) -> Option<f32> {
 /// normals instead), otherwise the layer's override or `light.ground-lighting-mix`.
 pub(crate) fn layer_lighting_mix(frame: &LayerFrame<'_>, raw: f32) -> f32 {
     if frame.defers_ground_lighting() { 0.0 } else { frame.light.resolved_ground_lighting_mix(raw) }
+}
+
+/// Whether the style leaves the paint property at `slot` undefined.
+pub(crate) fn is_undefined(transitioning: &TransitioningProperties, slot: usize) -> bool {
+    transitioning.get(slot).is_none_or(TransitioningProp::is_undefined)
+}
+
+/// Whether the cross-faded paint property at `slot` is set, or in transition.
+pub(crate) fn may_crossfade(transitioning: &TransitioningProperties, slot: usize) -> bool {
+    transitioning.get(slot).is_some_and(|property| !property.is_undefined() || property.has_transition())
+}
+
+/// The style's `value` to evaluate for each feature, at any zoom: its
+/// constant or its expression, which stays one even if it is the same for
+/// every feature, or `default` where it is undefined or gives no value.
+#[cfg(any(feature = "layer-fill-extrusion", feature = "layer-symbol"))]
+pub(crate) fn per_feature<T: ScalarType>(value: &PropValue, default: T) -> EvalProp {
+    match value {
+        PropValue::Constant(constant) => EvalProp::Constant(constant.clone()),
+        PropValue::Expression(expression) => {
+            EvalProp::PerFeature { expression: Arc::clone(expression), default: default.into_scalar() }
+        }
+        PropValue::Undefined | PropValue::Map(_) | PropValue::ColorRamp(_) => EvalProp::constant(default),
+    }
 }
 
 /// Adds the enabled built-in layer types, each as its module's `register`

@@ -11,18 +11,16 @@ use mln_engine::layer::binders::{
 };
 use mln_engine::layer::{Bucket, BuildCx, EvaluatedLayer, GeometryVec, Upload};
 use mln_engine::tile::geometry_tile_data::limit_holes;
-use mln_style::PropertyEvaluationParameters;
 use mln_style::color::Color;
 use mln_style::crs::WorldMapping;
 use mln_style::expression::{EvaluationContext, Image};
 use mln_style::feature::{GeometryCollection, GeometryCoordinates, GeometryTileFeature, classify_rings};
 use mln_style::geometry::{FeatureType, Point};
 use mln_style::interpolate::NO_NUMBER;
-use mln_style::layers::FillExtrusion;
 use mln_style::layers::fill_extrusion_layer::{has_pattern, occludes_ground, occludes_walls};
-use mln_style::layers::fill_extrusion_layer_properties::{FillExtrusionLayoutProperties, FillExtrusionPaintProperties};
-use mln_style::property::evaluated::Evaluated;
-use mln_style::property::stage::PossiblyEvaluated;
+use mln_style::layers::{FillExtrusionLayout, FillExtrusionPaint};
+use mln_style::light::LightPaint;
+use mln_style::property::{CrossFaded, EvaluatedProperties};
 use mln_style::subdivision_granularity::SubdivisionGranularitySetting;
 use mln_style::tile_id::CanonicalTileID;
 use mln_style::types::{FillExtrusionRoofOrientationType, FillExtrusionRoofShapeType};
@@ -39,7 +37,7 @@ use crate::layers::tessellator::Tessellator;
 
 mln_engine::paint_property_binders!(
     [rows]
-    pub struct FillExtrusionBinders for FillExtrusionPaintProperties<PossiblyEvaluated> {
+    pub struct FillExtrusionBinders for FillExtrusionPaint {
         fill_extrusion_color: FillExtrusionColorBinder => ["color"],
         fill_extrusion_roof_color: PaintPropertyBinder<Color> => ["roof_color"],
         fill_extrusion_pattern: CrossFadedPaintPropertyBinder<Image> => ["pattern_from", "pattern_to", "pattern_pixel_ratio"],
@@ -316,8 +314,6 @@ pub(crate) struct FillExtrusionWallVertex {
     pub(crate) corner: FillExtrusionStaticVertex,
     pub(crate) vertex: FillExtrusionLayoutVertex,
 }
-
-pub(crate) use mln_engine::draw::EvaluatedLight;
 
 #[inline]
 fn keeps_bit(bits: &[u64], index: usize) -> bool {
@@ -984,7 +980,7 @@ pub(crate) fn build_unified_quad_mesh<Src>(
 
 #[derive(Clone, mln_wire::Wire)]
 pub(crate) struct FillExtrusionBucket {
-    pub(crate) layout: FillExtrusionLayoutProperties<PossiblyEvaluated>,
+    layout: EvaluatedProperties,
     /// The tile units in a meter on the ground at the tile's center
     /// ([`tile_units_per_ground_meter`]), the scale that the layer's
     /// distances in meters take across the tile.
@@ -1129,7 +1125,7 @@ impl FillExtrusionBucket {
     /// says, in a tile with `units_per_meter` tile units in a meter on the
     /// ground ([`tile_units_per_ground_meter`]).
     pub(crate) fn new(
-        layout: FillExtrusionLayoutProperties<PossiblyEvaluated>,
+        layout: EvaluatedProperties,
         paint_property_binders: LayerBinders<FillExtrusionBinders>,
         subdivision_granularity: SubdivisionGranularitySetting,
         units_per_meter: f64,
@@ -1266,18 +1262,23 @@ impl FillExtrusionBucket {
     }
 
     #[must_use]
-    pub(crate) fn light_color(light: &EvaluatedLight) -> [f32; 3] {
-        let [r, g, b, _] = light.color.uniform().to_premultiplied();
+    pub(crate) fn light_color(light: LightPaint<'_>) -> [f32; 3] {
+        let [r, g, b, _] = light.color().to_premultiplied();
         [r, g, b]
     }
 
     #[must_use]
-    pub(crate) fn light_intensity(light: &EvaluatedLight) -> f32 {
-        *light.intensity.uniform()
+    pub(crate) fn light_intensity(light: LightPaint<'_>) -> f32 {
+        light.intensity()
     }
 }
 
 impl FillExtrusionBucket {
+    /// The leader's layout values, for the tile.
+    fn layout(&self) -> FillExtrusionLayout<'_> {
+        FillExtrusionLayout::new(&self.layout)
+    }
+
     /// Whether the bucket has anything to draw.
     #[must_use]
     pub(crate) fn has_data(&self) -> bool {
@@ -1308,7 +1309,7 @@ impl FillExtrusionBucket {
         tessellator: &mut Tessellator,
     ) {
         let flat = style.shape == FillExtrusionRoofShapeType::Flat;
-        let distance = f64::from(*self.layout.fill_extrusion_rounded_corner_distance.uniform());
+        let distance = f64::from(self.layout().fill_extrusion_rounded_corner_distance());
         let rounded = flat && distance > 0.0;
         for mut polygon in classify_rings(geometry) {
             // Optimize polygons with many interior rings for earcut
@@ -1432,20 +1433,20 @@ impl FillExtrusionBucket {
 
     /// How the roofs of `feature` are laid out, as the bucket's layout says
     /// for it in the tile of `cx`.
-    fn roof_style<'a>(&self, cx: &BuildCx<'a, FillExtrusion>, feature: &dyn GeometryTileFeature) -> RoofStyle<'a> {
+    fn roof_style<'a>(&self, cx: &BuildCx<'a>, feature: &dyn GeometryTileFeature) -> RoofStyle<'a> {
         // Every roof of most layers is flat.
-        if matches!(self.layout.fill_extrusion_roof_shape, Evaluated::Constant(FillExtrusionRoofShapeType::Flat)) {
+        if self.layout().fill_extrusion_roof_shape().constant() == Some(FillExtrusionRoofShapeType::Flat) {
             return RoofStyle::FLAT;
         }
         let context = EvaluationContext::with_zoom_feature(f64::from(cx.tile().overscaled_z), Some(feature))
             .with_canonical_tile_id(Some(cx.canonical()))
             .with_world(Some(cx.world()));
-        let shape = self.layout.fill_extrusion_roof_shape.evaluate(&context);
+        let shape = self.layout().fill_extrusion_roof_shape().evaluate(&context);
         if shape == FillExtrusionRoofShapeType::Flat {
             return RoofStyle::FLAT;
         }
-        let direction = self.layout.fill_extrusion_roof_direction.evaluate(&context);
-        let orientation = self.layout.fill_extrusion_roof_orientation.evaluate(&context);
+        let direction = self.layout().fill_extrusion_roof_direction().evaluate(&context);
+        let orientation = self.layout().fill_extrusion_roof_orientation().evaluate(&context);
         RoofStyle { shape, direction, orientation, world: cx.world() }
     }
 }
@@ -1619,19 +1620,10 @@ impl Bucket for FillExtrusionBucket {
 pub(crate) struct FillExtrusionLayoutSpec;
 
 impl PatternLayoutSpec for FillExtrusionLayoutSpec {
-    type Type = FillExtrusion;
     type Bucket = FillExtrusionBucket;
-    type Layout = FillExtrusionLayoutProperties<PossiblyEvaluated>;
 
-    fn evaluate_layout(
-        layer: &EvaluatedLayer<FillExtrusion>,
-        parameters: &PropertyEvaluationParameters,
-    ) -> Self::Layout {
-        layer.style.layout.evaluate(parameters)
-    }
-
-    fn pattern_property(layer: &EvaluatedLayer<FillExtrusion>) -> &Evaluated<Image> {
-        &layer.paint.fill_extrusion_pattern
+    fn pattern_property(layer: &EvaluatedLayer) -> CrossFaded<'_, Image> {
+        FillExtrusionPaint::new(&layer.paint).fill_extrusion_pattern()
     }
 
     fn draws(feature: &dyn GeometryTileFeature) -> bool {
@@ -1639,13 +1631,13 @@ impl PatternLayoutSpec for FillExtrusionLayoutSpec {
         feature.feature_type() == FeatureType::Polygon
     }
 
-    fn sorted(_leader: &EvaluatedLayer<FillExtrusion>) -> bool {
+    fn sorted(_leader: &EvaluatedLayer) -> bool {
         // Fill extrusions have no sort key.
         false
     }
 
     fn sort_key(
-        _layout: &Self::Layout,
+        _layout: &EvaluatedProperties,
         _feature: &dyn GeometryTileFeature,
         _zoom: f64,
         _canonical: &CanonicalTileID,
@@ -1655,7 +1647,7 @@ impl PatternLayoutSpec for FillExtrusionLayoutSpec {
         0.0
     }
 
-    fn create_bucket(layout: &Self::Layout, cx: &BuildCx<'_, FillExtrusion>) -> FillExtrusionBucket {
+    fn create_bucket(layout: &EvaluatedProperties, cx: &BuildCx<'_>) -> FillExtrusionBucket {
         let units_per_meter = tile_units_per_ground_meter(cx.world(), cx.canonical());
         let mut bucket =
             FillExtrusionBucket::new(layout.clone(), cx.binders(), cx.subdivision_granularity(), units_per_meter);
@@ -1668,7 +1660,7 @@ impl PatternLayoutSpec for FillExtrusionLayoutSpec {
 
     fn add_feature(
         bucket: &mut FillExtrusionBucket,
-        cx: &mut BuildCx<'_, FillExtrusion>,
+        cx: &mut BuildCx<'_>,
         index: usize,
         feature: &dyn GeometryTileFeature,
         geometry: &GeometryCollection,

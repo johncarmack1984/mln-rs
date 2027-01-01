@@ -573,8 +573,9 @@ pub fn set_data(id: impl Into<String>, geojson: Option<Arc<dyn GeoJSONData>>) ->
     })
 }
 
-// Debug is not a supertrait, for the reason at mln_style's
-// `impl Debug for dyn ErasedLayerStyle`.
+// Debug is not a supertrait: through the vtable it would keep every
+// implementation's derived Debug, and those of everything it holds, in the
+// binary.
 impl std::fmt::Debug for dyn GeoJSONData {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("GeoJSONData").finish_non_exhaustive()

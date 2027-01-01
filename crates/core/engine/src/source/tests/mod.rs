@@ -16,8 +16,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use mln_style::geo::LatLng;
-use mln_style::layer::{Layer, LayerStyle};
-use mln_style::layers::{Circle, Hillshade, Line, Raster};
+use mln_style::layer::Layer;
 use mln_style::size::Size;
 use mln_style::sources::{raster_dem_source, raster_source, vector_source};
 use mln_style::subdivision_granularity::SubdivisionGranularitySetting;
@@ -29,7 +28,7 @@ use crate::camera::transform::Transform;
 use crate::camera::{CameraOptions, ConstrainMode, TransformState};
 use crate::exec::pool::TaskGroup;
 use crate::exec::queue::Queue;
-use crate::layer::layer_type::{ErasedEvaluatedLayer, EvaluatedLayer};
+use crate::layer::layer_type::EvaluatedLayer;
 use crate::map::MapMode;
 use crate::source::render_source::RenderSource;
 use crate::storage::stub_file_source::{ResponseType, StubFileSource};
@@ -146,23 +145,27 @@ enum Tiled {
 impl Tiled {
     /// A raster, hillshade or line (source-layer "water") layer "id" on
     /// "source", as evaluated values.
-    fn layers(self) -> Vec<Arc<dyn ErasedEvaluatedLayer>> {
-        let properties: Arc<dyn ErasedEvaluatedLayer> = match self {
+    fn layers(self) -> Vec<Arc<EvaluatedLayer>> {
+        let properties: Arc<EvaluatedLayer> = match self {
             Tiled::Raster => {
                 let layer = Layer::new(crate::tests::registry().style(), "raster", "id", "source").unwrap();
-                let mut layer = EvaluatedLayer::<Raster>::registered(LayerStyle::recover(layer.style()).unwrap());
+                let mut layer = EvaluatedLayer::registered(Arc::clone(layer.style()));
                 // The style's default, which the layer's evaluation gives.
-                layer.paint.raster_fade_duration = mln_style::property::evaluated::Evaluated::Constant(300.0);
+                if let Some(duration) =
+                    layer.paint.get_mut(mln_style::layers::raster_layer_properties::paint_slots::RASTER_FADE_DURATION)
+                {
+                    *duration = mln_style::property::EvalProp::constant(300.0_f32);
+                }
                 Arc::new(layer)
             }
             Tiled::RasterDem => {
                 let layer = Layer::new(crate::tests::registry().style(), "hillshade", "id", "source").unwrap();
-                Arc::new(EvaluatedLayer::<Hillshade>::registered(LayerStyle::recover(layer.style()).unwrap()))
+                Arc::new(EvaluatedLayer::registered(Arc::clone(layer.style())))
             }
             Tiled::Vector => {
                 let mut layer = Layer::new(crate::tests::registry().style(), "line", "id", "source").unwrap();
                 layer.set_source_layer("water");
-                Arc::new(EvaluatedLayer::<Line>::registered(LayerStyle::recover(layer.style()).unwrap()))
+                Arc::new(EvaluatedLayer::registered(Arc::clone(layer.style())))
             }
         };
         vec![properties]
@@ -186,15 +189,15 @@ fn tiles_tileset() -> PartialTileset {
 }
 
 /// A circle layer "id" on "source", as evaluated values.
-fn circle_layers() -> Vec<Arc<dyn ErasedEvaluatedLayer>> {
+fn circle_layers() -> Vec<Arc<EvaluatedLayer>> {
     let layer = Layer::new(crate::tests::registry().style(), "circle", "id", "source").unwrap();
-    vec![Arc::new(EvaluatedLayer::<Circle>::registered(LayerStyle::recover(layer.style()).unwrap()))]
+    vec![Arc::new(EvaluatedLayer::registered(Arc::clone(layer.style())))]
 }
 
 /// A symbol layer "id" on "source", as evaluated values (a placing layer).
-fn symbol_layers() -> Vec<Arc<dyn ErasedEvaluatedLayer>> {
+fn symbol_layers() -> Vec<Arc<EvaluatedLayer>> {
     let layer = Layer::new(crate::tests::registry().style(), "symbol", "id", "source").unwrap();
-    vec![Arc::new(EvaluatedLayer::<mln_style::layers::Symbol>::registered(LayerStyle::recover(layer.style()).unwrap()))]
+    vec![Arc::new(EvaluatedLayer::registered(Arc::clone(layer.style())))]
 }
 
 /// The tile coordinates `(z, x, y)` of each tile request in `resources`.
@@ -217,7 +220,7 @@ struct Frames {
     source: Source,
     store: TileStore,
     render_source: RenderSource,
-    layers: Vec<Arc<dyn ErasedEvaluatedLayer>>,
+    layers: Vec<Arc<EvaluatedLayer>>,
     prefetch_zoom_delta: u8,
     latitude: f64,
     /// The placements committed before the next update.

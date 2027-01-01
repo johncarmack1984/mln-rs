@@ -14,7 +14,7 @@ use mln_style::crs::WorldMapping;
 use mln_style::error::Error;
 use mln_style::expression::GlobalStateMap;
 use mln_style::hash::HashMap;
-use mln_style::layer::ErasedLayerStyle;
+use mln_style::layer::LayerStyle;
 use mln_style::range::Range;
 
 use crate::draw::context::Context;
@@ -26,10 +26,10 @@ use crate::image::image_store::ImageType;
 use crate::layer::binders::{PaintStep, RepaintTile};
 use crate::layer::bucket::{ErasedBucket, LayerFeatureStates, dynamic_bucket, dynamic_bucket_mut};
 use crate::layer::bucket_geometry::BucketGeometry;
-use crate::layer::dynamic::{DynamicEvaluatedLayer, DynamicLayerType};
+use crate::layer::dynamic::DynamicLayerType;
 use crate::layer::layer_drawing::{BucketChanges, ChangedBuckets};
 use crate::layer::layer_resource::{DrawResourceRef, HeldResources, LayerResource, LayoutResourceKey};
-use crate::layer::layer_type::ErasedEvaluatedLayer;
+use crate::layer::layer_type::EvaluatedLayer;
 use crate::layer::render_layer::ErasedLayerBucket;
 use crate::layer::tile_layout::{Dependencies, Resolved};
 use crate::query::feature_index::{FeatureIndex, FeatureSelection, QueryLayers, QueryRegion, QueryResults};
@@ -62,7 +62,7 @@ pub(crate) struct LayoutBuckets {
 #[derive(Clone)]
 struct LaidLayer {
     bucket: usize,
-    layer: Arc<dyn ErasedEvaluatedLayer>,
+    layer: Arc<EvaluatedLayer>,
 }
 
 impl LayoutBuckets {
@@ -77,7 +77,7 @@ impl LayoutBuckets {
     pub(crate) fn add(
         &mut self,
         bucket: Box<dyn ErasedBucket>,
-        layers: impl IntoIterator<Item = (String, Arc<dyn ErasedEvaluatedLayer>)>,
+        layers: impl IntoIterator<Item = (String, Arc<EvaluatedLayer>)>,
     ) {
         let index = self.buckets.len();
         let mut used = false;
@@ -98,7 +98,7 @@ impl LayoutBuckets {
     pub(crate) fn observe_heights(&self, ranges: &mut VecMap<String, Range<f32>>) {
         for laid in &self.laid {
             if let Some(range) = self.buckets[laid.bucket].height_range() {
-                let name = &laid.layer.style().base().source_layer;
+                let name = &laid.layer.style.base().source_layer;
                 let bounds = ranges.get_or_insert_with(name.as_str(), Range::default);
                 bounds.min = bounds.min.min(range.min);
                 bounds.max = bounds.max.max(range.max);
@@ -117,8 +117,8 @@ impl LayoutBuckets {
             if bucket.draw_resources.is_empty() || !bucket.held.is_empty() {
                 continue;
             }
-            let Some(layer) = DynamicEvaluatedLayer::recover_ref(&*laid.layer) else { continue };
-            bucket.held = hold(layer.dynamic_type(), &bucket.draw_resources);
+            let Some(layer_type) = laid.layer.dynamic_type() else { continue };
+            bucket.held = hold(layer_type, &bucket.draw_resources);
         }
     }
 
@@ -178,7 +178,7 @@ impl LayoutBuckets {
     }
 
     fn layer_bucket<'a>(&'a self, laid: &'a LaidLayer) -> ErasedLayerBucket<'a> {
-        ErasedLayerBucket { bucket: &*self.buckets[laid.bucket], bucket_index: laid.bucket, layer: &*laid.layer }
+        ErasedLayerBucket { bucket: &*self.buckets[laid.bucket], bucket_index: laid.bucket, layer: &laid.layer }
     }
 
     /// The number of layers laid out.
@@ -202,7 +202,7 @@ impl LayoutBuckets {
 
     /// The layers laid out, each with the index of its bucket and the values
     /// it was laid out with, in no order.
-    pub(crate) fn laid_layers(&self) -> impl Iterator<Item = (&String, usize, &Arc<dyn ErasedEvaluatedLayer>)> + '_ {
+    pub(crate) fn laid_layers(&self) -> impl Iterator<Item = (&String, usize, &Arc<EvaluatedLayer>)> + '_ {
         self.layers.iter().map(|(id, &index)| {
             let laid = &self.laid[index];
             (id, laid.bucket, &laid.layer)
@@ -246,9 +246,9 @@ impl LayoutResult {
     /// changed layer arrives, so a layer that changed type meanwhile finds
     /// nothing.
     #[inline]
-    pub(crate) fn layer_bucket(&self, layer_impl: &dyn ErasedLayerStyle) -> Option<ErasedLayerBucket<'_>> {
+    pub(crate) fn layer_bucket(&self, layer_impl: &LayerStyle) -> Option<ErasedLayerBucket<'_>> {
         let result = self.layer_render_data.get(&layer_impl.base().id)?;
-        if result.layer.style().type_name() != layer_impl.type_name() {
+        if !result.layer.style.schema().same_schema(layer_impl.schema()) {
             return None;
         }
         Some(result)
@@ -268,7 +268,7 @@ impl LayoutResult {
         let LayoutBuckets { buckets, laid, layers: ids } = &mut self.layer_render_data;
         for (layer_id, &index) in ids.iter() {
             let laid = &laid[index];
-            let source_layer_id = &laid.layer.style().base().source_layer;
+            let source_layer_id = &laid.layer.style.base().source_layer;
             // The worker got the layer from the same data.
             if let Ok(Some(source_layer)) = layers.layer(source_layer_id) {
                 let Some(feature_states) = states.get(source_layer_id) else {
@@ -687,7 +687,7 @@ impl Contents {
     }
 
     /// The bucket of `layer_impl`'s layer in a geometry tile's layout.
-    pub(crate) fn bucket(&self, layer_impl: &dyn ErasedLayerStyle) -> Option<&dyn ErasedBucket> {
+    pub(crate) fn bucket(&self, layer_impl: &LayerStyle) -> Option<&dyn ErasedBucket> {
         Some(self.geometry()?.result.layer_bucket(layer_impl)?.bucket)
     }
 
@@ -698,7 +698,7 @@ impl Contents {
     /// `place` ([`GeometryContents::repaint`]), or the tile lays out again.
     pub(crate) fn layer_properties_updated(
         &mut self,
-        layer_properties: &Arc<dyn ErasedEvaluatedLayer>,
+        layer_properties: &Arc<EvaluatedLayer>,
         place: &RepaintPlace<'_>,
     ) -> LayerUpdate {
         let Contents::Geometry(contents) = self else {
@@ -712,27 +712,27 @@ impl GeometryContents {
     /// [`Contents::layer_properties_updated`] of a geometry tile.
     fn layer_properties_updated(
         &mut self,
-        layer_properties: &Arc<dyn ErasedEvaluatedLayer>,
+        layer_properties: &Arc<EvaluatedLayer>,
         place: &RepaintPlace<'_>,
     ) -> LayerUpdate {
-        let layer_impl = layer_properties.style();
+        let layer_impl = &*layer_properties.style;
         let Some(index) = self.result.layer_render_data.find(&layer_impl.base().id) else {
             return LayerUpdate::default();
         };
         let laid = &self.result.layer_render_data.laid[index];
         // A layer that changed type meanwhile isn't laid out (see
         // `layer_bucket`).
-        if laid.layer.style().type_name() != layer_impl.type_name() {
+        if !laid.layer.style.schema().same_schema(layer_impl.schema()) {
             return LayerUpdate::default();
         }
         let mut update = LayerUpdate { draws: true, ..LayerUpdate::default() };
         if Arc::ptr_eq(&laid.layer, layer_properties) {
             return update;
         }
-        let same_style = std::ptr::addr_eq(laid.layer.style(), layer_impl);
+        let same_style = std::ptr::eq(&raw const *laid.layer.style, layer_impl);
         let previous = &laid.layer;
         let same_mask = previous.has_same_constants(layer_properties.as_ref());
-        let old_style = previous.style();
+        let old_style = &previous.style;
         if !same_style && old_style.relayout_difference(layer_impl) {
             // The source already requested a new layout.
             return update;
@@ -745,7 +745,7 @@ impl GeometryContents {
             PaintStep::Unchanged
         } else {
             let bucket = &mut self.result.layer_render_data.buckets[laid.bucket];
-            let step = bucket.step(&layer_impl.base().id, layer_properties.paint());
+            let step = bucket.step(&layer_impl.base().id, &layer_properties.paint);
             if step == PaintStep::Updated {
                 update.animated = Some(bucket.id());
             }
@@ -770,16 +770,11 @@ impl GeometryContents {
     /// Brings the bucket of the laid layer `index` to the paint values of
     /// `layer_properties`, from the tile's data, at `place`
     /// ([`ErasedBucket::repaint`]).
-    fn repaint(
-        &mut self,
-        index: usize,
-        layer_properties: &Arc<dyn ErasedEvaluatedLayer>,
-        place: &RepaintPlace<'_>,
-    ) -> bool {
+    fn repaint(&mut self, index: usize, layer_properties: &Arc<EvaluatedLayer>, place: &RepaintPlace<'_>) -> bool {
         let Some(layers) = self.result.feature_index.data() else {
             return false;
         };
-        let style = layer_properties.style();
+        let style = &layer_properties.style;
         // A transform can replace or reorder the source features.
         if place.transforms.for_layer(&style.base().id).is_some() {
             return false;
@@ -796,12 +791,7 @@ impl GeometryContents {
             states: place.states.get(source_layer_id),
         };
         let LayoutBuckets { buckets, laid, .. } = &mut self.result.layer_render_data;
-        buckets[laid[index].bucket].repaint(
-            &style.base().id,
-            layer_properties.paint(),
-            &tile,
-            &mut self.bucket_geometry,
-        )
+        buckets[laid[index].bucket].repaint(&style.base().id, &layer_properties.paint, &tile, &mut self.bucket_geometry)
     }
 }
 

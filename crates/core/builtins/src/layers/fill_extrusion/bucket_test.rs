@@ -3,9 +3,9 @@ use mln_style::constants::EXTENT;
 use mln_style::crs::MERCATOR;
 use mln_style::feature::{GeometryCollection, GeometryCoordinates};
 use mln_style::geometry::Point;
-use mln_style::layers::fill_extrusion_layer_properties::FillExtrusionLayoutProperties;
-use mln_style::property::evaluated::Evaluated;
-use mln_style::property::stage::PossiblyEvaluated;
+use mln_style::layers::FILL_EXTRUSION_LAYOUT_SCHEMA;
+use mln_style::layers::fill_extrusion_layer_properties::layout_slots;
+use mln_style::property::{EvalProp, EvaluatedProperties};
 use mln_style::subdivision_granularity::SubdivisionGranularitySetting;
 use mln_style::tile_id::CanonicalTileID;
 use mln_style::types::FillExtrusionRoofShapeType::{self, Dome, Flat};
@@ -37,10 +37,8 @@ fn walls_by_clip_lines_keep_their_own_normals() {
 fn a_polygon_rounded_off_the_tile_adds_nothing() {
     // Only the corner at (0, 100) is on the tile, and rounding cuts it off.
     let triangle = collection(&[&[(0, 100), (-10, 90), (-10, 110), (0, 100)]]);
-    let layout = FillExtrusionLayoutProperties::<PossiblyEvaluated> {
-        fill_extrusion_rounded_corner_distance: Evaluated::Constant(100.0),
-        ..Default::default()
-    };
+    let mut layout = EvaluatedProperties::defaults(&FILL_EXTRUSION_LAYOUT_SCHEMA);
+    *layout.get_mut(layout_slots::FILL_EXTRUSION_ROUNDED_CORNER_DISTANCE).unwrap() = EvalProp::constant(100.0_f32);
     let tile = CanonicalTileID::new(16, 32768, 32768);
     let mut bucket = FillExtrusionBucket::new(
         layout,
@@ -57,7 +55,7 @@ fn a_polygon_rounded_off_the_tile_adds_nothing() {
 /// to its own vertices.
 fn extrude_on_the_globe(polygon: &GeometryCollection, tile: &CanonicalTileID) -> FillExtrusionBucket {
     let mut bucket = FillExtrusionBucket::new(
-        FillExtrusionLayoutProperties::<PossiblyEvaluated>::default(),
+        EvaluatedProperties::defaults(&FILL_EXTRUSION_LAYOUT_SCHEMA),
         LayerBinders::default(),
         SubdivisionGranularitySetting::globe(),
         tile_units_per_ground_meter(&MERCATOR, tile),
@@ -236,7 +234,7 @@ fn a_buckets_min_elevation_tracks_negative_data_driven_values_per_layer() {
 fn roofed(polygons: &[GeometryCollection], shape: FillExtrusionRoofShapeType) -> FillExtrusionBucket {
     let (tile, mut tessellator) = (CanonicalTileID::new(14, 4824, 6156), Tessellator::default());
     let mut bucket = FillExtrusionBucket::new(
-        FillExtrusionLayoutProperties::<PossiblyEvaluated>::default(),
+        EvaluatedProperties::defaults(&FILL_EXTRUSION_LAYOUT_SCHEMA),
         LayerBinders::default(),
         SubdivisionGranularitySetting::none(),
         tile_units_per_ground_meter(&MERCATOR, &tile),

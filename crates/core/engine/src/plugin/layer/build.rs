@@ -12,19 +12,19 @@ use mln_plugin::{
 };
 use mln_style::PropertyEvaluationParameters;
 use mln_style::crs::WorldMapping;
-use mln_style::expression::{EvaluationContext, ValueConverter};
+use mln_style::expression::EvaluationContext;
 use mln_style::feature::{GeometryCollection, GeometryTileFeature};
-use mln_style::layer::dynamic::{DynamicDefault, DynamicPropertyValue};
-use mln_style::property::evaluated::Evaluated;
-use mln_style::property::value::PropertyValue;
+use mln_style::property::evaluated::evaluate_prop;
+use mln_style::property::{EvalProp, PropValue, Scalar, ScalarType, ValueKind};
 use mln_style::tile_id::CanonicalTileID;
 
 use super::convert::{
     EngineArcEvaluatedLayer, from_color, from_feature_type, from_identifier, from_lat_lng, from_map_mode,
     from_overscaled_tile_id, to_draw_range, to_ground_frame, validate_vertex_bytes,
 };
-use crate::layer::dynamic::{DynamicBucket, DynamicBuildCx, DynamicCollisionItem, DynamicEvaluatedLayer};
+use crate::layer::dynamic::{DynamicBucket, DynamicBuildCx, DynamicCollisionItem};
 use crate::layer::layer_resource::DrawResourceRef;
+use crate::layer::layer_type::EvaluatedLayer as LayerEvaluation;
 use crate::map::MapMode;
 use crate::tile::{OverscaledTileID, TileLayer};
 
@@ -87,7 +87,7 @@ impl<'r, 'a> EngineTileBuildCx<'r, 'a> {
     }
 
     #[must_use]
-    pub fn layer_ref(&self, index: usize) -> Option<&DynamicEvaluatedLayer> {
+    pub fn layer_ref(&self, index: usize) -> Option<&LayerEvaluation> {
         self.layers.get(index).map(|l| l.inner.as_ref())
     }
 
@@ -114,58 +114,63 @@ impl<'r, 'a> EngineTileBuildCx<'r, 'a> {
             .collect()
     }
 
-    pub(super) fn eval_layout_value<T>(
+    /// The layout property at `layout_slot` of the layer at `layer_index`,
+    /// a property of `kind`, evaluated for the tile, and with
+    /// `for_current_feature` for the loaded feature.
+    fn eval_layout_scalar(
         &self,
         layer_index: usize,
         layout_slot: u32,
         for_current_feature: bool,
-        extract: impl for<'p> FnOnce(&'p DynamicPropertyValue, &'p DynamicDefault) -> Option<(&'p PropertyValue<T>, T)>,
-    ) -> PluginResult<T>
-    where
-        T: Clone + Default + std::fmt::Debug + ValueConverter + 'static,
-    {
+        kind: ValueKind,
+    ) -> PluginResult<Scalar> {
         let layer = self
             .layers
             .get(layer_index)
             .ok_or_else(|| PluginError::not_found(format!("layer_index {layer_index} out of range")))?;
         let slot = layout_slot as usize;
         let style = &layer.inner.style;
-        let prop = style
-            .layout
-            .get(slot)
-            .ok_or_else(|| PluginError::invalid_argument(format!("layout slot {layout_slot} out of range")))?;
-        let desc = style
-            .dynamic_type()
-            .layout_property(slot)
-            .ok_or_else(|| PluginError::invalid_argument(format!("layout slot {layout_slot} out of range")))?;
-        let (pv, default) = extract(prop, &desc.default).ok_or_else(|| {
-            PluginError::invalid_argument(format!("layout slot {layout_slot} has mismatched property type"))
-        })?;
-        let evaluated = Evaluated::plain(pv, &self.params, default);
-        if let Some(val) = evaluated.constant() {
-            return Ok(val);
+        let (Some(spec), Some(prop)) = (style.schema().layout.get(slot), style.layout().get(slot)) else {
+            return Err(PluginError::invalid_argument(format!("layout slot {layout_slot} out of range")));
+        };
+        if spec.kind != kind {
+            let mismatch =
+                if kind == ValueKind::Enum { "is not an enum property" } else { "has mismatched property type" };
+            return Err(PluginError::invalid_argument(format!("layout slot {layout_slot} {mismatch}")));
         }
+        let evaluated = evaluate_prop(spec, prop, &self.params);
+        if let EvalProp::Constant(value) = evaluated {
+            return Ok(value);
+        }
+        let ctx = EvaluationContext::new(self.zoom)
+            .with_global_state(self.params.global_state.as_deref())
+            .with_canonical_tile_id(Some(&self.canonical))
+            .with_world(Some(self.world))
+            .with_available_images(self.cx.available_images())
+            .with_unavailable_images(self.cx.unavailable_images());
         if for_current_feature {
             let loaded = self
                 .current
                 .as_ref()
                 .ok_or_else(|| PluginError::invalid_state("no feature loaded; call load_feature first"))?;
-            let ctx = EvaluationContext::with_zoom_feature(self.zoom, Some(&loaded.feature))
-                .with_global_state(self.params.global_state.as_deref())
-                .with_canonical_tile_id(Some(&self.canonical))
-                .with_world(Some(self.world))
-                .with_available_images(self.cx.available_images())
-                .with_unavailable_images(self.cx.unavailable_images());
-            Ok(evaluated.evaluate(&ctx))
+            Ok(evaluated.evaluate_scalar(spec, &EvaluationContext { feature: Some(&loaded.feature), ..ctx }))
         } else {
-            let ctx = EvaluationContext::new(self.zoom)
-                .with_global_state(self.params.global_state.as_deref())
-                .with_canonical_tile_id(Some(&self.canonical))
-                .with_world(Some(self.world))
-                .with_available_images(self.cx.available_images())
-                .with_unavailable_images(self.cx.unavailable_images());
-            Ok(evaluated.evaluate(&ctx))
+            Ok(evaluated.evaluate_scalar(spec, &ctx))
         }
+    }
+
+    /// [`eval_layout_scalar`](Self::eval_layout_scalar) of a property of
+    /// `T`.
+    fn eval_layout_value<T: ScalarType>(
+        &self,
+        layer_index: usize,
+        layout_slot: u32,
+        for_current_feature: bool,
+    ) -> PluginResult<T> {
+        let value = self.eval_layout_scalar(layer_index, layout_slot, for_current_feature, T::KIND)?;
+        T::from_scalar(&value).ok_or_else(|| {
+            PluginError::invalid_argument(format!("layout slot {layout_slot} has mismatched property type"))
+        })
     }
 }
 
@@ -199,17 +204,11 @@ impl TileBuildCxBackend for EngineTileBuildCx<'_, '_> {
     }
 
     fn eval_layout_f32(&self, layer_index: usize, layout_slot: u32, for_current_feature: bool) -> PluginResult<f32> {
-        self.eval_layout_value(layer_index, layout_slot, for_current_feature, |prop, def| match (prop, def) {
-            (DynamicPropertyValue::Float(pv), DynamicDefault::Float(d)) => Some((pv, *d)),
-            _ => None,
-        })
+        self.eval_layout_value::<f32>(layer_index, layout_slot, for_current_feature)
     }
 
     fn eval_layout_bool(&self, layer_index: usize, layout_slot: u32, for_current_feature: bool) -> PluginResult<bool> {
-        self.eval_layout_value(layer_index, layout_slot, for_current_feature, |prop, def| match (prop, def) {
-            (DynamicPropertyValue::Bool(pv), DynamicDefault::Bool(d)) => Some((pv, *d)),
-            _ => None,
-        })
+        self.eval_layout_value::<bool>(layer_index, layout_slot, for_current_feature)
     }
 
     fn eval_layout_color(
@@ -218,11 +217,7 @@ impl TileBuildCxBackend for EngineTileBuildCx<'_, '_> {
         layout_slot: u32,
         for_current_feature: bool,
     ) -> PluginResult<PluginColor> {
-        self.eval_layout_value(layer_index, layout_slot, for_current_feature, |prop, def| match (prop, def) {
-            (DynamicPropertyValue::Color(pv), DynamicDefault::Color(d)) => Some((pv, *d)),
-            _ => None,
-        })
-        .map(from_color)
+        self.eval_layout_value::<mln_style::color::Color>(layer_index, layout_slot, for_current_feature).map(from_color)
     }
 
     fn eval_layout_vec2(
@@ -231,11 +226,8 @@ impl TileBuildCxBackend for EngineTileBuildCx<'_, '_> {
         layout_slot: u32,
         for_current_feature: bool,
     ) -> PluginResult<PluginVec2> {
-        self.eval_layout_value(layer_index, layout_slot, for_current_feature, |prop, def| match (prop, def) {
-            (DynamicPropertyValue::Vec2(pv), DynamicDefault::Vec2(d)) => Some((pv, *d)),
-            _ => None,
-        })
-        .map(|[x, y]| PluginVec2::new(x, y))
+        self.eval_layout_value::<[f32; 2]>(layer_index, layout_slot, for_current_feature)
+            .map(|[x, y]| PluginVec2::new(x, y))
     }
 
     fn eval_layout_lat_lng(
@@ -244,11 +236,8 @@ impl TileBuildCxBackend for EngineTileBuildCx<'_, '_> {
         layout_slot: u32,
         for_current_feature: bool,
     ) -> PluginResult<PluginLatLng> {
-        self.eval_layout_value(layer_index, layout_slot, for_current_feature, |prop, def| match (prop, def) {
-            (DynamicPropertyValue::LatLng(pv), DynamicDefault::LatLng(d)) => Some((pv, *d)),
-            _ => None,
-        })
-        .map(from_lat_lng)
+        self.eval_layout_value::<mln_style::geo::LatLng>(layer_index, layout_slot, for_current_feature)
+            .map(from_lat_lng)
     }
 
     fn eval_layout_rotation_degrees(
@@ -257,11 +246,8 @@ impl TileBuildCxBackend for EngineTileBuildCx<'_, '_> {
         layout_slot: u32,
         for_current_feature: bool,
     ) -> PluginResult<f32> {
-        self.eval_layout_value(layer_index, layout_slot, for_current_feature, |prop, def| match (prop, def) {
-            (DynamicPropertyValue::Rotation(pv), DynamicDefault::Rotation(d)) => Some((pv, *d)),
-            _ => None,
-        })
-        .map(|r| r.angle() as f32)
+        self.eval_layout_value::<mln_style::types::Rotation>(layer_index, layout_slot, for_current_feature)
+            .map(|r| r.angle() as f32)
     }
 
     fn eval_layout_str(
@@ -270,11 +256,7 @@ impl TileBuildCxBackend for EngineTileBuildCx<'_, '_> {
         layout_slot: u32,
         for_current_feature: bool,
     ) -> PluginResult<&str> {
-        let val =
-            self.eval_layout_value(layer_index, layout_slot, for_current_feature, |prop, def| match (prop, def) {
-                (DynamicPropertyValue::String(pv), DynamicDefault::String(d)) => Some((pv, d.as_ref().to_owned())),
-                _ => None,
-            })?;
+        let val = self.eval_layout_value::<String>(layer_index, layout_slot, for_current_feature)?;
         self.layout_text = val;
         Ok(self.layout_text.as_str())
     }
@@ -291,8 +273,8 @@ impl TileBuildCxBackend for EngineTileBuildCx<'_, '_> {
             .ok_or_else(|| PluginError::not_found(format!("layer_index {layer_index} out of range")))?;
         let slot = layout_slot as usize;
         let style = &layer.inner.style;
-        let desc = style.dynamic_type().layout_property(slot);
-        let (Some(prop), Some(desc)) = (style.layout.get(slot), desc) else {
+        let desc = style.schema().layout.get(slot);
+        let (Some(prop), Some(desc)) = (style.layout().get(slot), desc) else {
             return Err(PluginError::invalid_argument(format!("layout slot {layout_slot} is not a resource property")));
         };
         let Some(spec) = desc.resource else {
@@ -328,8 +310,8 @@ impl TileBuildCxBackend for EngineTileBuildCx<'_, '_> {
             .ok_or_else(|| PluginError::not_found(format!("layer_index {layer_index} out of range")))?;
         let slot = layout_slot as usize;
         let style = &layer.inner.style;
-        let desc = style.dynamic_type().layout_property(slot);
-        let (Some(prop), Some(desc)) = (style.layout.get(slot), desc) else {
+        let desc = style.schema().layout.get(slot);
+        let (Some(prop), Some(desc)) = (style.layout().get(slot), desc) else {
             return Err(PluginError::invalid_argument(format!("layout slot {layout_slot} is not a resource property")));
         };
         let Some(spec) = desc.resource else {
@@ -342,9 +324,7 @@ impl TileBuildCxBackend for EngineTileBuildCx<'_, '_> {
                 "layout slot {layout_slot} is not a layout resource property"
             )));
         }
-        if !for_current_feature
-            && matches!(prop, DynamicPropertyValue::String(PropertyValue::Expression(expr)) if !expr.is_feature_constant())
-        {
+        if !for_current_feature && matches!(prop, PropValue::Expression(expr) if !expr.is_feature_constant()) {
             return Err(PluginError::invalid_state(
                 "feature-dependent layout resource requires for_current_feature = true",
             ));
@@ -362,29 +342,11 @@ impl TileBuildCxBackend for EngineTileBuildCx<'_, '_> {
     }
 
     fn eval_layout_enum(&self, layer_index: usize, layout_slot: u32, for_current_feature: bool) -> PluginResult<u32> {
-        let layer = self
-            .layers
-            .get(layer_index)
-            .ok_or_else(|| PluginError::not_found(format!("layer_index {layer_index} out of range")))?;
-        let slot = layout_slot as usize;
-        let desc = layer
-            .inner
-            .style
-            .dynamic_type()
-            .layout_property(slot)
-            .ok_or_else(|| PluginError::invalid_argument(format!("layout slot {layout_slot} out of range")))?;
-        let DynamicDefault::Enum { variants, default } = &desc.default else {
-            return Err(PluginError::invalid_argument(format!("layout slot {layout_slot} is not an enum property")));
-        };
-        let val =
-            self.eval_layout_value(layer_index, layout_slot, for_current_feature, |prop, def| match (prop, def) {
-                (DynamicPropertyValue::Enum(pv), DynamicDefault::Enum { variants, default }) => {
-                    let s = variants.get(*default as usize).map_or_default(AsRef::as_ref);
-                    Some((pv, s.to_owned()))
-                }
-                _ => None,
-            })?;
-        Ok(variants.iter().position(|v| v.as_ref() == val.as_str()).map_or(*default, |i| i as u32))
+        let value = self.eval_layout_scalar(layer_index, layout_slot, for_current_feature, ValueKind::Enum)?;
+        value
+            .as_enum_index()
+            .map(u32::from)
+            .ok_or_else(|| PluginError::invalid_argument(format!("layout slot {layout_slot} is not an enum property")))
     }
 
     fn feature_count(&self) -> usize {

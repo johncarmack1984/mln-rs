@@ -5,13 +5,13 @@ use glam::{DMat4, DVec2, DVec3, DVec4};
 use mln_gfx::gpu::{ClipDepthRange, FramebufferOrigin};
 use mln_gfx::shaders::layer_ubo::ProjectionUBO;
 use mln_style::geo::WrapMode;
+use mln_style::light::LightPaint;
 use mln_style::range::Range;
 use mln_style::types::LightAnchorType;
 
 use crate::camera::{Elevation, VerticalPerspectiveProjection, View};
 use crate::draw::projection::{TileTransform, zero_to_one_clip_z};
 use crate::geo::world_size;
-use crate::render::light::EvaluatedLight;
 use crate::render::terrain::TerrainElevation;
 use crate::render::tile::RenderTile;
 use crate::tile::UnwrappedTileID;
@@ -100,9 +100,9 @@ pub struct ShadowTileReceiver {
 /// *away* from the light (in the shadow direction) and `z` pointing *up*
 /// toward the light, matching `fill-extrusion`'s inward normals.
 #[must_use]
-pub fn light_position(light: &EvaluatedLight, view: &View) -> [f32; 3] {
-    let raw = light.position.uniform().cartesian();
-    match *light.anchor.uniform() {
+pub fn light_position(light: LightPaint<'_>, view: &View) -> [f32; 3] {
+    let raw = light.position().cartesian();
+    match light.anchor() {
         LightAnchorType::Map => raw,
         LightAnchorType::Viewport => {
             let angle = view.bearing_rad() + view.roll() - view.north_orientation_angle();
@@ -119,9 +119,9 @@ pub fn light_position(light: &EvaluatedLight, view: &View) -> [f32; 3] {
 /// The vector toward the sun in the globe's unit-sphere frame, preserving
 /// the style's radial distance.
 #[must_use]
-pub fn globe_light_position(light: &EvaluatedLight, view: &View) -> [f32; 3] {
-    if *light.anchor.uniform() == LightAnchorType::Planet {
-        let [x, y, z] = light.position.uniform().cartesian();
+pub fn globe_light_position(light: LightPaint<'_>, view: &View) -> [f32; 3] {
+    if light.anchor() == LightAnchorType::Planet {
+        let [x, y, z] = light.position().cartesian();
         [-x, y, z]
     } else {
         globe_sun_vector(light_position(light, view), view)
@@ -148,8 +148,8 @@ fn globe_tangent_frame(view: &View) -> (DVec3, DVec3, DVec3) {
 }
 
 /// Horizontal displacement of a shadow per meter of height in map meters.
-pub(crate) fn shadow_displacement(light: &EvaluatedLight, view: &View) -> DVec2 {
-    if *light.shadow_intensity.uniform() <= 0.0 || *light.intensity.uniform() <= 0.0 {
+pub(crate) fn shadow_displacement(light: LightPaint<'_>, view: &View) -> DVec2 {
+    if light.shadow_intensity() <= 0.0 || light.intensity() <= 0.0 {
         return DVec2::ZERO;
     }
     let dir = DVec3::from_array(light_position(light, view).map(f64::from)).normalize_or_zero();
@@ -219,7 +219,7 @@ impl ShadowFit {
     #[expect(clippy::too_many_arguments, reason = "shadow fitting takes frame camera, light, terrain, and target caps")]
     pub(crate) fn compute(
         view: &View,
-        light: &EvaluatedLight,
+        light: LightPaint<'_>,
         proj_matrix: &DMat4,
         ground: Option<&TerrainElevation>,
         content_elevation_m: (f64, f64),
@@ -231,8 +231,8 @@ impl ShadowFit {
         if size.is_empty() || map_size == 0 {
             return None;
         }
-        let raw_shadow_intensity = f64::from(light.shadow_intensity.uniform().clamp(0.0, 1.0));
-        let light_intensity = f64::from(light.intensity.uniform().clamp(0.0, 1.0));
+        let raw_shadow_intensity = f64::from(light.shadow_intensity().clamp(0.0, 1.0));
+        let light_intensity = f64::from(light.intensity().clamp(0.0, 1.0));
         if raw_shadow_intensity <= 0.0 || light_intensity <= 0.0 {
             return None;
         }
@@ -625,7 +625,8 @@ fn translated_tile_matrix(tile_id: &UnwrappedTileID, view: &View, transform: &Ti
 mod tests {
     use mln_style::PropertyEvaluationParameters;
     use mln_style::geo::LatLng;
-    use mln_style::light::Light;
+    use mln_style::light::{Light, slots};
+    use mln_style::property::{EvaluatedProperties, PropValue};
     use mln_style::size::Size;
     use mln_style::tile_id::CanonicalTileID;
     use mln_style::types::Position;
@@ -635,16 +636,27 @@ mod tests {
     use crate::camera::{CameraOptions, CameraProjection, ConstrainMode, ViewProjection};
     use crate::render::light::RenderLight;
 
-    fn eval_light(pos: [f32; 3], intensity: f32, shadow_intensity: f32, anchor: LightAnchorType) -> EvaluatedLight {
+    fn eval_light(
+        pos: [f32; 3],
+        intensity: f32,
+        shadow_intensity: f32,
+        anchor: LightAnchorType,
+    ) -> EvaluatedProperties {
         let mut light = Light::new();
-        light.properties.position.value = mln_style::property::value::PropertyValue::Constant(Position::new(pos));
-        light.properties.intensity.value = mln_style::property::value::PropertyValue::Constant(intensity);
-        light.properties.shadow_intensity.value = mln_style::property::value::PropertyValue::Constant(shadow_intensity);
-        light.properties.anchor.value = mln_style::property::value::PropertyValue::Constant(anchor);
+        for (slot, value) in [
+            (slots::POSITION, PropValue::constant(Position::new(pos))),
+            (slots::INTENSITY, PropValue::constant(intensity)),
+            (slots::SHADOW_INTENSITY, PropValue::constant(shadow_intensity)),
+            (slots::ANCHOR, PropValue::constant(anchor)),
+        ] {
+            if let Some(target) = light.properties.get_mut(slot) {
+                target.value = value;
+            }
+        }
         let mut render = RenderLight::new(std::sync::Arc::new(light));
         let params = PropertyEvaluationParameters::new(15.0);
         render.evaluate(&params);
-        render.evaluated().clone()
+        render.evaluated().raw().clone()
     }
 
     fn make_view(lat: f64, lng: f64, zoom: f64, pitch: f64, bearing: f64, projection: ViewProjection) -> View {
@@ -669,7 +681,7 @@ mod tests {
         assert!(
             ShadowFit::compute(
                 &view,
-                &zero_shadow,
+                LightPaint::new(&zero_shadow),
                 &proj,
                 None,
                 (0.0, 100.0),
@@ -683,7 +695,7 @@ mod tests {
         assert!(
             ShadowFit::compute(
                 &view,
-                &zero_light,
+                LightPaint::new(&zero_light),
                 &proj,
                 None,
                 (0.0, 100.0),
@@ -697,7 +709,7 @@ mod tests {
         assert!(
             ShadowFit::compute(
                 &view,
-                &below_horizon,
+                LightPaint::new(&below_horizon),
                 &proj,
                 None,
                 (0.0, 100.0),
@@ -717,7 +729,7 @@ mod tests {
         let light = eval_light([1.15, 210.0, 30.0], 0.5, 1.0, LightAnchorType::Map);
         let fit = ShadowFit::compute(
             &view,
-            &light,
+            LightPaint::new(&light),
             &proj,
             None,
             (0.0, 200.0),
@@ -753,7 +765,7 @@ mod tests {
             let proj = view.projection_matrix_with(view.horizon_near_z(), false);
             let fit = ShadowFit::compute(
                 &view,
-                &light,
+                LightPaint::new(&light),
                 &proj,
                 None,
                 (0.0, 200.0),
@@ -805,7 +817,7 @@ mod tests {
         let proj_b = view_b.projection_matrix_with(view_b.horizon_near_z(), false);
         let fit_a = ShadowFit::compute(
             &view_a,
-            &light,
+            LightPaint::new(&light),
             &proj_a,
             None,
             (0.0, 100.0),
@@ -816,7 +828,7 @@ mod tests {
         .unwrap();
         let fit_b = ShadowFit::compute(
             &view_b,
-            &light,
+            LightPaint::new(&light),
             &proj_b,
             None,
             (0.0, 100.0),
@@ -840,7 +852,7 @@ mod tests {
         let light = eval_light([1.15, 210.0, 30.0], 0.5, 1.0, LightAnchorType::Map);
         let fit = ShadowFit::compute(
             &view,
-            &light,
+            LightPaint::new(&light),
             &proj,
             None,
             (0.0, 200.0),
@@ -877,7 +889,7 @@ mod tests {
         let grazing = eval_light([1.15, 180.0, 87.5], 0.5, 1.0, LightAnchorType::Map);
         let fit = ShadowFit::compute(
             &view,
-            &grazing,
+            LightPaint::new(&grazing),
             &proj,
             None,
             (0.0, 150.0),
@@ -908,7 +920,7 @@ mod tests {
         let light = eval_light([1.15, 180.0, 30.0], 0.5, 1.0, LightAnchorType::Map);
         let fit = ShadowFit::compute(
             &view,
-            &light,
+            LightPaint::new(&light),
             &proj,
             None,
             (0.0, 10.0),
@@ -933,7 +945,7 @@ mod tests {
         let tall_proj = tall_view.projection_matrix_with(tall_view.horizon_near_z(), false);
         let tall_fit = ShadowFit::compute(
             &tall_view,
-            &light,
+            LightPaint::new(&light),
             &tall_proj,
             None,
             (0.0, 10.0),
@@ -959,7 +971,7 @@ mod tests {
         let diag_light = eval_light([1.15, 45.0, 30.0], 0.5, 1.0, LightAnchorType::Map);
         let sq_fit = ShadowFit::compute(
             &sq_view,
-            &diag_light,
+            LightPaint::new(&diag_light),
             &sq_proj,
             None,
             (0.0, 10.0),

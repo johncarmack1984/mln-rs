@@ -164,7 +164,7 @@ impl Shown<'_> {
         data: &BucketPlacementData,
         seen_cross_tile_ids: &mut HashSet<NonZeroU32>,
     ) -> BucketChanges {
-        let layout = &*bucket.layout;
+        let layout = bucket.layout();
         let text_always = text_overlap(layout) == Overlap::Always;
         let icon_always = icon_overlap(layout) == Overlap::Always;
         let has_text = bucket.has_text_data();
@@ -176,8 +176,8 @@ impl Shown<'_> {
         // for placement to say whether it passes.
         let shows_early = just_reloaded && bucket.camera_filter.is_none();
         let default_opacity = JointOpacityState::new(JointPlacement {
-            text: shows_early && text_always && (icon_always || !has_icons || *layout.icon_optional.uniform()),
-            icon: shows_early && icon_always && (text_always || !has_text || *layout.text_optional.uniform()),
+            text: shows_early && text_always && (icon_always || !has_icons || layout.icon_optional()),
+            icon: shows_early && icon_always && (text_always || !has_text || layout.text_optional()),
             skip_fade: true,
             ..JointPlacement::UNPLACED
         });
@@ -215,11 +215,11 @@ impl Shown<'_> {
             state_buf.all_hidden = true;
         }
 
-        if self.continuous && *layout.symbol_placement.uniform() != mln_style::types::SymbolPlacementType::Point {
-            if *layout.text_keep_upright.uniform() {
+        if self.continuous && layout.symbol_placement() != mln_style::types::SymbolPlacementType::Point {
+            if layout.text_keep_upright() {
                 state.text.line_ids.resize(bucket.text.placed_symbols.len(), None);
             }
-            if *layout.icon_keep_upright.uniform() {
+            if layout.icon_keep_upright() {
                 state.icon.line_ids.resize(bucket.icon.placed_symbols.len(), None);
                 state.sdf_icon.line_ids.resize(bucket.sdf_icon.placed_symbols.len(), None);
             }
@@ -302,7 +302,7 @@ impl Shown<'_> {
                 }
             }
         }
-        if *layout.symbol_placement.uniform() != mln_style::types::SymbolPlacementType::Point {
+        if layout.symbol_placement() != mln_style::types::SymbolPlacementType::Point {
             for state_buf in [&mut state.text, &mut state.icon, &mut state.sdf_icon] {
                 state_buf.visible_runs.clear();
                 if !state_buf.all_hidden {
@@ -345,8 +345,8 @@ impl Shown<'_> {
         (text_translate, icon_translate): (&SymbolTranslate, &SymbolTranslate),
         layer_id: Option<&str>,
     ) -> bool {
-        let layout = &*bucket.layout;
-        let along_line = *layout.symbol_placement.uniform() != mln_style::types::SymbolPlacementType::Point;
+        let layout = bucket.layout();
+        let along_line = layout.symbol_placement() != mln_style::types::SymbolPlacementType::Point;
         let has_text = bucket.has_text_data();
         let has_variable_anchors = bucket.has_variable_text_anchors() && has_text;
         let gpu_variable_anchors = !along_line && uses_gpu_variable_anchors(bucket);
@@ -429,8 +429,8 @@ impl Shown<'_> {
         [text_translation, icon_translation]: [Vec2; 2],
         same_placement: bool,
     ) -> bool {
-        let layout = &*bucket.layout;
-        let along_line = *layout.symbol_placement.uniform() != mln_style::types::SymbolPlacementType::Point;
+        let layout = bucket.layout();
+        let along_line = layout.symbol_placement() != mln_style::types::SymbolPlacementType::Point;
         let has_text = bucket.has_text_data();
         let has_variable_anchors = bucket.has_variable_text_anchors() && has_text;
         let tile_projector = TileProjector::with_data(view, &tile.id, tile.projection);
@@ -441,7 +441,7 @@ impl Shown<'_> {
             // others draw at their anchors.
             let alignment = LineLabelAlignment {
                 glyphs: LabelAlignment::icon(layout, Alignment::Map),
-                keep_upright: *layout.icon_keep_upright.uniform(),
+                keep_upright: layout.icon_keep_upright(),
             };
             let SymbolPlacementState { text: text_state, icon: icon_state, sdf_icon: sdf_icon_state, .. } = state;
             for (buffer, buf_state, sdf) in
@@ -504,7 +504,7 @@ impl Shown<'_> {
                     laid_out = true;
                 }
             }
-            let rotation_alignment = *layout.text_rotation_alignment.uniform();
+            let rotation_alignment = layout.text_rotation_alignment();
             if has_text
                 && rotation_alignment != TextRotationAlignmentType::Viewport
                 && !(same_placement && text_state.all_hidden)
@@ -525,7 +525,7 @@ impl Shown<'_> {
                     translation: text_translation,
                     alignment: LineLabelAlignment {
                         glyphs: LabelAlignment::text(layout),
-                        keep_upright: *layout.text_keep_upright.uniform(),
+                        keep_upright: layout.text_keep_upright(),
                     },
                 };
                 let result = reproject_line_labels(
@@ -620,13 +620,13 @@ impl Shown<'_> {
         tile_projector: &TileProjector<'_>,
         translation: Vec2,
     ) {
-        let layout = &*bucket.layout;
+        let layout = bucket.layout();
         let zoom = view.zoom() as f32;
         let text_size = bucket.text_size_binder.evaluate_for_zoom(view.zoom());
         let tile_scale = 2f64.powf(view.zoom() - f64::from(tile.overscaled_id.overscaled_z)) as f32;
         let alignment = LabelAlignment::text(layout);
-        let fit_icons = *layout.icon_text_fit.uniform() != IconTextFitType::None
-            && (bucket.has_icon_data() || bucket.has_sdf_icon_data());
+        let fit_icons =
+            layout.icon_text_fit() != IconTextFitType::None && (bucket.has_icon_data() || bucket.has_sdf_icon_data());
         // The shader leaves the translation to us for variable anchors, so
         // the shifted anchor carries it.
         let heights = SymbolHeights::new(self.ground, tile.id, layout);
@@ -773,7 +773,7 @@ impl Shown<'_> {
     /// Shows each label in the orientation it was placed in, and an icon
     /// fitted to it with it.
     fn lay_out_orientations(&self, bucket: &SymbolBucket, state: &mut SymbolPlacementState, layer_id: Option<&str>) {
-        let fit_icons = *bucket.layout.icon_text_fit.uniform() != IconTextFitType::None;
+        let fit_icons = bucket.layout().icon_text_fit() != IconTextFitType::None;
         let allow_vertical = bucket.allow_vertical_placement;
         let symbols = &bucket.symbol_instances;
         let SymbolPlacementState {
@@ -891,10 +891,9 @@ mod tests {
     use mln_engine::camera::{ProjectionData, TransformState};
     use mln_style::collections::VecMap;
     use mln_style::geo::UnwrappedLatLng;
-    use mln_style::layers::symbol_layer_properties::SymbolLayoutProperties;
-    use mln_style::property::evaluated::Evaluated;
-    use mln_style::property::stage::PossiblyEvaluated;
-    use mln_style::property::value::PropertyValue;
+    use mln_style::layers::SYMBOL_LAYOUT_SCHEMA;
+    use mln_style::layers::symbol_layer_properties::layout_slots;
+    use mln_style::property::{EvalProp, EvaluatedProperties};
     use mln_style::size::Size;
     use mln_style::tile_id::CanonicalTileID;
     use mln_style::types::SymbolPlacementType;
@@ -907,16 +906,16 @@ mod tests {
     /// A bucket with text, placed at points or `along_line`, whose labels
     /// may turn upright.
     fn bucket(along_line: bool) -> SymbolBucket {
-        let mut layout = SymbolLayoutProperties::<PossiblyEvaluated>::default();
-        if along_line {
-            layout.symbol_placement = Evaluated::Constant(SymbolPlacementType::Line);
+        let mut layout = EvaluatedProperties::defaults(&SYMBOL_LAYOUT_SCHEMA);
+        if along_line && let Some(placement) = layout.get_mut(layout_slots::SYMBOL_PLACEMENT) {
+            *placement = EvalProp::constant(SymbolPlacementType::Line);
         }
         let mut bucket = SymbolBucket::new(
             SymbolBucketStyle {
                 layout: Arc::new(layout),
                 paint_properties: &VecMap::new(),
-                text_size: &PropertyValue::Constant(16.0),
-                icon_size: &PropertyValue::Constant(1.0),
+                text_size: &EvalProp::constant(16.0_f32),
+                icon_size: &EvalProp::constant(1.0_f32),
                 zoom: 6.0,
                 canonical: CanonicalTileID::new(6, 18, 24),
                 tile_pixel_ratio: 1.0,

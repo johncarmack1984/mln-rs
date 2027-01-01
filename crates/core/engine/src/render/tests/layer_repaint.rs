@@ -4,7 +4,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use mln_style::layer::{LayerStyle, LayerTypeInfo, NoProperties, SourceKind, StyleLayerType};
+use mln_style::layer::{LayerStyle, SourceKind, StyleLayerType};
 use mln_style::size::Size;
 use mln_style::time::Instant;
 use mln_style::types::VisibilityType;
@@ -45,14 +45,15 @@ struct ProbeState {
 #[derive(Clone, Default)]
 struct ProbeHandle(Arc<Mutex<ProbeState>>);
 
+#[derive(Default)]
 struct ProbeStyle;
 
 impl StyleLayerType for ProbeStyle {
-    const INFO: LayerTypeInfo = LayerTypeInfo::borrowed("test.probe", SourceKind::None, false);
-
-    type LayoutProperties = NoProperties;
-    type PaintProperties = NoProperties;
-    type Extra = ProbeHandle;
+    fn schema(&self) -> &mln_style::property::LayerSchema {
+        static SCHEMA: mln_style::property::LayerSchema =
+            mln_style::static_layer_schema!("test.probe", SourceKind::None, false, &[], &[], &[], &[]);
+        &SCHEMA
+    }
 }
 
 struct ProbeLayer {
@@ -64,11 +65,11 @@ impl Layer for ProbeLayer {
     type Input = NoTiles;
     type Tile = ();
 
-    fn new(values: &LayerValues<Self::Style>) -> Self {
-        ProbeLayer { state: values.style.extra.clone() }
+    fn new(values: &LayerValues) -> Self {
+        ProbeLayer { state: values.style.extra_ref().cloned().unwrap_or_default() }
     }
 
-    fn evaluate(&mut self, cx: EvaluateCx<'_, Self>) -> Evaluation {
+    fn evaluate(&mut self, cx: EvaluateCx<'_>) -> Evaluation {
         let now = cx.time_point();
         let mut state = self.state.0.lock();
         state.evaluate_times.push(now);
@@ -94,14 +95,15 @@ impl Layer for ProbeLayer {
 
 /// A probe layer that opts into retaining prepared map draws across unchanged
 /// frames (`RETAIN_DRAWS = true`).
+#[derive(Default)]
 struct RetainedProbeStyle;
 
 impl StyleLayerType for RetainedProbeStyle {
-    const INFO: LayerTypeInfo = LayerTypeInfo::borrowed("test.retained-probe", SourceKind::None, false);
-
-    type LayoutProperties = NoProperties;
-    type PaintProperties = NoProperties;
-    type Extra = ProbeHandle;
+    fn schema(&self) -> &mln_style::property::LayerSchema {
+        static SCHEMA: mln_style::property::LayerSchema =
+            mln_style::static_layer_schema!("test.retained-probe", SourceKind::None, false, &[], &[], &[], &[]);
+        &SCHEMA
+    }
 }
 
 struct RetainedProbeLayer {
@@ -114,8 +116,8 @@ impl Layer for RetainedProbeLayer {
     type Tile = ();
     const RETAIN_DRAWS: bool = true;
 
-    fn new(values: &LayerValues<Self::Style>) -> Self {
-        RetainedProbeLayer { state: values.style.extra.clone() }
+    fn new(values: &LayerValues) -> Self {
+        RetainedProbeLayer { state: values.style.extra_ref().cloned().unwrap_or_default() }
     }
 
     fn prepare(&mut self, cx: &mut PrepareCx<'_, '_, Self>, _tiles: &[FrameTile<'_, Self>], _out: &mut Draws) {
@@ -125,14 +127,15 @@ impl Layer for RetainedProbeLayer {
 
 /// A raster-tiled layer with `RETAIN_DRAWS = true` and a 300ms tile fade,
 /// recording each `prepare` call's observed opacity (`fade.shown` or `1.0`).
+#[derive(Default)]
 struct FadingRasterStyle;
 
 impl StyleLayerType for FadingRasterStyle {
-    const INFO: LayerTypeInfo = LayerTypeInfo::borrowed("test.fading-raster", SourceKind::Raster, false);
-
-    type LayoutProperties = NoProperties;
-    type PaintProperties = NoProperties;
-    type Extra = Arc<Mutex<Vec<f32>>>;
+    fn schema(&self) -> &mln_style::property::LayerSchema {
+        static SCHEMA: mln_style::property::LayerSchema =
+            mln_style::static_layer_schema!("test.fading-raster", SourceKind::Raster, false, &[], &[], &[], &[]);
+        &SCHEMA
+    }
 }
 
 struct FadingRasterLayer {
@@ -145,17 +148,17 @@ impl Layer for FadingRasterLayer {
     type Tile = ();
     const RETAIN_DRAWS: bool = true;
 
-    fn tile_fade(_values: &crate::layer::EvaluatedLayer<Self::Style>) -> Duration {
+    fn tile_fade(_values: &crate::layer::EvaluatedLayer) -> Duration {
         Duration::from_millis(300)
     }
 
-    fn new(values: &LayerValues<Self::Style>) -> Self {
-        FadingRasterLayer { opacities: Arc::clone(&values.style.extra) }
+    fn new(values: &LayerValues) -> Self {
+        FadingRasterLayer { opacities: values.style.extra_ref().cloned().unwrap_or_default() }
     }
 
     fn tile(
         &mut self,
-        _cx: &mut crate::layer::TileCx<'_, '_, Self>,
+        _cx: &mut crate::layer::TileCx<'_, '_>,
         _tile: FrameTile<'_, Self>,
         _data: crate::layer::TileData<'_, Self>,
         _previous: Option<Self::Tile>,
@@ -172,14 +175,15 @@ impl Layer for FadingRasterLayer {
 }
 
 /// A minimal layer that relies on the default `Layer::evaluate` implementation.
+#[derive(Default)]
 struct DefaultEvalStyle;
 
 impl StyleLayerType for DefaultEvalStyle {
-    const INFO: LayerTypeInfo = LayerTypeInfo::borrowed("test.default-eval", SourceKind::None, false);
-
-    type LayoutProperties = NoProperties;
-    type PaintProperties = NoProperties;
-    type Extra = ();
+    fn schema(&self) -> &mln_style::property::LayerSchema {
+        static SCHEMA: mln_style::property::LayerSchema =
+            mln_style::static_layer_schema!("test.default-eval", SourceKind::None, false, &[], &[], &[], &[]);
+        &SCHEMA
+    }
 }
 
 struct DefaultEvalLayer;
@@ -189,7 +193,7 @@ impl Layer for DefaultEvalLayer {
     type Input = NoTiles;
     type Tile = ();
 
-    fn new(_values: &LayerValues<Self::Style>) -> Self {
+    fn new(_values: &LayerValues) -> Self {
         DefaultEvalLayer
     }
 }
@@ -225,8 +229,9 @@ impl Harness {
         max_zoom: f64,
     ) -> ProbeHandle {
         let handle = ProbeHandle(Arc::new(Mutex::new(ProbeState { plan, ..Default::default() })));
-        let mut layer_style = LayerStyle::<ProbeStyle>::new(id.to_owned(), String::new());
-        layer_style.extra = handle.clone();
+        let mut layer_style =
+            LayerStyle::new(mln_style::layer::style_entry::<ProbeStyle>(), id.to_owned(), String::new());
+        layer_style.set_extra(handle.clone());
         let mut layer = StyleLayer::from_style(Arc::new(layer_style), self.registry.style());
         layer.set_visibility(visibility);
         layer.set_min_zoom(min_zoom);
@@ -363,7 +368,8 @@ fn hidden_out_of_zoom_and_static_layers_do_not_request_repaints() {
 #[test]
 fn default_evaluation_leaves_idle_map_without_repaint() {
     let mut harness = Harness::new();
-    let layer_style = LayerStyle::<DefaultEvalStyle>::new("idle".to_owned(), String::new());
+    let layer_style =
+        LayerStyle::new(mln_style::layer::style_entry::<DefaultEvalStyle>(), "idle".to_owned(), String::new());
     let layer = StyleLayer::from_style(Arc::new(layer_style), harness.registry.style());
     harness.style.apply(Edit::AddLayer { layer, before: None }).unwrap();
 
@@ -376,8 +382,9 @@ fn default_evaluation_leaves_idle_map_without_repaint() {
 fn retained_draws_skip_prepare_until_frame_or_layer_changes() {
     let mut harness = Harness::new();
     let handle = ProbeHandle::default();
-    let mut layer_style = LayerStyle::<RetainedProbeStyle>::new("retained".to_owned(), String::new());
-    layer_style.extra = handle.clone();
+    let mut layer_style =
+        LayerStyle::new(mln_style::layer::style_entry::<RetainedProbeStyle>(), "retained".to_owned(), String::new());
+    layer_style.set_extra(handle.clone());
     let layer = StyleLayer::from_style(Arc::new(layer_style), harness.registry.style());
     harness.style.apply(Edit::AddLayer { layer, before: None }).unwrap();
 
@@ -436,9 +443,10 @@ fn retained_raster_layer_reprepares_on_first_frame_after_tile_fade_expires() {
         style.apply(Edit::AddSource(crate::tests::ready(source.clone()))).unwrap();
     }
 
-    let opacities = Arc::new(Mutex::new(Vec::new()));
-    let mut layer_style = LayerStyle::<FadingRasterStyle>::new("fading".to_owned(), "raster".to_owned());
-    layer_style.extra = Arc::clone(&opacities);
+    let opacities: Arc<Mutex<Vec<f32>>> = Arc::default();
+    let mut layer_style =
+        LayerStyle::new(mln_style::layer::style_entry::<FadingRasterStyle>(), "fading".to_owned(), "raster".to_owned());
+    layer_style.set_extra(Arc::clone(&opacities));
     let layer = StyleLayer::from_style(Arc::new(layer_style), registry.style());
     style.apply(Edit::AddLayer { layer, before: None }).unwrap();
     let style = Arc::new(style);

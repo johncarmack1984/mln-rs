@@ -4,11 +4,8 @@ use crate::expression::{Formatted, Image, Value as ExpressionValue};
 use crate::feature::Value;
 use crate::geo::LatLng;
 use crate::padding::Padding;
-use crate::property::color_ramp::ColorRampPropertyValue;
-use crate::property::expression::PropertyExpressionBase;
-use crate::property::table::{Kind, StyleProperty};
+use crate::property::schema::{Kind, StyleProperty};
 use crate::property::transition::PropertyTransition;
-use crate::property::value::PropertyValue;
 use crate::types::{ColorArray, NumberArray, Position, ProjectionDefinition, Rotation, VariableAnchorOffsetCollection};
 
 /// Makes a `Value` from a style value.
@@ -125,35 +122,10 @@ impl<T: ValueFactory> ValueFactory for Vec<T> {
     }
 }
 
-pub(crate) fn make_value<T: ValueFactory>(arg: &T) -> Value {
-    arg.make_value()
-}
-
-#[inline(never)]
-fn make_expression_style_property(expr: &PropertyExpressionBase) -> StyleProperty {
-    StyleProperty::new(expr.expression().serialize(), Kind::Expression)
-}
-
-pub(crate) fn make_style_property<T: ValueFactory>(value: &PropertyValue<T>) -> StyleProperty {
-    match value {
-        PropertyValue::Undefined => StyleProperty::default(),
-        PropertyValue::Constant(t) => StyleProperty::new(make_value(t), Kind::Constant),
-        PropertyValue::Expression(fn_) => make_expression_style_property(fn_),
-    }
-}
-
 #[must_use]
 pub(crate) fn make_transition_style_property(value: &PropertyTransition) -> StyleProperty {
     if !value.is_defined() {
         return StyleProperty::default();
     }
     StyleProperty::new(value.serialize(), Kind::Transition)
-}
-
-#[must_use]
-pub(crate) fn make_color_ramp_style_property(value: &ColorRampPropertyValue) -> StyleProperty {
-    match value.expression() {
-        Some(expression) => StyleProperty::new(expression.serialize(), Kind::Expression),
-        None => StyleProperty::default(),
-    }
 }

@@ -1,8 +1,8 @@
 use super::*;
 use crate::filter::convert_filter;
-use crate::layers::Line;
-use crate::property::value::PropertyValue;
-use crate::tests::util::{new_layer, parse_json, style_of};
+use crate::layers::line_layer_properties::paint_slots as line_paint;
+use crate::property::{PropValue, Scalar};
+use crate::tests::util::{new_layer, parse_json};
 
 /// Sets the property `name` of `layer` from style JSON.
 fn set(layer: &mut Layer, name: &str, json: &str) {
@@ -45,8 +45,11 @@ fn only_a_change_replaces_the_style_data() {
 fn the_floor_width_follows_the_line_width() {
     let mut layer = new_layer("line", "line", "source");
     set(&mut layer, "line-width", "3");
-    let transitioning = style_of::<Line>(&layer).paint.untransitioned();
-    assert_eq!(PropertyValue::Constant(3.0), *transitioning.line_floor_width.value());
+    let transitioning = layer.style().untransitioned_paint();
+    assert_eq!(
+        PropValue::Constant(Scalar::Float(3.0)),
+        *transitioning.get(line_paint::LINE_FLOOR_WIDTH).unwrap().value()
+    );
 }
 
 /// Only a symbol layer's filter may read the camera: its placement evaluates

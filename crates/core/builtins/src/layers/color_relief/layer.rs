@@ -27,16 +27,15 @@ use mln_gfx::shaders::bindings::TextureSlot;
 use mln_gfx::texture2d::SamplerState;
 use mln_gfx::types::{TextureFilterType, TextureWrapType};
 use mln_gfx::{ColorMode, CullFaceMode, DrawMode};
-use mln_style::StyleValue as _;
 use mln_style::bitmap::PremultipliedImage;
 use mln_style::color::Color;
 use mln_style::expression::{EvaluationContext, from_expression_value};
-use mln_style::layers::ColorRelief;
-use mln_style::property::color_ramp::ColorRampPropertyValue;
+use mln_style::layers::color_relief_layer_properties::paint_slots;
+use mln_style::layers::{ColorRelief, ColorReliefPaint};
 use mln_style::size::Size;
 use mln_style::types::ResamplingType;
 
-use crate::layers::color_ramp::ColorRampState;
+use crate::layers::color_ramp::{ColorRampState, color_ramp};
 use crate::layers::color_relief::programs;
 use crate::layers::color_relief::ubo::{
     ColorReliefEvaluatedPropsUBO, ColorReliefTilePropsUBO, RAMP_MODE_TEXTURE_SEARCH, RAMP_MODE_UBO,
@@ -111,16 +110,8 @@ fn uniform_grid(elevations: &[f32]) -> Option<(f32, f32)> {
 
 impl RenderColorReliefLayer {
     /// Makes the ramps of the layer's `values`.
-    fn update_color_ramp(&mut self, values: &LayerValues<ColorRelief>) {
-        // Get the color property value, using default if undefined
-        let mut color_value = values.transitioning.color_relief_color.value().clone();
-        if color_value.is_undefined() {
-            color_value = ColorRampPropertyValue::default();
-            if color_value.is_undefined() {
-                // If even the default is undefined, we can't proceed
-                return;
-            }
-        }
+    fn update_color_ramp(&mut self, values: &LayerValues) {
+        let color_value = color_ramp(&values.transitioning, paint_slots::COLOR_RELIEF_COLOR);
 
         let mut elevation_stops_vector: Vec<f32> = Vec::new();
         let mut color_stops_vector: Vec<Color> = Vec::new();
@@ -400,7 +391,7 @@ impl Layer for RenderColorReliefLayer {
     const TERRAIN: OnTerrain = OnTerrain::Drapes;
     const RETAIN_DRAWS: bool = true;
 
-    fn new(values: &LayerValues<ColorRelief>) -> Self {
+    fn new(values: &LayerValues) -> Self {
         let mut layer = RenderColorReliefLayer {
             ramp_mode: RAMP_MODE_UBO,
             color_ramp_size: 0,
@@ -424,28 +415,29 @@ impl Layer for RenderColorReliefLayer {
         layer
     }
 
-    fn evaluate(&mut self, cx: EvaluateCx<'_, Self>) -> Evaluation {
+    fn evaluate(&mut self, cx: EvaluateCx<'_>) -> Evaluation {
         // Build the ramp here rather than in transition(), which has no global state.
-        let ramp_changed =
-            self.color_ramp_state.update(cx.values.transitioning.color_relief_color.value(), cx.parameters);
+        let ramp_changed = self
+            .color_ramp_state
+            .update(color_ramp(&cx.values.transitioning, paint_slots::COLOR_RELIEF_COLOR), cx.parameters);
         if ramp_changed {
             self.update_color_ramp(cx.values);
         }
-        let opacity = *cx.evaluated.paint.color_relief_opacity.uniform();
+        let opacity = ColorReliefPaint::new(&cx.evaluated.paint).color_relief_opacity();
         if opacity <= 0.0 {
             return Evaluation { changed: ramp_changed, ..Evaluation::NONE };
         }
         let evaluation = if self.draws_opaque(opacity) { Evaluation::OPAQUE } else { Evaluation::TRANSLUCENT };
         Evaluation {
             drapes_by_zoom: false,
-            lighting_mix: draped_lighting_mix(*cx.evaluated.paint.color_relief_lighting_mix.uniform()),
+            lighting_mix: draped_lighting_mix(ColorReliefPaint::new(&cx.evaluated.paint).color_relief_lighting_mix()),
             changed: ramp_changed,
             ..evaluation
         }
     }
 
     /// The shader that colors the DEM.
-    fn shaders(&self, cx: &mut ShadersCx<'_, '_, Self>) {
+    fn shaders(&self, cx: &mut ShadersCx<'_, '_>) {
         let key = cx.res.shader_key(&programs::COLOR_RELIEF, Uniforms::default(), cx.projection);
         cx.add(key);
     }
@@ -456,7 +448,7 @@ impl Layer for RenderColorReliefLayer {
     /// textures.
     fn tile(
         &mut self,
-        cx: &mut TileCx<'_, '_, Self>,
+        cx: &mut TileCx<'_, '_>,
         tile: FrameTile<'_, RenderColorReliefLayer>,
         dem: TileData<'_, RenderColorReliefLayer>,
         previous: Option<ReliefTile>,
@@ -517,7 +509,7 @@ impl Layer for RenderColorReliefLayer {
     ) {
         self.geometry.prepare(cx.base.projection_variant);
         self.update_ramp_textures(&mut cx.res);
-        let opacity = *cx.values.evaluated.paint.color_relief_opacity.uniform();
+        let opacity = ColorReliefPaint::new(&cx.values.evaluated.paint).color_relief_opacity();
         let (color_mode, draw) = opaque_2d(self.draws_opaque(opacity), 0);
         let RenderColorReliefLayer { elevation_stops_texture, color_stops_texture, .. } = self;
 
@@ -529,7 +521,7 @@ impl Layer for RenderColorReliefLayer {
         };
 
         let dem_sampler = SamplerState {
-            filter: match *cx.values.evaluated.paint.resampling.uniform() {
+            filter: match ColorReliefPaint::new(&cx.values.evaluated.paint).resampling() {
                 ResamplingType::Linear => TextureFilterType::Linear,
                 ResamplingType::Nearest => TextureFilterType::Nearest,
             },
@@ -571,7 +563,10 @@ impl Layer for RenderColorReliefLayer {
             stop_count: self.color_ramp_size,
             min_elevation: self.ramp_min_elevation,
             inv_step: self.ramp_inv_step,
-            lighting_mix: layer_lighting_mix(cx.frame, *cx.values.evaluated.paint.color_relief_lighting_mix.uniform()),
+            lighting_mix: layer_lighting_mix(
+                cx.frame,
+                ColorReliefPaint::new(&cx.values.evaluated.paint).color_relief_lighting_mix(),
+            ),
             pad_eval1: 0.0,
             pad_eval2: 0.0,
             elevations: self.ubo_elevations,

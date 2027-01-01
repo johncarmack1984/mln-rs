@@ -24,10 +24,10 @@ use crate::camera::{CameraOptions, ConstrainMode};
 use crate::draw::draws::Draws;
 use crate::draw::range::DrawRange;
 use crate::layer::dynamic::{
-    DynamicBucket, DynamicBuildCx, DynamicEvaluateCx, DynamicFrameTile, DynamicLayerConfig, DynamicLayerHandler,
-    DynamicLayerInstance, DynamicLayerType, DynamicLayerValues, DynamicPrepareCx, DynamicTileCx, DynamicTileData,
+    DynamicBucket, DynamicBuildCx, DynamicFrameTile, DynamicLayerConfig, DynamicLayerHandler, DynamicLayerInstance,
+    DynamicLayerType, DynamicPrepareCx, DynamicTileCx, DynamicTileData,
 };
-use crate::layer::{Evaluation, Hit};
+use crate::layer::{Evaluation, Hit, LayerValues};
 use crate::map::MapMode;
 use crate::query::feature_index::QueryRegion;
 use crate::render::events::{RendererEvent, Repaint};
@@ -53,13 +53,13 @@ struct OverlayInstance {
 }
 
 impl DynamicLayerHandler for OverlayHandler {
-    fn create_instance(&self, _values: &DynamicLayerValues) -> Box<dyn DynamicLayerInstance> {
+    fn create_instance(&self, _values: &LayerValues) -> Box<dyn DynamicLayerInstance> {
         Box::new(OverlayInstance { probe: Arc::clone(&self.probe) })
     }
 }
 
 impl DynamicLayerInstance for OverlayInstance {
-    fn evaluate(&mut self, cx: &mut DynamicEvaluateCx<'_>) -> Evaluation {
+    fn evaluate(&mut self, cx: &mut crate::layer::EvaluateCx<'_>) -> Evaluation {
         let now = cx.time_point();
         let mut probe = self.probe.lock();
         probe.evaluate_times.push(now);
@@ -130,7 +130,7 @@ struct GeomLayerInstance {
 }
 
 impl DynamicLayerHandler for GeomLayerHandler {
-    fn create_instance(&self, _values: &DynamicLayerValues) -> Box<dyn DynamicLayerInstance> {
+    fn create_instance(&self, _values: &LayerValues) -> Box<dyn DynamicLayerInstance> {
         Box::new(GeomLayerInstance { probe: Arc::clone(&self.probe) })
     }
 
@@ -161,7 +161,7 @@ impl DynamicLayerHandler for GeomLayerHandler {
 }
 
 impl DynamicLayerInstance for GeomLayerInstance {
-    fn evaluate(&mut self, _cx: &mut DynamicEvaluateCx<'_>) -> Evaluation {
+    fn evaluate(&mut self, _cx: &mut crate::layer::EvaluateCx<'_>) -> Evaluation {
         Evaluation::TRANSLUCENT
     }
 
@@ -190,7 +190,7 @@ impl DynamicLayerInstance for GeomLayerInstance {
 
     fn hit(
         &self,
-        _values: &DynamicLayerValues,
+        _values: &LayerValues,
         _region: &QueryRegion<'_>,
         _feature: &dyn GeometryTileFeature,
         _geometry: GeometryRef<'_>,
@@ -316,7 +316,7 @@ struct FailingInstance;
 impl DynamicLayerInstance for FailingInstance {}
 
 impl DynamicLayerHandler for FailingHandler {
-    fn create_instance(&self, _values: &DynamicLayerValues) -> Box<dyn DynamicLayerInstance> {
+    fn create_instance(&self, _values: &LayerValues) -> Box<dyn DynamicLayerInstance> {
         Box::new(FailingInstance)
     }
 
@@ -1020,7 +1020,7 @@ fn feature_state_change_updates_dynamic_paint_binders_and_signals_tile_paint_cha
     struct FsInstance(Arc<Mutex<FsProbe>>);
 
     impl DynamicLayerHandler for FsHandler {
-        fn create_instance(&self, _values: &DynamicLayerValues) -> Box<dyn DynamicLayerInstance> {
+        fn create_instance(&self, _values: &LayerValues) -> Box<dyn DynamicLayerInstance> {
             Box::new(FsInstance(Arc::clone(&self.0)))
         }
 
@@ -1042,7 +1042,7 @@ fn feature_state_change_updates_dynamic_paint_binders_and_signals_tile_paint_cha
     }
 
     impl DynamicLayerInstance for FsInstance {
-        fn evaluate(&mut self, _cx: &mut DynamicEvaluateCx<'_>) -> Evaluation {
+        fn evaluate(&mut self, _cx: &mut crate::layer::EvaluateCx<'_>) -> Evaluation {
             self.0.lock().eval_count += 1;
             Evaluation::TRANSLUCENT
         }
@@ -1171,13 +1171,13 @@ fn prepare_request_repaint_and_repaint_after_drive_frames() {
     struct PrepRepaintInstance(Arc<Mutex<PrepRepaintProbe>>);
 
     impl DynamicLayerHandler for PrepRepaintHandler {
-        fn create_instance(&self, _values: &DynamicLayerValues) -> Box<dyn DynamicLayerInstance> {
+        fn create_instance(&self, _values: &LayerValues) -> Box<dyn DynamicLayerInstance> {
             Box::new(PrepRepaintInstance(Arc::clone(&self.0)))
         }
     }
 
     impl DynamicLayerInstance for PrepRepaintInstance {
-        fn evaluate(&mut self, _cx: &mut DynamicEvaluateCx<'_>) -> Evaluation {
+        fn evaluate(&mut self, _cx: &mut crate::layer::EvaluateCx<'_>) -> Evaluation {
             self.0.lock().eval_count += 1;
             // Intentionally return no repaint here; `prepare()` drives repaints.
             Evaluation::TRANSLUCENT
@@ -1268,7 +1268,7 @@ fn reads_style_images_triggers_missing_event_and_exposes_cpu_images() {
     struct ImgInstance(Arc<Mutex<ImgProbe>>);
 
     impl DynamicLayerHandler for ImgHandler {
-        fn create_instance(&self, _values: &DynamicLayerValues) -> Box<dyn DynamicLayerInstance> {
+        fn create_instance(&self, _values: &LayerValues) -> Box<dyn DynamicLayerInstance> {
             Box::new(ImgInstance(Arc::clone(&self.0)))
         }
 
@@ -1425,7 +1425,7 @@ fn dynamic_placement_collides_by_sort_key_overlap_and_cross_tile_key() {
     }
 
     impl DynamicLayerHandler for PlacingHandler {
-        fn create_instance(&self, values: &DynamicLayerValues) -> Box<dyn DynamicLayerInstance> {
+        fn create_instance(&self, values: &LayerValues) -> Box<dyn DynamicLayerInstance> {
             Box::new(PlacingInstance { layer_id: values.evaluated.style.id.clone(), probe: Arc::clone(&self.probe) })
         }
 
@@ -1485,19 +1485,22 @@ fn dynamic_placement_collides_by_sort_key_overlap_and_cross_tile_key() {
     }
 
     impl DynamicLayerInstance for PlacingInstance {
-        fn evaluate(&mut self, cx: &mut DynamicEvaluateCx<'_>) -> Evaluation {
+        fn evaluate(&mut self, cx: &mut crate::layer::EvaluateCx<'_>) -> Evaluation {
             let is_top = self.layer_id == "top";
-            let overlap = match cx.evaluated.paint.get(0).and_then(|v| v.uniform_str()).unwrap_or("never") {
+            let overlap = match cx
+                .evaluated
+                .paint
+                .get(0)
+                .and_then(mln_style::property::EvalProp::uniform_scalar)
+                .and_then(mln_style::property::Scalar::as_str)
+                .unwrap_or("never")
+            {
                 "always" => Overlap::Always,
                 "cooperative" => Overlap::Cooperative,
                 _ => Overlap::Never,
             };
-            let ignore_placement = cx
-                .evaluated
-                .paint
-                .get(1)
-                .and_then(mln_style::layer::dynamic::DynamicEvaluated::uniform_bool)
-                .unwrap_or(false);
+            let ignore_placement =
+                cx.evaluated.paint.get(1).is_some_and(mln_style::property::EvalProp::uniform_copy::<bool>);
             Evaluation {
                 draws: true,
                 reads_collision_shapes: is_top,
@@ -1705,7 +1708,7 @@ fn dynamic_placement_continuous_fade_and_opacity_change() {
     }
 
     impl DynamicLayerHandler for FadeHandler {
-        fn create_instance(&self, values: &DynamicLayerValues) -> Box<dyn DynamicLayerInstance> {
+        fn create_instance(&self, values: &LayerValues) -> Box<dyn DynamicLayerInstance> {
             Box::new(FadeInstance { layer_id: values.evaluated.style.id.clone(), probe: Arc::clone(&self.probe) })
         }
 
@@ -1724,13 +1727,8 @@ fn dynamic_placement_continuous_fade_and_opacity_change() {
     }
 
     impl DynamicLayerInstance for FadeInstance {
-        fn evaluate(&mut self, cx: &mut DynamicEvaluateCx<'_>) -> Evaluation {
-            let block = cx
-                .evaluated
-                .paint
-                .get(0)
-                .and_then(mln_style::layer::dynamic::DynamicEvaluated::uniform_bool)
-                .unwrap_or(false);
+        fn evaluate(&mut self, cx: &mut crate::layer::EvaluateCx<'_>) -> Evaluation {
+            let block = cx.evaluated.paint.get(0).is_some_and(mln_style::property::EvalProp::uniform_copy::<bool>);
             let ignore_placement = self.layer_id == "blocker" && !block;
             Evaluation {
                 draws: true,

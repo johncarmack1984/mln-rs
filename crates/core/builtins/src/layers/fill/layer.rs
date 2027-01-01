@@ -17,10 +17,9 @@ use mln_gfx::shaders::program::{Program, Variants};
 use mln_gfx::{AttributeDataType, ColorMode, CullFaceMode, DepthMaskType, DrawMode};
 use mln_style::color::Color;
 use mln_style::expression::Dependency;
-use mln_style::layers::Fill;
 use mln_style::layers::fill_layer::rounds_corners;
-use mln_style::layers::fill_layer_properties::FillPaintProperties;
-use mln_style::property::stage::PossiblyEvaluated;
+use mln_style::layers::fill_layer_properties::paint_slots;
+use mln_style::layers::{Fill, FillPaint};
 use mln_style::types::TranslateAnchorType;
 
 use crate::layers::atlas_binding::AtlasBinding;
@@ -34,7 +33,7 @@ use crate::layers::pattern::pattern_pixel_coord;
 use crate::layers::pattern_layout::{FillLayoutSpec, PatternLayout};
 use crate::layers::quads::{positions, pulled_quads_ranges};
 use crate::layers::segments::SegmentBase;
-use crate::layers::{draped_lighting_mix, layer_lighting_mix, shader_tile_clip};
+use crate::layers::{draped_lighting_mix, is_undefined, layer_lighting_mix, may_crossfade, shader_tile_clip};
 
 /// The ids of the buffers that the draws bind.
 const OUTLINE_VERTICES_ID: VerticesBinding = programs::FILL_OUTLINE_PULLED.vertices_binding("outlineVertices");
@@ -180,11 +179,11 @@ const OUTLINE_END_ARC: &[VertexAttribute] =
 /// Whether a fill of `paint`, with a `pattern` or not, covers what is under
 /// it: one opaque color, drawn straight onto the frame rather than through
 /// a layer composite, which a layer draws only in the translucent pass.
-fn fills_opaque(pattern: bool, paint: &FillPaintProperties<PossiblyEvaluated>) -> bool {
+fn fills_opaque(pattern: bool, paint: FillPaint<'_>) -> bool {
     !pattern
-        && paint.fill_color.constant_or(&Color::default()).alpha() >= 1.0
-        && paint.fill_opacity.constant_or(&0.0) >= 1.0
-        && Composite::of(*paint.fill_layer_opacity.uniform(), *paint.fill_layer_blend.uniform()).is_none()
+        && paint.fill_color().constant_or(&Color::default()).alpha() >= 1.0
+        && paint.fill_opacity().constant_or(&0.0) >= 1.0
+        && Composite::of(paint.fill_layer_opacity(), paint.fill_layer_blend()).is_none()
 }
 
 /// How a fill blends: an opaque one replaces what is under it, which its
@@ -275,7 +274,7 @@ pub(crate) struct FillTile {
 impl FillTile {
     /// Updates whether the fill draws opaque from the frame's `paint` values
     /// when its cached mesh reads `color` and `opacity` from uniforms.
-    fn update_opaque(&mut self, res: &mut Resources<'_>, paint: &FillPaintProperties<PossiblyEvaluated>) {
+    fn update_opaque(&mut self, res: &mut Resources<'_>, paint: FillPaint<'_>) {
         self.set_opaque(res, self.uniform_paint && fills_opaque(self.pattern, paint));
     }
 
@@ -367,10 +366,10 @@ impl TileBuilder<'_> {
         res: &mut Resources<'_>,
         tile_bucket: TileData<'_, RenderFillLayer>,
         binders: &FillBinders,
-        evaluated: &FillPaintProperties<PossiblyEvaluated>,
+        evaluated: FillPaint<'_>,
     ) -> Option<FillTile> {
         let (bucket, geometry) = (tile_bucket.bucket, tile_bucket.geometry());
-        let uniforms = binders.row_uniforms(evaluated);
+        let uniforms = binders.row_uniforms(evaluated.raw());
         let shaders = FillShaders {
             uniforms,
             source_only: binders.source_rows(),
@@ -391,7 +390,7 @@ impl TileBuilder<'_> {
 
         // The outline draws in the fill color unless it has one of its own,
         // which a pattern doesn't default to.
-        let do_outline = *evaluated.fill_antialias.uniform() && (!self.pattern || self.outline_is_fill_color);
+        let do_outline = evaluated.fill_antialias() && (!self.pattern || self.outline_is_fill_color);
         // The outlines fade at their edges, so they blend.
         let color_mode = ColorMode::alpha_blended();
         let hardware_line_outline =
@@ -570,7 +569,7 @@ impl<'t> FillTileUniforms<'t> {
     /// layers) pattern coordinate and atlas-lookup uniforms once.
     fn new(
         layer_id: &str,
-        layer: &EvaluatedLayer<Fill>,
+        layer: &EvaluatedLayer,
         frame_tile: FrameTile<'t, RenderFillLayer>,
         bucket: TileData<'t, RenderFillLayer>,
         binders: &'t FillBinders,
@@ -578,21 +577,21 @@ impl<'t> FillTileUniforms<'t> {
         frame: &LayerFrame<'_>,
     ) -> Self {
         let tile_id = frame_tile.draw_id().to_unwrapped();
-        let evaluated = &layer.paint;
+        let evaluated = FillPaint::new(&layer.paint);
         let zoom = frame.view.zoom() as f32;
         // An expression can evaluate below the property's minimum of 0.
-        let corner_distance = (f64::from(evaluated.fill_rounded_corner_distance.uniform().max(0.0))
-            * bucket.bucket.units_per_meter) as f32;
+        let corner_distance =
+            (f64::from(evaluated.fill_rounded_corner_distance().max(0.0)) * bucket.bucket.units_per_meter) as f32;
         let opacity_t = binders.fill_opacity.interpolation_factor(zoom);
 
-        let translate = *evaluated.fill_translate.uniform();
+        let translate = evaluated.fill_translate();
         let projection = if translate == [0.0, 0.0] {
             frame_tile.base_projection_ubo(frame)
         } else {
             tile_projection_ubo(
                 &tile_id,
                 frame,
-                TileTransform { translate, anchor: *evaluated.fill_translate_anchor.uniform(), ..TileTransform::NONE },
+                TileTransform { translate, anchor: evaluated.fill_translate_anchor(), ..TileTransform::NONE },
             )
         };
 
@@ -616,7 +615,7 @@ impl<'t> FillTileUniforms<'t> {
                 row_layout,
                 pad3: 0.0,
             };
-            let faded = evaluated.fill_pattern.faded();
+            let faded = evaluated.fill_pattern().faded();
             let tlbr = |id: &str| bucket.pattern(id).map_or([0.0; 4], |position| position.tlbr().map(f32::from));
             let pixel_ratio = |id: &str| bucket.pattern(id).map_or(1.0, |position| position.pixel_ratio);
             let tile_props = FillPatternTilePropsUBO {
@@ -670,16 +669,16 @@ impl<'t> FillTileUniforms<'t> {
 
 impl RenderFillLayer {
     /// The block of the layer's values that its draws share.
-    fn props(layer: &EvaluatedLayer<Fill>, frame: &LayerFrame<'_>) -> FillEvaluatedPropsUBO {
-        let evaluated = &layer.paint;
+    fn props(layer: &EvaluatedLayer, frame: &LayerFrame<'_>) -> FillEvaluatedPropsUBO {
+        let evaluated = FillPaint::new(&layer.paint);
         FillEvaluatedPropsUBO {
-            color: evaluated.fill_color.uniform().to_premultiplied(),
-            outline_color: evaluated.fill_outline_color.uniform().to_premultiplied(),
-            opacity: *evaluated.fill_opacity.uniform(),
+            color: evaluated.fill_color().uniform().to_premultiplied(),
+            outline_color: evaluated.fill_outline_color().uniform().to_premultiplied(),
+            opacity: *evaluated.fill_opacity().uniform(),
             fade: layer.crossfade.t,
             from_scale: layer.crossfade.from_scale,
             to_scale: layer.crossfade.to_scale,
-            lighting_mix: layer_lighting_mix(frame, *evaluated.fill_lighting_mix.uniform()),
+            lighting_mix: layer_lighting_mix(frame, evaluated.fill_lighting_mix()),
             pad0: 0.0,
             pad1: 0.0,
             pad2: 0.0,
@@ -691,31 +690,34 @@ impl Layer for RenderFillLayer {
     type Style = Fill;
     type Input = Features<PatternLayout<FillLayoutSpec>>;
     const RETAIN_DRAWS: bool = true;
-    fn crossfades(values: &LayerValues<Fill>) -> bool {
-        !values.transitioning.fill_pattern.is_undefined() || values.transitioning.fill_pattern.has_transition()
+    fn crossfades(values: &LayerValues) -> bool {
+        may_crossfade(&values.transitioning, paint_slots::FILL_PATTERN)
     }
 
-    fn query_radius(_data: TileData<'_, RenderFillLayer>, layer: &EvaluatedLayer<Fill>) -> f32 {
-        let translate = layer.paint.fill_translate.uniform();
+    fn query_radius(_data: TileData<'_, RenderFillLayer>, layer: &EvaluatedLayer) -> f32 {
+        let translate = FillPaint::new(&layer.paint).fill_translate();
         (translate[0] * translate[0] + translate[1] * translate[1]).sqrt()
     }
     type Tile = FillTile;
     const TERRAIN: OnTerrain = OnTerrain::Drapes;
 
-    fn new(_values: &LayerValues<Fill>) -> Self {
+    fn new(_values: &LayerValues) -> Self {
         RenderFillLayer { outline_quad: None, pulled_indexes: None }
     }
 
     /// An undefined outline color is the fill color. The layer draws in the
     /// opaque pass too where it is opaque, and a drape by the map's bearing
     /// where it is translated in the viewport.
-    fn evaluate(&mut self, cx: EvaluateCx<'_, Self>) -> Evaluation {
-        let evaluated = &mut cx.evaluated.paint;
-        if cx.values.transitioning.fill_outline_color.is_undefined() {
-            evaluated.fill_outline_color = evaluated.fill_color.clone();
+    fn evaluate(&mut self, cx: EvaluateCx<'_>) -> Evaluation {
+        if is_undefined(&cx.values.transitioning, paint_slots::FILL_OUTLINE_COLOR) {
+            let color = FillPaint::new(&cx.evaluated.paint).fill_color().raw().clone();
+            if let Some(outline) = cx.evaluated.paint.get_mut(paint_slots::FILL_OUTLINE_COLOR) {
+                *outline = color;
+            }
         }
-        let opaque = fills_opaque(!cx.values.transitioning.fill_pattern.is_undefined(), evaluated);
-        let shows = *evaluated.fill_layer_opacity.uniform() > 0.0;
+        let evaluated = FillPaint::new(&cx.evaluated.paint);
+        let opaque = fills_opaque(!is_undefined(&cx.values.transitioning, paint_slots::FILL_PATTERN), evaluated);
+        let shows = evaluated.fill_layer_opacity() > 0.0;
         let evaluation = if shows && opaque {
             Evaluation::OPAQUE
         } else if shows {
@@ -724,39 +726,39 @@ impl Layer for RenderFillLayer {
             Evaluation::NONE
         };
         let drapes_by_bearing = shows
-            && *evaluated.fill_translate_anchor.uniform() == TranslateAnchorType::Viewport
-            && *evaluated.fill_translate.uniform() != [0.0, 0.0];
+            && evaluated.fill_translate_anchor() == TranslateAnchorType::Viewport
+            && evaluated.fill_translate() != [0.0, 0.0];
         let drapes_by_zoom = shows
-            && (!cx.values.transitioning.fill_pattern.is_undefined()
-                || *evaluated.fill_translate.uniform() != [0.0, 0.0]
-                || (evaluated.fill_color.dependencies()
-                    | evaluated.fill_outline_color.dependencies()
-                    | evaluated.fill_opacity.dependencies())
+            && (!is_undefined(&cx.values.transitioning, paint_slots::FILL_PATTERN)
+                || evaluated.fill_translate() != [0.0, 0.0]
+                || (evaluated.fill_color().dependencies()
+                    | evaluated.fill_outline_color().dependencies()
+                    | evaluated.fill_opacity().dependencies())
                 .intersects(Dependency::ZOOM));
         Evaluation {
             drapes_by_bearing,
             drapes_by_zoom,
-            lighting_mix: draped_lighting_mix(*evaluated.fill_lighting_mix.uniform()),
+            lighting_mix: draped_lighting_mix(evaluated.fill_lighting_mix()),
             ..evaluation
         }
     }
 
     /// The fills' shader and the outlines', where they draw, of the
     /// variant that reads the constant paint values from uniforms.
-    fn shaders(&self, cx: &mut ShadersCx<'_, '_, Self>) {
-        let paint = &cx.values.evaluated.paint;
-        let pattern = !cx.values.transitioning.fill_pattern.is_undefined();
+    fn shaders(&self, cx: &mut ShadersCx<'_, '_>) {
+        let paint = FillPaint::new(&cx.values.evaluated.paint);
+        let pattern = !is_undefined(&cx.values.transitioning, paint_slots::FILL_PATTERN);
         let rounds_corners = rounds_corners(&cx.values.style);
         let outlines = Outlines::of(&cx.res, pattern, rounds_corners);
         let (fill_program, outline_program) = fill_programs(pattern, outlines, cx.res.caps());
         let shaders = FillShaders {
-            uniforms: FillBinders::uniforms(paint),
-            source_only: FillBinders::source_rows_for(paint),
+            uniforms: FillBinders::uniforms(paint.raw()),
+            source_only: FillBinders::source_rows_for(paint.raw()),
             rounds_corners,
             projection: cx.projection,
         };
-        let outline_is_fill_color = cx.values.transitioning.fill_outline_color.is_undefined();
-        let do_outline = *paint.fill_antialias.uniform() && (!pattern || outline_is_fill_color);
+        let outline_is_fill_color = is_undefined(&cx.values.transitioning, paint_slots::FILL_OUTLINE_COLOR);
+        let do_outline = paint.fill_antialias() && (!pattern || outline_is_fill_color);
         let fill = shaders.key(&mut cx.res, fill_program, false);
         cx.add(fill);
         let lines = outlines.is_lines(cx.res.caps());
@@ -767,12 +769,12 @@ impl Layer for RenderFillLayer {
             let outline = shaders.key(&mut cx.res, outline_program, lines);
             cx.add(outline);
         }
-        if Composite::of(*paint.fill_layer_opacity.uniform(), *paint.fill_layer_blend.uniform()).is_some() {
+        if Composite::of(paint.fill_layer_opacity(), paint.fill_layer_blend()).is_some() {
             cx.add_composite();
         }
     }
 
-    fn wants_update(&self, _values: &LayerValues<Fill>) -> bool {
+    fn wants_update(&self, _values: &LayerValues) -> bool {
         false
     }
 
@@ -780,14 +782,14 @@ impl Layer for RenderFillLayer {
     /// draw.
     fn tile(
         &mut self,
-        cx: &mut TileCx<'_, '_, Self>,
+        cx: &mut TileCx<'_, '_>,
         tile: FrameTile<'_, RenderFillLayer>,
         _data: TileData<'_, RenderFillLayer>,
         _previous: Option<FillTile>,
     ) -> Option<FillTile> {
         let render_data = tile.data_for_pass(Pass::Translucent)?;
         let binders = render_data.bucket.paint_property_binders.get(&cx.base.style.base().id)?;
-        let pattern = !cx.values.transitioning.fill_pattern.is_undefined();
+        let pattern = !is_undefined(&cx.values.transitioning, paint_slots::FILL_PATTERN);
         let outlines = Outlines::of(&cx.res, pattern, render_data.bucket.rounds_corners);
         // The outlines draw as lines, or as quads on a device that draws no
         // `LINE_WIDTH` lines and rasterizes on the GPU.
@@ -804,13 +806,13 @@ impl Layer for RenderFillLayer {
             fill_program,
             outline_program,
             pattern,
-            outline_is_fill_color: cx.values.transitioning.fill_outline_color.is_undefined(),
+            outline_is_fill_color: is_undefined(&cx.values.transitioning, paint_slots::FILL_OUTLINE_COLOR),
             projection_variant: cx.base.projection_variant,
             outline_quad: self.outline_quad.as_ref().filter(|_| outlines.is_instanced(cx.res.caps())),
             pulled_indexes: self.pulled_indexes.as_ref().filter(|_| outlines.is_pulled(cx.res.caps())),
-            opaque: fills_opaque(pattern, &cx.values.evaluated.paint),
+            opaque: fills_opaque(pattern, FillPaint::new(&cx.values.evaluated.paint)),
         };
-        builder.build(&mut cx.res, render_data, binders, &render_data.layer.paint)
+        builder.build(&mut cx.res, render_data, binders, FillPaint::new(&render_data.layer.paint))
     }
 
     /// Pushes the frame's draws of the layer, those of each of its tiles.
@@ -850,7 +852,7 @@ impl Layer for RenderFillLayer {
             let res = &mut cx.res;
             // The fill turns opaque or translucent with the frame's values
             // when the mesh reads color and opacity from uniforms.
-            cached.update_opaque(res, &layer.paint);
+            cached.update_opaque(res, FillPaint::new(&layer.paint));
             if changes.paint
                 && let Some(rows) = &cached.rows
             {
@@ -895,8 +897,8 @@ impl Layer for RenderFillLayer {
 
         let group = out.main();
         group.composite(Composite::of(
-            *layer.paint.fill_layer_opacity.uniform(),
-            *layer.paint.fill_layer_blend.uniform(),
+            FillPaint::new(&layer.paint).fill_layer_opacity(),
+            FillPaint::new(&layer.paint).fill_layer_blend(),
         ));
         group.block(&Self::props(layer, cx.frame));
     }
@@ -904,17 +906,17 @@ impl Layer for RenderFillLayer {
     // query
     fn hit(
         &self,
-        values: &LayerValues<Fill>,
+        values: &LayerValues,
         region: &QueryRegion<'_>,
         _feature: &dyn mln_style::feature::GeometryTileFeature,
         geometry: mln_style::feature::GeometryRef<'_>,
         _feature_state: &mln_style::feature::FeatureState,
     ) -> Hit {
-        let evaluated = &values.evaluated.paint;
+        let evaluated = FillPaint::new(&values.evaluated.paint);
         let translated_query_geometry = mln_engine::query::translate_query_geometry(
             region.geometry,
-            *evaluated.fill_translate.uniform(),
-            *evaluated.fill_translate_anchor.uniform(),
+            evaluated.fill_translate(),
+            evaluated.fill_translate_anchor(),
             -region.view.bearing_rad() as f32,
             region.pixels_to_tile_units,
         );
@@ -935,10 +937,9 @@ mod tests {
     use mln_engine::layer::EvaluatedLayer;
     use mln_gfx::projection_variant::ProjectionVariant;
     use mln_gfx::{DepthMaskType, DrawMode};
-    use mln_style::StyleValue as _;
     use mln_style::conversion::{Convertible, Error as ConversionError};
-    use mln_style::layer::{LayerStyle, convert_layer};
-    use mln_style::layers::Fill;
+    use mln_style::layer::convert_layer;
+    use mln_style::layers::{FillPaint, FillPaintStyle};
     use mln_style::property::evaluation::PropertyEvaluationParameters;
 
     use super::{FillDraw, FillGeometry, FillTile, RenderFillLayer, fill_color_mode, fills_opaque};
@@ -947,20 +948,20 @@ mod tests {
 
     /// The values at `zoom` of a fill layer with the paint properties
     /// `paint`, as the renderer evaluates them.
-    fn evaluate(paint: &mln_wire::json::Value, zoom: f64) -> Arc<EvaluatedLayer<Fill>> {
+    fn evaluate(paint: &mln_wire::json::Value, zoom: f64) -> Arc<EvaluatedLayer> {
         let json = mln_wire::json!({"type": "fill", "id": "fill", "source": "s", "paint": paint});
         let mut error = ConversionError::default();
         let layer = convert_layer(crate::registry().style(), &Convertible::from(&json), &mut error)
             .unwrap_or_else(|| panic!("{}", error.message));
-        let style = LayerStyle::<Fill>::recover(layer.style()).expect("a fill layer");
+        let style = Arc::clone(layer.style());
         mln_engine::bench::evaluate::<RenderFillLayer>(style, &PropertyEvaluationParameters::new(zoom))
     }
 
     /// Whether the layer `values` draws in the opaque pass and its fills
     /// draw opaque.
-    fn opaque(values: &EvaluatedLayer<Fill>) -> (bool, bool) {
-        let pattern = !values.style.paint.fill_pattern.value.is_undefined();
-        (values.render_passes.contains(Pass::Opaque), fills_opaque(pattern, &values.paint))
+    fn opaque(values: &EvaluatedLayer) -> (bool, bool) {
+        let pattern = !FillPaintStyle::new(values.style.paint()).fill_pattern().is_undefined();
+        (values.render_passes.contains(Pass::Opaque), fills_opaque(pattern, FillPaint::new(&values.paint)))
     }
 
     // Only a layer of one opaque color, drawn straight onto the frame, draws
@@ -1033,7 +1034,7 @@ mod tests {
             let mut tile = fill_tile(res, true, false);
             for (paint, zoom, expected) in frames {
                 let values = evaluate(paint, zoom);
-                tile.update_opaque(res, &values.paint);
+                tile.update_opaque(res, FillPaint::new(&values.paint));
                 let fill = tile.fill.as_ref().expect("the fill");
                 let depth = if expected { DepthMaskType::ReadWrite } else { DepthMaskType::ReadOnly };
                 assert_eq!((tile.opaque, fill.depth), (expected, depth), "{paint} at {zoom}");
@@ -1043,7 +1044,7 @@ mod tests {
             // while the frame's uniform values are opaque.
             let mut data_driven = fill_tile(res, false, false);
             let values = evaluate(&json!({}), 13.0);
-            data_driven.update_opaque(res, &values.paint);
+            data_driven.update_opaque(res, FillPaint::new(&values.paint));
             let fill = data_driven.fill.as_ref().expect("the fill");
             assert!(!data_driven.opaque);
             assert_eq!(fill.depth, DepthMaskType::ReadOnly);

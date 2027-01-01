@@ -7,8 +7,7 @@ use mln_style::bitmap::PremultipliedImage;
 use mln_style::conversion::{Convertible, Error as ConversionError};
 use mln_style::geo::LatLng;
 use mln_style::image::StyleImage;
-use mln_style::layer::{LayerStyle, convert_layer};
-use mln_style::layers::{Circle, Fill, FillExtrusion, Line, Symbol};
+use mln_style::layer::convert_layer;
 use mln_style::size::Size;
 use mln_style::sources::vector_source;
 use mln_style::subdivision_granularity::SubdivisionGranularitySetting;
@@ -20,7 +19,7 @@ use crate::camera::transform::Transform;
 use crate::camera::{CameraOptions, ConstrainMode};
 use crate::exec::pool::TaskGroup;
 use crate::exec::queue::Queue;
-use crate::layer::layer_type::{ErasedEvaluatedLayer, EvaluatedLayer};
+use crate::layer::layer_type::EvaluatedLayer;
 use crate::map::MapMode;
 use crate::storage::stub_file_source::{ResponseType, StubFileSource};
 use crate::storage::{FileSource, Kind, Response};
@@ -37,24 +36,22 @@ enum Outcome {
 }
 
 /// A layer of the given style JSON, as the worker gets it.
-fn layer(json: &json::Value) -> Arc<dyn ErasedEvaluatedLayer> {
+fn layer(json: &json::Value) -> Arc<EvaluatedLayer> {
     let mut error = ConversionError::default();
     let layer = convert_layer(crate::tests::registry().style(), &Convertible::from(json), &mut error)
         .unwrap_or_else(|| panic!("{}", error.message));
     let style = layer.style();
     match json["type"].as_str().unwrap() {
-        "line" => Arc::new(EvaluatedLayer::<Line>::registered(LayerStyle::recover(style).unwrap())),
-        "fill" => Arc::new(EvaluatedLayer::<Fill>::registered(LayerStyle::recover(style).unwrap())),
-        "fill-extrusion" => Arc::new(EvaluatedLayer::<FillExtrusion>::registered(LayerStyle::recover(style).unwrap())),
-        "circle" => Arc::new(EvaluatedLayer::<Circle>::registered(LayerStyle::recover(style).unwrap())),
-        "symbol" => Arc::new(EvaluatedLayer::<Symbol>::registered(LayerStyle::recover(style).unwrap())),
+        "line" | "fill" | "fill-extrusion" | "circle" | "symbol" => {
+            Arc::new(EvaluatedLayer::registered(Arc::clone(style)))
+        }
         other => panic!("no properties for {other}"),
     }
 }
 
 /// Loads the z0 tile of a vector source whose tiles are `tile`, with
 /// `layers`, and returns what the render source reports.
-fn load(tile: Vec<u8>, layers: &[Arc<dyn ErasedEvaluatedLayer>]) -> Outcome {
+fn load(tile: Vec<u8>, layers: &[Arc<EvaluatedLayer>]) -> Outcome {
     let tileset = PartialTileset { tiles: Some(vec!["tiles".to_owned()]), ..Default::default() };
     let run_loop = Queue::new();
     let thread_pool = TaskGroup::new(&crate::tests::pool());
@@ -197,11 +194,11 @@ fn tile_with_bad_value() -> Vec<u8> {
     tile(&[feature(1, &[1, 1, 0, 7], POLYGON, &polygon)])
 }
 
-fn fill_layer() -> Arc<dyn ErasedEvaluatedLayer> {
+fn fill_layer() -> Arc<EvaluatedLayer> {
     layer(&json!({ "id": "fill", "type": "fill", "source": "source", "source-layer": "l" }))
 }
 
-fn line_layer(filter: Option<json::Value>) -> Arc<dyn ErasedEvaluatedLayer> {
+fn line_layer(filter: Option<json::Value>) -> Arc<EvaluatedLayer> {
     let mut json = json!({ "id": "line", "type": "line", "source": "source", "source-layer": "l" });
     if let Some(filter) = filter {
         json["filter"] = filter;
@@ -211,7 +208,7 @@ fn line_layer(filter: Option<json::Value>) -> Arc<dyn ErasedEvaluatedLayer> {
 
 /// A layer of each type that has a worker path, reading values in filters,
 /// sort keys and layout properties.
-fn all_layers() -> Vec<Arc<dyn ErasedEvaluatedLayer>> {
+fn all_layers() -> Vec<Arc<EvaluatedLayer>> {
     vec![
         line_layer(Some(json!(["==", ["get", "k"], "v"]))),
         layer(&json!({

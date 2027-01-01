@@ -27,6 +27,12 @@ pub(crate) fn snake(s: &str) -> String {
     s.replace('-', "_")
 }
 
+/// The screaming-snake spelling (`line-gap-width` -> `LINE_GAP_WIDTH`).
+#[must_use]
+pub(crate) fn screaming_snake(s: &str) -> String {
+    s.replace('-', "_").to_ascii_uppercase()
+}
+
 /// The evaluated type of a property.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum EvaluatedType {
@@ -69,6 +75,67 @@ impl EvaluatedType {
             EvaluatedType::Enum(name) => name.clone(),
             EvaluatedType::Array(t, n) => format!("[{}; {n}]", t.rust()),
             EvaluatedType::Vector(t) => format!("Vec<{}>", t.rust()),
+        }
+    }
+
+    /// The `ValueKind` variant name in `crate::property::ValueKind`.
+    #[must_use]
+    pub(crate) fn value_kind(&self) -> &'static str {
+        match self {
+            EvaluatedType::Bool => "Bool",
+            EvaluatedType::Float => "Float",
+            EvaluatedType::Double => "Double",
+            EvaluatedType::String => "String",
+            EvaluatedType::Color => "Color",
+            EvaluatedType::NumberArray => "NumberArray",
+            EvaluatedType::ColorArray => "ColorArray",
+            EvaluatedType::Padding => "Padding",
+            EvaluatedType::Image => "Image",
+            EvaluatedType::Formatted => "Formatted",
+            EvaluatedType::VariableAnchorOffsetCollection => "VariableAnchorOffsetCollection",
+            EvaluatedType::Position => "Position",
+            EvaluatedType::Rotation => "Rotation",
+            EvaluatedType::Enum(_) => "Enum",
+            EvaluatedType::Array(_, 2) => "Vec2",
+            EvaluatedType::Array(_, 4) => "Vec4",
+            EvaluatedType::Vector(inner) => match inner.as_ref() {
+                EvaluatedType::Float => "FloatVec",
+                EvaluatedType::String => "StringVec",
+                EvaluatedType::Enum(_) => "EnumVec",
+                other => panic!("unsupported vector element type: {other:?}"),
+            },
+            other @ EvaluatedType::Array(..) => panic!("unsupported array type: {other:?}"),
+        }
+    }
+
+    /// Whether values of this type are `Copy` and returned by value from
+    /// non-data-driven typed view getters.
+    #[must_use]
+    pub(crate) fn is_copy(&self) -> bool {
+        matches!(
+            self,
+            EvaluatedType::Bool
+                | EvaluatedType::Float
+                | EvaluatedType::Double
+                | EvaluatedType::Color
+                | EvaluatedType::Padding
+                | EvaluatedType::Position
+                | EvaluatedType::Rotation
+                | EvaluatedType::Enum(_)
+                | EvaluatedType::Array(_, _)
+        )
+    }
+
+    /// The enum type name if this is `Enum(name)` or `Vector(Enum(name))`.
+    #[must_use]
+    pub(crate) fn enum_type(&self) -> Option<&str> {
+        match self {
+            EvaluatedType::Enum(name) => Some(name.as_str()),
+            EvaluatedType::Vector(inner) => match inner.as_ref() {
+                EvaluatedType::Enum(name) => Some(name.as_str()),
+                _ => None,
+            },
+            _ => None,
         }
     }
 
@@ -123,8 +190,6 @@ fn evaluated_type_of(q: &TypeQuery<'_>) -> EvaluatedType {
     match q.kind {
         "boolean" => EvaluatedType::Bool,
         "number" => {
-            // TODO: Check if 'Rotation' should be used for other properties,
-            // such as icon-rotate
             let period_is_360 = q.period.and_then(Value::as_f64) == Some(360.0);
             if name.ends_with("bearing") && period_is_360 && q.units == Some("degrees") {
                 return EvaluatedType::Rotation;
@@ -190,7 +255,6 @@ pub(crate) fn imports_for<'a>(properties: impl Iterator<Item = &'a Property>) ->
     let mut names = Vec::new();
     for p in properties {
         if is_color_ramp(p) {
-            names.push("Color".into());
             continue;
         }
         let t = evaluated_type(p);

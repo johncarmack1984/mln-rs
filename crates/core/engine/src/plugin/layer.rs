@@ -15,12 +15,12 @@ use mln_style::feature::{FeatureState, GeometryRef, GeometryTileFeature};
 
 use crate::draw::draws::Draws;
 use crate::layer::dynamic::{
-    DynamicBucket, DynamicBuildCx, DynamicEvaluateCx, DynamicEvaluatedLayer, DynamicFrameQuery, DynamicFrameTile,
-    DynamicLayerHandler, DynamicLayerInstance, DynamicLayerType, DynamicLayerValues, DynamicPrepareCx, DynamicTileCx,
-    DynamicUpdateCx,
+    DynamicBucket, DynamicBuildCx, DynamicFrameTile, DynamicLayerHandler, DynamicLayerInstance, DynamicLayerType,
+    DynamicPrepareCx, DynamicTileCx, DynamicUpdateCx,
 };
 use crate::layer::layer_resource::ResourceDecodeBuilder;
-use crate::layer::render_layer::Evaluation;
+use crate::layer::layer_type::EvaluatedLayer as LayerEvaluation;
+use crate::layer::render_layer::{EvaluateCx as LayerEvaluateCx, Evaluation, FrameQuery, LayerValues};
 use crate::query::feature_index::{Hit, QueryRegion};
 use crate::tile::feature::Feature;
 
@@ -49,7 +49,7 @@ pub use self::validate::{ValidatedLayerDesc, validate_layer_desc};
 struct DisabledLayerInstance;
 
 impl DynamicLayerInstance for DisabledLayerInstance {
-    fn evaluate(&mut self, _cx: &mut DynamicEvaluateCx<'_>) -> Evaluation {
+    fn evaluate(&mut self, _cx: &mut LayerEvaluateCx<'_>) -> Evaluation {
         Evaluation::NONE
     }
 }
@@ -64,7 +64,7 @@ struct PluginLayerInstance<I> {
 }
 
 impl<P: LayerPlugin> DynamicLayerHandler for PluginLayerHandler<P> {
-    fn create_instance(&self, values: &DynamicLayerValues) -> Box<dyn DynamicLayerInstance> {
+    fn create_instance(&self, values: &LayerValues) -> Box<dyn DynamicLayerInstance> {
         let evaluated = EngineArcEvaluatedLayer { inner: Arc::clone(&values.evaluated) };
         match self.plugin.create_instance(EvaluatedLayer::from_backend(&evaluated)) {
             Ok(instance) => Box::new(PluginLayerInstance { instance }),
@@ -72,7 +72,7 @@ impl<P: LayerPlugin> DynamicLayerHandler for PluginLayerHandler<P> {
         }
     }
 
-    fn tile_fade(&self, layer: &DynamicEvaluatedLayer) -> Duration {
+    fn tile_fade(&self, layer: &LayerEvaluation) -> Duration {
         let evaluated = EngineRefEvaluatedLayer { inner: layer };
         Duration::from_nanos(self.plugin.tile_fade_ns(EvaluatedLayer::from_backend(&evaluated)))
     }
@@ -114,7 +114,7 @@ impl<P: LayerPlugin> DynamicLayerHandler for PluginLayerHandler<P> {
             .map_err(|err| StyleError::failed(format!("plugin layer '{}' decode_resource failed: {err}", self.name)))
     }
 
-    fn query_radius(&self, bucket: &DynamicBucket, layer: &DynamicEvaluatedLayer) -> f32 {
+    fn query_radius(&self, bucket: &DynamicBucket, layer: &LayerEvaluation) -> f32 {
         let geom = EngineTileGeometry { inner: bucket };
         let eval = EngineRefEvaluatedLayer { inner: layer };
         self.plugin.query_radius(TileGeometry::from_backend(&geom), EvaluatedLayer::from_backend(&eval))
@@ -122,7 +122,7 @@ impl<P: LayerPlugin> DynamicLayerHandler for PluginLayerHandler<P> {
 }
 
 impl<I: LayerInstance> DynamicLayerInstance for PluginLayerInstance<I> {
-    fn evaluate(&mut self, cx: &mut DynamicEvaluateCx<'_>) -> Evaluation {
+    fn evaluate(&mut self, cx: &mut LayerEvaluateCx<'_>) -> Evaluation {
         let time_point = cx.time_point();
         let backend = EngineEvaluateCx {
             evaluated: EngineRefEvaluatedLayer { inner: cx.evaluated },
@@ -217,7 +217,7 @@ impl<I: LayerInstance> DynamicLayerInstance for PluginLayerInstance<I> {
 
     fn hit(
         &self,
-        values: &DynamicLayerValues,
+        values: &LayerValues,
         region: &QueryRegion<'_>,
         feature: &dyn GeometryTileFeature,
         geometry: GeometryRef<'_>,
@@ -231,7 +231,7 @@ impl<I: LayerInstance> DynamicLayerInstance for PluginLayerInstance<I> {
         }
     }
 
-    fn hit_frame(&self, query: &DynamicFrameQuery<'_>, hits: &mut Vec<Feature>) {
+    fn hit_frame(&self, query: &FrameQuery<'_>, hits: &mut Vec<Feature>) {
         let ro = EngineFrameQueryCxRo::new(query);
         let mut rw = EngineFrameQueryCxRw { hits };
         let mut api_cx = FrameQueryCx::from_backends(&ro, &mut rw);

@@ -1,19 +1,35 @@
-use crate::layer::{LayerTypeInfo, NoProperties, SourceKind, StyleLayerType};
-use crate::layers::raster_layer_properties::RasterPaintProperties;
-use crate::property::stage::{PossiblyEvaluated, Transitionable};
+use crate::layer::{SourceKind, StyleLayerType};
+use crate::layers::raster_layer_properties::{RASTER_PAINT_BY_NAME, RASTER_PAINT_PROPERTIES, RasterPaint};
+use crate::property::{EvaluatedProperties, LayerSchema};
 use crate::types::LayerBlendType;
 
 /// The `raster` layer type.
+#[derive(Clone, Copy, Debug, Default)]
 pub struct Raster;
 
+pub static SCHEMA: LayerSchema = crate::static_layer_schema!(
+    "raster",
+    SourceKind::Raster,
+    true,
+    &RASTER_PAINT_PROPERTIES,
+    &RASTER_PAINT_BY_NAME,
+    &[],
+    &[]
+);
+
+impl Raster {
+    #[must_use]
+    pub fn schema() -> &'static LayerSchema {
+        &SCHEMA
+    }
+}
+
 impl StyleLayerType for Raster {
-    const INFO: LayerTypeInfo = LayerTypeInfo::borrowed("raster", SourceKind::Raster, true);
+    fn schema(&self) -> &LayerSchema {
+        &SCHEMA
+    }
 
-    type LayoutProperties = NoProperties;
-    type PaintProperties = RasterPaintProperties<Transitionable>;
-    type Extra = ();
-
-    fn layer_blend(paint: &RasterPaintProperties<PossiblyEvaluated>) -> LayerBlendType {
-        *paint.raster_layer_blend.uniform()
+    fn layer_blend(&self, paint: &EvaluatedProperties) -> LayerBlendType {
+        RasterPaint::new(paint).raster_layer_blend()
     }
 }

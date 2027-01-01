@@ -995,7 +995,7 @@ mod tests {
             let high = layer(json!({"id":"path", "type":"line", "source-layer":"high"}));
             let flat = layer(json!({"id":"street", "type":"line", "source-layer":"flat"}));
             let dots = layer(json!({"id":"dots", "type":"circle", "source-layer":"high"}));
-            let mut path = render_layer(&high.shared_style());
+            let mut path = render_layer(&high.style);
             let store = pool_store(&TaskGroup::new(&pool()));
             let id = DataTileID::from_zxy(0, 0, 0);
             let mut tiles = OneTile::new(store, SourceKind::Geometry, id, MapMode::Continuous);
@@ -1003,14 +1003,14 @@ mod tests {
             tiles.set_data(Some(TileData::Mlt(MltTile::new(Arc::new(bytes)))));
             tiles.settle(&[id]);
             let (source, ctx) = tiles.store.source_mut(tiles.key).unwrap();
-            assert_eq!(source.height_range(&*high), Some(Range::new(-2.5, 10.0)));
-            assert_eq!(source.height_range(&*flat), None);
-            assert_eq!(source.height_range(&*dots), None);
-            path.set_height_range(source.height_range(&*high), false);
+            assert_eq!(source.height_range(&high), Some(Range::new(-2.5, 10.0)));
+            assert_eq!(source.height_range(&flat), None);
+            assert_eq!(source.height_range(&dots), None);
+            path.set_height_range(source.height_range(&high), false);
             assert!(path.geometry() == SceneGeometry::Raised && path.terrain().stands() && !path.routes());
 
             source.clear_all(ctx);
-            path.set_height_range(source.height_range(&*high), false);
+            path.set_height_range(source.height_range(&high), false);
             assert!(path.geometry() == SceneGeometry::Planar && path.terrain().drapes() && path.routes());
         }
 

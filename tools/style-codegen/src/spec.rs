@@ -77,20 +77,11 @@ pub(crate) enum Scope {
 }
 
 impl Scope {
-    /// `paint` or `layout`, as `#[property_set(..)]` and `PropertyInfo` spell
-    /// it.
+    /// The `PropertySpec` constructor for this scope.
     pub(crate) fn name(self) -> &'static str {
         match self {
             Scope::Paint => "paint",
             Scope::Layout => "layout",
-        }
-    }
-
-    /// The stage that a set of the scope's properties defaults to.
-    pub(crate) fn home_stage(self) -> &'static str {
-        match self {
-            Scope::Paint => "Transitionable",
-            Scope::Layout => "Unevaluated",
         }
     }
 }
@@ -103,6 +94,15 @@ pub(crate) struct LayerSpec {
     pub(crate) layout_properties: Vec<Property>,
     /// Paint properties, sorted.
     pub(crate) paint_properties: Vec<Property>,
+}
+
+impl LayerSpec {
+    pub(crate) fn properties(&self, scope: Scope) -> &[Property] {
+        match scope {
+            Scope::Paint => &self.paint_properties,
+            Scope::Layout => &self.layout_properties,
+        }
+    }
 }
 
 /// Parses the style spec and adds the experimental style properties.

@@ -97,7 +97,6 @@ pub use crate::draw::vertex::{Vertex, VertexAttribute, VertexBinding};
 pub use crate::draw::vertex_attribute::Uniforms;
 pub use crate::draw::vertices::VertexBuffer;
 pub use crate::render::layer_composite::Composite;
-pub use crate::render::light::EvaluatedLight;
 pub use crate::render::pass::{Pass, Passes};
 pub use crate::render::tile::RenderTile;
 

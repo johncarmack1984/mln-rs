@@ -1,7 +1,7 @@
 //! Rendered-feature query host calls (`HitCx` and `FrameQueryCx`, `0x0A00`).
 
 use glam::Vec2;
-use mln_engine::layer::dynamic::{DynamicEvaluatedLayer, DynamicFrameQuery};
+use mln_engine::layer::{EvaluatedLayer, FrameQuery};
 use mln_engine::plugin::host::{EngineHitCx, push_geojson_feature};
 use mln_engine::tile::feature::Feature;
 use mln_plugin::backend::HitCxBackend as _;
@@ -25,14 +25,14 @@ use crate::plugin_host::{
 // Wrapper types
 
 pub(crate) struct HostFrameQueryCx<'a> {
-    evaluated: &'a DynamicEvaluatedLayer,
-    query: &'a DynamicFrameQuery<'a>,
+    evaluated: &'a EvaluatedLayer,
+    query: &'a FrameQuery<'a>,
     screen_geometry: Vec<WireScreenPoint>,
     hits: &'a mut Vec<Feature>,
 }
 
 impl<'a> HostFrameQueryCx<'a> {
-    pub(crate) fn new(query: &'a DynamicFrameQuery<'a>, hits: &'a mut Vec<Feature>) -> Self {
+    pub(crate) fn new(query: &'a FrameQuery<'a>, hits: &'a mut Vec<Feature>) -> Self {
         let screen_geometry = query.geometry().iter().map(|p| WireScreenPoint { x: p.x, y: p.y }).collect();
         Self { evaluated: query.values().evaluated.as_ref(), query, screen_geometry, hits }
     }

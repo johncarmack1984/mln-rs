@@ -233,9 +233,9 @@ impl FrameBackend for EngineFrame<'_, '_> {
 
     fn light(&self) -> LightInfo {
         let light = self.inner.light;
-        let (anchor, position) = match *light.anchor.uniform() {
-            LightAnchorType::Map => (LightAnchor::Map, light.position.uniform().cartesian()),
-            LightAnchorType::Viewport => (LightAnchor::Viewport, light.position.uniform().cartesian()),
+        let (anchor, position) = match light.anchor() {
+            LightAnchorType::Map => (LightAnchor::Map, light.position().cartesian()),
+            LightAnchorType::Viewport => (LightAnchor::Viewport, light.position().cartesian()),
             LightAnchorType::Planet => {
                 (LightAnchor::Map, crate::render::shadow::light_position(light, self.inner.view))
             }
@@ -243,8 +243,8 @@ impl FrameBackend for EngineFrame<'_, '_> {
         LightInfo {
             anchor,
             position,
-            color: from_color(*light.color.uniform()),
-            intensity: *light.intensity.uniform(),
+            color: from_color(light.color()),
+            intensity: light.intensity(),
             ambient: light.ambient().map(|(color, intensity)| AmbientLight { color: from_color(color), intensity }),
         }
     }
@@ -504,7 +504,7 @@ impl TileBackend for EngineTile<'_> {
         let eval = evaluated.backend().as_any()?.downcast_ref::<EngineArcEvaluatedLayer>()?;
         let binders = bucket.binders.get(&eval.inner.style.id)?;
         let paint = binders.paint_with_keys(
-            eval.inner.style.dynamic_type(),
+            eval.inner.dynamic_type()?.style_type(),
             &eval.inner.paint,
             keys,
             |buffer, depends_on_feature_state| {

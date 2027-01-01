@@ -10,15 +10,16 @@ use mln_engine::text::{ShapeResults, ShapedText, TaggedString, TextOrientation, 
 use mln_engine::tile::TileLayer;
 use mln_style::error::Error;
 use mln_style::feature::GeometryTileFeature;
+use mln_style::i18n;
+use mln_style::layers::SymbolLayout;
 use mln_style::types::{
     AnchorOffsetPair, SymbolAnchorType, SymbolPlacementType, TextJustifyType, TextRotationAlignmentType,
-    TextVariableAnchorType, TextWritingModeType, VariableAnchorOffsetCollection,
+    TextWritingModeType, VariableAnchorOffsetCollection,
 };
-use mln_style::{StyleValue as _, i18n};
 use smallvec::SmallVec;
 
 use super::bucket_writer::BucketWriter;
-use super::{SymbolBuildScratch, SymbolLayout, feature_context};
+use super::{SymbolBuildScratch, SymbolTileLayout, feature_context};
 use crate::layers::symbol::feature::VerticalText;
 use crate::layers::symbol::instance::{Justification, ShapedTextOrientations};
 
@@ -99,7 +100,12 @@ pub(super) struct ShapedFeature {
     pub(super) icon_size: f32,
 }
 
-impl SymbolLayout {
+impl SymbolTileLayout {
+    /// The leader's layout values, for the tile.
+    fn layout(&self) -> SymbolLayout<'_> {
+        SymbolLayout::new(&self.layout)
+    }
+
     /// The feature's variable anchors and offsets, from either
     /// `text-variable-anchor` or `text-variable-anchor-offset`, with the
     /// offsets converted from ems to pixels.
@@ -107,9 +113,9 @@ impl SymbolLayout {
         let zoom = self.zoom;
         let (canonical, world) = (&self.canonical_id, &self.world);
         // If style specifies text-variable-anchor-offset, just return it
-        if !self.text_variable_anchor_offset.is_undefined() {
+        if self.has_text_variable_anchor_offset {
             let variable_anchor_offset =
-                self.layout.text_variable_anchor_offset.evaluate(&feature_context(zoom, feature, canonical, world));
+                self.layout().text_variable_anchor_offset().evaluate(&feature_context(zoom, feature, canonical, world));
             if variable_anchor_offset.is_empty() {
                 return None;
             }
@@ -132,22 +138,21 @@ impl SymbolLayout {
             return Some(VariableAnchorOffsetCollection::new(anchor_offsets));
         }
 
-        let variable_text_anchor: Vec<TextVariableAnchorType> =
-            self.layout.text_variable_anchor.evaluate(&feature_context(zoom, feature, canonical, world));
+        let variable_text_anchor = self.layout().text_variable_anchor();
         if variable_text_anchor.is_empty() {
             return None;
         }
-        let (variable_text_offset, radial_offset) = if self.text_radial_offset.is_undefined() {
-            let text_offset = self.layout.text_offset.evaluate(&feature_context(zoom, feature, canonical, world));
-            (Some([text_offset[0] * ONE_EM, text_offset[1] * ONE_EM]), 0.0)
-        } else {
+        let (variable_text_offset, radial_offset) = if self.has_text_radial_offset {
             let radial_offset =
-                self.layout.text_radial_offset.evaluate(&feature_context(zoom, feature, canonical, world));
+                self.layout().text_radial_offset().evaluate(&feature_context(zoom, feature, canonical, world));
             (None, radial_offset * ONE_EM)
+        } else {
+            let text_offset = self.layout().text_offset().evaluate(&feature_context(zoom, feature, canonical, world));
+            (Some([text_offset[0] * ONE_EM, text_offset[1] * ONE_EM]), 0.0)
         };
 
         let anchor_offset_pairs = variable_text_anchor
-            .into_iter()
+            .iter()
             .map(|anchor| AnchorOffsetPair {
                 anchor_type: anchor,
                 offset: evaluate_variable_offset(anchor, variable_text_offset, radial_offset),
@@ -199,13 +204,14 @@ impl SymbolLayout {
         writer: &mut BucketWriter<'_, '_>,
         scratch: &mut SymbolBuildScratch,
     ) -> Result<(), Error> {
-        let layout = Arc::clone(&self.layout);
+        let evaluated_layout = Arc::clone(&self.layout);
+        let layout = SymbolLayout::new(&evaluated_layout);
         let zoom = self.zoom;
         let canonical = self.canonical_id;
         let world = self.world.clone();
-        let is_point_placement = *layout.symbol_placement.uniform() == SymbolPlacementType::Point;
+        let is_point_placement = layout.symbol_placement() == SymbolPlacementType::Point;
         let text_along_line =
-            *layout.text_rotation_alignment.uniform() != TextRotationAlignmentType::Viewport && !is_point_placement;
+            layout.text_rotation_alignment() != TextRotationAlignmentType::Viewport && !is_point_placement;
 
         let mut features = std::mem::take(&mut self.features);
         for layout_feature in &mut features {
@@ -226,28 +232,28 @@ impl SymbolLayout {
             if let Some(text) = layout_feature.formatted_text.as_ref()
                 && shaping_text_size > 0.0
             {
-                let line_height = *layout.text_line_height.uniform() * ONE_EM;
+                let line_height = layout.text_line_height() * ONE_EM;
                 let spacing = if i18n::allows_letter_spacing(text.logical_text()) {
-                    layout.text_letter_spacing.evaluate(&feature_context(zoom, &feature, &canonical, &world)) * ONE_EM
+                    layout.text_letter_spacing().evaluate(&feature_context(zoom, &feature, &canonical, &world)) * ONE_EM
                 } else {
                     0.0
                 };
                 let max_width = if is_point_placement {
-                    layout.text_max_width.evaluate(&feature_context(zoom, &feature, &canonical, &world)) * ONE_EM
+                    layout.text_max_width().evaluate(&feature_context(zoom, &feature, &canonical, &world)) * ONE_EM
                 } else {
                     // A label along a line stays on one line.
                     f32::INFINITY
                 };
 
                 variable_anchors = self.text_variable_anchor_offset(&feature);
-                let text_anchor = layout.text_anchor.evaluate(&feature_context(zoom, &feature, &canonical, &world));
+                let text_anchor = layout.text_anchor().evaluate(&feature_context(zoom, &feature, &canonical, &world));
                 if variable_anchors.as_ref().is_none_or(VariableAnchorOffsetCollection::is_empty) {
                     // Layers with variable anchors use the
                     // `text-radial-offset` property and the [x, y] offset
                     // vector is calculated at placement time instead of
                     // layout time
                     let radial_offset =
-                        layout.text_radial_offset.evaluate(&feature_context(zoom, &feature, &canonical, &world));
+                        layout.text_radial_offset().evaluate(&feature_context(zoom, &feature, &canonical, &world));
                     if radial_offset > 0.0 {
                         // The style spec says don't use `text-offset` and
                         // `text-radial-offset` together but doesn't actually
@@ -255,14 +261,15 @@ impl SymbolLayout {
                         // the radial offset.
                         text_offset = evaluate_radial_offset(text_anchor, radial_offset * ONE_EM);
                     } else {
-                        let offset = layout.text_offset.evaluate(&feature_context(zoom, &feature, &canonical, &world));
+                        let offset =
+                            layout.text_offset().evaluate(&feature_context(zoom, &feature, &canonical, &world));
                         text_offset = [offset[0] * ONE_EM, offset[1] * ONE_EM];
                     }
                 }
                 let mut text_justify = if text_along_line {
                     TextJustifyType::Center
                 } else {
-                    layout.text_justify.evaluate(&feature_context(zoom, &feature, &canonical, &world))
+                    layout.text_justify().evaluate(&feature_context(zoom, &feature, &canonical, &world))
                 };
 
                 let allow_vertical_placement = self.allow_vertical_placement;
@@ -378,9 +385,9 @@ impl SymbolLayout {
                 && let Some(image) = icons.get(&icon.id)
             {
                 let context = feature_context(zoom, &feature, &canonical, &world);
-                icon_offset = layout.icon_offset.evaluate(&context);
-                shaped_icon = Some(PositionedIcon::new(image, icon_offset, layout.icon_anchor.evaluate(&context)));
-                if image.pixel_ratio != self.pixel_ratio || layout.icon_rotate.constant_or(&1.0) != 0.0 {
+                icon_offset = layout.icon_offset().evaluate(&context);
+                shaped_icon = Some(PositionedIcon::new(image, icon_offset, layout.icon_anchor().evaluate(&context)));
+                if image.pixel_ratio != self.pixel_ratio || layout.icon_rotate().constant_or(&1.0) != 0.0 {
                     self.icons_need_linear = true;
                 }
             }

@@ -61,10 +61,10 @@ fn diff_matched_layer(before: &Layer, after: &Layer) -> Option<LayerChange> {
     if Arc::ptr_eq(before, after) {
         return None;
     }
-    if before.info().name != after.info().name {
+    if !before.schema().same_schema(after.schema()) {
         return Some(LayerChange::Replaced);
     }
-    Some(if before.relayout_difference(&**after) { LayerChange::Relaid } else { LayerChange::Restyled })
+    Some(if before.relayout_difference(after) { LayerChange::Relaid } else { LayerChange::Restyled })
 }
 
 /// The layers that differ between two layer lists, indexed by position in

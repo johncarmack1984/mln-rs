@@ -9,7 +9,7 @@ use crate::conversion::{Convertible, Error};
 use crate::crs::WorldMapping;
 use crate::expression::{Dependency, Functions};
 use crate::feature::Value;
-use crate::layer::{ErasedStyleLayerType, Layer, SourceKind};
+use crate::layer::{Layer, LayerStyle, SourceKind, StyleLayerType};
 use crate::member::{ErasedMember, Place};
 use crate::projection::{MapProjection, Projection};
 use crate::source::ErasedStyleSourceType;
@@ -28,7 +28,7 @@ pub(crate) struct LayerParser {
 /// can name.
 pub struct StyleRegistry {
     pub(crate) parser: Arc<LayerParser>,
-    layer_types: VecMap<Arc<str>, Arc<dyn ErasedStyleLayerType>>,
+    layer_types: VecMap<Arc<str>, Arc<dyn StyleLayerType>>,
     source_types: VecMap<Arc<str>, Arc<dyn ErasedStyleSourceType>>,
     root_members: VecMap<Arc<str>, Arc<dyn ErasedMember>>,
     layer_members: VecMap<Arc<str>, Arc<dyn ErasedMember>>,
@@ -48,7 +48,7 @@ impl StyleRegistry {
     #[must_use]
     pub fn new(
         functions: Arc<Functions>,
-        layer_types: impl IntoIterator<Item = Arc<dyn ErasedStyleLayerType>>,
+        layer_types: impl IntoIterator<Item = Arc<dyn StyleLayerType>>,
         source_types: impl IntoIterator<Item = Arc<dyn ErasedStyleSourceType>>,
         members: impl IntoIterator<Item = Arc<dyn ErasedMember>>,
         projections: impl IntoIterator<Item = MapProjection>,
@@ -164,12 +164,12 @@ impl StyleRegistry {
     }
 
     #[must_use]
-    pub fn layer_type(&self, name: &str) -> Option<Arc<dyn ErasedStyleLayerType>> {
+    pub fn layer_type(&self, name: &str) -> Option<Arc<dyn StyleLayerType>> {
         self.layer_types.get(name).cloned()
     }
 
     /// The layer types, in name order.
-    pub fn layer_types(&self) -> impl Iterator<Item = Arc<dyn ErasedStyleLayerType>> + '_ {
+    pub fn layer_types(&self) -> impl Iterator<Item = Arc<dyn StyleLayerType>> + '_ {
         self.layer_types.values().cloned()
     }
 
@@ -278,7 +278,8 @@ impl StyleRegistry {
             };
             source
         };
-        Some(Layer::from_style(layer_type.create(id, &source), self))
+        let style = Arc::new(LayerStyle::new(layer_type, id.to_owned(), source));
+        Some(Layer::from_style(style, self))
     }
 }
 

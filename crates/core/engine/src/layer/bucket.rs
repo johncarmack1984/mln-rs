@@ -9,6 +9,7 @@
 use std::any::Any;
 
 use mln_gfx::gpu::Caps;
+use mln_style::property::EvaluatedProperties;
 use mln_style::range::Range;
 use mln_wire::{Wire, Writer};
 
@@ -69,14 +70,14 @@ enum Kind<'a> {
     Geometry(GeometryUpload<'a>),
     Step {
         layer_id: &'a str,
-        paint: &'a dyn Any,
+        paint: &'a EvaluatedProperties,
         step: PaintStep,
     },
     /// Prepare all streams before changing any of them. Icon and text rows,
     /// for instance, can require different layout resources.
     Repaint {
         layer_id: &'a str,
-        paint: &'a dyn Any,
+        paint: &'a EvaluatedProperties,
         tile: &'a RepaintTile<'a>,
         rows: Option<Vec<ReplaceRows<'a>>>,
     },
@@ -173,8 +174,7 @@ impl<'a> Upload<'a> {
                 if layer_id == *changed
                     && let Some(prepared) = rows
                 {
-                    if let Some(next) = paint.downcast_ref::<P::Paint>().and_then(|paint| binders.repaint(paint, tile))
-                    {
+                    if let Some(next) = binders.repaint(paint, tile) {
                         prepared.push(Box::new(move |geometry| {
                             geometry.release_paint(binders.vertices_mut());
                             binders.replace_rows(next);
@@ -198,9 +198,7 @@ impl<'a> Upload<'a> {
             }
             Kind::Repaint { .. } => {}
             Kind::Step { layer_id: changed, paint, step } => {
-                if layer_id == *changed
-                    && let Some(paint) = paint.downcast_ref::<P::Paint>()
-                {
+                if layer_id == *changed {
                     *step = (*step).max(binders.step(paint));
                 }
             }
@@ -268,13 +266,13 @@ pub trait ErasedBucket: Any + Send {
     fn set_feature_state(&mut self, states: &FeatureStates, layer: &TileLayer<'_>, layer_id: &str) -> bool;
 
     /// Advances transitions that use the current rows.
-    fn step(&mut self, layer_id: &str, paint: &dyn Any) -> PaintStep;
+    fn step(&mut self, layer_id: &str, paint: &EvaluatedProperties) -> PaintStep;
 
     /// Rebuilds the layer’s paint from its indexed features if possible.
     fn repaint(
         &mut self,
         layer_id: &str,
-        paint: &dyn Any,
+        paint: &EvaluatedProperties,
         tile: &RepaintTile<'_>,
         geometry: &mut BucketGeometry,
     ) -> bool;
@@ -318,7 +316,7 @@ impl<B: Bucket> ErasedBucket for Stored<B> {
         matches!(upload.kind, Kind::FeatureState { rewrote: true, .. })
     }
 
-    fn step(&mut self, layer_id: &str, paint: &dyn Any) -> PaintStep {
+    fn step(&mut self, layer_id: &str, paint: &EvaluatedProperties) -> PaintStep {
         let mut upload = Upload { kind: Kind::Step { layer_id, paint, step: PaintStep::Unchanged } };
         self.bucket.upload(&mut upload);
         let Kind::Step { step, .. } = upload.kind else { return PaintStep::Unchanged };
@@ -328,7 +326,7 @@ impl<B: Bucket> ErasedBucket for Stored<B> {
     fn repaint(
         &mut self,
         layer_id: &str,
-        paint: &dyn Any,
+        paint: &EvaluatedProperties,
         tile: &RepaintTile<'_>,
         geometry: &mut BucketGeometry,
     ) -> bool {

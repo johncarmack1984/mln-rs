@@ -55,7 +55,7 @@ use mln_gfx::texture2d::SamplerState;
 use mln_gfx::types::{TextureFilterType, TextureWrapType};
 use mln_gfx::{Rgba, Size};
 use mln_style::expression::GlobalStateMap;
-use mln_style::layer::ErasedLayerStyle;
+use mln_style::layer::LayerStyle;
 use mln_style::sort;
 use mln_style::time::Instant;
 
@@ -66,7 +66,7 @@ use crate::draw::draws::{DrawGroups, DrawOrder, Draws};
 use crate::draw::resources::{GpuTexture, attachment_bytes};
 use crate::draw::store::Texture;
 use crate::layer::layer_drawing::ChangedBuckets;
-use crate::layer::layer_type::ErasedEvaluatedLayer;
+use crate::layer::layer_type::EvaluatedLayer;
 use crate::layer::render_layer::{DrapeTile, FrameSourceTiles, FrameStores, RenderLayer};
 use crate::render::clip_masks::ClipMasks;
 use crate::render::events::Repaint;
@@ -376,15 +376,15 @@ fn cap_sizes(sizes: &mut [u32], held: &[usize], cap: u64) {
 /// What a drape keeps of a layer: its draws there, with the style they
 /// were made for.
 struct DrapeLayer {
-    style: Arc<dyn ErasedLayerStyle>,
+    style: Arc<LayerStyle>,
     draws: Draws,
 }
 
 /// What a draped layer draws a drape with: its style, evaluated values, and
 /// passes.
 struct LayerKey {
-    style: Arc<dyn ErasedLayerStyle>,
-    evaluated: Arc<dyn ErasedEvaluatedLayer>,
+    style: Arc<LayerStyle>,
+    evaluated: Arc<EvaluatedLayer>,
     passes: Passes,
     /// The number of the layer's tiles among the key's.
     tiles: usize,
@@ -2190,19 +2190,28 @@ mod tests {
     fn scheduled_repaint_disables_zoom_deferral() {
         use std::sync::atomic::{AtomicBool, Ordering};
 
-        use mln_style::layer::{LayerStyle, LayerTypeInfo, NoProperties, SourceKind, StyleLayerType};
+        use mln_style::layer::{LayerStyle, SourceKind, StyleLayerType};
         use mln_style::property::evaluation::PropertyEvaluationParameters;
         use mln_style::time::Instant;
 
         use crate::layer::{EvaluateCx, Evaluation, FrameTile, Layer, LayerValues, NoTiles, PrepareCx};
         use crate::registry::RegistryBuilder;
 
+        #[derive(Default)]
         struct ScheduledStyle;
         impl StyleLayerType for ScheduledStyle {
-            const INFO: LayerTypeInfo = LayerTypeInfo::borrowed("test.drape-scheduled", SourceKind::None, false);
-            type LayoutProperties = NoProperties;
-            type PaintProperties = NoProperties;
-            type Extra = Arc<AtomicBool>;
+            fn schema(&self) -> &mln_style::property::LayerSchema {
+                static SCHEMA: mln_style::property::LayerSchema = mln_style::static_layer_schema!(
+                    "test.drape-scheduled",
+                    SourceKind::None,
+                    false,
+                    &[],
+                    &[],
+                    &[],
+                    &[]
+                );
+                &SCHEMA
+            }
         }
 
         struct ScheduledLayer(Arc<AtomicBool>);
@@ -2211,11 +2220,11 @@ mod tests {
             type Input = NoTiles;
             type Tile = ();
 
-            fn new(values: &LayerValues<Self::Style>) -> Self {
-                ScheduledLayer(Arc::clone(&values.style.extra))
+            fn new(values: &LayerValues) -> Self {
+                ScheduledLayer(values.style.extra_ref().cloned().unwrap_or_default())
             }
 
-            fn evaluate(&mut self, cx: EvaluateCx<'_, Self>) -> Evaluation {
+            fn evaluate(&mut self, cx: EvaluateCx<'_>) -> Evaluation {
                 let repaint = if self.0.load(Ordering::Relaxed) {
                     Repaint::At(cx.time_point().unwrap() + Duration::from_millis(50))
                 } else {
@@ -2231,12 +2240,13 @@ mod tests {
         let mut builder = RegistryBuilder::new();
         builder.add_layer_type::<ScheduledLayer>().unwrap();
         let registry = builder.build();
-        let layer_type = registry.layer_type(mln_style::layer::layer_type_name::<ScheduledStyle>()).unwrap();
+        let layer_type = registry.layer_type(ScheduledStyle.name()).unwrap();
 
         let scheduled = Arc::new(AtomicBool::new(true));
-        let mut style = LayerStyle::<ScheduledStyle>::new("scheduled".to_owned(), String::new());
-        style.extra = Arc::clone(&scheduled);
-        let style: Arc<dyn ErasedLayerStyle> = Arc::new(style);
+        let mut style =
+            LayerStyle::new(mln_style::layer::style_entry::<ScheduledStyle>(), "scheduled".to_owned(), String::new());
+        style.set_extra(Arc::clone(&scheduled));
+        let style: Arc<LayerStyle> = Arc::new(style);
         let mut render_layer = layer_type.create_render_layer(&style).unwrap();
 
         let key_at = |layer: &dyn RenderLayer, zoom: f64| {

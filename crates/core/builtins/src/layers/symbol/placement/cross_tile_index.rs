@@ -118,7 +118,7 @@ impl CrossTileSymbolIndex {
             buckets_added |= index.add_bucket(tile.overscaled_id, bucket, state, &mut self.ids, || {
                 (
                     TileProjector::with_data(view, &tile.id, tile.projection),
-                    SymbolHeights::new(ground, tile.id, &bucket.layout),
+                    SymbolHeights::new(ground, tile.id, bucket.layout()),
                 )
             });
             if let Some(live) = live_bucket_ids.as_deref_mut() {
@@ -166,7 +166,7 @@ impl CrossTileSymbolIndex {
             index.refresh_viewport(tile.overscaled_id, bucket, state, &mut self.ids, || {
                 (
                     TileProjector::with_data(view, &tile.id, tile.projection),
-                    SymbolHeights::new(ground, tile.id, &bucket.layout),
+                    SymbolHeights::new(ground, tile.id, bucket.layout()),
                 )
             });
         }
@@ -631,9 +631,8 @@ pub(super) mod tests {
     use mln_engine::camera::ViewProjection;
     use mln_style::collections::VecMap;
     use mln_style::geo::UnwrappedLatLng;
-    use mln_style::layers::symbol_layer_properties::SymbolLayoutProperties;
-    use mln_style::property::stage::PossiblyEvaluated;
-    use mln_style::property::value::PropertyValue;
+    use mln_style::layers::SYMBOL_LAYOUT_SCHEMA;
+    use mln_style::property::{EvalProp, EvaluatedProperties};
     use mln_style::size::Size;
 
     use super::*;
@@ -662,10 +661,10 @@ pub(super) mod tests {
             .collect();
         let bucket = SymbolBucket::new(
             SymbolBucketStyle {
-                layout: Arc::new(SymbolLayoutProperties::<PossiblyEvaluated>::default()),
+                layout: Arc::new(EvaluatedProperties::defaults(&SYMBOL_LAYOUT_SCHEMA)),
                 paint_properties: &VecMap::new(),
-                text_size: &PropertyValue::Constant(16.0),
-                icon_size: &PropertyValue::Constant(1.0),
+                text_size: &EvalProp::constant(16.0_f32),
+                icon_size: &EvalProp::constant(1.0_f32),
                 zoom: 0.0,
                 canonical: CanonicalTileID::new(0, 0, 0),
                 tile_pixel_ratio: 1.0,

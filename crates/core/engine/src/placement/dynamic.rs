@@ -17,7 +17,7 @@ use glam::Vec2;
 use mln_style::constants::EXTENT;
 use mln_style::geometry::Point;
 use mln_style::hash::{HashMap, HashSet};
-use mln_style::layer::ErasedLayerStyle;
+use mln_style::layer::LayerStyle;
 use mln_style::sort;
 
 use super::grid::{Aabb, Shape};
@@ -91,7 +91,7 @@ impl PartialEq for BucketPlacementData {
 struct DynamicLayerFrame {
     key: usize,
     layer_hash: u64,
-    style: Arc<dyn ErasedLayerStyle>,
+    style: Arc<LayerStyle>,
     params: DynamicPlacementParams,
     buckets: Vec<BucketPlacementData>,
 }
@@ -170,7 +170,7 @@ impl DynamicPlacement {
     fn next_layer(
         &mut self,
         key: usize,
-        style: &Arc<dyn ErasedLayerStyle>,
+        style: &Arc<LayerStyle>,
         params: DynamicPlacementParams,
     ) -> &mut DynamicLayerFrame {
         if self.active == self.layers.len() {

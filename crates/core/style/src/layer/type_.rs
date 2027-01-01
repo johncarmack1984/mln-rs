@@ -1,31 +1,30 @@
-//! Layer types as values.
-//!
-//! A layer type is a marker type that implements [`StyleLayerType`], or a
-//! runtime-named [`DynamicStyleLayerType`](crate::layer::dynamic::DynamicStyleLayerType).
-//! Each layer of the type holds a [`LayerStyle<T>`], shared as an
-//! `Arc<dyn ErasedLayerStyle>`, and a [`StyleRegistry`](crate::StyleRegistry)
-//! holds the types as `Arc<dyn ErasedStyleLayerType>`, by name. An erased
-//! value gets back to its type only through [`LayerStyle::recover`] and
-//! [`LayerStyle::recover_ref`].
+//! Unified layer type contract ([`StyleLayerType`]) and concrete layer style
+//! data ([`LayerStyle`]) shared by built-in, custom Rust, and runtime-defined
+//! dynamic plugin layers.
 
 use std::any::Any;
 use std::borrow::Cow;
-use std::marker::PhantomData;
 use std::sync::Arc;
 
 use mln_wire::{Reader, Wire, Writer};
 
 use crate::collections::VecSet;
-use crate::conversion::Convertible;
+use crate::conversion::{Convertible, Error};
 use crate::expression::{Dependency, Expr, Functions};
 use crate::feature::ValueObject;
 use crate::filter::Filter;
 use crate::layer::{FontStack, PropertyScope};
 use crate::member::Members;
 use crate::property::evaluation::PropertyEvaluationParameters;
-use crate::property::table::{self, OwnerSlot, Properties, SetPropertyError, SetTable, StyleProperty, StyleValueField};
-use crate::property::transition::{PropertyTransition, TransitionParameters};
-use crate::property::value::PropertyValue;
+use crate::property::scalar::{ConstDefault, Scalar};
+use crate::property::schema::{
+    Kind, LayerSchema, PropertyFlags, PropertySpec, SetPropertyError, StyleProperty, insert_properties,
+};
+use crate::property::set::{
+    EvaluatedProperties, LayoutValues, PaintValues, ParsedPropertyEdit, TransitioningProperties,
+};
+use crate::property::transition::TransitionParameters;
+use crate::property::value::PropValue;
 use crate::types::{LayerBlendType, VisibilityType};
 use crate::wire::optional_expression;
 
@@ -44,8 +43,8 @@ pub enum SourceKind {
 }
 
 /// What the engine needs to know about a layer type besides its properties.
-/// The name identifies the type: two registries that agree on a name agree
-/// on the type.
+/// The name identifies the type within a registry; across registries, two
+/// types are the same if their schemas are ([`LayerSchema::same_schema`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LayerTypeInfo {
     /// The layer type as style JSON names it.
@@ -65,276 +64,6 @@ impl LayerTypeInfo {
     #[must_use]
     pub fn name(&self) -> &str {
         &self.name
-    }
-}
-
-/// A set of layout properties as the style sets them, or [`NoProperties`].
-pub trait LayoutSet: Clone + Default + PartialEq + std::fmt::Debug + Wire + Send + Sync + 'static {
-    /// The set's properties.
-    const TABLE: SetTable;
-
-    /// The field of the property in `slot` of [`TABLE`](Self::TABLE).
-    fn field(&self, slot: usize) -> Option<&dyn StyleValueField>;
-
-    /// The field of the property in `slot` of [`TABLE`](Self::TABLE), to
-    /// change.
-    fn field_mut(&mut self, slot: usize) -> Option<&mut dyn StyleValueField>;
-
-    /// The combined dependencies of the expressions.
-    fn dependencies(&self) -> Dependency;
-
-    fn collect_global_state_refs(&self, refs: &mut VecSet<String>);
-
-    fn collect_host_function_refs(&self, refs: &mut VecSet<String>);
-}
-
-/// A set of paint properties as the style sets them, or [`NoProperties`].
-pub trait PaintSet: Clone + Default + PartialEq + std::fmt::Debug + Wire + Send + Sync + 'static {
-    /// The set's properties.
-    const TABLE: SetTable;
-
-    /// The field and transition options of the property in `slot` of
-    /// [`TABLE`](Self::TABLE).
-    fn field(&self, slot: usize) -> Option<(&dyn StyleValueField, &PropertyTransition)>;
-
-    /// The field and transition options of the property in `slot` of
-    /// [`TABLE`](Self::TABLE), to change.
-    fn field_mut(&mut self, slot: usize) -> Option<(&mut dyn StyleValueField, &mut PropertyTransition)>;
-
-    /// The set evaluated for a frame: a value per property, which for a
-    /// data-driven one can still differ by feature.
-    type PossiblyEvaluated: Clone + Default + PartialEq + std::fmt::Debug + Wire + Send + Sync + 'static;
-
-    /// The set's values in transition from earlier values, which evaluate
-    /// to [`PossiblyEvaluated`](Self::PossiblyEvaluated) for a frame.
-    type Transitioning: Clone + Default + std::fmt::Debug + Send + Sync + 'static;
-
-    /// The set's values, with nothing to transition from.
-    fn untransitioned(&self) -> Self::Transitioning;
-
-    /// The set's values, in transition from `prior`.
-    fn transitioned(&self, parameters: &TransitionParameters, prior: Self::Transitioning) -> Self::Transitioning;
-
-    /// Evaluates `transitioning` for a frame, copying from `previous`, the
-    /// last frame's, each value that can't have changed.
-    fn evaluate_with_previous(
-        transitioning: &mut Self::Transitioning,
-        parameters: &PropertyEvaluationParameters,
-        previous: &Self::PossiblyEvaluated,
-    ) -> Self::PossiblyEvaluated;
-
-    /// Whether a value of `transitioning` is still in transition.
-    fn has_transition(transitioning: &Self::Transitioning) -> bool;
-
-    /// The combined dependencies of the values of `transitioning`.
-    fn dependencies(transitioning: &Self::Transitioning) -> Dependency;
-
-    /// The combined dependencies of the values in `evaluated` that still
-    /// differ by feature.
-    fn evaluated_dependencies(evaluated: &Self::PossiblyEvaluated) -> Dependency;
-
-    /// Bit i is set when the i-th data-driven property of `evaluated` is
-    /// the same for every feature.
-    fn constants_mask(evaluated: &Self::PossiblyEvaluated) -> u64;
-
-    /// Whether each property, including individual map entries, has the same row layout.
-    fn has_same_constants(a: &Self::PossiblyEvaluated, b: &Self::PossiblyEvaluated) -> bool {
-        Self::constants_mask(a) == Self::constants_mask(b)
-    }
-
-    /// Whether any field currently interpolates per-feature values.
-    fn has_feature_transition(_evaluated: &Self::PossiblyEvaluated) -> bool {
-        false
-    }
-
-    /// Whether `a` and `b`, evaluated from the same layer style, produce the
-    /// same tile layout.
-    fn same_for_layout(a: &Self::PossiblyEvaluated, b: &Self::PossiblyEvaluated) -> bool {
-        Self::constants_mask(a) == Self::constants_mask(b)
-            && !Self::has_feature_transition(a)
-            && !Self::has_feature_transition(b)
-    }
-
-    /// Adds the global-state keys that the values in `evaluated` still read
-    /// to `refs`.
-    fn collect_evaluated_global_state_refs(evaluated: &Self::PossiblyEvaluated, refs: &mut VecSet<String>);
-
-    /// Adds the host-dependent expression function names that the values in
-    /// `evaluated` still call to `refs`.
-    fn collect_evaluated_host_function_refs(evaluated: &Self::PossiblyEvaluated, refs: &mut VecSet<String>);
-}
-
-/// The property set of a layer type that has no properties of a scope.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct NoProperties;
-
-impl Wire for NoProperties {
-    fn write(&self, _w: &mut Writer<'_>) {}
-
-    fn read(_r: &mut Reader<'_>) -> Option<Self> {
-        Some(NoProperties)
-    }
-}
-
-impl LayoutSet for NoProperties {
-    const TABLE: SetTable = SetTable::EMPTY;
-
-    fn field(&self, _slot: usize) -> Option<&dyn StyleValueField> {
-        None
-    }
-
-    fn field_mut(&mut self, _slot: usize) -> Option<&mut dyn StyleValueField> {
-        None
-    }
-
-    fn dependencies(&self) -> Dependency {
-        Dependency::NONE
-    }
-
-    fn collect_global_state_refs(&self, _refs: &mut VecSet<String>) {}
-
-    fn collect_host_function_refs(&self, _refs: &mut VecSet<String>) {}
-}
-
-impl PaintSet for NoProperties {
-    const TABLE: SetTable = SetTable::EMPTY;
-
-    fn field(&self, _slot: usize) -> Option<(&dyn StyleValueField, &PropertyTransition)> {
-        None
-    }
-
-    fn field_mut(&mut self, _slot: usize) -> Option<(&mut dyn StyleValueField, &mut PropertyTransition)> {
-        None
-    }
-
-    type PossiblyEvaluated = NoProperties;
-    type Transitioning = NoProperties;
-
-    fn untransitioned(&self) -> NoProperties {
-        NoProperties
-    }
-
-    fn transitioned(&self, _parameters: &TransitionParameters, _prior: NoProperties) -> NoProperties {
-        NoProperties
-    }
-
-    fn evaluate_with_previous(
-        _transitioning: &mut NoProperties,
-        _parameters: &PropertyEvaluationParameters,
-        _previous: &NoProperties,
-    ) -> NoProperties {
-        NoProperties
-    }
-
-    fn has_transition(_transitioning: &NoProperties) -> bool {
-        false
-    }
-
-    fn dependencies(_transitioning: &NoProperties) -> Dependency {
-        Dependency::NONE
-    }
-
-    fn evaluated_dependencies(_evaluated: &NoProperties) -> Dependency {
-        Dependency::NONE
-    }
-
-    fn constants_mask(_evaluated: &NoProperties) -> u64 {
-        0
-    }
-
-    fn collect_evaluated_global_state_refs(_evaluated: &NoProperties, _refs: &mut VecSet<String>) {}
-
-    fn collect_evaluated_host_function_refs(_evaluated: &NoProperties, _refs: &mut VecSet<String>) {}
-}
-
-/// A layer type: what its layers hold and how they differ.
-pub trait StyleLayerType: Sized + Send + Sync + 'static {
-    const INFO: LayerTypeInfo;
-
-    /// Whether buckets can rebuild data-driven paint from indexed features.
-    const REPAINT_ROWS: bool = false;
-
-    /// Whether the type's filters may read the camera
-    /// ([`Filter::reads_camera`](crate::filter::Filter::reads_camera)): its
-    /// layers evaluate that part of the filter where they place each
-    /// symbol, as the camera moves.
-    const FILTER_READS_CAMERA: bool = false;
-
-    type LayoutProperties: LayoutSet;
-    type PaintProperties: PaintSet;
-
-    /// The paint input for transitions. Section overrides depend on the layout
-    /// and must apply to each endpoint before constant folding.
-    fn paint_for_evaluation(style: &LayerStyle<Self>) -> Cow<'_, Self::PaintProperties> {
-        Cow::Borrowed(&style.paint)
-    }
-
-    /// Data of a layer that isn't a property.
-    type Extra: Clone + Default + Send + Sync + 'static;
-
-    fn populate_font_stack(_style: &LayerStyle<Self>, _out: &mut VecSet<FontStack>) {}
-
-    /// Collects non-fatal style parse warnings for `style`, without
-    /// constructing derived collections.
-    fn validate(_style: &LayerStyle<Self>, _warnings: &mut Vec<String>) {}
-
-    /// Whether a section of a formatted value of `style` overrides the
-    /// `overridable` paint properties.
-    fn has_section_overrides(_style: &LayerStyle<Self>) -> bool {
-        false
-    }
-
-    /// Whether going from `a` to `b` changes a paint property that the
-    /// type's buckets are laid out with, besides the data-driven values
-    /// that the property table says they are.
-    fn paint_lays_out(_a: &LayerStyle<Self>, _b: &LayerStyle<Self>) -> bool {
-        false
-    }
-
-    /// The global-state keys of the paint properties that the type's buckets
-    /// are laid out with, as [`paint_lays_out`](Self::paint_lays_out) counts
-    /// them: a change of one of their values lays the layer out again.
-    fn paint_layout_global_state_refs(_style: &LayerStyle<Self>) -> Option<&VecSet<String>> {
-        None
-    }
-
-    /// The host-dependent function names of the paint properties that the
-    /// type's buckets are laid out with, as [`paint_lays_out`](Self::paint_lays_out)
-    /// counts them: invalidating one of them lays the layer out again.
-    fn paint_layout_host_function_refs(_style: &LayerStyle<Self>) -> Option<&VecSet<String>> {
-        None
-    }
-
-    /// The property that raises the layer's content above the ground, in
-    /// meters, if the type has one, such as the height of extrusions. Tile
-    /// covers keep the tiles whose raised content stands in view.
-    fn content_elevation(_style: &LayerStyle<Self>) -> Option<&PropertyValue<f32>> {
-        None
-    }
-
-    /// The highest content elevation (in meters) known directly from the
-    /// layer's evaluated constant paint properties for the current frame.
-    fn evaluated_content_elevation(_paint: &<Self::PaintProperties as PaintSet>::PossiblyEvaluated) -> f32 {
-        0.0
-    }
-
-    /// The property that names the collision groups the layer is in, if the
-    /// type has one, such as a symbol layer's
-    /// `org.maplibre.mlnrs:symbol-collision-groups`. What the layer places
-    /// collides with that of the layers that share a group with it, itself
-    /// among them, and with no others'; in no group (`[]`), with nothing.
-    ///
-    /// A layer that omits the property is in `"default"`, shared across all
-    /// sources or per source without the map's cross-source collisions.
-    fn collision_groups(_style: &LayerStyle<Self>) -> Option<&PropertyValue<Vec<String>>> {
-        None
-    }
-
-    /// How a layer of the type with the paint values `paint` composites
-    /// onto what is drawn beneath it: its `*-layer-blend`, or `normal` for a
-    /// type without one.
-    fn layer_blend(_paint: &<Self::PaintProperties as PaintSet>::PossiblyEvaluated) -> LayerBlendType {
-        LayerBlendType::Normal
     }
 }
 
@@ -401,468 +130,547 @@ impl LayerBase {
     }
 }
 
-/// The style data of a layer of the type `T`: the members every layer has,
-/// and its type's properties.
-#[derive(mln_wire::Wire)]
-#[wire(bound = "")]
-pub struct LayerStyle<T: StyleLayerType> {
+/// Non-generic contract implemented by every style layer type (built-in,
+/// custom Rust, and runtime-defined dynamic plugin layers).
+pub trait StyleLayerType: Send + Sync + 'static {
+    /// Complete property and capability schema for this layer type.
+    fn schema(&self) -> &LayerSchema;
+
+    /// The layer type's metadata.
+    fn info(&self) -> &LayerTypeInfo {
+        &self.schema().info
+    }
+
+    /// The layer type's style JSON name.
+    fn name(&self) -> &str {
+        self.schema().info.name()
+    }
+
+    /// Paint input for transitions. Section overrides depend on layout and
+    /// must apply to each endpoint before constant folding.
+    fn paint_for_evaluation<'a>(&self, style: &'a LayerStyle) -> Cow<'a, PaintValues> {
+        Cow::Borrowed(&style.paint)
+    }
+
+    /// Whether a section of a formatted value of `style` overrides
+    /// `overridable` paint properties.
+    fn has_section_overrides(&self, _style: &LayerStyle) -> bool {
+        false
+    }
+
+    /// Whether going from `a` to `b` changes a paint property that buckets are
+    /// laid out with beyond what the schema flags already cover.
+    fn paint_lays_out(&self, _a: &LayerStyle, _b: &LayerStyle) -> bool {
+        false
+    }
+
+    /// Global-state keys of paint properties that affect tile layout via
+    /// [`paint_lays_out`](Self::paint_lays_out).
+    fn paint_layout_global_state_refs<'a>(&self, _style: &'a LayerStyle) -> Option<&'a VecSet<String>> {
+        None
+    }
+
+    /// Host-dependent function names of paint properties that affect tile
+    /// layout via [`paint_lays_out`](Self::paint_lays_out).
+    fn paint_layout_host_function_refs<'a>(&self, _style: &'a LayerStyle) -> Option<&'a VecSet<String>> {
+        None
+    }
+
+    /// Populates statically known font stacks used by `style`.
+    fn populate_font_stack(&self, _style: &LayerStyle, _out: &mut VecSet<FontStack>) {}
+
+    /// Collects non-fatal style parse warnings for `style`.
+    fn validate(&self, _style: &LayerStyle, _warnings: &mut Vec<String>) {}
+
+    /// Adds any extra resource URLs beyond schema-declared `resource` slots.
+    fn populate_resource_urls(&self, _style: &LayerStyle, _out: &mut VecSet<String>) {}
+
+    /// The property raising the layer's content above ground (in meters).
+    fn content_elevation<'a>(&self, _style: &'a LayerStyle) -> Option<&'a PropValue> {
+        None
+    }
+
+    /// The highest content elevation (in meters) known directly from the
+    /// layer's evaluated constant paint properties for the current frame.
+    fn evaluated_content_elevation(&self, _paint: &EvaluatedProperties) -> f32 {
+        0.0
+    }
+
+    /// The property naming the collision groups the layer belongs to.
+    fn collision_groups<'a>(&self, _style: &'a LayerStyle) -> Option<&'a PropValue> {
+        None
+    }
+
+    /// How a layer with `paint` composites onto what is drawn beneath it.
+    fn layer_blend(&self, _paint: &EvaluatedProperties) -> LayerBlendType {
+        LayerBlendType::Normal
+    }
+
+    /// Optional custom setter hook for layer-specific validation/parsing (such
+    /// as experimental `fill-extrusion-roof-shape` or `symbol` palette limits).
+    /// Returning `None` falls through to standard schema-based property setting.
+    fn set_custom_property(
+        &self,
+        _style: &mut Arc<LayerStyle>,
+        _name: &str,
+        _scope: Option<PropertyScope>,
+        _value: &Convertible<'_>,
+        _functions: &Arc<Functions>,
+        _experimental_style: bool,
+    ) -> Option<Result<(), Error>> {
+        None
+    }
+}
+
+/// Wraps a `Default` marker layer type into an `Arc<dyn StyleLayerType>`.
+#[must_use]
+pub fn style_entry<T: StyleLayerType + Default>() -> Arc<dyn StyleLayerType> {
+    Arc::new(T::default())
+}
+
+/// Concrete style data of a layer of any type: base fields, unevaluated layout
+/// values, transitionable paint values, its [`StyleLayerType`], and optional
+/// non-property extra data.
+#[derive(Clone)]
+pub struct LayerStyle {
     pub(crate) base: LayerBase,
-    pub layout: T::LayoutProperties,
-    pub paint: T::PaintProperties,
-    /// The type's data that isn't a property, which tile workers don't get.
-    #[wire(skip)]
-    pub extra: T::Extra,
+    pub(crate) layout: LayoutValues,
+    pub(crate) paint: PaintValues,
+    layer_type: Arc<dyn StyleLayerType>,
+    extra: Option<Arc<dyn Any + Send + Sync>>,
 }
 
-// Written out: `derive(Clone)` would require `T: Clone` of the marker type.
-impl<T: StyleLayerType> Clone for LayerStyle<T> {
-    fn clone(&self) -> Self {
-        LayerStyle {
-            base: self.base.clone(),
-            layout: self.layout.clone(),
-            paint: self.paint.clone(),
-            extra: self.extra.clone(),
-        }
-    }
-}
-
-impl<T: StyleLayerType> std::fmt::Debug for LayerStyle<T> {
+impl std::fmt::Debug for LayerStyle {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("LayerStyle")
-            .field("type", &T::INFO.name)
-            .field("base", &self.base)
-            .field("layout", &self.layout)
-            .field("paint", &self.paint)
-            .finish_non_exhaustive()
+        f.debug_struct("LayerStyle").field("id", &self.base.id).field("type", &self.type_name()).finish_non_exhaustive()
     }
 }
 
-impl<T: StyleLayerType> LayerStyle<T> {
-    pub(crate) fn slot(style: &mut Arc<dyn ErasedLayerStyle>) -> impl OwnerSlot<Self> {
-        ErasedSlot::<T>(style, PhantomData)
-    }
-
-    /// A layer named `layer_id` of the source `source_id`, with every
-    /// property undefined.
-    #[must_use]
-    pub fn new(layer_id: String, source_id: String) -> Self {
-        LayerStyle {
-            base: LayerBase::new(layer_id, source_id),
-            layout: T::LayoutProperties::default(),
-            paint: T::PaintProperties::default(),
-            extra: T::Extra::default(),
-        }
-    }
-
-    /// `style` as a `T` layer's, or `None` for another type's. The result
-    /// shares `style`'s allocation.
-    #[must_use]
-    pub fn recover(style: &Arc<dyn ErasedLayerStyle>) -> Option<Arc<Self>> {
-        let any: Arc<dyn Any + Send + Sync> = Arc::<dyn ErasedLayerStyle>::clone(style);
-        any.downcast().ok()
-    }
-
-    /// `style` as a `T` layer's, or `None` for another type's.
-    #[must_use]
-    pub fn recover_ref(style: &dyn ErasedLayerStyle) -> Option<&Self> {
-        let any: &dyn Any = style;
-        any.downcast_ref()
-    }
-}
-
-impl<T: StyleLayerType> std::ops::Deref for LayerStyle<T> {
+impl std::ops::Deref for LayerStyle {
     type Target = LayerBase;
+
+    #[inline]
     fn deref(&self) -> &LayerBase {
         &self.base
     }
 }
 
-impl<T: StyleLayerType> std::ops::DerefMut for LayerStyle<T> {
+impl std::ops::DerefMut for LayerStyle {
+    #[inline]
     fn deref_mut(&mut self) -> &mut LayerBase {
         &mut self.base
     }
 }
 
-impl<T: StyleLayerType> Properties for LayerStyle<T> {
-    type Paint = T::PaintProperties;
-    type Layout = T::LayoutProperties;
-
-    fn paint(&self) -> &Self::Paint {
-        &self.paint
-    }
-
-    fn paint_mut(&mut self) -> &mut Self::Paint {
-        &mut self.paint
-    }
-
-    fn layout(&self) -> Option<&Self::Layout> {
-        Some(&self.layout)
-    }
-
-    fn layout_mut(&mut self) -> Option<&mut Self::Layout> {
-        Some(&mut self.layout)
+impl AsRef<LayerStyle> for LayerStyle {
+    #[inline]
+    fn as_ref(&self) -> &LayerStyle {
+        self
     }
 }
 
-/// A layer's style data, whichever its type.
-pub trait ErasedLayerStyle: Any + Send + Sync {
-    fn base(&self) -> &LayerBase;
-
-    fn info(&self) -> LayerTypeInfo;
-
-    /// The layer type's style JSON name.
-    fn type_name(&self) -> &str;
-
-    /// Whether going from `self` to `other` changes what the layer's tiles
-    /// lay out. True when `other` is another type's.
-    fn layout_difference(&self, other: &dyn ErasedLayerStyle) -> bool;
-
-    /// Whether a tile can update paint without rebuilding its geometry.
-    fn repaints_rows(&self) -> bool {
-        false
+impl LayerStyle {
+    /// Creates a new layer style with every property undefined.
+    #[must_use]
+    pub fn new(layer_type: Arc<dyn StyleLayerType>, id: String, source: String) -> Self {
+        let schema = layer_type.schema();
+        let layout = LayoutValues::new(&schema.layout);
+        let paint = PaintValues::new(&schema.paint);
+        Self { base: LayerBase::new(id, source), layout, paint, layer_type, extra: None }
     }
 
-    /// Whether going from `self` to `other` lays the layer's tiles out
-    /// again: [`layout_difference`](Self::layout_difference), but for
-    /// data-driven values that the tiles' buckets write anew without a
-    /// layout.
-    fn relayout_difference(&self, other: &dyn ErasedLayerStyle) -> bool {
-        self.layout_difference(other)
+    #[inline]
+    #[must_use]
+    pub fn type_name(&self) -> &str {
+        self.layer_type.name()
     }
 
-    /// The dependencies of what affects tile layout: the filter and the
-    /// layout properties.
-    fn layout_dependencies(&self) -> Dependency;
-
-    /// Adds the global-state keys read by what affects tile layout, as
-    /// [`layout_dependencies`](Self::layout_dependencies) counts it,
-    /// to `refs`.
-    fn collect_layout_global_state_refs(&self, refs: &mut VecSet<String>);
-
-    /// Adds the host-dependent expression function names called by what
-    /// affects tile layout, as [`layout_dependencies`](Self::layout_dependencies)
-    /// counts it, to `refs`.
-    fn collect_layout_host_function_refs(&self, _refs: &mut VecSet<String>) {}
-
-    fn populate_font_stack(&self, out: &mut VecSet<FontStack>);
-
-    /// Collects non-fatal style parse warnings for this layer.
-    fn validate(&self, _warnings: &mut Vec<String>) {}
-
-    /// Adds the URLs of the files that the layer's resource properties name
-    /// to `out`, those the style alone names: its constants and the literal
-    /// outputs of its expressions. An offline pack downloads them; the URLs
-    /// that come from tile data can't be known before the tiles are.
-    fn populate_resource_urls(&self, _out: &mut VecSet<String>) {}
-
-    fn content_elevation(&self) -> Option<&PropertyValue<f32>>;
-
-    /// [`StyleLayerType::collision_groups`] of the layer.
-    fn collision_groups(&self) -> Option<&PropertyValue<Vec<String>>> {
-        None
+    #[inline]
+    #[must_use]
+    pub fn info(&self) -> &LayerTypeInfo {
+        self.layer_type.info()
     }
 
-    /// Whether tile buckets built for this layer report content elevation
-    /// (`Bucket::max_elevation`) even without a built-in elevation property.
-    fn reports_bucket_elevation(&self) -> bool {
-        false
+    #[inline]
+    #[must_use]
+    pub fn schema(&self) -> &LayerSchema {
+        self.layer_type.schema()
     }
 
-    fn layer_type(&self) -> Arc<dyn ErasedStyleLayerType>;
+    #[inline]
+    #[must_use]
+    pub fn layer_type(&self) -> &Arc<dyn StyleLayerType> {
+        &self.layer_type
+    }
 
-    /// The property `name` (or a paint property's `<name>-transition`),
-    /// undefined for a name the type lacks.
-    fn property(&self, name: &str) -> StyleProperty;
-
-    /// Writes the defined properties into a layer's style JSON `out`, under
-    /// "paint" and "layout". A key already there stays.
-    fn serialize_properties(&self, out: &mut ValueObject);
-
-    /// Writes the value for its type's [`ErasedStyleLayerType::read_style`].
-    fn write(&self, w: &mut Writer<'_>);
-}
-
-impl<T: StyleLayerType> ErasedLayerStyle for LayerStyle<T> {
-    fn base(&self) -> &LayerBase {
+    #[inline]
+    #[must_use]
+    pub fn base(&self) -> &LayerBase {
         &self.base
     }
 
-    fn info(&self) -> LayerTypeInfo {
-        T::INFO
+    #[inline]
+    #[must_use]
+    pub fn base_mut(&mut self) -> &mut LayerBase {
+        &mut self.base
     }
 
-    fn type_name(&self) -> &str {
-        layer_type_name::<T>()
+    #[inline]
+    #[must_use]
+    pub fn layout(&self) -> &LayoutValues {
+        &self.layout
     }
 
-    fn layout_difference(&self, other: &dyn ErasedLayerStyle) -> bool {
-        LayerStyle::<T>::recover_ref(other).is_none_or(|other| layout_difference(self, other))
+    #[inline]
+    #[must_use]
+    pub fn layout_mut(&mut self) -> &mut LayoutValues {
+        &mut self.layout
     }
 
-    fn repaints_rows(&self) -> bool {
-        T::REPAINT_ROWS
+    #[inline]
+    #[must_use]
+    pub fn paint(&self) -> &PaintValues {
+        &self.paint
     }
 
-    fn relayout_difference(&self, other: &dyn ErasedLayerStyle) -> bool {
-        if !T::REPAINT_ROWS {
+    #[inline]
+    #[must_use]
+    pub fn paint_mut(&mut self) -> &mut PaintValues {
+        &mut self.paint
+    }
+
+    /// Paint values prepared for transition/evaluation (applying section
+    /// overrides where applicable).
+    #[must_use]
+    pub fn paint_for_evaluation(&self) -> Cow<'_, PaintValues> {
+        self.layer_type.paint_for_evaluation(self)
+    }
+
+    /// Creates an untransitioned paint state for this layer.
+    #[must_use]
+    pub fn untransitioned_paint(&self) -> TransitioningProperties {
+        self.paint_for_evaluation().untransitioned(&self.schema().paint)
+    }
+
+    /// Transitions this layer's paint from `prior`.
+    #[must_use]
+    pub fn transitioned_paint(
+        &self,
+        parameters: &TransitionParameters,
+        prior: TransitioningProperties,
+    ) -> TransitioningProperties {
+        self.paint_for_evaluation().transitioned(&self.schema().paint, parameters, prior)
+    }
+
+    /// Evaluates this layer's layout properties at `parameters`.
+    #[must_use]
+    pub fn evaluate_layout(&self, parameters: &PropertyEvaluationParameters) -> EvaluatedProperties {
+        self.layout.evaluate(&self.schema().layout, parameters)
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn repaints_rows(&self) -> bool {
+        self.schema().repaint_rows
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn reports_bucket_elevation(&self) -> bool {
+        self.schema().reports_bucket_elevation
+    }
+
+    /// Reads the property `name` (or `<paint>-transition`) as a [`StyleProperty`].
+    #[must_use]
+    pub fn property(&self, name: &str) -> StyleProperty {
+        let schema = self.schema();
+        let Some((scope, slot, transition)) = schema.resolve(name, None) else {
+            return StyleProperty::default();
+        };
+        match scope {
+            PropertyScope::Paint => {
+                let enum_spec = schema.paint.get(slot).and_then(|s| s.enum_spec.as_ref());
+                self.paint.get(slot).map_or_else(StyleProperty::default, |p| p.style_property(enum_spec, transition))
+            }
+            PropertyScope::Layout => {
+                let enum_spec = schema.layout.get(slot).and_then(|s| s.enum_spec.as_ref());
+                self.layout.get(slot).map_or_else(StyleProperty::default, |p| p.style_property(enum_spec))
+            }
+        }
+    }
+
+    /// Copy-on-write property setter on an `Arc<LayerStyle>`: parses and
+    /// compares before cloning a shared `Arc`.
+    pub(crate) fn set_property_cow(
+        style: &mut Arc<Self>,
+        name: &str,
+        scope: Option<PropertyScope>,
+        value: &Convertible<'_>,
+        functions: &Arc<Functions>,
+        experimental_style: bool,
+    ) -> Result<(), SetPropertyError> {
+        let layer_type = Arc::clone(&style.layer_type);
+        if let Some(result) = layer_type.set_custom_property(style, name, scope, value, functions, experimental_style) {
+            return result.map_err(SetPropertyError::Invalid);
+        }
+        let schema = layer_type.schema();
+        let (scope, slot, is_transition) = schema.resolve(name, scope).ok_or(SetPropertyError::Unknown)?;
+        let set = match scope {
+            PropertyScope::Paint => &schema.paint,
+            PropertyScope::Layout => &schema.layout,
+        };
+        let edit = ParsedPropertyEdit::parse(set, slot, is_transition, value, functions, experimental_style)?;
+        match scope {
+            PropertyScope::Paint if style.paint.changes(&edit) => Arc::make_mut(style).paint.apply(edit),
+            PropertyScope::Layout if style.layout.changes(&edit) => Arc::make_mut(style).layout.apply(edit),
+            PropertyScope::Paint | PropertyScope::Layout => {}
+        }
+        Ok(())
+    }
+
+    /// Writes the defined properties into a layer's style JSON `out`, under
+    /// `"paint"` and `"layout"`. Existing keys stay untouched.
+    pub fn serialize_properties(&self, out: &mut ValueObject) {
+        let schema = self.schema();
+        let paint_values =
+            schema.paint.styled_properties().iter().zip(self.paint.as_slice()).filter_map(|(spec, prop)| {
+                let value = prop.style_property(spec.enum_spec.as_ref(), false);
+                (value.kind() != Kind::Undefined).then(|| (spec.name.as_ref().to_owned(), PropertyScope::Paint, value))
+            });
+        let paint_transitions =
+            schema.paint.styled_properties().iter().zip(self.paint.as_slice()).filter_map(|(spec, prop)| {
+                let value = prop.style_property(spec.enum_spec.as_ref(), true);
+                (value.kind() != Kind::Undefined)
+                    .then(|| (format!("{}-transition", spec.name), PropertyScope::Paint, value))
+            });
+        let layout_values =
+            schema.layout.styled_properties().iter().zip(self.layout.as_slice()).filter_map(|(spec, prop)| {
+                let value = prop.style_property(spec.enum_spec.as_ref());
+                (value.kind() != Kind::Undefined).then(|| (spec.name.as_ref().to_owned(), PropertyScope::Layout, value))
+            });
+        let defined = paint_values.chain(paint_transitions).chain(layout_values).collect();
+        insert_properties(defined, out);
+    }
+
+    /// Whether going from `self` to `other` changes what tiles lay out.
+    #[must_use]
+    pub fn layout_difference(&self, other: &Self) -> bool {
+        self.diff_for_layout(other, true)
+    }
+
+    /// Whether going from `self` to `other` requires full tile relayout
+    /// (excluding ordinary per-feature paint changes when `repaint_rows` is true).
+    #[must_use]
+    pub fn relayout_difference(&self, other: &Self) -> bool {
+        if !self.schema().repaint_rows {
             return self.layout_difference(other);
         }
-        LayerStyle::<T>::recover_ref(other).is_none_or(|other| {
-            T::INFO.source == SourceKind::Geometry
-                && (other_than_properties_differ(self, other)
-                    || table::relayout_properties_differ(self, other, T::has_section_overrides(self)))
+        self.diff_for_layout(other, false)
+    }
+
+    fn diff_for_layout(&self, other: &Self, include_paint: bool) -> bool {
+        let schema = self.schema();
+        if !schema.same_schema(other.schema()) {
+            return true;
+        }
+        if schema.info.source != SourceKind::Geometry {
+            return false;
+        }
+        if self.layout.len() != other.layout.len() || self.paint.len() != other.paint.len() {
+            return true;
+        }
+        if self.base.source != other.base.source
+            || self.base.source_layer != other.base.source_layer
+            || self.base.filter != other.base.filter
+            || self.base.visibility != other.base.visibility
+            || self.layer_type.paint_lays_out(self, other)
+        {
+            return true;
+        }
+        if self.layout != other.layout {
+            return true;
+        }
+        let section_overrides = self.layer_type.has_section_overrides(self);
+        schema.paint.styled_properties().iter().enumerate().any(|(slot, spec)| {
+            let any = spec.flags.is_cross_faded_data_driven() || spec.flags.contains(PropertyFlags::PAINT_LAYS_OUT);
+            let data_driven = spec.is_data_driven() && include_paint;
+            let constant = section_overrides && spec.flags.contains(PropertyFlags::OVERRIDABLE);
+            if !(any || data_driven || constant) {
+                return false;
+            }
+            let (Some(a), Some(b)) = (self.paint.get(slot), other.paint.get(slot)) else {
+                return true;
+            };
+            if any && a.value != b.value {
+                return true;
+            }
+            if spec.is_map() {
+                if data_driven && constant && a.value != b.value {
+                    return true;
+                }
+                data_driven && a.value.has_data_driven_difference(&b.value)
+            } else {
+                (data_driven && a.value.has_data_driven_difference(&b.value))
+                    || (constant && a.value.constant_differs(&b.value))
+            }
         })
     }
 
-    fn layout_dependencies(&self) -> Dependency {
-        let mut paint = Dependency::NONE;
-        if T::paint_layout_global_state_refs(self).is_some() {
-            paint |= Dependency::GLOBAL_STATE;
+    /// Dependencies of what affects tile layout: filter, layout properties,
+    /// and any paint properties that lay out tiles.
+    #[must_use]
+    pub fn layout_dependencies(&self) -> Dependency {
+        let mut deps = self.layout.dependencies() | self.base.filter_dependencies();
+        for (spec, prop) in self.schema().paint.styled_properties().iter().zip(self.paint.as_slice()) {
+            if spec.flags.contains(PropertyFlags::PAINT_LAYS_OUT) {
+                deps |= prop.value.dependencies();
+            }
         }
-        if T::paint_layout_host_function_refs(self).is_some() {
-            paint |= Dependency::HOST;
+        if self.layer_type.paint_layout_global_state_refs(self).is_some() {
+            deps |= Dependency::GLOBAL_STATE;
         }
-        self.layout.dependencies() | self.base.filter_dependencies() | paint
+        if self.layer_type.paint_layout_host_function_refs(self).is_some() {
+            deps |= Dependency::HOST;
+        }
+        deps
     }
 
-    fn collect_layout_global_state_refs(&self, refs: &mut VecSet<String>) {
+    pub fn collect_layout_global_state_refs(&self, refs: &mut VecSet<String>) {
         self.layout.collect_global_state_refs(refs);
         self.base.collect_filter_global_state_refs(refs);
-        if let Some(paint) = T::paint_layout_global_state_refs(self) {
+        for (spec, prop) in self.schema().paint.styled_properties().iter().zip(self.paint.as_slice()) {
+            if spec.flags.contains(PropertyFlags::PAINT_LAYS_OUT) {
+                prop.value.collect_global_state_refs(refs);
+            }
+        }
+        if let Some(paint) = self.layer_type.paint_layout_global_state_refs(self) {
             refs.extend(paint.iter().cloned());
         }
     }
 
-    fn collect_layout_host_function_refs(&self, refs: &mut VecSet<String>) {
+    pub fn collect_layout_host_function_refs(&self, refs: &mut VecSet<String>) {
         self.layout.collect_host_function_refs(refs);
         self.base.collect_filter_host_function_refs(refs);
-        if let Some(paint) = T::paint_layout_host_function_refs(self) {
+        for (spec, prop) in self.schema().paint.styled_properties().iter().zip(self.paint.as_slice()) {
+            if spec.flags.contains(PropertyFlags::PAINT_LAYS_OUT) {
+                prop.value.collect_host_function_refs(refs);
+            }
+        }
+        if let Some(paint) = self.layer_type.paint_layout_host_function_refs(self) {
             refs.extend(paint.iter().cloned());
         }
     }
 
-    fn populate_font_stack(&self, out: &mut VecSet<FontStack>) {
-        T::populate_font_stack(self, out);
+    pub fn populate_font_stack(&self, out: &mut VecSet<FontStack>) {
+        self.layer_type.populate_font_stack(self, out);
     }
 
-    fn validate(&self, warnings: &mut Vec<String>) {
-        T::validate(self, warnings);
+    pub fn validate(&self, warnings: &mut Vec<String>) {
+        self.layer_type.validate(self, warnings);
     }
 
-    fn content_elevation(&self) -> Option<&PropertyValue<f32>> {
-        T::content_elevation(self)
+    /// Adds the URLs of files named by this layer's resource properties in the
+    /// style alone (constants and literal expression outputs).
+    pub fn populate_resource_urls(&self, out: &mut VecSet<String>) {
+        let schema = self.schema();
+        for (spec, prop) in schema.paint.styled_properties().iter().zip(self.paint.as_slice()) {
+            if spec.resource.is_some() {
+                collect_resource_urls(spec, &prop.value, out);
+            }
+        }
+        for (spec, prop) in schema.layout.styled_properties().iter().zip(self.layout.as_slice()) {
+            if spec.resource.is_some() {
+                collect_resource_urls(spec, prop, out);
+            }
+        }
+        self.layer_type.populate_resource_urls(self, out);
     }
 
-    fn collision_groups(&self) -> Option<&PropertyValue<Vec<String>>> {
-        T::collision_groups(self)
+    #[must_use]
+    pub fn content_elevation(&self) -> Option<&PropValue> {
+        self.layer_type.content_elevation(self)
     }
 
-    fn layer_type(&self) -> Arc<dyn ErasedStyleLayerType> {
-        style_entry::<T>()
+    #[must_use]
+    pub fn evaluated_content_elevation(&self, paint: &EvaluatedProperties) -> f32 {
+        self.layer_type.evaluated_content_elevation(paint)
     }
 
-    fn property(&self, name: &str) -> StyleProperty {
-        table::property(self, name)
+    #[must_use]
+    pub fn collision_groups(&self) -> Option<&PropValue> {
+        self.layer_type.collision_groups(self)
     }
 
-    fn serialize_properties(&self, out: &mut ValueObject) {
-        table::serialize_properties(self, out);
+    #[must_use]
+    pub fn layer_blend(&self, paint: &EvaluatedProperties) -> LayerBlendType {
+        self.layer_type.layer_blend(paint)
     }
 
-    fn write(&self, w: &mut Writer<'_>) {
-        Wire::write(self, w);
+    /// Borrows the typed extra data attached to this layer style, if any.
+    #[must_use]
+    pub fn extra_ref<E: Any + Send + Sync>(&self) -> Option<&E> {
+        self.extra.as_deref()?.downcast_ref()
+    }
+
+    /// Attaches typed extra data to this layer style (builder form).
+    #[must_use]
+    pub fn with_extra<E: Any + Send + Sync>(mut self, extra: E) -> Self {
+        self.extra = Some(Arc::new(extra));
+        self
+    }
+
+    /// Replaces the typed extra data attached to this layer style.
+    pub fn set_extra<E: Any + Send + Sync>(&mut self, extra: E) {
+        self.extra = Some(Arc::new(extra));
+    }
+
+    /// Encodes `base`, `layout`, and `paint` to `mln_wire`.
+    pub fn write_wire(&self, w: &mut Writer<'_>) {
+        self.base.write(w);
+        self.layout.write(w);
+        self.paint.write(w);
+    }
+
+    /// Decodes `base`, `layout`, and `paint` from `mln_wire`, validating slot
+    /// counts and value kinds against `layer_type.schema()`.
+    pub fn read_wire(layer_type: Arc<dyn StyleLayerType>, r: &mut Reader<'_>) -> Option<Self> {
+        let base = LayerBase::read(r)?;
+        let layout = LayoutValues::read(r)?;
+        let paint = PaintValues::read(r)?;
+        let schema = layer_type.schema();
+        if !layout.matches_schema(&schema.layout) || !paint.matches_schema(&schema.paint) {
+            return r.fail("layer style property schema mismatch");
+        }
+        Some(Self { base, layout, paint, layer_type, extra: None })
     }
 }
 
-fn layout_difference<T: StyleLayerType>(a: &LayerStyle<T>, b: &LayerStyle<T>) -> bool {
-    T::INFO.source == SourceKind::Geometry
-        && (other_than_properties_differ(a, b) || table::layout_properties_differ(a, b, T::has_section_overrides(a)))
-}
-
-fn other_than_properties_differ<T: StyleLayerType>(a: &LayerStyle<T>, b: &LayerStyle<T>) -> bool {
-    a.base.source != b.base.source
-        || a.base.source_layer != b.base.source_layer
-        || a.base.filter != b.base.filter
-        || a.base.visibility != b.base.visibility
-        || T::paint_lays_out(a, b)
-}
-
-/// A layer type, whichever it is.
-pub trait ErasedStyleLayerType: Send + Sync + 'static {
-    fn info(&self) -> LayerTypeInfo;
-
-    /// The layer type's style JSON name.
-    fn name(&self) -> &str;
-
-    /// [`StyleLayerType::FILTER_READS_CAMERA`] of the type.
-    fn filter_reads_camera(&self) -> bool {
-        false
-    }
-
-    /// The style data of a layer of the type named `id` of the source
-    /// `source`, with every property undefined.
-    fn create(&self, id: &str, source: &str) -> Arc<dyn ErasedLayerStyle>;
-
-    /// Sets the property `name` (or a paint property's `<name>-transition`)
-    /// of `style`, which must be of the type, from a style JSON value whose
-    /// expressions parse against `functions`. When `scope` is `Some`, only
-    /// properties of that scope match. `style` is copied only when the value
-    /// changes it and it is shared.
-    ///
-    /// # Errors
-    ///
-    /// When the type has no such property in `scope`, or the value doesn't
-    /// convert.
-    fn set_property(
-        &self,
-        style: &mut Arc<dyn ErasedLayerStyle>,
-        name: &str,
-        scope: Option<PropertyScope>,
-        value: &Convertible<'_>,
-        functions: &Arc<Functions>,
-    ) -> Result<(), SetPropertyError>;
-
-    /// Calls `f` with the members every layer has of `style`, which must be
-    /// of the type, copying it first if it is shared.
-    fn mutate_base(&self, style: &mut Arc<dyn ErasedLayerStyle>, f: &mut dyn FnMut(&mut LayerBase));
-
-    /// Reads the value that [`ErasedLayerStyle::write`] wrote for a layer of
-    /// the type.
-    fn read_style(&self, r: &mut Reader<'_>) -> Option<Arc<dyn ErasedLayerStyle>>;
-}
-
-/// The [`ErasedStyleLayerType`] of `T`, which [`style_entry`] returns.
-pub struct LayerTypeEntry<T>(PhantomData<fn() -> T>);
-
-impl<T: 'static> LayerTypeEntry<T> {
-    pub const INSTANCE: &'static Self = &LayerTypeEntry(PhantomData);
-}
-
-/// The static name from `T::INFO`, usable in `const` contexts.
-#[must_use]
-pub const fn layer_type_name<T: StyleLayerType>() -> &'static str {
-    let info = T::INFO;
-    let name = match &info.name {
-        Cow::Borrowed(name) => *name,
-        Cow::Owned(_) => "",
+fn collect_resource_urls(spec: &PropertySpec, value: &PropValue, out: &mut VecSet<String>) {
+    let ConstDefault::Str(default) = &spec.default else {
+        return;
     };
-    std::mem::forget(info);
-    name
-}
-
-/// The source kind from `T::INFO`, usable in `const` contexts.
-#[must_use]
-pub const fn layer_type_source<T: StyleLayerType>() -> SourceKind {
-    let info = T::INFO;
-    let source = info.source;
-    std::mem::forget(info);
-    source
-}
-
-impl<T: StyleLayerType> ErasedStyleLayerType for LayerTypeEntry<T> {
-    fn info(&self) -> LayerTypeInfo {
-        T::INFO
-    }
-
-    fn name(&self) -> &str {
-        layer_type_name::<T>()
-    }
-
-    fn filter_reads_camera(&self) -> bool {
-        T::FILTER_READS_CAMERA
-    }
-
-    fn create(&self, id: &str, source: &str) -> Arc<dyn ErasedLayerStyle> {
-        Arc::new(LayerStyle::<T>::new(id.to_owned(), source.to_owned()))
-    }
-
-    fn set_property(
-        &self,
-        style: &mut Arc<dyn ErasedLayerStyle>,
-        name: &str,
-        scope: Option<PropertyScope>,
-        value: &Convertible<'_>,
-        functions: &Arc<Functions>,
-    ) -> Result<(), SetPropertyError> {
-        let mut slot = LayerStyle::<T>::slot(style);
-        if slot.get().is_none() {
-            return Err(SetPropertyError::Unknown);
+    match value {
+        PropValue::Undefined => {
+            if !default.is_empty() {
+                out.insert(default.as_ref().to_owned());
+            }
         }
-        table::set_property(&mut slot, name, scope, value, functions)
-    }
-
-    fn mutate_base(&self, style: &mut Arc<dyn ErasedLayerStyle>, f: &mut dyn FnMut(&mut LayerBase)) {
-        if let Some(style) = LayerStyle::<T>::slot(style).make_mut() {
-            f(&mut style.base);
+        PropValue::Constant(Scalar::String(url)) => {
+            if !url.is_empty() {
+                out.insert(url.clone());
+            }
         }
-    }
-
-    fn read_style(&self, r: &mut Reader<'_>) -> Option<Arc<dyn ErasedLayerStyle>> {
-        Some(Arc::new(LayerStyle::<T>::read(r)?))
-    }
-}
-
-/// The same layout property accepts additional values in opted-in styles.
-pub(super) fn set_experimental_roof_shape(
-    style: &mut Arc<dyn ErasedLayerStyle>,
-    name: &str,
-    scope: Option<PropertyScope>,
-    value: &Convertible<'_>,
-    functions: &Arc<Functions>,
-) -> Option<Result<(), crate::conversion::Error>> {
-    use crate::layers::FillExtrusion;
-
-    let mut slot = LayerStyle::<FillExtrusion>::slot(style);
-    let current = slot.get()?;
-    let table = LayerStyle::<FillExtrusion>::TABLE;
-    let info = table.info(table.find(name, scope)?);
-    let shape = match PropertyValue::parse(value, info, functions, true) {
-        Ok(shape) => shape,
-        Err(error) => return Some(Err(error)),
-    };
-    if shape != current.layout.fill_extrusion_roof_shape {
-        slot.make_mut()?.layout.fill_extrusion_roof_shape = shape;
-    }
-    Some(Ok(()))
-}
-
-/// An erased style that is a `LayerStyle<T>`, as the slot that property
-/// changes copy and change it in.
-struct ErasedSlot<'a, T>(&'a mut Arc<dyn ErasedLayerStyle>, PhantomData<fn() -> T>);
-
-impl<T: StyleLayerType> OwnerSlot<LayerStyle<T>> for ErasedSlot<'_, T> {
-    fn get(&self) -> Option<&LayerStyle<T>> {
-        LayerStyle::recover_ref(&**self.0)
-    }
-
-    #[inline(never)]
-    fn make_mut(&mut self) -> Option<&mut LayerStyle<T>> {
-        if Arc::get_mut(self.0).is_none() {
-            let copy = self.get()?.clone();
-            *self.0 = Arc::new(copy);
+        PropValue::Expression(expression) => {
+            for url in expression.possible_outputs::<String>().into_iter().flatten() {
+                if !url.is_empty() {
+                    out.insert(url);
+                }
+            }
+            if !default.is_empty() {
+                out.insert(default.as_ref().to_owned());
+            }
         }
-        let style: &mut dyn ErasedLayerStyle = Arc::get_mut(self.0)?;
-        let any: &mut dyn Any = style;
-        any.downcast_mut()
-    }
-}
-
-/// The layer type `T` as an `Arc<dyn ErasedStyleLayerType>`.
-#[must_use]
-pub fn style_entry<T: StyleLayerType>() -> Arc<dyn ErasedStyleLayerType> {
-    Arc::new(LayerTypeEntry::<T>(PhantomData))
-}
-
-// Debug is not a supertrait of this trait, nor of the other layer and source
-// traits that have a `dyn` Debug impl like this one: through the vtable it
-// would keep every implementation's derived Debug (and those of everything it
-// holds) in the binary. Each prints what tells its values apart instead.
-impl std::fmt::Debug for dyn ErasedLayerStyle {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("LayerStyle")
-            .field("id", &self.base().id)
-            .field("type", &self.type_name())
-            .finish_non_exhaustive()
+        _ => {}
     }
 }
 

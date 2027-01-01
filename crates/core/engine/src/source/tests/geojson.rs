@@ -18,7 +18,7 @@ use mln_style::subdivision_granularity::SubdivisionGranularitySetting;
 
 use super::{SourceTest, circle_layers, edited};
 use crate::exec::pool::{Pool, TaskGroup};
-use crate::layer::layer_type::ErasedEvaluatedLayer;
+use crate::layer::layer_type::EvaluatedLayer;
 use crate::map::MapMode;
 use crate::source::render_source::RenderSource;
 use crate::tests::types::geojson::{TestGeoJson, set_data};
@@ -175,7 +175,7 @@ fn source_of(data: Arc<TestGeoJson>) -> Source {
 
 /// A circle layer as its render layer evaluates it, which the worker codec
 /// can send to evaluate it again.
-fn evaluated_circle_layer() -> Arc<dyn ErasedEvaluatedLayer> {
+fn evaluated_circle_layer() -> Arc<EvaluatedLayer> {
     let layer = Layer::new(crate::tests::registry().style(), "circle", "circle", "source").unwrap();
     let mut render_layer = crate::tests::render_layer(layer.style());
     render_layer.evaluate(&PropertyEvaluationParameters::new(0.0));
@@ -207,7 +207,7 @@ fn geojson_tiles_keep_their_layout_until_new_data_lays_out() {
         }
         tiles.settle(&ids);
         let shows_layout = |tiles: &OneTile, id| {
-            tiles.tile_at(id).contents().and_then(|contents| contents.bucket(layer.style())).is_some()
+            tiles.tile_at(id).contents().and_then(|contents| contents.bucket(&layer.style)).is_some()
         };
         for id in &ids {
             assert!(tiles.tile_at(id).is_renderable(), "on {on}");

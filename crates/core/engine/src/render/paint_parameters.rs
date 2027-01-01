@@ -12,6 +12,8 @@ use mln_gfx::types::{CompareFunction, StencilOpType};
 use mln_gfx::{DepthMaskType, DepthMode, Size, StencilMode};
 use mln_style::collections::{VecMap, VecSet};
 use mln_style::constants::EXTENT;
+use mln_style::light::LightPaint;
+use mln_style::sky::SkyPaint;
 use mln_style::time::Instant;
 
 use crate::camera::{ProjectionData, View};
@@ -306,7 +308,7 @@ pub struct PaintParameters<'a> {
     /// draws reads them.
     pub(crate) collision_shapes: &'a [TestedShape],
     /// The light of the frame.
-    pub(crate) light: &'a crate::render::light::EvaluatedLight,
+    pub(crate) light: LightPaint<'a>,
 
     pub(crate) pixel_ratio: f32,
     pub(crate) renderable_size: Size,
@@ -456,7 +458,7 @@ impl<'a> PaintParameters<'a> {
             camera_moving: frame.camera_moving,
             time_point: frame.time_point,
             collision_shapes: frame.collision_shapes.as_deref().map_or(&[], Vec::as_slice),
-            light: &frame.light,
+            light: LightPaint::new(&frame.light),
             pixel_ratio: target.pixel_ratio,
             renderable_size: target.renderable_size,
             pixels_to_gl_units,
@@ -468,7 +470,7 @@ impl<'a> PaintParameters<'a> {
             shared_target_size: None,
             terrain: frame.terrain,
             ground: None,
-            fog: fog::evaluate(frame.sky.as_ref(), state),
+            fog: fog::evaluate(frame.sky.as_ref().map(SkyPaint::new), state),
             shadow: None,
             symbol_fade_change: frame.symbol_fade_change,
             pass_state: PassState::new(Pass::Opaque, LayerDepthLayout::default(), target.scissor_rect),
@@ -1201,7 +1203,7 @@ mod tests {
     fn test_frame() -> Frame {
         let mut transform = Transform::new(ConstrainMode::HeightOnly);
         transform.resize(mln_style::size::Size::new(TEST_SIZE.width, TEST_SIZE.height)).unwrap();
-        Frame::new(transform.view(), false, None)
+        Frame::of_view(transform.view())
     }
 
     fn test_open_pass(gpu: &mut FakeGpu) -> OpenPass {

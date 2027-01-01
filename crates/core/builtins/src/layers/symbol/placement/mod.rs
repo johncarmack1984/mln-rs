@@ -37,8 +37,8 @@ use mln_engine::placement::{
 pub(crate) use mln_engine::placement::{OpacityState, PlacedTile};
 use mln_engine::query::FeatureIndex;
 use mln_style::hash::{HashMap, HashSet};
-use mln_style::layer::{ErasedLayerStyle as _, LayerStyle};
-use mln_style::layers::Symbol;
+use mln_style::layer::LayerStyle;
+use mln_style::layers::SymbolPaint;
 use mln_style::sort;
 use mln_style::types::{SymbolAnchorType, TextWritingModeType, TranslateAnchorType};
 
@@ -135,16 +135,12 @@ impl Default for SymbolTranslate {
 
 /// The translations of the text and of the icons of the layer of `values`,
 /// as its evaluated paint properties set them.
-pub(crate) fn symbol_translates(values: &EvaluatedLayer<Symbol>) -> (SymbolTranslate, SymbolTranslate) {
-    let evaluated = &values.paint;
-    let text_translate = SymbolTranslate {
-        offset: *evaluated.text_translate.uniform(),
-        anchor: *evaluated.text_translate_anchor.uniform(),
-    };
-    let icon_translate = SymbolTranslate {
-        offset: *evaluated.icon_translate.uniform(),
-        anchor: *evaluated.icon_translate_anchor.uniform(),
-    };
+pub(crate) fn symbol_translates(values: &EvaluatedLayer) -> (SymbolTranslate, SymbolTranslate) {
+    let evaluated = SymbolPaint::new(&values.paint);
+    let text_translate =
+        SymbolTranslate { offset: evaluated.text_translate(), anchor: evaluated.text_translate_anchor() };
+    let icon_translate =
+        SymbolTranslate { offset: evaluated.icon_translate(), anchor: evaluated.icon_translate_anchor() };
     (text_translate, icon_translate)
 }
 
@@ -191,7 +187,7 @@ impl PartialEq for BucketPlacementData {
 pub(crate) struct SymbolLayer {
     /// What the engine names the layer by.
     key: usize,
-    style: Arc<LayerStyle<Symbol>>,
+    style: Arc<LayerStyle>,
     /// The layer's source, which its buckets' placement data shares.
     source_id: Arc<str>,
     /// The buckets the layer places, in placement order.
@@ -213,7 +209,7 @@ impl SymbolLayer {
     /// follower data.
     pub(crate) fn add_bucket(
         &mut self,
-        values: &EvaluatedLayer<Symbol>,
+        values: &EvaluatedLayer,
         tile: &PlacedTile,
         key: BucketKey,
         bucket: &SymbolBucket,
@@ -464,7 +460,7 @@ impl SymbolPlacement {
     }
 
     /// A layer to collect into, by `key`, of the layer `style`.
-    fn next_layer(&mut self, key: usize, style: &Arc<LayerStyle<Symbol>>) -> &mut SymbolLayer {
+    fn next_layer(&mut self, key: usize, style: &Arc<LayerStyle>) -> &mut SymbolLayer {
         if self.active == self.layers.len() {
             self.layers.push(SymbolLayer {
                 key,
@@ -659,11 +655,7 @@ impl SymbolPlacement {
 impl Placement for SymbolPlacement {
     type Layer = RenderSymbolLayer;
 
-    fn collect(
-        &mut self,
-        layer: &CollectCx<'_, RenderSymbolLayer>,
-        tiles: &[FrameTile<'_, RenderSymbolLayer>],
-    ) -> bool {
+    fn collect(&mut self, layer: &CollectCx<'_>, tiles: &[FrameTile<'_, RenderSymbolLayer>]) -> bool {
         let Some(source) = layer.source else {
             return false;
         };
@@ -1073,7 +1065,7 @@ impl<'a> Placer<'a> {
 #[cfg(feature = "bench")]
 impl SymbolLayer {
     /// The layer `style`, by `key`, with no buckets yet.
-    pub(crate) fn new(key: usize, style: Arc<LayerStyle<Symbol>>) -> Self {
+    pub(crate) fn new(key: usize, style: Arc<LayerStyle>) -> Self {
         SymbolLayer {
             key,
             style,
@@ -1095,8 +1087,8 @@ impl SymbolLayer {
     }
 
     /// The layer by its key and its style, as placement orders it.
-    pub(crate) fn placing(&self) -> (usize, Arc<dyn mln_style::layer::ErasedLayerStyle>) {
-        (self.key, Arc::<LayerStyle<Symbol>>::clone(&self.style))
+    pub(crate) fn placing(&self) -> (usize, Arc<LayerStyle>) {
+        (self.key, Arc::clone(&self.style))
     }
 }
 
@@ -1157,6 +1149,9 @@ impl SymbolPlacement {
 
 #[cfg(test)]
 mod tests {
+    use mln_style::layer::style_entry;
+    use mln_style::layers::Symbol;
+
     use super::*;
 
     #[test]
@@ -1264,7 +1259,7 @@ mod tests {
         };
 
         let mut placement = SymbolPlacement::default();
-        let style = Arc::new(LayerStyle::<Symbol>::new("sym".to_owned(), "src".to_owned()));
+        let style = Arc::new(LayerStyle::new(style_entry::<Symbol>(), "sym".to_owned(), "src".to_owned()));
         let layer = placement.next_layer(0, &style);
         layer.placement_data.push(make_data(0));
 
@@ -1354,7 +1349,7 @@ mod tests {
         ]));
 
         let mut placement = SymbolPlacement::default();
-        let style = Arc::new(LayerStyle::<Symbol>::new("test".to_owned(), "src".to_owned()));
+        let style = Arc::new(LayerStyle::new(style_entry::<Symbol>(), "test".to_owned(), "src".to_owned()));
         let view = View::default();
         let placing = [PlacingLayer { key: 0, position: 0, group: CollisionGroup::default() }];
         let prepare = |placement: &mut SymbolPlacement, tiles: &[BucketPlacementData]| {

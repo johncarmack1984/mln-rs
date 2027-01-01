@@ -464,7 +464,7 @@ impl OneTile {
 /// A source's style of `layers`, without global state or font
 /// faces.
 pub(crate) fn style(
-    layers: &[std::sync::Arc<dyn crate::layer::layer_type::ErasedEvaluatedLayer>],
+    layers: &[std::sync::Arc<crate::layer::layer_type::EvaluatedLayer>],
 ) -> std::sync::Arc<crate::worker::job::SourceStyle> {
     std::sync::Arc::new(crate::worker::job::SourceStyle {
         version: 0,
@@ -480,9 +480,7 @@ pub(crate) fn style(
 
 /// A layer from its style JSON on source `s`, evaluated at zoom 0 as the
 /// `RenderOrchestrator` evaluates it.
-pub(crate) fn layer(
-    mut json: mln_wire::json::Value,
-) -> std::sync::Arc<dyn crate::layer::layer_type::ErasedEvaluatedLayer> {
+pub(crate) fn layer(mut json: mln_wire::json::Value) -> std::sync::Arc<crate::layer::layer_type::EvaluatedLayer> {
     json["source"] = mln_wire::json!("s");
     let mut error = mln_style::conversion::Error::default();
     let layer = mln_style::layer::convert_layer(
@@ -498,7 +496,7 @@ pub(crate) fn layer(
 
 /// The render layer of the layer `style`, of a type of the registry.
 pub(crate) fn render_layer(
-    style: &std::sync::Arc<dyn mln_style::layer::ErasedLayerStyle>,
+    style: &std::sync::Arc<mln_style::layer::LayerStyle>,
 ) -> Box<dyn crate::layer::render_layer::RenderLayer> {
     let registry = registry();
     let layer_type = registry.layer_type(style.type_name()).expect("a layer type of the registry");

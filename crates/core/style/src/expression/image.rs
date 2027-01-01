@@ -9,6 +9,11 @@ pub struct Image {
 }
 
 impl Image {
+    #[must_use]
+    pub const fn empty() -> Self {
+        Image { image_id: String::new(), available: false }
+    }
+
     pub fn new(image_id: impl Into<String>) -> Self {
         Image::with_available(image_id, false)
     }

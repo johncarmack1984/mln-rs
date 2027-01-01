@@ -9,7 +9,7 @@ use mln_style::constants::EXTENT;
 use mln_style::expression::EvaluationContext;
 use mln_style::feature::{GeometryRef, GeometryTileFeature};
 use mln_style::geometry::{FeatureType, Point};
-use mln_style::layers::Line;
+use mln_style::layers::LinePaint;
 use mln_style::types::HeightMode;
 use smallvec::SmallVec;
 
@@ -296,7 +296,7 @@ fn facing_right(mut incoming: DVec2, mut outgoing: DVec2, side: f64, turn: f64, 
 
 #[expect(clippy::too_many_arguments, reason = "borrowed height mode and meters avoid allocating a Heights wrapper")]
 pub(crate) fn hit(
-    values: &LayerValues<Line>,
+    values: &LayerValues,
     region: &QueryRegion<'_>,
     feature: &dyn GeometryTileFeature,
     geometry: GeometryRef<'_>,
@@ -308,13 +308,9 @@ pub(crate) fn hit(
     let tile = region.tile_id.to_unwrapped();
     let view = region.view;
     let zoom = f64::from(region.tile_id.overscaled_z);
-    let paint = &values.evaluated.paint;
-    let translation = RenderTile::tile_unit_translation(
-        &tile,
-        *paint.line_translate.uniform(),
-        *paint.line_translate_anchor.uniform(),
-        view,
-    );
+    let paint = LinePaint::new(&values.evaluated.paint);
+    let translation =
+        RenderTile::tile_unit_translation(&tile, paint.line_translate(), paint.line_translate_anchor(), view);
     let size = view.size();
     let stroke = Stroke {
         region,
@@ -329,7 +325,7 @@ pub(crate) fn hit(
     let Some(data) = region.data::<super::layer::RenderLineLayer>(&values.style.id) else { return Hit::Miss };
     let bucket = data.bucket;
     let Some(raised) = &bucket.heights else { return Hit::Miss };
-    let layout = &bucket.layout;
+    let layout = bucket.layout();
     let context = EvaluationContext::with_zoom_feature(zoom, Some(feature))
         .with_canonical_tile_id(Some(&tile.canonical))
         .with_world(Some(view.world()))

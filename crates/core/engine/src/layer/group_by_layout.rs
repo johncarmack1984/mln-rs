@@ -9,11 +9,11 @@ use std::sync::Arc;
 
 use mln_style::expression::Expr;
 use mln_style::hash::{HashMap, RandomState};
-use mln_style::layer::{ErasedLayerStyle, LayerTypeInfo};
+use mln_style::layer::{LayerStyle, LayerTypeInfo};
 use mln_style::types::VisibilityType;
 
 use crate::layer::feature_transform::{AttachedTransform, SourceTransforms};
-use crate::layer::layer_type::ErasedEvaluatedLayer;
+use crate::layer::layer_type::EvaluatedLayer;
 
 pub(crate) struct LayoutGroupKey {
     // Direct comparable fields (fast path)
@@ -31,7 +31,7 @@ pub(crate) struct LayoutGroupKey {
     pub(crate) transforms: Option<Arc<[AttachedTransform]>>,
 
     // The style, for the layout comparison
-    pub(crate) style: Arc<dyn ErasedLayerStyle>,
+    pub(crate) style: Arc<LayerStyle>,
 
     /// A hash of the fields above but the style: keys that are equal hash
     /// alike.
@@ -87,11 +87,11 @@ impl PartialEq for LayoutGroupKey {
         // A layout difference can hold one way only, as a change that lays
         // a layer out again; layers share a layout only where it holds
         // neither way.
-        !self.style.layout_difference(&*other.style) && !other.style.layout_difference(&*self.style)
+        !self.style.layout_difference(&other.style) && !other.style.layout_difference(&self.style)
     }
 }
 
-fn create_group_key(style: &Arc<dyn ErasedLayerStyle>, transforms: &SourceTransforms) -> LayoutGroupKey {
+fn create_group_key(style: &Arc<LayerStyle>, transforms: &SourceTransforms) -> LayoutGroupKey {
     // 0.0 == -0.0.
     let zoom_bits = |zoom: f64| if zoom == 0.0 { 0 } else { zoom.to_bits() };
     let layer_transforms = transforms.for_layer(&style.base().id).cloned();
@@ -105,7 +105,7 @@ fn create_group_key(style: &Arc<dyn ErasedLayerStyle>, transforms: &SourceTransf
     style.base().filter.expression_hash().hash(&mut state);
     layer_transforms.hash(&mut state);
     LayoutGroupKey {
-        type_info: style.info(),
+        type_info: style.info().clone(),
         source: style.base().source.clone(),
         source_layer: style.base().source_layer.clone(),
         min_zoom: style.base().min_zoom,
@@ -119,18 +119,15 @@ fn create_group_key(style: &Arc<dyn ErasedLayerStyle>, transforms: &SourceTransf
 }
 
 /// A group's layers, which share a bucket.
-pub(crate) type LayerGroup = Arc<[Arc<dyn ErasedEvaluatedLayer>]>;
+pub(crate) type LayerGroup = Arc<[Arc<EvaluatedLayer>]>;
 
 /// The groups with their keys, in first-appearance order.
-pub(crate) type GroupMap = Vec<(LayoutGroupKey, Vec<Arc<dyn ErasedEvaluatedLayer>>)>;
+pub(crate) type GroupMap = Vec<(LayoutGroupKey, Vec<Arc<EvaluatedLayer>>)>;
 
 /// Groups `layers` by their layout keys (including any attached feature
 /// transforms). A layer joins the first group, in group order, whose key equals
 /// its own; only groups whose keys hash alike are compared.
-pub(crate) fn group_layers_with_transforms(
-    layers: &[Arc<dyn ErasedEvaluatedLayer>],
-    transforms: &SourceTransforms,
-) -> GroupMap {
+pub(crate) fn group_layers_with_transforms(layers: &[Arc<EvaluatedLayer>], transforms: &SourceTransforms) -> GroupMap {
     let mut group_map: GroupMap = Vec::with_capacity(layers.len());
     // The first group with each key hash, and for each group the next
     // group with its key's hash.
@@ -138,7 +135,7 @@ pub(crate) fn group_layers_with_transforms(
     let mut next: Vec<Option<usize>> = Vec::with_capacity(layers.len());
 
     for layer in layers {
-        let key = create_group_key(&layer.shared_style(), transforms);
+        let key = create_group_key(&layer.style, transforms);
         let mut candidate = first.get(&key.hash).copied();
         let mut last = None;
         while let Some(index) = candidate
@@ -166,7 +163,7 @@ pub(crate) fn group_layers_with_transforms(
 
 /// Groups `layers` by their layout keys without feature transforms.
 #[cfg(test)]
-pub(crate) fn group_layers(layers: &[Arc<dyn ErasedEvaluatedLayer>]) -> GroupMap {
+pub(crate) fn group_layers(layers: &[Arc<EvaluatedLayer>]) -> GroupMap {
     group_layers_with_transforms(layers, &SourceTransforms::default())
 }
 
@@ -175,10 +172,10 @@ mod tests {
     use mln_style::conversion::{Convertible, Error};
     use mln_style::expression::Functions;
     use mln_style::filter::{Filter, convert_filter};
-    use mln_style::layer::{Layer, LayerStyle};
+    use mln_style::layer::{Layer, StyleLayerType};
 
     use super::*;
-    use crate::layer::layer_type::{EvaluatedLayer, entry};
+    use crate::layer::layer_type::entry;
     use crate::layer::render_layer::Layer as LayerType;
     use crate::tests::types::layers::{TestFeatures, TestRaster};
 
@@ -189,31 +186,29 @@ mod tests {
     }
 
     /// A `T` layer `id` of `source_layer` in "source".
-    fn layer<T: LayerType>(id: &str, source_layer: &str, filter: Option<&Filter>) -> Arc<dyn ErasedEvaluatedLayer> {
-        let mut layer =
-            Layer::new(crate::tests::registry().style(), mln_style::layer::layer_type_name::<T::Style>(), id, "source")
-                .unwrap();
+    fn layer<T: LayerType>(id: &str, source_layer: &str, filter: Option<&Filter>) -> Arc<EvaluatedLayer> {
+        let mut layer = Layer::new(crate::tests::registry().style(), T::Style::default().name(), id, "source").unwrap();
         layer.set_source_layer(source_layer);
         if let Some(filter) = filter {
             layer.set_filter(filter);
         }
-        Arc::new(EvaluatedLayer::<T::Style>::new(LayerStyle::recover(layer.style()).unwrap(), entry::<T>()))
+        Arc::new(EvaluatedLayer::new(Arc::clone(layer.style()), entry::<T>()))
     }
 
-    fn circle(id: &str, source_layer: &str, filter: Option<&Filter>) -> Arc<dyn ErasedEvaluatedLayer> {
+    fn circle(id: &str, source_layer: &str, filter: Option<&Filter>) -> Arc<EvaluatedLayer> {
         layer::<TestFeatures<mln_style::layers::Circle>>(id, source_layer, filter)
     }
 
     fn ids(groups: &GroupMap) -> Vec<Vec<String>> {
-        groups.iter().map(|(_, group)| group.iter().map(|l| l.style().base().id.clone()).collect()).collect()
+        groups.iter().map(|(_, group)| group.iter().map(|l| l.style.base().id.clone()).collect()).collect()
     }
 
     /// The grouping by comparing each key with every group's, in order.
-    fn grouped_by_comparison(layers: &[Arc<dyn ErasedEvaluatedLayer>]) -> Vec<Vec<String>> {
+    fn grouped_by_comparison(layers: &[Arc<EvaluatedLayer>]) -> Vec<Vec<String>> {
         let transforms = SourceTransforms::default();
         let mut groups: GroupMap = Vec::new();
         for layer in layers {
-            let key = create_group_key(&layer.shared_style(), &transforms);
+            let key = create_group_key(&layer.style, &transforms);
             match groups.iter_mut().find(|(k, _)| key == *k) {
                 Some((_, group)) => group.push(Arc::clone(layer)),
                 None => groups.push((key, vec![Arc::clone(layer)])),
@@ -249,7 +244,7 @@ mod tests {
     /// where the layout ignores the filter and where it doesn't.
     #[test]
     fn groups_equal_filters_that_are_not_shared() {
-        fn check(new_layer: impl Fn(&str, &str) -> Arc<dyn ErasedEvaluatedLayer>) {
+        fn check(new_layer: impl Fn(&str, &str) -> Arc<EvaluatedLayer>) {
             let layers = [
                 new_layer("a", r#"["==", ["get", "rank"], 0]"#),
                 new_layer("b", r#"["==", ["get", "rank"], 1]"#),
@@ -282,7 +277,7 @@ mod tests {
         // Each group's key hashes apart from the others.
         let transforms = SourceTransforms::default();
         let hashes: mln_style::hash::HashSet<u64> =
-            layers.iter().map(|l| create_group_key(&l.shared_style(), &transforms).hash).collect();
+            layers.iter().map(|l| create_group_key(&l.style, &transforms).hash).collect();
         assert_eq!(hashes.len(), 50);
     }
 }

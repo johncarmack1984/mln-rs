@@ -1,5 +1,0 @@
-error: a paint set has no `S::Unevaluated<T>` field
- --> tests/property_set_derive/fail/paint_unevaluated.rs:7:17
-  |
-7 |     pub groups: S::Unevaluated<Vec<String>>,
-  |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^

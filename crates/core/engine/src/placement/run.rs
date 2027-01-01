@@ -6,8 +6,8 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 use mln_style::expression::EvaluationContext;
-use mln_style::layer::{ErasedLayerStyle, layer_type_name};
-use mln_style::property::value::PropertyValue;
+use mln_style::layer::{LayerStyle, StyleLayerType};
+use mln_style::property::{PropValue, Scalar};
 use mln_style::time::Instant;
 
 use super::index::{CollisionGroups, Collisions};
@@ -19,7 +19,6 @@ use super::{
 use crate::Registry;
 use crate::camera::View;
 use crate::layer::layer_drawing::ChangedBuckets;
-use crate::layer::layer_type::EvaluatedLayer;
 use crate::layer::render_layer::{FrameSourceTiles, Layer, RenderLayer, recycle_empty};
 use crate::map::MapMode;
 use crate::placement::CollisionIndex;
@@ -62,16 +61,18 @@ struct HostedPlacement<P: Placement> {
     /// Reusable scratch buffer for per-frame `FrameTile` slices passed to
     /// [`Placement::collect`].
     frame_tiles: Vec<FrameTile<'static, P::Layer>>,
+    /// The style half of the participant's layer type.
+    style: <P::Layer as Layer>::Style,
 }
 
 /// A new participant of `P`'s type, as the engine calls it.
 pub(crate) fn participant<P: Placement>() -> Box<dyn ErasedPlacement> {
-    Box::new(HostedPlacement { participant: P::default(), frame_tiles: Vec::new() })
+    Box::new(HostedPlacement { participant: P::default(), frame_tiles: Vec::new(), style: Default::default() })
 }
 
 impl<P: Placement> ErasedPlacement for HostedPlacement<P> {
     fn layer_type(&self) -> &str {
-        layer_type_name::<<P::Layer as Layer>::Style>()
+        self.style.name()
     }
 
     fn begin_frame(&mut self) {
@@ -86,11 +87,11 @@ impl<P: Placement> ErasedPlacement for HostedPlacement<P> {
         source: Option<SourceKey>,
     ) -> bool {
         let base = layer.base();
-        let any: &dyn Any = &*base.evaluated_properties;
-        let Some(values) = any.downcast_ref::<EvaluatedLayer<<P::Layer as Layer>::Style>>() else {
+        let values = &*base.evaluated_properties;
+        if !values.style.schema().same_schema(self.style.schema()) {
             debug_assert!(false, "a layer of another type than its participant's");
             return false;
-        };
+        }
         let mut frame_tiles: Vec<FrameTile<'_, P::Layer>> = recycle_empty(std::mem::take(&mut self.frame_tiles));
         if let Some(tiles) = tiles {
             tiles.at_into::<P::Layer>(tiles.found(base.found()), &base.style.base().id, &mut frame_tiles);
@@ -152,7 +153,7 @@ struct FrameLayer {
     /// What the participant collected the layer by.
     key: usize,
     /// The layer's style, which says what collision groups it is in.
-    style: Arc<dyn ErasedLayerStyle>,
+    style: Arc<LayerStyle>,
 }
 
 /// What a frame's placement step did.
@@ -476,13 +477,13 @@ impl Placements {
 /// constants without allocating and falling back to `None` (the default group)
 /// when undefined or when expression evaluation fails.
 fn resolve_collision_groups<'a>(
-    value: Option<&'a PropertyValue<Vec<String>>>,
+    value: Option<&'a PropValue>,
     context: &EvaluationContext<'_>,
 ) -> Option<Cow<'a, [String]>> {
-    match value {
-        None | Some(PropertyValue::Undefined) => None,
-        Some(PropertyValue::Constant(groups)) => Some(Cow::Borrowed(groups.as_slice())),
-        Some(PropertyValue::Expression(expr)) => expr.try_evaluate(context).map(Cow::Owned),
+    match value? {
+        PropValue::Constant(Scalar::StringVec(groups)) => Some(Cow::Borrowed(groups.as_slice())),
+        PropValue::Expression(expr) => expr.try_evaluate(context).map(Cow::Owned),
+        _ => None,
     }
 }
 
@@ -491,7 +492,7 @@ fn resolve_collision_groups<'a>(
 /// topmost first, each with its participant, its position and its
 /// collision groups, and writes which of those collide to `collisions`.
 fn order_layers<'a>(
-    layers: impl DoubleEndedIterator<Item = (usize, usize, &'a dyn ErasedLayerStyle)> + ExactSizeIterator,
+    layers: impl DoubleEndedIterator<Item = (usize, usize, &'a LayerStyle)> + ExactSizeIterator,
     update_parameters: &UpdateParameters,
     order: &mut Vec<(usize, PlacingLayer)>,
     collisions: &mut Collisions,
@@ -575,7 +576,7 @@ impl std::ops::Deref for PlacingLayers {
 /// style, at `update_parameters`.
 #[cfg(feature = "bench")]
 pub(crate) fn placing_layers(
-    layers: &[(usize, Arc<dyn ErasedLayerStyle>)],
+    layers: &[(usize, Arc<LayerStyle>)],
     update_parameters: &UpdateParameters,
 ) -> PlacingLayers {
     let mut order = Vec::new();
@@ -595,7 +596,11 @@ pub(crate) fn place_alone<P: Placement>(
     update_parameters: &UpdateParameters,
     buckets: &dyn LaidBuckets,
 ) {
-    let mut hosted = HostedPlacement { participant: std::mem::take(participant), frame_tiles: Vec::new() };
+    let mut hosted = HostedPlacement {
+        participant: std::mem::take(participant),
+        frame_tiles: Vec::new(),
+        style: Default::default(),
+    };
     let order: Vec<(usize, PlacingLayer)> = layers.iter().rev().map(|layer| (0, *layer)).collect();
     let inputs = PlacementInputs::new(update_parameters, None);
     let prev = PlacementState::new_default();

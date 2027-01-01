@@ -14,7 +14,7 @@ use mln_style::Style;
 use mln_style::collections::VecSet;
 use mln_style::constants::EXTENT;
 use mln_style::error::Error;
-use mln_style::layer::{ErasedLayerStyle, LayerStyle};
+use mln_style::layer::LayerStyle;
 use mln_style::property::evaluation::PropertyEvaluationParameters;
 use mln_style::tile_id::CanonicalTileID;
 use mln_style::types::VisibilityType;
@@ -26,7 +26,7 @@ use crate::draw::dynamic_texture_atlas::DynamicTextureAtlas;
 use crate::draw::identity::SimpleIdentity;
 use crate::image::image_store::ImageMap;
 use crate::layer::bucket::{Bucket, ErasedBucket, LayerFeatureStates};
-use crate::layer::layer_type::{ErasedEvaluatedLayer, EvaluatedLayer};
+use crate::layer::layer_type::EvaluatedLayer;
 use crate::layer::render_layer::{Hosted, Layer, RenderLayer};
 use crate::layer::tile_layout::{Dependencies, LayoutParams, Resolved};
 use crate::map::MapMode;
@@ -152,7 +152,7 @@ impl TileLayout {
             return Err(Error::invalid_argument(format!("tile {z}/{x}/{y} shown at zoom {overscaled_z}")));
         }
         let parameters = PropertyEvaluationParameters::new(f64::from(overscaled_z));
-        let mut layers: Vec<Arc<dyn ErasedEvaluatedLayer>> = Vec::new();
+        let mut layers: Vec<Arc<EvaluatedLayer>> = Vec::new();
         for layer in style.layers() {
             let base = layer.style().base();
             if base.source != source || base.visibility == VisibilityType::None || !include(layer.style().type_name()) {
@@ -273,7 +273,7 @@ pub fn ground(
 /// The placing layers of `layers`, bottom to top, each by its key and its
 /// style, as a participant alone gets them, at `update`.
 #[must_use]
-pub fn placing_layers(layers: &[(usize, Arc<dyn ErasedLayerStyle>)], update: &UpdateParameters) -> PlacingLayers {
+pub fn placing_layers(layers: &[(usize, Arc<LayerStyle>)], update: &UpdateParameters) -> PlacingLayers {
     crate::placement::placing_layers(layers, update)
 }
 
@@ -320,10 +320,7 @@ pub fn render_tiles(ids: impl IntoIterator<Item = OverscaledTileID>, view: &View
 /// The values of a layer `style` of the type `L` at `parameters`, as the
 /// renderer evaluates them.
 #[must_use]
-pub fn evaluate<L: Layer>(
-    style: Arc<LayerStyle<L::Style>>,
-    parameters: &PropertyEvaluationParameters,
-) -> Arc<EvaluatedLayer<L::Style>> {
+pub fn evaluate<L: Layer>(style: Arc<LayerStyle>, parameters: &PropertyEvaluationParameters) -> Arc<EvaluatedLayer> {
     let mut render_layer = Hosted::<L>::new(style);
     render_layer.evaluate(parameters);
     let (_, values) = render_layer.layer_mut();

@@ -16,7 +16,6 @@ use mln_style::error::Error;
 use mln_style::expression::{EvaluationContext, GlobalStateMap, UnavailableImages, Value};
 use mln_style::feature::{GeometryCollection, GeometryTileFeature};
 use mln_style::filter::Filter;
-use mln_style::layer::{PaintSet, StyleLayerType};
 use mln_style::subdivision_granularity::SubdivisionGranularitySetting;
 use mln_style::tile_id::CanonicalTileID;
 
@@ -35,34 +34,35 @@ use crate::text::atlas::ImagePositions;
 use crate::text::glyph::{FontFaces, GlyphDependencies};
 use crate::tile::{LayerSource, OverscaledTileID, TileLayer};
 
-/// How a group of layers of the type `T` that share their layout becomes a
+/// How a group of layers of a type that share their layout becomes a
 /// tile's bucket, on a tile worker: [`new`](Self::new) selects the tile's
 /// features, and once the glyphs and images it asked for are resolved,
 /// [`build`](Self::build) makes the bucket.
-pub trait Layout<T: StyleLayerType>: Send + Sized + 'static {
+pub trait Layout: Send + Sized + 'static {
     /// The bucket the layout makes.
     type Bucket: Bucket;
 
     /// Whether the layout of `group` may ask for glyphs or images. The
     /// engine makes such a layout before it resolves them, and builds it
     /// once they are, after every other.
-    fn needs_resources(_group: &[Arc<EvaluatedLayer<T>>]) -> bool {
+    #[must_use]
+    fn needs_resources(_group: &[Arc<EvaluatedLayer>]) -> bool {
         false
     }
 
     /// The passes a layer draws this bucket in. A bucket can reveal
     /// visible content that the style alone could not predict.
-    fn render_passes(layer: &EvaluatedLayer<T>, _bucket: &Self::Bucket) -> Passes {
+    fn render_passes(layer: &EvaluatedLayer, _bucket: &Self::Bucket) -> Passes {
         layer.render_passes
     }
 
     /// Selects the features of the tile that the bucket draws.
-    fn new(cx: &mut LayoutCx<'_, T>) -> Result<Self, Error>;
+    fn new(cx: &mut LayoutCx<'_>) -> Result<Self, Error>;
 
     /// Makes the bucket of the selected features; `None` for one with
     /// nothing to draw. A feature that fails to decode fails the bucket,
     /// which the engine reports as the tile's error.
-    fn build(self, cx: &mut BuildCx<'_, T>) -> Result<Option<Self::Bucket>, Error>;
+    fn build(self, cx: &mut BuildCx<'_>) -> Result<Option<Self::Bucket>, Error>;
 }
 
 /// The layer `name` of `layers`. The worker only creates layouts for layers
@@ -93,16 +93,16 @@ pub struct LayoutParameters<'a> {
 }
 
 /// What a layout reads of its tile while it selects features.
-pub struct LayoutCx<'a, T: StyleLayerType> {
-    pub(crate) layers: &'a [Arc<EvaluatedLayer<T>>],
+pub struct LayoutCx<'a> {
+    pub(crate) layers: &'a [Arc<EvaluatedLayer>],
     pub(crate) parameters: LayoutParameters<'a>,
 }
 
-impl<'a, T: StyleLayerType> LayoutCx<'a, T> {
+impl<'a> LayoutCx<'a> {
     /// The layers of the group, its leader first, whose style the layout's
     /// layout properties and filter are.
     #[must_use]
-    pub fn layers(&self) -> &'a [Arc<EvaluatedLayer<T>>] {
+    pub fn layers(&self) -> &'a [Arc<EvaluatedLayer>] {
         self.layers
     }
 
@@ -338,8 +338,8 @@ impl Selection<'_> {
 }
 
 /// What a layout reads and writes while it builds its bucket.
-pub struct BuildCx<'a, T: StyleLayerType> {
-    pub(crate) layers: &'a [Arc<EvaluatedLayer<T>>],
+pub struct BuildCx<'a> {
+    pub(crate) layers: &'a [Arc<EvaluatedLayer>],
     pub(crate) parameters: &'a BucketParameters,
     pub(crate) first_load: bool,
     /// The tile's layers, which the group's leader names its own of.
@@ -349,16 +349,16 @@ pub struct BuildCx<'a, T: StyleLayerType> {
     pub(crate) image_dependencies: &'a mut ImageDependencies,
 }
 
-impl<'a, T: StyleLayerType> BuildCx<'a, T> {
+impl<'a> BuildCx<'a> {
     /// The layers of the group, its leader first.
     #[must_use]
-    pub fn layers(&self) -> &'a [Arc<EvaluatedLayer<T>>] {
+    pub fn layers(&self) -> &'a [Arc<EvaluatedLayer>] {
         self.layers
     }
 
     /// The group's layers by id, the first of each id kept.
     #[must_use]
-    pub fn layers_by_id(&self) -> VecMap<String, Arc<EvaluatedLayer<T>>> {
+    pub fn layers_by_id(&self) -> VecMap<String, Arc<EvaluatedLayer>> {
         layers_by_id(self.layers)
     }
 
@@ -440,10 +440,7 @@ impl<'a, T: StyleLayerType> BuildCx<'a, T> {
     /// Binders of type `P` for each layer of the group, of its evaluated
     /// paint values at the tile's zoom.
     #[must_use]
-    pub fn binders<P>(&self) -> LayerBinders<P>
-    where
-        P: PaintBinders<Paint = <T::PaintProperties as PaintSet>::PossiblyEvaluated>,
-    {
+    pub fn binders<P: PaintBinders>(&self) -> LayerBinders<P> {
         LayerBinders::new(self.layers, self.zoom())
     }
 
@@ -491,7 +488,8 @@ impl<'a, T: StyleLayerType> BuildCx<'a, T> {
 }
 
 /// The group's layers by id, the first of each id kept.
-pub fn layers_by_id<T: StyleLayerType>(group: &[Arc<EvaluatedLayer<T>>]) -> VecMap<String, Arc<EvaluatedLayer<T>>> {
+#[must_use]
+pub fn layers_by_id(group: &[Arc<EvaluatedLayer>]) -> VecMap<String, Arc<EvaluatedLayer>> {
     let mut layers = VecMap::new();
     for layer in group {
         layers.entry(layer.style.id.clone()).or_insert_with(|| Arc::clone(layer));

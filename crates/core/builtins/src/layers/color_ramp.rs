@@ -3,13 +3,20 @@
 
 use std::sync::Arc;
 
+use mln_style::PropertyEvaluationParameters;
 use mln_style::bitmap::PremultipliedImage;
+use mln_style::collections::VecSet;
 use mln_style::expression::{
-    CameraContext, Dependency, GlobalStateMap, global_state_refs_intersect, host_function_refs_intersect,
+    CameraContext, Dependency, GlobalStateMap, collect_global_state_refs, collect_host_function_refs,
+    global_state_refs_intersect, host_function_refs_intersect,
 };
-use mln_style::property::color_ramp::ColorRampPropertyValue;
+use mln_style::property::{ColorRampRef, TransitioningProperties};
 use mln_style::size::Size;
-use mln_style::{PropertyEvaluationParameters, StyleValue as _};
+
+/// The style's ramp of the paint property at `slot`.
+pub(crate) fn color_ramp(transitioning: &TransitioningProperties, slot: usize) -> ColorRampRef<'_> {
+    transitioning.get(slot).map_or_else(ColorRampRef::default, |property| property.value().as_color_ramp())
+}
 
 /// The texels of a color ramp that blends between its colors.
 pub(crate) const BLENDED_RAMP_WIDTH: u32 = 256;
@@ -18,7 +25,7 @@ pub(crate) const BLENDED_RAMP_WIDTH: u32 = 256;
 /// `heatmap-color` ramp, whose texel `i` holds the color at `i / width`;
 /// `None` where the ramp is undefined.
 pub(crate) fn color_ramp_image(
-    color_value: &ColorRampPropertyValue,
+    color_value: ColorRampRef<'_>,
     width: u32,
     global_state: Option<&GlobalStateMap>,
     camera: Option<CameraContext>,
@@ -41,7 +48,7 @@ pub(crate) fn color_ramp_image(
 /// ends, so the tiles on either side of a part's end agree there. `None`
 /// where the ramp is undefined.
 pub(crate) fn color_ramp_rows(
-    color_value: &ColorRampPropertyValue,
+    color_value: ColorRampRef<'_>,
     width: u32,
     rows: &[(f64, f64)],
     global_state: Option<&GlobalStateMap>,
@@ -78,11 +85,7 @@ impl ColorRampState {
     /// A new or changed layer always needs a new ramp; otherwise only a change
     /// to a global-state key, camera input, or host-dependent function that
     /// `ramp_value` reads invalidates it.
-    pub(crate) fn update(
-        &mut self,
-        ramp_value: &ColorRampPropertyValue,
-        parameters: &PropertyEvaluationParameters,
-    ) -> bool {
+    pub(crate) fn update(&mut self, ramp_value: ColorRampRef<'_>, parameters: &PropertyEvaluationParameters) -> bool {
         let global_state_differs = match (&self.global_state, &parameters.global_state) {
             (None, None) => false,
             (Some(a), Some(b)) => !Arc::ptr_eq(a, b),
@@ -92,17 +95,19 @@ impl ColorRampState {
         let ramp_affected = parameters.layer_changed
             || (global_state_differs
                 && deps.intersects(Dependency::GLOBAL_STATE)
-                && global_state_refs_intersect(
-                    ramp_value.global_state_refs(),
-                    parameters.changed_global_state_keys.as_deref(),
-                ))
+                && ramp_value.expression().is_some_and(|expression| {
+                    let mut refs = VecSet::new();
+                    collect_global_state_refs(expression, &mut refs);
+                    global_state_refs_intersect(Some(&refs), parameters.changed_global_state_keys.as_deref())
+                }))
             || (parameters.camera_changed && deps.intersects(Dependency::CAMERA))
             || (parameters.host_changed
                 && deps.intersects(Dependency::HOST)
-                && host_function_refs_intersect(
-                    ramp_value.host_function_refs(),
-                    parameters.invalidated_host_functions.as_deref(),
-                ));
+                && ramp_value.expression().is_some_and(|expression| {
+                    let mut refs = VecSet::new();
+                    collect_host_function_refs(expression, &mut refs);
+                    host_function_refs_intersect(Some(&refs), parameters.invalidated_host_functions.as_deref())
+                }));
         self.global_state = parameters.global_state.clone();
         self.camera = parameters.camera;
         ramp_affected

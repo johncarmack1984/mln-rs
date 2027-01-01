@@ -1,14 +1,16 @@
 use proc_macro2::{Literal, TokenStream};
 use quote::{format_ident, quote};
 
-use crate::defaults::default_expr;
+use crate::defaults::const_default;
 use crate::rust::{file, tokens};
 use crate::spec::{LayerSpec, Property, Scope};
-use crate::types::{EvaluatedType, camelize, evaluated_type, imports_for, is_color_ramp, is_data_driven, snake};
+use crate::types::{
+    EvaluatedType, camelize, evaluated_type, imports_for, is_color_ramp, is_data_driven, screaming_snake, snake,
+};
 
-/// A property's kind in `#[property(..)]`.
+/// Evaluation category of a property.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Kind {
+enum PropKind {
     Constant,
     DataDriven,
     CrossFaded,
@@ -17,146 +19,311 @@ enum Kind {
     ColorRamp,
 }
 
-impl Kind {
-    /// The kind's name in `#[property(..)]`, or `None` for `constant`, which
-    /// the attribute leaves out.
-    fn attribute(self) -> Option<&'static str> {
-        match self {
-            Kind::Constant => None,
-            Kind::DataDriven => Some("data_driven"),
-            Kind::CrossFaded => Some("cross_faded"),
-            Kind::CrossFadedDataDriven => Some("cross_faded_data_driven"),
-            Kind::CrossFadedOrDataDriven => Some("cross_faded_or_data_driven"),
-            Kind::ColorRamp => Some("color_ramp"),
-        }
-    }
-}
-
-/// The kind of a property, and its value type.
-fn kind_and_type(property: &Property, scope: Scope) -> (Kind, String) {
+fn prop_kind(property: &Property, scope: Scope) -> PropKind {
     if is_color_ramp(property) {
-        return (Kind::ColorRamp, "Color".into());
+        return PropKind::ColorRamp;
     }
-    let kind = match scope {
-        Scope::Layout if is_data_driven(property) => Kind::DataDriven,
-        Scope::Layout => Kind::Constant,
+    match scope {
+        Scope::Layout if is_data_driven(property) => PropKind::DataDriven,
+        Scope::Layout => PropKind::Constant,
         Scope::Paint => match property.property_type() {
-            Some("data-driven") => Kind::DataDriven,
+            Some("data-driven") => PropKind::DataDriven,
             Some("cross-faded-data-driven") if evaluated_type(property) == EvaluatedType::Image => {
-                Kind::CrossFadedDataDriven
+                PropKind::CrossFadedDataDriven
             }
-            Some("cross-faded-data-driven") => Kind::CrossFadedOrDataDriven,
-            Some("cross-faded") => Kind::CrossFaded,
-            _ => Kind::Constant,
+            Some("cross-faded-data-driven") => PropKind::CrossFadedOrDataDriven,
+            Some("cross-faded") => PropKind::CrossFaded,
+            _ => PropKind::Constant,
         },
-    };
-    (kind, evaluated_type(property).rust())
-}
-
-/// Whether `derive(PropertySet)` takes a value of type `t` to be
-/// interpolated: `ValueConverter::INTERPOLATED` of its Rust type.
-fn type_interpolates(t: &EvaluatedType) -> bool {
-    use mln_style::color::Color;
-    use mln_style::expression::{Formatted, Image, ValueConverter};
-    use mln_style::padding::Padding;
-    use mln_style::types::{
-        ColorArray, NumberArray, Position, Rotation, TranslateAnchorType, VariableAnchorOffsetCollection,
-    };
-
-    fn interpolates<T: ValueConverter>() -> bool {
-        T::INTERPOLATED
-    }
-
-    match t {
-        EvaluatedType::Bool => interpolates::<bool>(),
-        EvaluatedType::Float => interpolates::<f32>(),
-        EvaluatedType::Double => interpolates::<f64>(),
-        EvaluatedType::String => interpolates::<String>(),
-        EvaluatedType::Color => interpolates::<Color>(),
-        EvaluatedType::NumberArray => interpolates::<NumberArray>(),
-        EvaluatedType::ColorArray => interpolates::<ColorArray>(),
-        EvaluatedType::Padding => interpolates::<Padding>(),
-        EvaluatedType::Image => interpolates::<Image>(),
-        EvaluatedType::Formatted => interpolates::<Formatted>(),
-        EvaluatedType::VariableAnchorOffsetCollection => interpolates::<VariableAnchorOffsetCollection>(),
-        EvaluatedType::Position => interpolates::<Position>(),
-        EvaluatedType::Rotation => interpolates::<Rotation>(),
-        EvaluatedType::Enum(_) => interpolates::<TranslateAnchorType>(),
-        EvaluatedType::Array(inner, _) => type_interpolates(inner),
-        EvaluatedType::Vector(_) => interpolates::<Vec<f32>>(),
     }
 }
 
-/// Layout properties read only from `Unevaluated` (for example during
-/// placement), never evaluated into tile buckets.
+/// Layout properties read only from `LayoutValues` (not evaluated into buckets).
 const UNEVALUATED_LAYOUT: [&str; 1] = ["symbol-collision-groups"];
 
-/// A field of a set, with its `#[property(..)]`.
-fn field(property: &Property, scope: Scope) -> TokenStream {
-    // An extension's property (`<namespace>:<name>`) is a field named for
-    // what follows its namespace, and says its whole name.
-    let (namespace, unqualified) = property.name.rsplit_once(':').unzip();
-    let name = format_ident!("{}", snake(unqualified.unwrap_or(&property.name)));
-    let style_name = namespace.map(|_: &str| {
-        let style_name = &property.name;
-        quote! { name = #style_name, }
-    });
-    let (kind, t) = kind_and_type(property, scope);
-    let value_type = if kind == Kind::ColorRamp { EvaluatedType::Color } else { evaluated_type(property) };
-    let flags = [
-        ("tokens", property.flag("tokens")),
-        ("overridable", property.flag("overridable")),
-        ("elevation", property.expression_parameter("elevation")),
-    ];
-    let flags = flags.iter().filter(|(_, on)| *on).map(|(flag, _)| format_ident!("{flag}"));
-    let interpolated = (property.interpolated() != type_interpolates(&value_type)).then(|| {
-        let interpolated = property.interpolated();
-        quote! { interpolated = #interpolated, }
-    });
-    let (ty, default) = if kind == Kind::ColorRamp {
-        (quote! { S::ColorRamp }, quote! { Color::default() })
-    } else {
-        let t = tokens(&t);
-        let stage_ty = if property.flag("keyed") {
-            quote! { S::MapOf<#t> }
-        } else if scope == Scope::Layout && UNEVALUATED_LAYOUT.contains(&unqualified.unwrap_or(&property.name)) {
-            quote! { S::Unevaluated<#t> }
-        } else {
-            quote! { S::Of<#t> }
-        };
-        (stage_ty, tokens(&default_expr(property)))
+/// Enum types that fall back to variant 0 for unknown strings.
+const UNKNOWN_FALLBACK_ENUMS: [&str; 2] = ["FillExtrusionRoofShapeType", "FillExtrusionRoofOrientationType"];
+
+fn unqualified_name(property: &Property) -> &str {
+    property.name.rsplit_once(':').map_or(property.name.as_str(), |(_, u)| u)
+}
+
+/// Layer types and scopes whose unevaluated values have a typed view: those
+/// that something reads other than by the schema.
+const STYLE_VIEWS: [(&str, Scope); 10] = [
+    ("circle", Scope::Layout),
+    ("fill", Scope::Layout),
+    ("fill", Scope::Paint),
+    ("fill-extrusion", Scope::Layout),
+    ("fill-extrusion", Scope::Paint),
+    ("heatmap", Scope::Layout),
+    ("line", Scope::Layout),
+    ("line", Scope::Paint),
+    ("symbol", Scope::Layout),
+    ("symbol", Scope::Paint),
+];
+
+/// The names of the `PropertyFlags` of a property.
+fn property_flags(property: &Property, scope: Scope) -> Vec<&'static str> {
+    let kind = prop_kind(property, scope);
+    let mut flags = match kind {
+        PropKind::DataDriven => vec!["DATA_DRIVEN"],
+        PropKind::CrossFaded => vec!["CROSS_FADED"],
+        PropKind::CrossFadedDataDriven => vec!["DATA_DRIVEN", "CROSS_FADED"],
+        PropKind::CrossFadedOrDataDriven => vec!["DATA_DRIVEN", "CROSS_FADED_OR_DATA_DRIVEN"],
+        PropKind::Constant | PropKind::ColorRamp => Vec::new(),
     };
-    let kind = kind.attribute().map(|kind| {
-        let kind = format_ident!("{kind}");
-        quote! { #kind, }
+    if property.flag("tokens") {
+        flags.push("TOKENS");
+    }
+    if property.flag("overridable") {
+        flags.push("OVERRIDABLE");
+    }
+    if property.interpolated() {
+        flags.push("INTERPOLATED");
+    }
+    if property.expression_parameter("elevation") {
+        flags.push("ELEVATION");
+    }
+    if scope == Scope::Paint && kind != PropKind::ColorRamp {
+        flags.push("TRANSITIONS");
+    }
+    if property.flag("keyed") {
+        flags.extend(["IS_MAP", "PAINT_ROWS_MAP"]);
+    }
+    if is_unevaluated(property, scope) {
+        flags.push("UNEVALUATED");
+    }
+    if evaluated_type(property).enum_type().is_some_and(|name| UNKNOWN_FALLBACK_ENUMS.contains(&name)) {
+        flags.push("UNKNOWN_ENUM_FALLBACK");
+    }
+    flags
+}
+
+fn is_unevaluated(property: &Property, scope: Scope) -> bool {
+    scope == Scope::Layout && UNEVALUATED_LAYOUT.contains(&unqualified_name(property))
+}
+
+/// The `PropertySpec` constructor call for a property, adding what it names
+/// of `crate::property` to `uses`.
+fn property_spec_tokens(property: &Property, scope: Scope, uses: &mut Vec<&'static str>) -> TokenStream {
+    let name = &property.name;
+    let t = evaluated_type(property);
+    let constructor = if is_color_ramp(property) {
+        uses.extend(["ConstDefault", "ValueKind"]);
+        let scope = format_ident!("{}", scope.name());
+        quote! { PropertySpec::#scope(#name, ValueKind::ColorRamp, ConstDefault::ColorRamp) }
+    } else if let Some(enum_type) = t.enum_type() {
+        let enum_type = format_ident!("{enum_type}");
+        if matches!(t, EvaluatedType::Vector(_)) {
+            quote! { PropertySpec::layout_enum_vec(#name, #enum_type::SPEC) }
+        } else {
+            let constructor = format_ident!("{}_enum", scope.name());
+            let default = property.default().and_then(serde_json::Value::as_str).unwrap_or("undefined");
+            let default = format_ident!("{}", camelize(default));
+            quote! { PropertySpec::#constructor(#name, #enum_type::#default as u16, #enum_type::SPEC) }
+        }
+    } else {
+        uses.extend(["ConstDefault", "Scalar", "ValueKind"]);
+        let (scope, kind) = (format_ident!("{}", scope.name()), format_ident!("{}", t.value_kind()));
+        let default = const_default(property);
+        quote! { PropertySpec::#scope(#name, ValueKind::#kind, #default) }
+    };
+    let with_experimental = (t.enum_type() == Some("FillExtrusionRoofShapeType")).then(|| {
+        quote! { .with_experimental_enum_from(FillExtrusionRoofShapeType::SideHipped as u8) }
     });
+    let flags = property_flags(property, scope).into_iter().map(|flag| format_ident!("{flag}"));
+    let with_flags =
+        flags.map(|flag| quote! { PropertyFlags::#flag }).reduce(|a, b| quote! { #a.union(#b) }).map(|flags| {
+            uses.push("PropertyFlags");
+            quote! { .with_flags(#flags) }
+        });
+    quote! { #constructor #with_experimental #with_flags }
+}
+
+/// The getter of a property on its scope's view of evaluated values, adding
+/// what it names of `crate::property` to `uses`.
+fn evaluated_getter(property: &Property, scope: Scope, uses: &mut Vec<&'static str>) -> TokenStream {
+    let t = evaluated_type(property);
+    let ty = tokens(&t.rust());
+    let slot = slot_path(property, scope);
+    let value = quote! { self.values.slot(#slot) };
+    let mut view = |view: &'static str, ty: &TokenStream| {
+        uses.push(view);
+        let view = format_ident!("{view}");
+        (quote! { #view<'a, #ty> }, quote! { #view::new(#value) })
+    };
+    let (returns, body) = match (prop_kind(property, scope), &t) {
+        (PropKind::ColorRamp, _) => {
+            uses.push("ColorRampRef");
+            (quote! { ColorRampRef<'a> }, quote! { ColorRampRef::from_eval(#value) })
+        }
+        _ if property.flag("keyed") => view("PropMapView", &ty),
+        (PropKind::CrossFaded | PropKind::CrossFadedDataDriven | PropKind::CrossFadedOrDataDriven, _) => {
+            view("CrossFaded", &ty)
+        }
+        (PropKind::DataDriven, _) => view("DataDriven", &ty),
+        (PropKind::Constant, EvaluatedType::Vector(element)) if element.enum_type().is_some() => {
+            view("EnumVecView", &tokens(&element.rust()))
+        }
+        (PropKind::Constant, t) if t.is_copy() => (ty, quote! { #value.uniform_copy() }),
+        (PropKind::Constant, _) => (quote! { &'a #ty }, quote! { #value.uniform_ref() }),
+    };
+    let field = format_ident!("{}", snake(unqualified_name(property)));
     quote! {
-        #[property(#style_name #kind #(#flags,)* #interpolated default = #default)]
-        pub #name: #ty,
+        #[inline]
+        #[must_use]
+        pub fn #field(self) -> #returns {
+            #body
+        }
     }
 }
 
-/// The struct of a layer type's paint or layout properties.
-fn set(layer_type: &str, name: &str, scope: Scope, properties: &[Property]) -> TokenStream {
-    let doc = format!(" The {} properties of a {layer_type} layer.", scope.name());
-    let (scope_ident, home) = (format_ident!("{}", scope.name()), format_ident!("{}", scope.home_stage()));
+fn slot_path(property: &Property, scope: Scope) -> TokenStream {
+    let module = format_ident!("{}_slots", scope.name());
+    let slot = format_ident!("{}", screaming_snake(unqualified_name(property)));
+    quote! { #module::#slot }
+}
+
+/// A `Copy` view named `name` of `values`, a set of property values, with
+/// `getters`.
+fn view_tokens(name: &str, doc: &str, values: &TokenStream, getters: &[TokenStream]) -> TokenStream {
     let name = format_ident!("{name}");
-    let fields = properties.iter().map(|property| field(property, scope));
-    let derived = (scope == Scope::Paint && properties.iter().any(|p| p.name == "line-width")).then(|| {
-        quote! {
-            /// `line-width` at the integer zoom below.
-            #[property(integer_zoom, default = 1.0_f32, derived_from = line_width)]
-            pub line_floor_width: S::Derived<f32>,
-        }
-    });
     quote! {
         #[doc = #doc]
-        #[derive(Clone, Debug, Default, PartialEq, PropertySet)]
-        #[property_set(#scope_ident, crate = crate)]
-        pub struct #name<S: Stage = #home> {
-            #(#fields)*
-            #derived
+        #[derive(Clone, Copy, Debug)]
+        pub struct #name<'a> {
+            values: &'a #values,
         }
+
+        impl<'a> #name<'a> {
+            #[inline]
+            #[must_use]
+            pub const fn new(values: &'a #values) -> Self {
+                Self { values }
+            }
+
+            #[inline]
+            #[must_use]
+            pub const fn raw(self) -> &'a #values {
+                self.values
+            }
+
+            #(#getters)*
+        }
+    }
+}
+
+/// The view of a scope's unevaluated values, if one is read.
+fn style_view(layer: &LayerSpec, scope: Scope, uses: &mut Vec<&'static str>) -> Option<TokenStream> {
+    if !STYLE_VIEWS.contains(&(layer.kind.as_str(), scope)) {
+        return None;
+    }
+    let values = if scope == Scope::Paint { "PaintValues" } else { "LayoutValues" };
+    uses.extend(["PropValue", values]);
+    let getters: Vec<TokenStream> = layer
+        .properties(scope)
+        .iter()
+        .map(|property| {
+            let doc = format!(" The style value of `{}`.", property.name);
+            let field = format_ident!("{}", snake(unqualified_name(property)));
+            let slot = slot_path(property, scope);
+            quote! {
+                #[doc = #doc]
+                #[inline]
+                #[must_use]
+                pub fn #field(self) -> &'a PropValue {
+                    self.values.slot(#slot)
+                }
+            }
+        })
+        .collect();
+    let values = format_ident!("{values}");
+    Some(view_tokens(
+        &format!("{}{}Style", camelize(&layer.kind), camelize(scope.name())),
+        &format!(" Zero-cost typed view of a {} layer's unevaluated {} properties.", layer.kind, scope.name()),
+        &quote! { #values },
+        &getters,
+    ))
+}
+
+/// A scope's slots, schema and views, adding what they name of
+/// `crate::property` to `uses`.
+fn emit_scope(layer: &LayerSpec, scope: Scope, uses: &mut Vec<&'static str>) -> TokenStream {
+    let properties = layer.properties(scope);
+    let scope_name = scope.name();
+    let slots_mod = format_ident!("{scope_name}_slots");
+    uses.extend(["EvaluatedProperties", "PropertySetSchema", "PropertySpec"]);
+
+    let mut slot_consts = Vec::new();
+    let mut specs = Vec::new();
+    let mut getters = Vec::new();
+    for (index, property) in properties.iter().enumerate() {
+        let slot = format_ident!("{}", screaming_snake(unqualified_name(property)));
+        let index = Literal::usize_unsuffixed(index);
+        slot_consts.push(quote! { pub const #slot: usize = #index; });
+        specs.push(property_spec_tokens(property, scope, uses));
+        if !is_unevaluated(property, scope) {
+            getters.push(evaluated_getter(property, scope, uses));
+        }
+    }
+    if scope == Scope::Paint && properties.iter().any(|property| property.name == "line-width") {
+        uses.extend(["ConstDefault", "DataDriven", "PropertyFlags", "Scalar", "ValueKind"]);
+        let index = Literal::usize_unsuffixed(properties.len());
+        slot_consts.push(quote! { pub const LINE_FLOOR_WIDTH: usize = #index; });
+        specs.push(quote! {
+            PropertySpec::paint("line-floor-width", ValueKind::Float, ConstDefault::Value(Scalar::Float(1.0_f32)))
+                .with_derived_from(#slots_mod::LINE_WIDTH as u8)
+                .with_flags(
+                    PropertyFlags::DATA_DRIVEN
+                        .union(PropertyFlags::INTEGER_ZOOM)
+                        .union(PropertyFlags::INTERPOLATED)
+                        .union(PropertyFlags::TRANSITIONS)
+                )
+        });
+        getters.push(quote! {
+            /// `line-width` at the integer zoom below.
+            #[inline]
+            #[must_use]
+            pub fn line_floor_width(self) -> DataDriven<'a, f32> {
+                DataDriven::new(self.values.slot(#slots_mod::LINE_FLOOR_WIDTH))
+            }
+        });
+    }
+
+    let mut by_name: Vec<usize> = (0..properties.len()).collect();
+    by_name.sort_by_key(|&slot| properties[slot].name.as_str());
+    let by_name_count = Literal::usize_unsuffixed(by_name.len());
+    let by_name = by_name.iter().map(|&slot| Literal::u8_unsuffixed(u8::try_from(slot).expect("<= 256 props")));
+    let count = Literal::usize_unsuffixed(specs.len());
+
+    let prefix = format!("{}_{}", screaming_snake(&layer.kind), scope_name.to_ascii_uppercase());
+    let properties_static = format_ident!("{prefix}_PROPERTIES");
+    let by_name_static = format_ident!("{prefix}_BY_NAME");
+    let schema_static = format_ident!("{prefix}_SCHEMA");
+    let evaluated_view = view_tokens(
+        &format!("{}{}", camelize(&layer.kind), camelize(scope_name)),
+        &format!(" Zero-cost typed view of a {} layer's evaluated {scope_name} properties.", layer.kind),
+        &quote! { EvaluatedProperties },
+        &getters,
+    );
+    let style_view = style_view(layer, scope, uses);
+    quote! {
+        pub mod #slots_mod {
+            #(#slot_consts)*
+        }
+
+        pub(crate) static #properties_static: [PropertySpec; #count] = [
+            #(#specs,)*
+        ];
+
+        pub(crate) static #by_name_static: [u8; #by_name_count] = [#(#by_name),*];
+
+        pub static #schema_static: PropertySetSchema =
+            crate::static_property_set_schema!(&#properties_static, &#by_name_static);
+
+        #evaluated_view
+        #style_view
     }
 }
 
@@ -189,8 +356,8 @@ fn json_value_tokens(value: &serde_json::Value) -> TokenStream {
     }
 }
 
-/// `heatmap-color`'s default, which the renderer falls back to when the
-/// style leaves the property undefined.
+/// `heatmap-color`'s default, cached once and returned as a zero-cost `Copy`
+/// `ColorRampRef<'static>`.
 fn default_heatmap_color(property: &Property) -> TokenStream {
     let default = property.default().expect("heatmap-color has a default");
     assert!(default.is_array(), "heatmap-color's default is not an array");
@@ -199,57 +366,47 @@ fn default_heatmap_color(property: &Property) -> TokenStream {
         /// The default `heatmap-color`.
         #[must_use]
         #[expect(clippy::expect_used, reason = "the generated style-spec default always converts")]
-        pub fn default_heatmap_color() -> ColorRampPropertyValue {
-            let mut error = Error::default();
-            let raw_value = #default;
-            convert_color_ramp_property_value(&Convertible::from(&raw_value), &mut error, &Functions::with_builtins())
-                .expect("the heatmap-color default converts")
+        pub fn default_heatmap_color() -> ColorRampRef<'static> {
+            static DEFAULT: OnceLock<Arc<Expr>> = OnceLock::new();
+            let expr = DEFAULT.get_or_init(|| {
+                let mut error = Error::default();
+                let raw_value = #default;
+                parse_color_ramp_expr(&Convertible::from(&raw_value), &mut error, &Functions::with_builtins())
+                    .expect("the heatmap-color default converts")
+            });
+            ColorRampRef::new(Some(expr))
         }
     }
 }
 
 pub(crate) fn emit(layer: &LayerSpec) -> String {
-    let t = camelize(&layer.kind);
-    let has_layout = !layer.layout_properties.is_empty();
+    let mut uses = Vec::new();
+    let layout = (!layer.layout_properties.is_empty()).then(|| emit_scope(layer, Scope::Layout, &mut uses));
+    let paint = emit_scope(layer, Scope::Paint, &mut uses);
+    let heatmap_color = layer.paint_properties.iter().find(|p| p.name == "heatmap-color").map(default_heatmap_color);
 
-    let mut imports: Vec<String> = vec![
-        "crate::property::stage::PropertySet".into(),
-        "crate::property::stage::Stage".into(),
-        "crate::property::stage::Transitionable".into(),
-    ];
-    if has_layout {
-        imports.push("crate::property::stage::Unevaluated".into());
-    }
+    let mut imports: Vec<String> = uses.iter().map(|name| format!("crate::property::{name}")).collect();
     imports.extend(imports_for(layer.paint_properties.iter().chain(&layer.layout_properties)));
-    let heatmap_color = layer.paint_properties.iter().find(|p| p.name == "heatmap-color");
     if heatmap_color.is_some() {
         imports.extend(
             [
-                "crate::property::color_ramp::ColorRampPropertyValue",
-                "crate::property::color_ramp::convert_color_ramp_property_value",
-                "crate::expression::Functions",
+                "std::sync::Arc",
+                "std::sync::OnceLock",
                 "crate::conversion::Convertible",
                 "crate::conversion::Error",
+                "crate::expression::Expr",
+                "crate::expression::Functions",
+                "crate::property::convert::parse_color_ramp_expr",
             ]
             .map(str::to_owned),
         );
     }
-
-    let layout =
-        has_layout.then(|| set(&layer.kind, &format!("{t}LayoutProperties"), Scope::Layout, &layer.layout_properties));
-    let paint = set(&layer.kind, &format!("{t}PaintProperties"), Scope::Paint, &layer.paint_properties);
-    let heatmap_color = heatmap_color.map(default_heatmap_color);
-    file(
-        imports,
-        &quote! {
-            #layout
-            #paint
-            #heatmap_color
-        },
-    )
+    file(imports, &quote! { #layout #paint #heatmap_color })
 }
 
-fn property_info(property: &Property, scope: Scope) -> TokenStream {
+/// The row of the spec table for `property`, a call of the constructors in
+/// `table_test.rs`.
+fn spec_row(property: &Property, scope: Scope) -> TokenStream {
     let (scope, name) = (format_ident!("{}", scope.name()), &property.name);
     let flags = [
         ("data_driven", is_data_driven(property)),
@@ -259,38 +416,30 @@ fn property_info(property: &Property, scope: Scope) -> TokenStream {
         ("interpolated", property.interpolated()),
         ("elevation", property.expression_parameter("elevation")),
     ];
-    let flags = flags.iter().filter(|(_, on)| *on).map(|(flag, _)| format_ident!("{flag}"));
-    quote! { PropertyInfo::#scope(#name) #(.#flags())* }
+    let flags = flags.iter().filter(|(_, set)| *set).map(|(flag, _)| format_ident!("{flag}"));
+    quote! { #scope(#name) #(.#flags())* }
 }
 
 pub(crate) fn emit_spec_tables(layers: &[LayerSpec], light: &[Property], sky: &[Property]) -> String {
-    let mut imports = vec![
-        "crate::layer::LayerStyle".to_owned(),
-        "crate::light::Light".to_owned(),
-        "crate::property::table::Properties".to_owned(),
-        "crate::property::table::PropertyInfo".to_owned(),
-        "crate::property::table::PropertyTable".to_owned(),
-        "crate::sky::Sky".to_owned(),
-    ];
-    let mut rows: Vec<TokenStream> = layers
+    let mut imports = ["super::SpecTable", "super::layout", "super::paint"].map(str::to_owned).to_vec();
+    imports.extend(["crate::light::LIGHT_SCHEMA", "crate::sky::SKY_SCHEMA"].map(str::to_owned));
+    imports.push("crate::property::PropertySetSchema".to_owned());
+    let mut tables: Vec<TokenStream> = layers
         .iter()
         .map(|layer| {
-            let t = camelize(&layer.kind);
-            imports.push(format!("crate::layers::{t}"));
-            let (kind, t) = (&layer.kind, format_ident!("{t}"));
-            let paint = layer.paint_properties.iter().map(|p| property_info(p, Scope::Paint));
-            let layout = layer.layout_properties.iter().map(|p| property_info(p, Scope::Layout));
-            let infos = paint.chain(layout);
-            quote! { (#kind, <LayerStyle<#t> as Properties>::TABLE, &[#(#infos),*]) }
+            let module = format!("{}_layer", layer.kind.replace('-', "_"));
+            imports.push(format!("crate::layers::{module}"));
+            let (kind, module) = (&layer.kind, format_ident!("{module}"));
+            let paint = layer.paint_properties.iter().map(|p| spec_row(p, Scope::Paint));
+            let rows = paint.chain(layer.layout_properties.iter().map(|p| spec_row(p, Scope::Layout)));
+            quote! { (#kind, &#module::SCHEMA.paint, &#module::SCHEMA.layout, &[#(#rows),*]) }
         })
         .collect();
-    let light_infos = light.iter().map(|p| property_info(p, Scope::Paint));
-    rows.push(quote! { ("light", <Light as Properties>::TABLE, &[#(#light_infos),*]) });
-    let sky_infos = sky.iter().map(|p| property_info(p, Scope::Paint));
-    rows.push(quote! { ("sky", <Sky as Properties>::TABLE, &[#(#sky_infos),*]) });
-    let count = Literal::usize_unsuffixed(rows.len());
-    let table = quote! {
-        pub(super) const SPEC_TABLES: [(&str, &PropertyTable, &[PropertyInfo]); #count] = [#(#rows),*];
-    };
-    file(imports, &table)
+    for (name, schema, properties) in [("light", "LIGHT_SCHEMA", light), ("sky", "SKY_SCHEMA", sky)] {
+        let schema = format_ident!("{schema}");
+        let rows = properties.iter().map(|p| spec_row(p, Scope::Paint));
+        tables.push(quote! { (#name, &#schema, &PropertySetSchema::EMPTY, &[#(#rows),*]) });
+    }
+    let count = Literal::usize_unsuffixed(tables.len());
+    file(imports, &quote! { pub(super) static SPEC_TABLES: [SpecTable; #count] = [#(#tables),*]; })
 }

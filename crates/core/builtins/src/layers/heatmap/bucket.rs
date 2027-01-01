@@ -9,9 +9,8 @@ use mln_engine::layer::{Bucket, EvaluatedLayer, GeometryVec, Upload};
 use mln_style::constants::EXTENT;
 use mln_style::feature::{GeometryCollection, GeometryCoordinate};
 use mln_style::geometry::Point;
-use mln_style::layers::Heatmap;
-use mln_style::layers::heatmap_layer_properties::HeatmapPaintProperties;
-use mln_style::property::stage::PossiblyEvaluated;
+use mln_style::layers::heatmap_layer_properties::paint_slots;
+use mln_style::layers::{HEATMAP_PAINT_SCHEMA, HeatmapPaint};
 
 use super::MAX_HEATMAP_RADIUS;
 use super::shape::{Shape, ShapeBucket};
@@ -19,7 +18,7 @@ use crate::layers::segments::{SegmentBase, add_point_quads};
 
 mln_engine::paint_property_binders!(
     [fixed_rows]
-    pub struct HeatmapBinders for HeatmapPaintProperties<PossiblyEvaluated> {
+    pub struct HeatmapBinders for HeatmapPaint {
         heatmap_radius: PaintPropertyBinder<f32> => ["radius"],
         heatmap_weight: PaintPropertyBinder<f32> => ["weight"],
     }
@@ -78,13 +77,14 @@ impl HeatmapBucket {
 
     /// How far outside a feature a query for `layer` still hits it, from
     /// the layer's current values and the bucket's statistics of them.
-    pub(crate) fn query_radius(&self, layer: &EvaluatedLayer<Heatmap>) -> f32 {
+    pub(crate) fn query_radius(&self, layer: &EvaluatedLayer) -> f32 {
         let max = [&self.paint_property_binders, &self.lines, &self.polygons]
             .into_iter()
             .filter_map(|group| group.get(&layer.style.id)?.heatmap_radius.statistics.max())
             .reduce(f32::max);
         let radius = max.unwrap_or_else(|| {
-            layer.paint.heatmap_radius.constant_or(&HeatmapPaintProperties::default_heatmap_radius())
+            let radius = HeatmapPaint::new(&layer.paint).heatmap_radius().constant();
+            radius.unwrap_or_else(|| HEATMAP_PAINT_SCHEMA.default_value(paint_slots::HEATMAP_RADIUS))
         });
         let min = if self.shapes.is_empty() { 0.0 } else { 1.0 };
         radius.clamp(min, MAX_HEATMAP_RADIUS)
@@ -163,18 +163,15 @@ mod tests {
     use mln_style::crs::WorldMapping;
     use mln_style::feature::Value;
     use mln_style::geometry::FeatureType;
-    use mln_style::layer::{LayerStyle, convert_layer};
-    use mln_style::layers::Heatmap;
-    use mln_style::layers::heatmap_layer_properties::HeatmapPaintProperties;
-    use mln_style::property::evaluated::Evaluated;
-    use mln_style::property::stage::PossiblyEvaluated;
+    use mln_style::layer::convert_layer;
+    use mln_style::property::evaluation::PropertyEvaluationParameters;
     use mln_style::tile_id::CanonicalTileID;
 
     use super::HeatmapBucket;
     use crate::layers::heatmap::shape::{Shape, ShapeBucket};
     use crate::layers::test_support::{TestFeature, collection};
 
-    fn heatmap_layer(radius_json: &mln_wire::json::Value) -> Arc<EvaluatedLayer<Heatmap>> {
+    fn heatmap_layer(radius_json: &mln_wire::json::Value) -> Arc<EvaluatedLayer> {
         let json = mln_wire::json!({
             "type": "heatmap",
             "id": "heat",
@@ -184,27 +181,10 @@ mod tests {
         let mut error = ConversionError::default();
         let layer = convert_layer(crate::registry().style(), &Convertible::from(&json), &mut error)
             .unwrap_or_else(|| panic!("{}", error.message));
-        let style = LayerStyle::<Heatmap>::recover(layer.style()).expect("a heatmap layer");
-        let heatmap_radius = match style.paint.heatmap_radius.value.as_expression() {
-            Some(expression) => Evaluated::PerFeature {
-                expression: expression.clone(),
-                default: HeatmapPaintProperties::default_heatmap_radius(),
-            },
-            None => Evaluated::Constant(
-                style
-                    .paint
-                    .heatmap_radius
-                    .value
-                    .as_constant()
-                    .copied()
-                    .unwrap_or_else(HeatmapPaintProperties::default_heatmap_radius),
-            ),
-        };
-        let evaluated = HeatmapPaintProperties::<PossiblyEvaluated> {
-            heatmap_radius,
-            ..HeatmapPaintProperties::<PossiblyEvaluated>::default()
-        };
-        Arc::new(EvaluatedLayer::<Heatmap>::with_paint(
+        let style = Arc::clone(layer.style());
+        let evaluated =
+            style.untransitioned_paint().evaluate(&style.schema().paint, &PropertyEvaluationParameters::new(10.0));
+        Arc::new(EvaluatedLayer::with_paint(
             style,
             evaluated,
             crate::registry().layer_type("heatmap").expect("the heatmap layer type"),

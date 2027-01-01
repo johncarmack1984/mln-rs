@@ -9,6 +9,7 @@ use mln_gfx::gpu::{DepthStencilAttachment, Gpu, Scissor, StoreOp, TargetFormats,
 use mln_gfx::shaders::layer_ubo::ProjectionUBO;
 use mln_gfx::texture2d::SamplerState;
 use mln_gfx::types::{CompareFunction, TextureFilterType, TextureWrapType};
+use mln_style::light::LightPaint;
 
 use super::fit::{ShadowFit, ShadowFrameReceiver, ShadowParams, ShadowTileReceiver};
 use crate::camera::View;
@@ -16,7 +17,6 @@ use crate::draw::context::Context;
 use crate::draw::identity::SimpleIdentity;
 use crate::draw::projection::TileTransform;
 use crate::draw::store::{Texture, TextureKey};
-use crate::render::light::EvaluatedLight;
 use crate::render::paint_parameters::OpenPass;
 use crate::render::terrain::TerrainElevation;
 use crate::tile::UnwrappedTileID;
@@ -186,7 +186,7 @@ impl ShadowPass {
         &mut self,
         context: &mut Context,
         view: &View,
-        light: &EvaluatedLight,
+        light: LightPaint<'_>,
         proj_matrix: &DMat4,
         renderable_size: Size,
         ground: Option<&TerrainElevation>,
@@ -358,8 +358,8 @@ mod tests {
 
     use mln_style::PropertyEvaluationParameters;
     use mln_style::geo::LatLng;
-    use mln_style::light::Light;
-    use mln_style::property::value::PropertyValue;
+    use mln_style::light::{Light, slots};
+    use mln_style::property::{EvaluatedProperties, PropValue};
     use mln_style::size::Size as StyleSize;
     use mln_style::types::{LightAnchorType, Position};
 
@@ -383,15 +383,21 @@ mod tests {
         (view, proj)
     }
 
-    fn eval_light(intensity: f32, shadow_intensity: f32) -> EvaluatedLight {
+    fn eval_light(intensity: f32, shadow_intensity: f32) -> EvaluatedProperties {
         let mut light = Light::new();
-        light.properties.anchor.value = PropertyValue::Constant(LightAnchorType::Map);
-        light.properties.position.value = PropertyValue::Constant(Position::new([1.5, 250.0, 50.0]));
-        light.properties.intensity.value = PropertyValue::Constant(intensity);
-        light.properties.shadow_intensity.value = PropertyValue::Constant(shadow_intensity);
+        for (slot, value) in [
+            (slots::ANCHOR, PropValue::constant(LightAnchorType::Map)),
+            (slots::POSITION, PropValue::constant(Position::new([1.5, 250.0, 50.0]))),
+            (slots::INTENSITY, PropValue::constant(intensity)),
+            (slots::SHADOW_INTENSITY, PropValue::constant(shadow_intensity)),
+        ] {
+            if let Some(target) = light.properties.get_mut(slot) {
+                target.value = value;
+            }
+        }
         let mut render_light = RenderLight::new(Arc::new(light));
         render_light.evaluate(&PropertyEvaluationParameters::new(16.0));
-        render_light.evaluated().clone()
+        render_light.evaluated().raw().clone()
     }
 
     #[test]
@@ -403,8 +409,9 @@ mod tests {
 
         // shadow-intensity == 0
         let light = eval_light(0.5, 0.0);
+        let light = LightPaint::new(&light);
         assert!(
-            pass.update(&mut context, &view, &light, &proj, Size::new(1024, 1024), None, (0.0, 30.0), true, true)
+            pass.update(&mut context, &view, light, &proj, Size::new(1024, 1024), None, (0.0, 30.0), true, true)
                 .is_none()
         );
         assert!(pass.targets().is_none());
@@ -412,16 +419,18 @@ mod tests {
 
         // light.intensity == 0
         let light = eval_light(0.0, 1.0);
+        let light = LightPaint::new(&light);
         assert!(
-            pass.update(&mut context, &view, &light, &proj, Size::new(1024, 1024), None, (0.0, 30.0), true, true)
+            pass.update(&mut context, &view, light, &proj, Size::new(1024, 1024), None, (0.0, 30.0), true, true)
                 .is_none()
         );
         assert!(pass.pass(&mut gpu, &mut context).is_none());
 
         // No caster layer (`enabled == false`)
         let light = eval_light(0.6, 1.0);
+        let light = LightPaint::new(&light);
         assert!(
-            pass.update(&mut context, &view, &light, &proj, Size::new(1024, 1024), None, (0.0, 30.0), false, false)
+            pass.update(&mut context, &view, light, &proj, Size::new(1024, 1024), None, (0.0, 30.0), false, false)
                 .is_none()
         );
         assert!(pass.pass(&mut gpu, &mut context).is_none());
@@ -435,11 +444,12 @@ mod tests {
         let mut context = Context::new(*gpu.caps());
         let mut pass = ShadowPass::default();
         let light = eval_light(0.6, 1.0);
+        let light = LightPaint::new(&light);
 
         // Small viewport -> 1024 + 512 cascaded atlas
         let (view_sm, proj_sm) = test_view(256, 256);
         let frame_sm = pass
-            .update(&mut context, &view_sm, &light, &proj_sm, Size::new(256, 256), None, (0.0, 30.0), true, true)
+            .update(&mut context, &view_sm, light, &proj_sm, Size::new(256, 256), None, (0.0, 30.0), true, true)
             .expect("active shadow");
         assert_eq!(frame_sm.params().texel_size, 1.0 / SMALL_MAP_SIZE as f32);
         let open = pass.pass(&mut gpu, &mut context).expect("shadow pass");
@@ -448,14 +458,14 @@ mod tests {
 
         // Narrow high-density screen -> compact 1536 + 768 atlas
         let (phone, proj_phone) = test_view(390, 844);
-        pass.update(&mut context, &phone, &light, &proj_phone, Size::new(1170, 2532), None, (0.0, 30.0), true, true);
+        pass.update(&mut context, &phone, light, &proj_phone, Size::new(1170, 2532), None, (0.0, 30.0), true, true);
         let open = pass.pass(&mut gpu, &mut context).expect("shadow pass");
         assert_eq!(open.size, Size::new(COMPACT_MAP_SIZE * 3 / 2, COMPACT_MAP_SIZE));
 
         // Full viewport -> 2048 + 1024 cascaded atlas
         let (view_lg, proj_lg) = test_view(1024, 768);
         let frame_lg = pass
-            .update(&mut context, &view_lg, &light, &proj_lg, Size::new(1024, 768), None, (0.0, 30.0), true, true)
+            .update(&mut context, &view_lg, light, &proj_lg, Size::new(1024, 768), None, (0.0, 30.0), true, true)
             .expect("active shadow");
         assert_eq!(frame_lg.params().texel_size, 1.0 / DEFAULT_MAP_SIZE as f32);
         let open = pass.pass(&mut gpu, &mut context).expect("shadow pass");
@@ -466,8 +476,9 @@ mod tests {
         drop(frame_sm);
         drop(frame_lg);
         let off = eval_light(0.6, 0.0);
+        let off = LightPaint::new(&off);
         assert!(
-            pass.update(&mut context, &view_lg, &off, &proj_lg, Size::new(1024, 768), None, (0.0, 30.0), true, true)
+            pass.update(&mut context, &view_lg, off, &proj_lg, Size::new(1024, 768), None, (0.0, 30.0), true, true)
                 .is_none()
         );
         assert!(pass.targets().is_none());
@@ -484,8 +495,9 @@ mod tests {
         let mut pass = ShadowPass::default();
         let (view, proj) = test_view(800, 600);
         let light = eval_light(0.6, 1.0);
+        let light = LightPaint::new(&light);
         let mut draws = |pass: &mut ShadowPass, group, side, terrain| {
-            pass.update(&mut context, &view, &light, &proj, Size::new(side, side), None, (0.0, 100.0), true, true);
+            pass.update(&mut context, &view, light, &proj, Size::new(side, side), None, (0.0, 100.0), true, true);
             pass.set_casters(terrain, vec![group]);
             let needed = pass.pass(&mut gpu, &mut context).is_some();
             if needed {
@@ -515,12 +527,13 @@ mod tests {
         let mut context = Context::new(*gpu.caps());
         let mut pass = ShadowPass::default();
         let light = eval_light(0.6, 1.0);
+        let light = LightPaint::new(&light);
         let (view_sm, proj_sm) = test_view(256, 256);
         let (view_lg, proj_lg) = test_view(1024, 768);
 
         // First empty frame must clear the newly allocated texture.
         assert!(
-            pass.update(&mut context, &view_sm, &light, &proj_sm, Size::new(256, 256), None, (0.0, 30.0), true, true)
+            pass.update(&mut context, &view_sm, light, &proj_sm, Size::new(256, 256), None, (0.0, 30.0), true, true)
                 .is_some()
         );
         pass.set_casters(None, Vec::new());
@@ -530,7 +543,7 @@ mod tests {
 
         // Subsequent steady-state empty frames skip the depth pass completely.
         assert!(
-            pass.update(&mut context, &view_sm, &light, &proj_sm, Size::new(256, 256), None, (0.0, 30.0), true, true)
+            pass.update(&mut context, &view_sm, light, &proj_sm, Size::new(256, 256), None, (0.0, 30.0), true, true)
                 .is_some()
         );
         pass.set_casters(None, Vec::new());
@@ -538,7 +551,7 @@ mod tests {
 
         // Recreating the texture at a new size forces one clear again.
         assert!(
-            pass.update(&mut context, &view_lg, &light, &proj_lg, Size::new(1024, 768), None, (0.0, 30.0), true, true)
+            pass.update(&mut context, &view_lg, light, &proj_lg, Size::new(1024, 768), None, (0.0, 30.0), true, true)
                 .is_some()
         );
         pass.set_casters(None, Vec::new());
@@ -546,7 +559,7 @@ mod tests {
         pass.finish_pass();
 
         assert!(
-            pass.update(&mut context, &view_lg, &light, &proj_lg, Size::new(1024, 768), None, (0.0, 30.0), true, true)
+            pass.update(&mut context, &view_lg, light, &proj_lg, Size::new(1024, 768), None, (0.0, 30.0), true, true)
                 .is_some()
         );
         pass.set_casters(None, Vec::new());
@@ -555,7 +568,7 @@ mod tests {
         // Failed submit invalidates the cleared-empty state.
         pass.invalidate();
         assert!(
-            pass.update(&mut context, &view_lg, &light, &proj_lg, Size::new(1024, 768), None, (0.0, 30.0), true, true)
+            pass.update(&mut context, &view_lg, light, &proj_lg, Size::new(1024, 768), None, (0.0, 30.0), true, true)
                 .is_some()
         );
         pass.set_casters(None, Vec::new());
@@ -564,7 +577,7 @@ mod tests {
 
         // Drawing casters dirties the texture, so the next empty frame clears once.
         assert!(
-            pass.update(&mut context, &view_lg, &light, &proj_lg, Size::new(1024, 768), None, (0.0, 30.0), true, true)
+            pass.update(&mut context, &view_lg, light, &proj_lg, Size::new(1024, 768), None, (0.0, 30.0), true, true)
                 .is_some()
         );
         pass.set_casters(Some(1), Vec::new());
@@ -573,7 +586,7 @@ mod tests {
         pass.finish_pass();
 
         assert!(
-            pass.update(&mut context, &view_lg, &light, &proj_lg, Size::new(1024, 768), None, (0.0, 30.0), true, true)
+            pass.update(&mut context, &view_lg, light, &proj_lg, Size::new(1024, 768), None, (0.0, 30.0), true, true)
                 .is_some()
         );
         pass.set_casters(None, Vec::new());
@@ -581,7 +594,7 @@ mod tests {
         pass.finish_pass();
 
         assert!(
-            pass.update(&mut context, &view_lg, &light, &proj_lg, Size::new(1024, 768), None, (0.0, 30.0), true, true)
+            pass.update(&mut context, &view_lg, light, &proj_lg, Size::new(1024, 768), None, (0.0, 30.0), true, true)
                 .is_some()
         );
         pass.set_casters(None, Vec::new());

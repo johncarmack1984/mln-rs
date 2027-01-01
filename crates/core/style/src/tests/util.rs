@@ -78,11 +78,6 @@ pub(crate) fn new_layer(kind: &str, id: &str, source: &str) -> crate::layer::Lay
     crate::layer::Layer::new(&crate::StyleRegistry::with_builtins(), kind, id, source).unwrap()
 }
 
-/// The style data of `layer`, a `T` layer.
-pub(crate) fn style_of<T: crate::layer::StyleLayerType>(layer: &crate::layer::Layer) -> &crate::layer::LayerStyle<T> {
-    crate::layer::LayerStyle::recover_ref(&**layer.style()).unwrap()
-}
-
 impl crate::Style {
     /// Replaces the style with the one `json` describes, as a map's loader
     /// does; a document that doesn't parse leaves the style as it was.

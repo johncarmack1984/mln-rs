@@ -96,7 +96,5 @@ fn removing_a_pattern_with_a_transition_preserves_crossfade() {
     let cleared = Arc::new(cleared);
     run(&cleared, 3.5, start + Duration::from_millis(100));
     let evaluated = renderer.renderer.layer_evaluated("background").expect("background layer");
-    let evaluated: &dyn std::any::Any = evaluated.as_ref();
-    let evaluated = evaluated.downcast_ref::<crate::layer::EvaluatedLayer<mln_style::layers::Background>>().unwrap();
     assert!(evaluated.crossfade.from_scale > 0.0 && evaluated.crossfade.to_scale > 0.0, "{:?}", evaluated.crossfade);
 }

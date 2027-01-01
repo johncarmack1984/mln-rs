@@ -2,41 +2,267 @@
 // (tools/style-codegen/v8.json). Do not edit.
 
 use crate::color::Color;
-use crate::property::stage::{PropertySet, Stage, Transitionable, Unevaluated};
+use crate::property::{
+    ConstDefault, DataDriven, EvaluatedProperties, LayoutValues, PropValue,
+    PropertyFlags, PropertySetSchema, PropertySpec, Scalar, ValueKind,
+};
 use crate::types::{AlignmentType, CirclePitchScaleType, TranslateAnchorType};
-/// The layout properties of a circle layer.
-#[derive(Clone, Debug, Default, PartialEq, PropertySet)]
-#[property_set(layout, crate = crate)]
-pub struct CircleLayoutProperties<S: Stage = Unevaluated> {
-    #[property(data_driven, interpolated = false, default = 0.0_f32)]
-    pub circle_sort_key: S::Of<f32>,
+pub mod layout_slots {
+    pub const CIRCLE_SORT_KEY: usize = 0;
 }
-/// The paint properties of a circle layer.
-#[derive(Clone, Debug, Default, PartialEq, PropertySet)]
-#[property_set(paint, crate = crate)]
-pub struct CirclePaintProperties<S: Stage = Transitionable> {
-    #[property(data_driven, default = 0.0_f32)]
-    pub circle_blur: S::Of<f32>,
-    #[property(data_driven, default = Color::black())]
-    pub circle_color: S::Of<Color>,
-    #[property(data_driven, default = 1.0_f32)]
-    pub circle_opacity: S::Of<f32>,
-    #[property(default = AlignmentType::Viewport)]
-    pub circle_pitch_alignment: S::Of<AlignmentType>,
-    #[property(default = CirclePitchScaleType::Map)]
-    pub circle_pitch_scale: S::Of<CirclePitchScaleType>,
-    #[property(data_driven, default = 5.0_f32)]
-    pub circle_radius: S::Of<f32>,
-    #[property(data_driven, default = Color::black())]
-    pub circle_stroke_color: S::Of<Color>,
-    #[property(data_driven, default = 1.0_f32)]
-    pub circle_stroke_opacity: S::Of<f32>,
-    #[property(data_driven, default = 0.0_f32)]
-    pub circle_stroke_width: S::Of<f32>,
-    #[property(default = [0.0_f32, 0.0_f32])]
-    pub circle_translate: S::Of<[f32; 2]>,
-    #[property(default = TranslateAnchorType::Map)]
-    pub circle_translate_anchor: S::Of<TranslateAnchorType>,
-    #[property(name = "org.maplibre.mlnrs:circle-lighting-mix", default = 0.0_f32)]
-    pub circle_lighting_mix: S::Of<f32>,
+pub(crate) static CIRCLE_LAYOUT_PROPERTIES: [PropertySpec; 1] = [
+    PropertySpec::layout(
+            "circle-sort-key",
+            ValueKind::Float,
+            ConstDefault::Value(Scalar::Float(0.0_f32)),
+        )
+        .with_flags(PropertyFlags::DATA_DRIVEN),
+];
+pub(crate) static CIRCLE_LAYOUT_BY_NAME: [u8; 1] = [0];
+pub static CIRCLE_LAYOUT_SCHEMA: PropertySetSchema = crate::static_property_set_schema!(
+    & CIRCLE_LAYOUT_PROPERTIES, & CIRCLE_LAYOUT_BY_NAME
+);
+/// Zero-cost typed view of a circle layer's evaluated layout properties.
+#[derive(Clone, Copy, Debug)]
+pub struct CircleLayout<'a> {
+    values: &'a EvaluatedProperties,
+}
+impl<'a> CircleLayout<'a> {
+    #[inline]
+    #[must_use]
+    pub const fn new(values: &'a EvaluatedProperties) -> Self {
+        Self { values }
+    }
+    #[inline]
+    #[must_use]
+    pub const fn raw(self) -> &'a EvaluatedProperties {
+        self.values
+    }
+    #[inline]
+    #[must_use]
+    pub fn circle_sort_key(self) -> DataDriven<'a, f32> {
+        DataDriven::new(self.values.slot(layout_slots::CIRCLE_SORT_KEY))
+    }
+}
+/// Zero-cost typed view of a circle layer's unevaluated layout properties.
+#[derive(Clone, Copy, Debug)]
+pub struct CircleLayoutStyle<'a> {
+    values: &'a LayoutValues,
+}
+impl<'a> CircleLayoutStyle<'a> {
+    #[inline]
+    #[must_use]
+    pub const fn new(values: &'a LayoutValues) -> Self {
+        Self { values }
+    }
+    #[inline]
+    #[must_use]
+    pub const fn raw(self) -> &'a LayoutValues {
+        self.values
+    }
+    /// The style value of `circle-sort-key`.
+    #[inline]
+    #[must_use]
+    pub fn circle_sort_key(self) -> &'a PropValue {
+        self.values.slot(layout_slots::CIRCLE_SORT_KEY)
+    }
+}
+pub mod paint_slots {
+    pub const CIRCLE_BLUR: usize = 0;
+    pub const CIRCLE_COLOR: usize = 1;
+    pub const CIRCLE_OPACITY: usize = 2;
+    pub const CIRCLE_PITCH_ALIGNMENT: usize = 3;
+    pub const CIRCLE_PITCH_SCALE: usize = 4;
+    pub const CIRCLE_RADIUS: usize = 5;
+    pub const CIRCLE_STROKE_COLOR: usize = 6;
+    pub const CIRCLE_STROKE_OPACITY: usize = 7;
+    pub const CIRCLE_STROKE_WIDTH: usize = 8;
+    pub const CIRCLE_TRANSLATE: usize = 9;
+    pub const CIRCLE_TRANSLATE_ANCHOR: usize = 10;
+    pub const CIRCLE_LIGHTING_MIX: usize = 11;
+}
+pub(crate) static CIRCLE_PAINT_PROPERTIES: [PropertySpec; 12] = [
+    PropertySpec::paint(
+            "circle-blur",
+            ValueKind::Float,
+            ConstDefault::Value(Scalar::Float(0f32)),
+        )
+        .with_flags(
+            PropertyFlags::DATA_DRIVEN
+                .union(PropertyFlags::INTERPOLATED)
+                .union(PropertyFlags::TRANSITIONS),
+        ),
+    PropertySpec::paint(
+            "circle-color",
+            ValueKind::Color,
+            ConstDefault::Value(Scalar::Color(Color::black())),
+        )
+        .with_flags(
+            PropertyFlags::DATA_DRIVEN
+                .union(PropertyFlags::INTERPOLATED)
+                .union(PropertyFlags::TRANSITIONS),
+        ),
+    PropertySpec::paint(
+            "circle-opacity",
+            ValueKind::Float,
+            ConstDefault::Value(Scalar::Float(1f32)),
+        )
+        .with_flags(
+            PropertyFlags::DATA_DRIVEN
+                .union(PropertyFlags::INTERPOLATED)
+                .union(PropertyFlags::TRANSITIONS),
+        ),
+    PropertySpec::paint_enum(
+            "circle-pitch-alignment",
+            AlignmentType::Viewport as u16,
+            AlignmentType::SPEC,
+        )
+        .with_flags(PropertyFlags::TRANSITIONS),
+    PropertySpec::paint_enum(
+            "circle-pitch-scale",
+            CirclePitchScaleType::Map as u16,
+            CirclePitchScaleType::SPEC,
+        )
+        .with_flags(PropertyFlags::TRANSITIONS),
+    PropertySpec::paint(
+            "circle-radius",
+            ValueKind::Float,
+            ConstDefault::Value(Scalar::Float(5f32)),
+        )
+        .with_flags(
+            PropertyFlags::DATA_DRIVEN
+                .union(PropertyFlags::INTERPOLATED)
+                .union(PropertyFlags::TRANSITIONS),
+        ),
+    PropertySpec::paint(
+            "circle-stroke-color",
+            ValueKind::Color,
+            ConstDefault::Value(Scalar::Color(Color::black())),
+        )
+        .with_flags(
+            PropertyFlags::DATA_DRIVEN
+                .union(PropertyFlags::INTERPOLATED)
+                .union(PropertyFlags::TRANSITIONS),
+        ),
+    PropertySpec::paint(
+            "circle-stroke-opacity",
+            ValueKind::Float,
+            ConstDefault::Value(Scalar::Float(1f32)),
+        )
+        .with_flags(
+            PropertyFlags::DATA_DRIVEN
+                .union(PropertyFlags::INTERPOLATED)
+                .union(PropertyFlags::TRANSITIONS),
+        ),
+    PropertySpec::paint(
+            "circle-stroke-width",
+            ValueKind::Float,
+            ConstDefault::Value(Scalar::Float(0f32)),
+        )
+        .with_flags(
+            PropertyFlags::DATA_DRIVEN
+                .union(PropertyFlags::INTERPOLATED)
+                .union(PropertyFlags::TRANSITIONS),
+        ),
+    PropertySpec::paint(
+            "circle-translate",
+            ValueKind::Vec2,
+            ConstDefault::Value(Scalar::Vec2([0f32, 0f32])),
+        )
+        .with_flags(PropertyFlags::INTERPOLATED.union(PropertyFlags::TRANSITIONS)),
+    PropertySpec::paint_enum(
+            "circle-translate-anchor",
+            TranslateAnchorType::Map as u16,
+            TranslateAnchorType::SPEC,
+        )
+        .with_flags(PropertyFlags::TRANSITIONS),
+    PropertySpec::paint(
+            "org.maplibre.mlnrs:circle-lighting-mix",
+            ValueKind::Float,
+            ConstDefault::Value(Scalar::Float(0f32)),
+        )
+        .with_flags(PropertyFlags::INTERPOLATED.union(PropertyFlags::TRANSITIONS)),
+];
+pub(crate) static CIRCLE_PAINT_BY_NAME: [u8; 12] = [
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11,
+];
+pub static CIRCLE_PAINT_SCHEMA: PropertySetSchema = crate::static_property_set_schema!(
+    & CIRCLE_PAINT_PROPERTIES, & CIRCLE_PAINT_BY_NAME
+);
+/// Zero-cost typed view of a circle layer's evaluated paint properties.
+#[derive(Clone, Copy, Debug)]
+pub struct CirclePaint<'a> {
+    values: &'a EvaluatedProperties,
+}
+impl<'a> CirclePaint<'a> {
+    #[inline]
+    #[must_use]
+    pub const fn new(values: &'a EvaluatedProperties) -> Self {
+        Self { values }
+    }
+    #[inline]
+    #[must_use]
+    pub const fn raw(self) -> &'a EvaluatedProperties {
+        self.values
+    }
+    #[inline]
+    #[must_use]
+    pub fn circle_blur(self) -> DataDriven<'a, f32> {
+        DataDriven::new(self.values.slot(paint_slots::CIRCLE_BLUR))
+    }
+    #[inline]
+    #[must_use]
+    pub fn circle_color(self) -> DataDriven<'a, Color> {
+        DataDriven::new(self.values.slot(paint_slots::CIRCLE_COLOR))
+    }
+    #[inline]
+    #[must_use]
+    pub fn circle_opacity(self) -> DataDriven<'a, f32> {
+        DataDriven::new(self.values.slot(paint_slots::CIRCLE_OPACITY))
+    }
+    #[inline]
+    #[must_use]
+    pub fn circle_pitch_alignment(self) -> AlignmentType {
+        self.values.slot(paint_slots::CIRCLE_PITCH_ALIGNMENT).uniform_copy()
+    }
+    #[inline]
+    #[must_use]
+    pub fn circle_pitch_scale(self) -> CirclePitchScaleType {
+        self.values.slot(paint_slots::CIRCLE_PITCH_SCALE).uniform_copy()
+    }
+    #[inline]
+    #[must_use]
+    pub fn circle_radius(self) -> DataDriven<'a, f32> {
+        DataDriven::new(self.values.slot(paint_slots::CIRCLE_RADIUS))
+    }
+    #[inline]
+    #[must_use]
+    pub fn circle_stroke_color(self) -> DataDriven<'a, Color> {
+        DataDriven::new(self.values.slot(paint_slots::CIRCLE_STROKE_COLOR))
+    }
+    #[inline]
+    #[must_use]
+    pub fn circle_stroke_opacity(self) -> DataDriven<'a, f32> {
+        DataDriven::new(self.values.slot(paint_slots::CIRCLE_STROKE_OPACITY))
+    }
+    #[inline]
+    #[must_use]
+    pub fn circle_stroke_width(self) -> DataDriven<'a, f32> {
+        DataDriven::new(self.values.slot(paint_slots::CIRCLE_STROKE_WIDTH))
+    }
+    #[inline]
+    #[must_use]
+    pub fn circle_translate(self) -> [f32; 2] {
+        self.values.slot(paint_slots::CIRCLE_TRANSLATE).uniform_copy()
+    }
+    #[inline]
+    #[must_use]
+    pub fn circle_translate_anchor(self) -> TranslateAnchorType {
+        self.values.slot(paint_slots::CIRCLE_TRANSLATE_ANCHOR).uniform_copy()
+    }
+    #[inline]
+    #[must_use]
+    pub fn circle_lighting_mix(self) -> f32 {
+        self.values.slot(paint_slots::CIRCLE_LIGHTING_MIX).uniform_copy()
+    }
 }

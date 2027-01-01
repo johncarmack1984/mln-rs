@@ -7,15 +7,12 @@ use mln_engine::layer::{
     Bucket as _, BucketGeometry, EvaluatedLayer, Upload, bucket_indexes, bucket_vertices, derived_vertices,
 };
 use mln_engine::text::atlas::ImagePositions;
+use mln_style::PropertyEvaluationParameters;
 use mln_style::conversion::{Convertible, Error as ConversionError};
 use mln_style::crs::WorldMapping;
 use mln_style::feature::Value;
 use mln_style::geometry::FeatureType;
-use mln_style::layer::{LayerStyle, convert_layer};
-use mln_style::layers::Fill;
-use mln_style::layers::fill_layer_properties::FillPaintProperties;
-use mln_style::property::evaluated::Evaluated;
-use mln_style::property::stage::PossiblyEvaluated;
+use mln_style::layer::convert_layer;
 use mln_style::subdivision_granularity::SubdivisionGranularitySetting;
 use mln_style::tile_id::CanonicalTileID;
 
@@ -30,16 +27,11 @@ fn data_driven_fill_bucket(fill_color: &mln_wire::json::Value) -> FillBucket {
     let mut error = ConversionError::default();
     let layer = convert_layer(crate::registry().style(), &Convertible::from(&json), &mut error)
         .unwrap_or_else(|| panic!("{}", error.message));
-    let style = LayerStyle::<Fill>::recover_ref(&**layer.style()).expect("a fill layer");
-    let evaluated = FillPaintProperties::<PossiblyEvaluated> {
-        fill_color: Evaluated::PerFeature {
-            expression: style.paint.fill_color.value.as_expression().expect("an expression").clone(),
-            default: FillPaintProperties::default_fill_color(),
-        },
-        ..FillPaintProperties::<PossiblyEvaluated>::default()
-    };
-    let properties = Arc::new(EvaluatedLayer::<Fill>::with_paint(
-        LayerStyle::recover(layer.style()).unwrap(),
+    let style = Arc::clone(layer.style());
+    let evaluated =
+        style.untransitioned_paint().evaluate(&style.schema().paint, &PropertyEvaluationParameters::new(5.0));
+    let properties = Arc::new(EvaluatedLayer::with_paint(
+        style,
         evaluated,
         crate::registry().layer_type("fill").expect("the fill layer type"),
     ));

@@ -566,8 +566,8 @@ impl RenderOrchestrator {
 
         let has_layer_casters = layers().any(RenderLayer::casts_shadow);
         let shadow_wanted = update_parameters.mode != MapMode::Tile
-            && *paint_parameters.light.shadow_intensity.uniform() > 0.0
-            && *paint_parameters.light.intensity.uniform() > 0.0
+            && paint_parameters.light.shadow_intensity() > 0.0
+            && paint_parameters.light.intensity() > 0.0
             && (frame.terrain || has_layer_casters);
         let content_elevation_m = if shadow_wanted {
             let (mut content, raised) = self.content_elevation(frame);
@@ -722,7 +722,7 @@ impl RenderOrchestrator {
                     let light = paint_parameters.light;
                     let [r, g, b] =
                         crate::render::light::GroundLight::of(light, paint_parameters.view()).flat_factor(1.0);
-                    [r, g, b, *light.ground_lighting_mix.uniform()]
+                    [r, g, b, light.ground_lighting_mix()]
                 });
                 for index in self.stacks.layers(stack) {
                     let index = *index as usize;
@@ -767,7 +767,7 @@ impl RenderOrchestrator {
             }
             drapes.finish_update(paint_parameters.context);
         }
-        self.sky_pass.update(gpu, paint_parameters, frame.sky.as_ref());
+        self.sky_pass.update(gpu, paint_parameters, frame.sky.as_ref().map(mln_style::sky::SkyPaint::new));
         // Where the terrain's surface draws, its depth is the planet's: a
         // sea-level planet would hide the ground below sea level and the
         // drawn ground's limb. The 3D layers before the first surface stand

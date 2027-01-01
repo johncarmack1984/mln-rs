@@ -18,7 +18,7 @@ use mln_wire::json;
 use super::{Dependencies, LayoutInput, LayoutParams, Resolved, build, discover};
 use crate::image::image_store::ImageType;
 use crate::layer::group_by_layout::LayerGroup;
-use crate::layer::layer_type::ErasedEvaluatedLayer;
+use crate::layer::layer_type::EvaluatedLayer;
 use crate::map::MapMode;
 use crate::tests::layer;
 use crate::text::atlas::{ImagePosition, RectU16};
@@ -165,7 +165,7 @@ fn build_indexes_the_layouts_that_waited_last() {
 
 /// The result of a job that lays tile 0/0/0 out with `layers`, `data`, the
 /// `available` images and `resolved`.
-fn run(layers: &[Arc<dyn ErasedEvaluatedLayer>], available: &[&str], resolved: Resolved) -> JobResult {
+fn run(layers: &[Arc<EvaluatedLayer>], available: &[&str], resolved: Resolved) -> JobResult {
     let tile = TileKey { source: SourceKey(1), id: crate::tile::DataTileID::from_zxy(0, 0, 0) };
     let key = DataKey { source: SourceKey(1), tile: CanonicalTileID::new(0, 0, 0), load: 1 };
     let job = LayoutJob {

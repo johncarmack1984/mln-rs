@@ -1,15 +1,33 @@
-use crate::layer::{LayerTypeInfo, SourceKind, StyleLayerType};
-use crate::layers::circle_layer_properties::{CircleLayoutProperties, CirclePaintProperties};
-use crate::property::stage::{Transitionable, Unevaluated};
+use crate::layer::{SourceKind, StyleLayerType};
+use crate::layers::circle_layer_properties::{
+    CIRCLE_LAYOUT_BY_NAME, CIRCLE_LAYOUT_PROPERTIES, CIRCLE_PAINT_BY_NAME, CIRCLE_PAINT_PROPERTIES,
+};
+use crate::property::LayerSchema;
 
 /// The `circle` layer type.
+#[derive(Clone, Copy, Debug, Default)]
 pub struct Circle;
 
-impl StyleLayerType for Circle {
-    const REPAINT_ROWS: bool = true;
-    const INFO: LayerTypeInfo = LayerTypeInfo::borrowed("circle", SourceKind::Geometry, true);
+pub static SCHEMA: LayerSchema = crate::static_layer_schema!(
+    "circle",
+    SourceKind::Geometry,
+    true,
+    &CIRCLE_PAINT_PROPERTIES,
+    &CIRCLE_PAINT_BY_NAME,
+    &CIRCLE_LAYOUT_PROPERTIES,
+    &CIRCLE_LAYOUT_BY_NAME
+)
+.with_repaint_rows();
 
-    type LayoutProperties = CircleLayoutProperties<Unevaluated>;
-    type PaintProperties = CirclePaintProperties<Transitionable>;
-    type Extra = ();
+impl Circle {
+    #[must_use]
+    pub fn schema() -> &'static LayerSchema {
+        &SCHEMA
+    }
+}
+
+impl StyleLayerType for Circle {
+    fn schema(&self) -> &LayerSchema {
+        &SCHEMA
+    }
 }

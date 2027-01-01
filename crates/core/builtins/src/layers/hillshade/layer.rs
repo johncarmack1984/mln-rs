@@ -36,10 +36,8 @@ use mln_style::color::Color;
 use mln_style::constants::EXTENT;
 use mln_style::crs::WorldMapping;
 use mln_style::hash::HashMap;
-use mln_style::layers::Hillshade;
-use mln_style::layers::hillshade_layer_properties::HillshadePaintProperties;
+use mln_style::layers::{Hillshade, HillshadePaint};
 use mln_style::math::deg2radf;
-use mln_style::property::stage::PossiblyEvaluated;
 use mln_style::tile_id::CanonicalTileID;
 use mln_style::types::{HillshadeIlluminationAnchorType, HillshadeMethodType, ResamplingType};
 
@@ -217,7 +215,7 @@ pub(crate) struct RenderHillshadeLayer {
 
     /// The illumination of the evaluation the draws last drew with, before
     /// a viewport anchor turns it by the map's bearing.
-    illumination: Option<(Arc<EvaluatedLayer<Hillshade>>, HillshadeEvaluatedPropsUBO)>,
+    illumination: Option<(Arc<EvaluatedLayer>, HillshadeEvaluatedPropsUBO)>,
     surface: HillshadeSurfaceShading,
 }
 
@@ -237,12 +235,12 @@ fn pad_array<T: Clone + Default>(arr: &mut Vec<T>, max_length: usize) {
 }
 
 /// Convert style properties to illumination properties
-fn illumination_properties(evaluated: &HillshadePaintProperties<PossiblyEvaluated>) -> IlluminationProperties {
+fn illumination_properties(evaluated: HillshadePaint<'_>) -> IlluminationProperties {
     // Get the values from evaluated properties (these are now vectors)
-    let mut directions: Vec<f32> = evaluated.hillshade_illumination_direction.uniform().to_vec();
-    let mut altitudes: Vec<f32> = evaluated.hillshade_illumination_altitude.uniform().to_vec();
-    let mut highlights: Vec<Color> = evaluated.hillshade_highlight_color.uniform().to_vec();
-    let mut shadows: Vec<Color> = evaluated.hillshade_shadow_color.uniform().to_vec();
+    let mut directions: Vec<f32> = evaluated.hillshade_illumination_direction().to_vec();
+    let mut altitudes: Vec<f32> = evaluated.hillshade_illumination_altitude().to_vec();
+    let mut highlights: Vec<Color> = evaluated.hillshade_highlight_color().to_vec();
+    let mut shadows: Vec<Color> = evaluated.hillshade_shadow_color().to_vec();
 
     // Find the maximum length to ensure all arrays are the same size
     let mut max_length = directions.len().max(altitudes.len()).max(highlights.len()).max(shadows.len());
@@ -293,15 +291,15 @@ fn rotate_light_dirs(dirs: &mut [[f32; 4]], azimuth_dir: &mut [f32; 2], bearing:
 /// Pack illumination and layer-wide shading properties into the UBO format.
 fn pack_evaluated_props(
     illumination: &IlluminationProperties,
-    evaluated: &HillshadePaintProperties<PossiblyEvaluated>,
+    evaluated: HillshadePaint<'_>,
 ) -> HillshadeEvaluatedPropsUBO {
-    let exaggeration = *evaluated.hillshade_exaggeration.uniform();
+    let exaggeration = evaluated.hillshade_exaggeration();
     let (curve_rate, curve_scale) = standard_slope_curve(exaggeration);
     let (sin_az0, cos_az0) = illumination.direction_radians.first().copied().unwrap_or(0.0).sin_cos();
     let mut ubo = HillshadeEvaluatedPropsUBO {
-        accent: evaluated.hillshade_accent_color.uniform().to_premultiplied(),
+        accent: evaluated.hillshade_accent_color().to_premultiplied(),
         exaggeration,
-        method: method_to_int(*evaluated.hillshade_method.uniform()),
+        method: method_to_int(evaluated.hillshade_method()),
         num_lights: illumination.direction_radians.len() as i32,
         curve_rate,
         curve_scale,
@@ -390,8 +388,8 @@ fn dem_target(
 
 /// Whether the light of the layer's values `evaluated` is anchored to the
 /// viewport, so that it turns with the map's bearing.
-fn lit_by_bearing(evaluated: &EvaluatedLayer<Hillshade>) -> bool {
-    *evaluated.paint.hillshade_illumination_anchor.uniform() == HillshadeIlluminationAnchorType::Viewport
+fn lit_by_bearing(evaluated: &EvaluatedLayer) -> bool {
+    HillshadePaint::new(&evaluated.paint).hillshade_illumination_anchor() == HillshadeIlluminationAnchorType::Viewport
 }
 
 impl Layer for RenderHillshadeLayer {
@@ -404,7 +402,7 @@ impl Layer for RenderHillshadeLayer {
     // target, whose sampler each frame sets: nothing of the style's values.
     const RESTYLE_KEEPS_TILES: bool = true;
 
-    fn new(_values: &LayerValues<Hillshade>) -> Self {
+    fn new(_values: &LayerValues) -> Self {
         RenderHillshadeLayer {
             world: WorldMapping::default(),
             geometry: MaskedTileGeometry::new(),
@@ -415,11 +413,7 @@ impl Layer for RenderHillshadeLayer {
 
     /// Lit from the viewport, the surface shades its slopes with its lights
     /// at the frame's bearing, so that its drapes don't turn with the map.
-    fn surface_shading(
-        &mut self,
-        values: &LayerValues<Hillshade>,
-        frame: &LayerFrame<'_>,
-    ) -> Option<&mut dyn SurfaceShading> {
+    fn surface_shading(&mut self, values: &LayerValues, frame: &LayerFrame<'_>) -> Option<&mut dyn SurfaceShading> {
         let evaluated = &values.evaluated;
         if !lit_by_bearing(evaluated) {
             self.surface.ground_frames.clear();
@@ -431,9 +425,9 @@ impl Layer for RenderHillshadeLayer {
 
     /// The layer draws a drape by the map's bearing where its light is
     /// anchored to the viewport.
-    fn evaluate(&mut self, cx: EvaluateCx<'_, Self>) -> Evaluation {
+    fn evaluate(&mut self, cx: EvaluateCx<'_>) -> Evaluation {
         let evaluated = &*cx.evaluated;
-        let evaluation = if *evaluated.paint.hillshade_exaggeration.uniform() > 0.0 {
+        let evaluation = if HillshadePaint::new(&evaluated.paint).hillshade_exaggeration() > 0.0 {
             Evaluation::TRANSLUCENT
         } else {
             Evaluation::NONE
@@ -441,13 +435,13 @@ impl Layer for RenderHillshadeLayer {
         Evaluation {
             drapes_by_bearing: lit_by_bearing(evaluated),
             drapes_by_zoom: false,
-            lighting_mix: draped_lighting_mix(*evaluated.paint.hillshade_lighting_mix.uniform()),
+            lighting_mix: draped_lighting_mix(HillshadePaint::new(&evaluated.paint).hillshade_lighting_mix()),
             ..evaluation
         }
     }
 
     /// The shader that prepares a tile's DEM and the one that shades it.
-    fn shaders(&self, cx: &mut ShadersCx<'_, '_, Self>) {
+    fn shaders(&self, cx: &mut ShadersCx<'_, '_>) {
         let prepare = cx.res.shader_key(&programs::HILLSHADE_PREPARE, Uniforms::default(), ProjectionVariant::Mercator);
         cx.add(prepare);
         let shade = cx.res.shader_key(&programs::HILLSHADE, Uniforms::default(), cx.projection);
@@ -455,13 +449,13 @@ impl Layer for RenderHillshadeLayer {
         if cx.has_terrain() && lit_by_bearing(&cx.values.evaluated) {
             let terrain_variant = if cx.is_globe() { ProjectionVariant::Globe } else { ProjectionVariant::Mercator };
             let mut key = cx.res.shader_key(&programs::TERRAIN_HILLSHADE, Uniforms::default(), terrain_variant);
-            if *cx.values.evaluated.paint.hillshade_method.uniform() == HillshadeMethodType::Standard {
+            if HillshadePaint::new(&cx.values.evaluated.paint).hillshade_method() == HillshadeMethodType::Standard {
                 key = key.with_define(HILLSHADE_STANDARD_DEFINE);
             }
             if cx.shadows() {
                 key = key.with_define(TERRAIN_SHADOWS_DEFINE);
             }
-            if draped_lighting_mix(*cx.values.evaluated.paint.hillshade_lighting_mix.uniform())
+            if draped_lighting_mix(HillshadePaint::new(&cx.values.evaluated.paint).hillshade_lighting_mix())
                 .map_or(cx.ground_lighting(), |mix| mix > 0.0)
             {
                 key = key.with_define(TERRAIN_LIGHTING_DEFINE);
@@ -475,7 +469,7 @@ impl Layer for RenderHillshadeLayer {
     /// or a new one; none for a tile without a DEM to draw.
     fn tile(
         &mut self,
-        cx: &mut TileCx<'_, '_, Self>,
+        cx: &mut TileCx<'_, '_>,
         tile: FrameTile<'_, RenderHillshadeLayer>,
         dem: TileData<'_, RenderHillshadeLayer>,
         previous: Option<HillshadeTile>,
@@ -514,7 +508,7 @@ impl Layer for RenderHillshadeLayer {
         self.geometry.prepare(cx.base.projection_variant);
         // `resampling` filters the prepared texture the tile's draw samples;
         // the prepare pass reads the DEM with Nearest regardless.
-        let resampling_filter = match *cx.values.evaluated.paint.resampling.uniform() {
+        let resampling_filter = match HillshadePaint::new(&cx.values.evaluated.paint).resampling() {
             ResamplingType::Linear => TextureFilterType::Linear,
             ResamplingType::Nearest => TextureFilterType::Nearest,
         };
@@ -550,12 +544,18 @@ impl Layer for RenderHillshadeLayer {
                 if cx.frame.drape_lit() {
                     evaluated.num_lights = 0;
                 }
-                evaluated.lighting_mix =
-                    layer_lighting_mix(cx.frame, *cx.values.evaluated.paint.hillshade_lighting_mix.uniform());
+                evaluated.lighting_mix = layer_lighting_mix(
+                    cx.frame,
+                    HillshadePaint::new(&cx.values.evaluated.paint).hillshade_lighting_mix(),
+                );
                 evaluated
             });
-            let (tile_props, projection) =
-                Self::uniforms(&cx.values.evaluated.paint, &tile_id.to_unwrapped(), ground_frames, cx.frame);
+            let (tile_props, projection) = Self::uniforms(
+                HillshadePaint::new(&cx.values.evaluated.paint),
+                &tile_id.to_unwrapped(),
+                ground_frames,
+                cx.frame,
+            );
             out.main().push_at(kept, tile_id, &projection, draw, tile_props);
         }
 
@@ -565,13 +565,13 @@ impl Layer for RenderHillshadeLayer {
     }
 
     /// Keeps a tile's value made for the world the map draws in.
-    fn keeps(&self, _cx: &TileCx<'_, '_, Self>, tile: &HillshadeTile) -> bool {
+    fn keeps(&self, _cx: &TileCx<'_, '_>, tile: &HillshadeTile) -> bool {
         tile.world == self.world
     }
 
     /// Keeps the world the map draws in, which the DEMs' slopes are prepared
     /// for.
-    fn update(&mut self, cx: UpdateCx<'_, '_, Self>, _tiles: &[FrameTile<'_, RenderHillshadeLayer>]) {
+    fn update(&mut self, cx: UpdateCx<'_, '_>, _tiles: &[FrameTile<'_, RenderHillshadeLayer>]) {
         if *cx.parameters.view.world() != self.world {
             self.world = cx.parameters.view.world().clone();
         }
@@ -622,7 +622,7 @@ impl RenderHillshadeLayer {
     /// The tile block and the projection of the draw of `tile_id`, whose
     /// ground has `ground_frames` at its corners.
     fn uniforms(
-        evaluated: &HillshadePaintProperties<PossiblyEvaluated>,
+        evaluated: HillshadePaint<'_>,
         tile_id: &UnwrappedTileID,
         ground_frames: &HillshadeGroundFrames,
         frame: &LayerFrame<'_>,
@@ -635,7 +635,7 @@ impl RenderHillshadeLayer {
                 ..TileTransform::NONE
             },
         );
-        let tile_props = HillshadeTilePropsUBO::new(match *evaluated.hillshade_illumination_anchor.uniform() {
+        let tile_props = HillshadeTilePropsUBO::new(match evaluated.hillshade_illumination_anchor() {
             HillshadeIlluminationAnchorType::Map => ground_frames.map,
             HillshadeIlluminationAnchorType::Viewport => ground_frames.viewport,
         });
@@ -647,11 +647,11 @@ impl RenderHillshadeLayer {
     /// evaluation's own is kept in `cache`, so that a turning map doesn't
     /// compute it again.
     fn illumination(
-        cache: &mut Option<(Arc<EvaluatedLayer<Hillshade>>, HillshadeEvaluatedPropsUBO)>,
-        layer: &Arc<EvaluatedLayer<Hillshade>>,
+        cache: &mut Option<(Arc<EvaluatedLayer>, HillshadeEvaluatedPropsUBO)>,
+        layer: &Arc<EvaluatedLayer>,
         frame: &LayerFrame<'_>,
     ) -> HillshadeEvaluatedPropsUBO {
-        let evaluated = &layer.paint;
+        let evaluated = HillshadePaint::new(&layer.paint);
         let mut props = match cache {
             Some((cached_layer, props)) if Arc::ptr_eq(cached_layer, layer) => *props,
             _ => {
@@ -661,7 +661,7 @@ impl RenderHillshadeLayer {
                 props
             }
         };
-        if *evaluated.hillshade_illumination_anchor.uniform() == HillshadeIlluminationAnchorType::Viewport {
+        if evaluated.hillshade_illumination_anchor() == HillshadeIlluminationAnchorType::Viewport {
             let bearing = -frame.view.bearing_rad() as f32;
             let lights = (props.num_lights.max(0) as usize).min(props.light_dirs.len());
             rotate_light_dirs(&mut props.light_dirs[..lights], &mut props.azimuth_dir, bearing);

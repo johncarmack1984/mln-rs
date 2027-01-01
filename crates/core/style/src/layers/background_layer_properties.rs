@@ -3,20 +3,80 @@
 
 use crate::color::Color;
 use crate::expression::Image;
-use crate::property::stage::{PropertySet, Stage, Transitionable};
-/// The paint properties of a background layer.
-#[derive(Clone, Debug, Default, PartialEq, PropertySet)]
-#[property_set(paint, crate = crate)]
-pub struct BackgroundPaintProperties<S: Stage = Transitionable> {
-    #[property(default = Color::black())]
-    pub background_color: S::Of<Color>,
-    #[property(default = 1.0_f32)]
-    pub background_opacity: S::Of<f32>,
-    #[property(cross_faded, default = Image::default())]
-    pub background_pattern: S::Of<Image>,
-    #[property(
-        name = "org.maplibre.mlnrs:background-lighting-mix",
-        default = crate::interpolate::NO_NUMBER
-    )]
-    pub background_lighting_mix: S::Of<f32>,
+use crate::property::{
+    ConstDefault, CrossFaded, EvaluatedProperties, PropertyFlags, PropertySetSchema,
+    PropertySpec, Scalar, ValueKind,
+};
+pub mod paint_slots {
+    pub const BACKGROUND_COLOR: usize = 0;
+    pub const BACKGROUND_OPACITY: usize = 1;
+    pub const BACKGROUND_PATTERN: usize = 2;
+    pub const BACKGROUND_LIGHTING_MIX: usize = 3;
+}
+pub(crate) static BACKGROUND_PAINT_PROPERTIES: [PropertySpec; 4] = [
+    PropertySpec::paint(
+            "background-color",
+            ValueKind::Color,
+            ConstDefault::Value(Scalar::Color(Color::black())),
+        )
+        .with_flags(PropertyFlags::INTERPOLATED.union(PropertyFlags::TRANSITIONS)),
+    PropertySpec::paint(
+            "background-opacity",
+            ValueKind::Float,
+            ConstDefault::Value(Scalar::Float(1f32)),
+        )
+        .with_flags(PropertyFlags::INTERPOLATED.union(PropertyFlags::TRANSITIONS)),
+    PropertySpec::paint(
+            "background-pattern",
+            ValueKind::Image,
+            ConstDefault::Value(Scalar::Image(Image::empty())),
+        )
+        .with_flags(PropertyFlags::CROSS_FADED.union(PropertyFlags::TRANSITIONS)),
+    PropertySpec::paint(
+            "org.maplibre.mlnrs:background-lighting-mix",
+            ValueKind::Float,
+            ConstDefault::Value(Scalar::Float(crate::interpolate::NO_NUMBER)),
+        )
+        .with_flags(PropertyFlags::INTERPOLATED.union(PropertyFlags::TRANSITIONS)),
+];
+pub(crate) static BACKGROUND_PAINT_BY_NAME: [u8; 4] = [0, 1, 2, 3];
+pub static BACKGROUND_PAINT_SCHEMA: PropertySetSchema = crate::static_property_set_schema!(
+    & BACKGROUND_PAINT_PROPERTIES, & BACKGROUND_PAINT_BY_NAME
+);
+/// Zero-cost typed view of a background layer's evaluated paint properties.
+#[derive(Clone, Copy, Debug)]
+pub struct BackgroundPaint<'a> {
+    values: &'a EvaluatedProperties,
+}
+impl<'a> BackgroundPaint<'a> {
+    #[inline]
+    #[must_use]
+    pub const fn new(values: &'a EvaluatedProperties) -> Self {
+        Self { values }
+    }
+    #[inline]
+    #[must_use]
+    pub const fn raw(self) -> &'a EvaluatedProperties {
+        self.values
+    }
+    #[inline]
+    #[must_use]
+    pub fn background_color(self) -> Color {
+        self.values.slot(paint_slots::BACKGROUND_COLOR).uniform_copy()
+    }
+    #[inline]
+    #[must_use]
+    pub fn background_opacity(self) -> f32 {
+        self.values.slot(paint_slots::BACKGROUND_OPACITY).uniform_copy()
+    }
+    #[inline]
+    #[must_use]
+    pub fn background_pattern(self) -> CrossFaded<'a, Image> {
+        CrossFaded::new(self.values.slot(paint_slots::BACKGROUND_PATTERN))
+    }
+    #[inline]
+    #[must_use]
+    pub fn background_lighting_mix(self) -> f32 {
+        self.values.slot(paint_slots::BACKGROUND_LIGHTING_MIX).uniform_copy()
+    }
 }

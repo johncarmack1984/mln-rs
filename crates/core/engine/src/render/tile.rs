@@ -379,7 +379,7 @@ impl<'a, T: Layer> FrameTile<'a, T> {
         content: Option<TileContent<'a>>,
         layer_id: &str,
     ) -> (Self, Option<ViewPlace>) {
-        let found = content.and_then(|content| <T::Input as Find<T::Style>>::find(content, layer_id));
+        let found = content.and_then(|content| <T::Input as Find>::find(content, layer_id));
         let frame_tile = FrameTile { tile, wrap: tile.id.wrap, data: found.map(|(data, _)| data), fade: None };
         (frame_tile, found.map(|(_, place)| place))
     }
@@ -394,10 +394,10 @@ impl<'a, T: Layer> FrameTile<'a, T> {
         layer_id: &str,
         view: Option<ViewPlace>,
     ) -> Self {
-        let data = content.zip(view).and_then(|(content, place)| <T::Input as Find<T::Style>>::at(content, place));
+        let data = content.zip(view).and_then(|(content, place)| <T::Input as Find>::at(content, place));
         debug_assert_eq!(data.is_some(), view.is_some(), "a tile's contents changed since the frame's update");
         debug_assert!(
-            data.is_none_or(|data| <T::Input as Find<T::Style>>::is_for(data, layer_id)),
+            data.is_none_or(|data| <T::Input as Find>::is_for(data, layer_id)),
             "a layer found at another's place"
         );
         FrameTile { tile, wrap: tile.id.wrap, data, fade: None }
@@ -425,7 +425,7 @@ impl<'a, T: Layer> FrameTile<'a, T> {
     /// What the layer's value of the tile is made from, if the tile holds
     /// anything for the layer ([`TileContent::stamp`]).
     pub(crate) fn made_from(self) -> Option<MadeFrom> {
-        self.data.map(|data| <T::Input as Find<T::Style>>::made_from(data, &self.tile.mask))
+        self.data.map(|data| <T::Input as Find>::made_from(data, &self.tile.mask))
     }
 
     /// Whether only the sun sees this tile. Skip all camera draws for it.
@@ -454,12 +454,12 @@ impl<'a, T: Layer> FrameTile<'a, T> {
 
     /// [`data`](Self::data), if it was laid out to draw in `pass`.
     pub fn data_for_pass(self, pass: Pass) -> Option<TileData<'a, T>> {
-        self.data.filter(|&data| <T::Input as Find<T::Style>>::passes(data).contains(pass))
+        self.data.filter(|&data| <T::Input as Find>::passes(data).contains(pass))
     }
 
     /// [`data`](Self::data), if it was laid out to draw in any of `passes`.
     pub fn data_for_any_pass(self, passes: Passes) -> Option<TileData<'a, T>> {
-        self.data.filter(|&data| <T::Input as Find<T::Style>>::passes(data).intersects(passes))
+        self.data.filter(|&data| <T::Input as Find>::passes(data).intersects(passes))
     }
 
     /// The tile's id.

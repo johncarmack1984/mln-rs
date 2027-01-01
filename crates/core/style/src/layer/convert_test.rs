@@ -6,10 +6,11 @@ use rstest::rstest;
 use super::*;
 use crate::expression::formatted::TEXT_OVERRIDE_COLORS;
 use crate::feature::Value;
-use crate::layers::{Background, Symbol};
+use crate::layers::SymbolLayout;
+use crate::layers::background_layer_properties::paint_slots as bg_paint;
 use crate::property::evaluation::PropertyEvaluationParameters;
-use crate::property::value::PropertyValue;
-use crate::tests::util::{parse_json, style_of};
+use crate::property::{PropValue, Scalar};
+use crate::tests::util::parse_json;
 use crate::types::SymbolHeightAnchorType;
 
 fn convert(json: &str) -> Result<Layer, String> {
@@ -31,7 +32,7 @@ fn keys(value: &Value) -> Vec<&str> {
 }
 
 /// The collision groups property of a symbol layer that sets `groups` in its layout.
-fn collision_groups(groups: &str) -> PropertyValue<Vec<String>> {
+fn collision_groups(groups: &str) -> PropValue {
     let json = symbol(&format!(r#""org.maplibre.mlnrs:symbol-collision-groups": {groups}"#));
     let mut error = Error::default();
     let layer =
@@ -42,13 +43,16 @@ fn collision_groups(groups: &str) -> PropertyValue<Vec<String>> {
 
 #[test]
 fn a_symbol_layer_is_in_the_collision_groups_its_layout_names() {
-    assert_eq!(convert(&symbol("")).unwrap().style().collision_groups(), Some(&PropertyValue::Undefined));
+    assert_eq!(convert(&symbol("")).unwrap().style().collision_groups(), Some(&PropValue::Undefined));
     assert_eq!(
         collision_groups(r#"["pins", "labels"]"#),
-        PropertyValue::Constant(vec!["pins".to_owned(), "labels".to_owned()])
+        PropValue::Constant(Scalar::StringVec(vec!["pins".to_owned(), "labels".to_owned()]))
     );
-    assert_eq!(collision_groups("[]"), PropertyValue::Constant(Vec::new()));
-    assert_eq!(collision_groups(r#"["literal", ["pins"]]"#), PropertyValue::Constant(vec!["pins".to_owned()]));
+    assert_eq!(collision_groups("[]"), PropValue::Constant(Scalar::StringVec(Vec::new())));
+    assert_eq!(
+        collision_groups(r#"["literal", ["pins"]]"#),
+        PropValue::Constant(Scalar::StringVec(vec!["pins".to_owned()]))
+    );
 
     assert!(
         collision_groups(r#"["step", ["zoom"], ["literal", ["pins"]], 10, ["literal", ["default"]]]"#).is_expression()
@@ -83,7 +87,7 @@ fn a_layer_reads_its_root_members_and_transitions() {
             "paint": {"background-color-transition": {"duration": 400, "delay": 500}}}"#,
     )
     .unwrap();
-    let options = style_of::<Background>(&background).paint.background_color.options;
+    let options = background.style().paint().transition_at(bg_paint::BACKGROUND_COLOR);
     assert_eq!((Some(Duration::from_millis(400)), Some(Duration::from_millis(500))), (options.duration, options.delay));
 }
 
@@ -184,11 +188,8 @@ fn an_invalid_layer_is_refused_with_a_reason() {
 fn symbol_height_anchor_defaults_to_the_ground() {
     let evaluate = |layout: &str, zoom: f64| {
         let layer = convert(&symbol(layout)).unwrap();
-        *style_of::<Symbol>(&layer)
-            .layout
-            .evaluate(&PropertyEvaluationParameters::new(zoom))
-            .symbol_height_anchor
-            .uniform()
+        let evaluated = layer.style().evaluate_layout(&PropertyEvaluationParameters::new(zoom));
+        SymbolLayout::new(&evaluated).symbol_height_anchor()
     };
     let step = r#""symbol-height-anchor": ["step", ["zoom"], "ground", 12, "absolute"]"#;
     for (layout, zoom, expected) in [

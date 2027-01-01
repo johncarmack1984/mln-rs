@@ -64,7 +64,6 @@ changelog_include = [
   "mln-rs-projections",
   "mln-rs-regex",
   "mln-rs-style",
-  "mln-rs-style-derive",
   "mln-rs-vulkan",
   "mln-rs-webgpu",
   "mln-rs-wgpu",

@@ -134,7 +134,7 @@ pub trait Placement: Default + 'static {
     /// engine then gives it to [`place`](Self::place) by `layer.key`. What
     /// the participant collected is the frame's; it drops the last frame's
     /// in [`begin_frame`](Self::begin_frame).
-    fn collect(&mut self, layer: &CollectCx<'_, Self::Layer>, tiles: &[FrameTile<'_, Self::Layer>]) -> bool;
+    fn collect(&mut self, layer: &CollectCx<'_>, tiles: &[FrameTile<'_, Self::Layer>]) -> bool;
 
     /// Drops what the participant collected of the last frame's layers,
     /// before the frame's layers update.
@@ -187,11 +187,11 @@ pub trait Placement: Default + 'static {
 }
 
 /// A layer that a [`Placement`] collects in the frame's update.
-pub struct CollectCx<'a, L: Layer> {
+pub struct CollectCx<'a> {
     /// What the engine gives the layer to [`Placement::place`] by.
     pub key: usize,
     /// The layer's values of the frame.
-    pub values: &'a EvaluatedLayer<L::Style>,
+    pub values: &'a EvaluatedLayer,
     /// The tiles of the layer's source, if it has tiles.
     pub source: Option<SourceKey>,
 }

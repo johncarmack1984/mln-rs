@@ -407,10 +407,6 @@ pub trait ValueConverter: Sized {
         None
     }
 
-    /// Whether values of this type can interpolate between stops, used as the
-    /// default for properties declared with `derive(PropertySet)`.
-    const INTERPOLATED: bool = false;
-
     /// Evaluates `expression`, of this type, to a `Self`: `None` when it
     /// fails or gives another type. The types that typed evaluation covers
     /// skip building a [`Value`].
@@ -458,7 +454,6 @@ impl ValueConverter for FeatureValue {
 /// A number property takes non-finite values (NaN and infinity) as no value,
 /// so that it falls back to its default.
 impl ValueConverter for f32 {
-    const INTERPOLATED: bool = true;
     fn expression_type() -> Type {
         Type::Number
     }
@@ -476,7 +471,6 @@ impl ValueConverter for f32 {
 /// A number property takes non-finite values (NaN and infinity) as no value,
 /// so that it falls back to its default.
 impl ValueConverter for f64 {
-    const INTERPOLATED: bool = true;
     fn expression_type() -> Type {
         Type::Number
     }
@@ -508,14 +502,10 @@ fn evaluate_string(expression: &Expr, context: &EvaluationContext<'_>) -> Option
 
 macro_rules! simple_value_converter {
     ($t:ty, $variant:ident, $ty:expr) => {
-        simple_value_converter!($t, $variant, $ty, false, evaluate_as_value);
+        simple_value_converter!($t, $variant, $ty, evaluate_as_value);
     };
-    ($t:ty, $variant:ident, $ty:expr, interpolated) => {
-        simple_value_converter!($t, $variant, $ty, true, evaluate_as_value);
-    };
-    ($t:ty, $variant:ident, $ty:expr, $interpolated:expr, $evaluate:path) => {
+    ($t:ty, $variant:ident, $ty:expr, $evaluate:path) => {
         impl ValueConverter for $t {
-            const INTERPOLATED: bool = $interpolated;
             fn expression_type() -> Type {
                 $ty
             }
@@ -538,10 +528,9 @@ macro_rules! simple_value_converter {
     };
 }
 
-simple_value_converter!(bool, Bool, Type::Boolean, false, evaluate_bool);
-simple_value_converter!(String, String, Type::String, false, evaluate_string);
+simple_value_converter!(bool, Bool, Type::Boolean, evaluate_bool);
+simple_value_converter!(String, String, Type::String, evaluate_string);
 impl ValueConverter for Color {
-    const INTERPOLATED: bool = true;
     fn expression_type() -> Type {
         Type::Color
     }
@@ -561,15 +550,14 @@ impl ValueConverter for Color {
         }
     }
 }
-simple_value_converter!(NumberArray, NumberArray, Type::NumberArray, interpolated);
-simple_value_converter!(ColorArray, ColorArray, Type::ColorArray, interpolated);
-simple_value_converter!(Padding, Padding, Type::Padding, interpolated);
-simple_value_converter!(ProjectionDefinition, ProjectionDefinition, Type::ProjectionDefinition, interpolated);
+simple_value_converter!(NumberArray, NumberArray, Type::NumberArray);
+simple_value_converter!(ColorArray, ColorArray, Type::ColorArray);
+simple_value_converter!(Padding, Padding, Type::Padding);
+simple_value_converter!(ProjectionDefinition, ProjectionDefinition, Type::ProjectionDefinition);
 simple_value_converter!(
     VariableAnchorOffsetCollection,
     VariableAnchorOffsetCollection,
-    Type::VariableAnchorOffsetCollection,
-    interpolated
+    Type::VariableAnchorOffsetCollection
 );
 simple_value_converter!(Collator, Collator, Type::Collator);
 simple_value_converter!(Formatted, Formatted, Type::Formatted);
@@ -592,7 +580,6 @@ impl<T: ValueConverter> ValueConverter for Vec<T> {
 }
 
 impl<T: ValueConverter, const N: usize> ValueConverter for [T; N] {
-    const INTERPOLATED: bool = T::INTERPOLATED;
     fn expression_type() -> Type {
         Type::array_n(T::expression_type(), N)
     }
@@ -615,7 +602,6 @@ impl<T: ValueConverter, const N: usize> ValueConverter for [T; N] {
 }
 
 impl ValueConverter for Position {
-    const INTERPOLATED: bool = true;
     fn expression_type() -> Type {
         Type::array_n(Type::Number, 3)
     }
@@ -628,7 +614,6 @@ impl ValueConverter for Position {
 }
 
 impl ValueConverter for Rotation {
-    const INTERPOLATED: bool = true;
     fn expression_type() -> Type {
         Type::Number
     }
@@ -645,7 +630,6 @@ impl ValueConverter for Rotation {
 
 /// `[longitude, latitude]`, as the style spec writes a coordinate.
 impl ValueConverter for LatLng {
-    const INTERPOLATED: bool = true;
     fn expression_type() -> Type {
         Type::array_n(Type::Number, 2)
     }

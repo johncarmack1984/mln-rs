@@ -4,8 +4,7 @@ use mln_style::color::Color;
 use mln_style::expression::Image;
 use mln_style::feature::{GeometryCollection, GeometryCoordinate};
 use mln_style::hash::HashMap;
-use mln_style::layers::fill_layer_properties::FillPaintProperties;
-use mln_style::property::stage::PossiblyEvaluated;
+use mln_style::layers::FillPaint;
 use mln_style::subdivision_granularity::SubdivisionGranularitySetting;
 use mln_style::tile_id::CanonicalTileID;
 use mln_wire::sorted;
@@ -18,7 +17,7 @@ use crate::layers::tessellator::Tessellator;
 
 mln_engine::paint_property_binders!(
     [rows]
-    pub struct FillBinders for FillPaintProperties<PossiblyEvaluated> {
+    pub struct FillBinders for FillPaint {
         // Keep colors in a single texel and the atlas rectangle texel-aligned.
         fill_color: PaintPropertyBinder<Color> => ["color"],
         fill_outline_color: PaintPropertyBinder<Color> => ["outline_color"],

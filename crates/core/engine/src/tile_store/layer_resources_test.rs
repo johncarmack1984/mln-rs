@@ -13,9 +13,7 @@ use parking_lot::Mutex;
 
 use super::{LayerResourceStore, LoadCx};
 use crate::exec::pool::Pool;
-use crate::layer::dynamic::{
-    DynamicLayerConfig, DynamicLayerHandler, DynamicLayerInstance, DynamicLayerType, DynamicLayerValues,
-};
+use crate::layer::dynamic::{DynamicLayerConfig, DynamicLayerHandler, DynamicLayerInstance, DynamicLayerType};
 use crate::layer::layer_resource::{
     DecodedResource, DrawResourceRef, HeldResources, ResourceDecodeBuilder, ResourceState,
 };
@@ -39,7 +37,7 @@ struct NoInstance;
 impl DynamicLayerInstance for NoInstance {}
 
 impl DynamicLayerHandler for TextLayer {
-    fn create_instance(&self, _values: &DynamicLayerValues) -> Box<dyn DynamicLayerInstance> {
+    fn create_instance(&self, _values: &crate::layer::LayerValues) -> Box<dyn DynamicLayerInstance> {
         Box::new(NoInstance)
     }
 

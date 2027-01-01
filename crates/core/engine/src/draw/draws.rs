@@ -33,6 +33,7 @@ use mln_gfx::stencil_mode::StencilMode;
 use mln_gfx::types::{CompareFunction, DepthMaskType};
 use mln_style::collections::VecSet;
 use mln_style::error::Error;
+use mln_style::light::LightPaint;
 use mln_style::time::Instant;
 
 use crate::camera::{FrameTransform, View};
@@ -43,7 +44,6 @@ use crate::draw::objects::{DrawAt, DrawBuffers, DrawObjects, Mesh, PipelinePass}
 use crate::draw::target::Target;
 use crate::placement::TestedShape;
 use crate::render::layer_composite::{Composite, LayerComposite};
-use crate::render::light::EvaluatedLight;
 use crate::render::paint_parameters::{Composited, PaintParameters, TransformParameters};
 use crate::render::pass::{Pass, Passes};
 use crate::render::shadow::{CasterProjection, FrameShadow};
@@ -71,7 +71,7 @@ pub struct LayerFrame<'a> {
     /// Whether a gesture or an animation moves the camera: draws favor speed
     /// over crispness then.
     pub camera_moving: bool,
-    pub light: &'a EvaluatedLight,
+    pub light: LightPaint<'a>,
     pub pixel_ratio: f32,
     pub renderable_size: Size,
     pub pixels_to_gl_units: [f32; 2],

@@ -10,14 +10,16 @@ use mln_style::constants::{EXTENT, TILE_SIZE_D};
 use mln_style::error::Error;
 use mln_style::feature::{GeometryCollection, GeometryCoordinate, GeometryTileFeature, signed_area};
 use mln_style::geometry::{FeatureType, Point};
-use mln_style::layers::symbol_layer_properties::SymbolLayoutProperties;
+use mln_style::layers::symbol_layer_properties::layout_slots;
+use mln_style::layers::{SYMBOL_LAYOUT_SCHEMA, SymbolLayout};
 use mln_style::padding::Padding;
+use mln_style::property::DataDriven;
 use mln_style::types::{IconTextFitType, SymbolPlacementType, TextRotationAlignmentType};
 use smallvec::SmallVec;
 
 use super::bucket_writer::BucketWriter;
 use super::shaping::ShapedFeature;
-use super::{AnchorScratch, CutTransform, SymbolBuildScratch, SymbolLayout, evaluate_size, feature_context};
+use super::{AnchorScratch, CutTransform, SymbolBuildScratch, SymbolTileLayout, feature_context};
 use crate::layers::clip_lines::clip_lines;
 use crate::layers::symbol::alignment::{Alignment, icon_rotation};
 use crate::layers::symbol::anchor::{Anchor, line_around, line_length, point_along};
@@ -226,7 +228,7 @@ fn classify_ring_indices(
     }
 }
 
-impl SymbolLayout {
+impl SymbolTileLayout {
     /// Adds the symbols of `feature` at each of its anchors, streaming them
     /// directly into `writer` while reusing `scratch`'s working buffers.
     pub(super) fn add_feature(
@@ -248,28 +250,29 @@ impl SymbolLayout {
             return Ok(());
         }
 
-        let layout = &self.layout;
+        let layout = SymbolLayout::new(&self.layout);
         let context = feature_context(self.zoom, tile_feature, &self.canonical_id, &self.world);
 
         // A text size from a high zoom level, the same for every zoom, so
         // that labels keep their anchors as the map zooms.
-        let text_max_size = evaluate_size(
-            &self.text_size,
-            &feature_context(18.0, tile_feature, &self.canonical_id, &self.world),
-            SymbolLayoutProperties::default_text_size(),
-        );
+        let text_max_size = DataDriven::<f32>::new(&self.text_size).evaluate(&feature_context(
+            18.0,
+            tile_feature,
+            &self.canonical_id,
+            &self.world,
+        ));
         let text_max_box_scale = self.tile_pixel_ratio * text_max_size / GLYPH_SIZE;
-        let symbol_spacing = self.tile_pixel_ratio * layout.symbol_spacing.uniform().max(1.0);
-        let text_max_angle = layout.text_max_angle.uniform().to_radians();
-        let placement = *layout.symbol_placement.uniform();
-        let text_rotation_alignment = *layout.text_rotation_alignment.uniform();
+        let symbol_spacing = self.tile_pixel_ratio * layout.symbol_spacing().max(1.0);
+        let text_max_angle = layout.text_max_angle().to_radians();
+        let placement = layout.symbol_placement();
+        let text_rotation_alignment = layout.text_rotation_alignment();
         let text_placement = if text_rotation_alignment == TextRotationAlignmentType::Viewport {
             SymbolPlacementType::Point
         } else {
             placement
         };
 
-        let icon_text_fit = *layout.icon_text_fit.uniform();
+        let icon_text_fit = layout.icon_text_fit();
         let has_icon_text_fit = icon_text_fit != IconTextFitType::None;
         let font_scale = shaped.text_size / GLYPH_SIZE;
         let icon_size = shaped.icon_size;
@@ -277,7 +280,7 @@ impl SymbolLayout {
         if let Some(icon) = shaped.icon.as_mut()
             && has_icon_text_fit
         {
-            let icon_text_fit_padding = *layout.icon_text_fit_padding.uniform();
+            let icon_text_fit_padding = layout.icon_text_fit_padding();
             let icon_offset = shaped.icon_offset;
             let mut fit = |icon: &mut PositionedIcon, text: &Shaping| {
                 icon.fit_to_text(text, icon_text_fit, icon_text_fit_padding, icon_offset, font_scale, icon_size);
@@ -301,25 +304,28 @@ impl SymbolLayout {
         }
 
         let has_icon = shaped.icon.is_some();
-        let icon_rotate = if has_icon { layout.icon_rotate.evaluate(&context) } else { 0.0 };
+        let icon_rotate = if has_icon { layout.icon_rotate().evaluate(&context) } else { 0.0 };
         let icon_rotation_alignment = if has_icon {
-            layout.icon_rotation_alignment.evaluate(&context)
+            layout.icon_rotation_alignment().evaluate(&context)
         } else {
-            SymbolLayoutProperties::default_icon_rotation_alignment()
+            SYMBOL_LAYOUT_SCHEMA.default_value(layout_slots::ICON_ROTATION_ALIGNMENT)
         };
         let icon_padding = if has_icon {
-            layout.icon_padding.evaluate(&context) * self.tile_pixel_ratio
+            layout.icon_padding().evaluate(&context) * self.tile_pixel_ratio
         } else {
             Padding::uniform(0.0)
         };
         let text_rotate = if shaped.text.any_horizontal().is_some() || !shaped.text.vertical.is_empty() {
-            layout.text_rotate.evaluate(&context)
+            layout.text_rotate().evaluate(&context)
         } else {
             0.0
         };
         // The spec raises only point-placed symbols.
-        let height_offset =
-            if placement == SymbolPlacementType::Point { layout.symbol_height_offset.evaluate(&context) } else { 0.0 };
+        let height_offset = if placement == SymbolPlacementType::Point {
+            layout.symbol_height_offset().evaluate(&context)
+        } else {
+            0.0
+        };
 
         scratch.key.clear();
         if let Some(text) = feature.formatted_text.as_ref() {
@@ -341,7 +347,7 @@ impl SymbolLayout {
             allow_vertical_placement: self.allow_vertical_placement,
             overscaling: self.overscaling,
             text_box_scale: self.tile_pixel_ratio * font_scale,
-            text_padding: *layout.text_padding.uniform() * self.tile_pixel_ratio,
+            text_padding: layout.text_padding() * self.tile_pixel_ratio,
             icon_box_scale: self.tile_pixel_ratio * shaped.icon_size,
             icon_padding,
             height_offset,

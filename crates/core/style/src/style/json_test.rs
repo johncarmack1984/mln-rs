@@ -44,10 +44,11 @@ fn set_property(style: &mut Style, layer_id: &str, name: &str, json: &str) {
 
 #[test]
 fn proposed_roof_shapes_require_opt_in_for_constants_and_feature_values() {
+    use crate::PropertyEvaluationParameters;
     use crate::expression::EvaluationContext;
     use crate::feature::Value;
-    use crate::layers::FillExtrusion;
-    use crate::tests::util::{StubGeometryTileFeature, property_map, style_of};
+    use crate::layers::FillExtrusionLayout;
+    use crate::tests::util::{StubGeometryTileFeature, property_map};
     use crate::types::FillExtrusionRoofShapeType::{Flat, Gabled, Onion};
 
     const SHAPE: &str = "fill-extrusion-roof-shape";
@@ -63,12 +64,11 @@ fn proposed_roof_shapes_require_opt_in_for_constants_and_feature_values() {
         assert_eq!(read(&style), format!(r#""{}""#, expected.as_str()));
         let evaluate = |style: &Style, name: &str| {
             let feature = StubGeometryTileFeature::new(property_map(&[("shape", Value::String(name.into()))]));
-            let layout = &style_of::<FillExtrusion>(style.layer("roofs").unwrap()).layout;
-            layout
-                .fill_extrusion_roof_shape
-                .as_expression()
-                .unwrap()
-                .evaluate(&EvaluationContext::from_feature(Some(&feature)), Flat)
+            let evaluated =
+                style.layer("roofs").unwrap().style().evaluate_layout(&PropertyEvaluationParameters::new(0.0));
+            FillExtrusionLayout::new(&evaluated)
+                .fill_extrusion_roof_shape()
+                .evaluate(&EvaluationContext::from_feature(Some(&feature)))
         };
         set_property(&mut style, "roofs", SHAPE, r#"["get","shape"]"#);
         assert_eq!(evaluate(&style, "onion"), expected);
@@ -94,11 +94,12 @@ fn line_pitch_alignment_needs_the_experimental_style() {
 
 #[test]
 fn roof_orientation_is_skipped_on_load_and_refused_on_edit_by_default() {
+    use crate::PropertyEvaluationParameters;
     use crate::expression::EvaluationContext;
     use crate::feature::Value;
     use crate::interpolate::NO_NUMBER;
-    use crate::layers::FillExtrusion;
-    use crate::tests::util::{StubGeometryTileFeature, property_map, style_of};
+    use crate::layers::FillExtrusionLayout;
+    use crate::tests::util::{StubGeometryTileFeature, property_map};
     use crate::types::FillExtrusionRoofOrientationType;
 
     const DIRECTION: &str = "fill-extrusion-roof-direction";
@@ -166,14 +167,11 @@ fn roof_orientation_is_skipped_on_load_and_refused_on_edit_by_default() {
     let evaluate = |style: &Style, props: &[(&str, Value)]| {
         let feature = StubGeometryTileFeature::new(property_map(props));
         let context = EvaluationContext::from_feature(Some(&feature));
-        let layout = &style_of::<FillExtrusion>(style.layer("roofs").unwrap()).layout;
+        let evaluated = style.layer("roofs").unwrap().style().evaluate_layout(&PropertyEvaluationParameters::new(0.0));
+        let layout = FillExtrusionLayout::new(&evaluated);
         (
-            layout
-                .fill_extrusion_roof_orientation
-                .as_expression()
-                .unwrap()
-                .evaluate(&context, FillExtrusionRoofOrientationType::Along),
-            layout.fill_extrusion_roof_direction.as_expression().unwrap().evaluate(&context, NO_NUMBER),
+            layout.fill_extrusion_roof_orientation().evaluate(&context),
+            layout.fill_extrusion_roof_direction().evaluate(&context),
         )
     };
     assert_eq!(
@@ -813,11 +811,11 @@ fn other_root_properties_read_as_loaded_and_reject_changes() {
 fn add_layer_json_accepts_any_source_kind_on_every_source_type() {
     use crate::expression::Functions;
     use crate::layer::dynamic::{DynamicLayerDesc, DynamicStyleLayerType};
-    use crate::layer::{ErasedStyleLayerType, LayerTypeInfo, SourceKind};
+    use crate::layer::{LayerTypeInfo, SourceKind, StyleLayerType};
     use crate::source::style_source_entry;
     use crate::sources::{GeoJsonSourceType, RasterDemSourceType};
 
-    let any_type: Arc<dyn ErasedStyleLayerType> = Arc::new(
+    let any_type: Arc<dyn StyleLayerType> = Arc::new(
         DynamicStyleLayerType::new(DynamicLayerDesc {
             info: LayerTypeInfo::borrowed("test:any-source", SourceKind::Any, true),
             properties: Vec::new(),

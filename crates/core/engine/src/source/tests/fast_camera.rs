@@ -15,8 +15,7 @@ use std::sync::Arc;
 
 use mln_style::Source;
 use mln_style::geo::LatLng;
-use mln_style::layer::{Layer, LayerStyle};
-use mln_style::layers::{Fill, Raster};
+use mln_style::layer::Layer;
 use mln_style::size::Size;
 use mln_style::sources::{raster_source, vector_source};
 use mln_style::tileset::PartialTileset;
@@ -26,7 +25,7 @@ use crate::camera::transform::Transform;
 use crate::camera::{CameraOptions, ConstrainMode};
 use crate::exec::pool::TaskGroup;
 use crate::exec::queue::Queue;
-use crate::layer::layer_type::{ErasedEvaluatedLayer, EvaluatedLayer};
+use crate::layer::layer_type::EvaluatedLayer;
 use crate::map::MapMode;
 use crate::source::render_source::RenderSource;
 use crate::storage::chrono::{Timestamp, now};
@@ -197,8 +196,8 @@ struct Scene {
     transform: Transform,
     vector: Source,
     raster: Source,
-    fill_layers: Vec<Arc<dyn ErasedEvaluatedLayer>>,
-    raster_layers: Vec<Arc<dyn ErasedEvaluatedLayer>>,
+    fill_layers: Vec<Arc<EvaluatedLayer>>,
+    raster_layers: Vec<Arc<EvaluatedLayer>>,
     vector_render_source: RenderSource,
     raster_render_source: RenderSource,
     store: TileStore,
@@ -221,11 +220,11 @@ impl Scene {
 
         let mut fill = Layer::new(crate::tests::registry().style(), "fill", "water", "vector").unwrap();
         fill.set_source_layer("water");
-        let fill_layers: Vec<Arc<dyn ErasedEvaluatedLayer>> =
-            vec![Arc::new(EvaluatedLayer::<Fill>::registered(LayerStyle::recover(fill.style()).unwrap()))];
+        let fill_layers: Vec<Arc<EvaluatedLayer>> =
+            vec![Arc::new(EvaluatedLayer::registered(Arc::clone(fill.style())))];
         let raster_layer = Layer::new(crate::tests::registry().style(), "raster", "raster", "raster").unwrap();
-        let raster_layers: Vec<Arc<dyn ErasedEvaluatedLayer>> =
-            vec![Arc::new(EvaluatedLayer::<Raster>::registered(LayerStyle::recover(raster_layer.style()).unwrap()))];
+        let raster_layers: Vec<Arc<EvaluatedLayer>> =
+            vec![Arc::new(EvaluatedLayer::registered(Arc::clone(raster_layer.style())))];
 
         let mut transform = Transform::new(ConstrainMode::HeightOnly);
         transform.resize(size).unwrap();

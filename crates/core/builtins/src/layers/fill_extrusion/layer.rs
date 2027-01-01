@@ -62,8 +62,8 @@ use mln_engine::draw::projection::{SCENE_DEPTH_SETBACK, TileMatrix, TileTransfor
 use mln_engine::draw::rows::FeatureRows;
 use mln_engine::draw::shadow::{FrameShadow, globe_light_position, light_position};
 use mln_engine::draw::{
-    Depth, Draw, DrawRange, Draws, EvaluatedLight, IndexBuffer, LayerFrame, Mesh, MeshDesc, Pass, Resources, Target,
-    Texture, Textures, Uniforms, VertexAttribute, VertexBinding, VertexBuffer,
+    Depth, Draw, DrawRange, Draws, IndexBuffer, LayerFrame, Mesh, MeshDesc, Pass, Resources, Target, Texture, Textures,
+    Uniforms, VertexAttribute, VertexBinding, VertexBuffer,
 };
 use mln_engine::layer::{
     EvaluateCx, EvaluatedLayer, Evaluation, Features, FrameTile, GroundDepth, Hit, Layer, LayerValues, OnTerrain,
@@ -80,11 +80,12 @@ use mln_gfx::{AttributeDataType, ColorMode, CullFaceMode, DepthMaskType, DrawMod
 use mln_style::color::Color;
 use mln_style::constants::TILE_SIZE_D;
 use mln_style::expression::Dependency;
-use mln_style::interpolate::NO_NUMBER;
-use mln_style::layers::FillExtrusion;
-use mln_style::layers::fill_extrusion_layer_properties::FillExtrusionPaintProperties;
-use mln_style::property::stage::PossiblyEvaluated;
-use mln_style::property::value::PropertyValue;
+use mln_style::layers::fill_extrusion_layer_properties::{layout_slots, paint_slots};
+use mln_style::layers::{FILL_EXTRUSION_LAYOUT_SCHEMA, FillExtrusion, FillExtrusionLayoutStyle, FillExtrusionPaint};
+use mln_style::light::LightPaint;
+use mln_style::property::DataDriven;
+#[cfg(feature = "fill-extrusion-roof")]
+use mln_style::property::PropValue;
 use mln_style::types::{FillExtrusionRoofOrientationType, FillExtrusionRoofShapeType, TranslateAnchorType};
 
 use crate::layers::atlas_binding::AtlasBinding;
@@ -100,6 +101,7 @@ use crate::layers::pattern::pattern_pixel_coord;
 use crate::layers::pattern_layout::PatternLayout;
 use crate::layers::segments::SegmentBase;
 use crate::layers::tile_coverage::{TileClip, tile_clips};
+use crate::layers::{is_undefined, may_crossfade, per_feature};
 
 /// The ids of the buffers that the draws bind.
 const WALL_VERTICES_ID: VerticesBinding = programs::FILL_EXTRUSION_PULLED.vertices_binding("wallVertices");
@@ -203,7 +205,7 @@ impl Occludes {
     /// What a layer of the values `evaluated` darkens, whose draws stand on
     /// terrain if `stands`: what it has both an intensity and a radius for,
     /// but not the ground of terrain, which darkens in its drapes.
-    fn of(evaluated: &EvaluatedLayer<FillExtrusion>, stands: bool) -> Occludes {
+    fn of(evaluated: &EvaluatedLayer, stands: bool) -> Occludes {
         let occlusion = Occlusion::of(evaluated);
         Occludes {
             walls: occlusion.wall_intensity > 0.0 && occlusion.wall_radius > 0.0,
@@ -225,13 +227,13 @@ struct Occlusion {
 
 impl Occlusion {
     /// Those of the layer of the values `evaluated`.
-    fn of(evaluated: &EvaluatedLayer<FillExtrusion>) -> Occlusion {
-        let paint = &evaluated.paint;
+    fn of(evaluated: &EvaluatedLayer) -> Occlusion {
+        let paint = FillExtrusionPaint::new(&evaluated.paint);
         Occlusion {
-            wall_intensity: paint.fill_extrusion_ambient_occlusion_wall_intensity.uniform().clamp(0.0, 1.0),
-            wall_radius: *paint.fill_extrusion_ambient_occlusion_wall_radius.uniform(),
-            ground_intensity: paint.fill_extrusion_ambient_occlusion_ground_intensity.uniform().clamp(0.0, 1.0),
-            ground_radius: *paint.fill_extrusion_ambient_occlusion_ground_radius.uniform(),
+            wall_intensity: paint.fill_extrusion_ambient_occlusion_wall_intensity().clamp(0.0, 1.0),
+            wall_radius: paint.fill_extrusion_ambient_occlusion_wall_radius(),
+            ground_intensity: paint.fill_extrusion_ambient_occlusion_ground_intensity().clamp(0.0, 1.0),
+            ground_radius: paint.fill_extrusion_ambient_occlusion_ground_radius(),
         }
     }
 
@@ -462,17 +464,21 @@ impl Walls {
 /// Whether a bucket of a layer of `values` may have roofs that aren't
 /// flat, and whether it may have only flat ones: as the style's
 /// `fill-extrusion-roof-shape` says before a tile is laid out.
-fn roof_variants(values: &LayerValues<FillExtrusion>) -> impl Iterator<Item = bool> {
+fn roof_variants(values: &LayerValues) -> impl Iterator<Item = bool> {
     #[cfg(not(feature = "fill-extrusion-roof"))]
     let (flat, pitched) = {
         let _ = values;
         (true, false)
     };
     #[cfg(feature = "fill-extrusion-roof")]
-    let (flat, pitched) = match &values.style.layout.fill_extrusion_roof_shape {
-        PropertyValue::Undefined | PropertyValue::Constant(FillExtrusionRoofShapeType::Flat) => (true, false),
-        PropertyValue::Constant(_) => (false, true),
-        PropertyValue::Expression(_) => (true, true),
+    let (flat, pitched) = match FillExtrusionLayoutStyle::new(values.style.layout()).fill_extrusion_roof_shape() {
+        PropValue::Expression(_) => (true, true),
+        shape => {
+            let flat = shape
+                .as_constant()
+                .is_none_or(|shape: &FillExtrusionRoofShapeType| *shape == FillExtrusionRoofShapeType::Flat);
+            (flat, !flat)
+        }
     };
     [(flat, false), (pitched, true)].into_iter().filter_map(|(drawn, pitched)| drawn.then_some(pitched))
 }
@@ -729,21 +735,21 @@ pub(crate) struct RenderFillExtrusionLayer {
 /// The opacity every extrusion of the layer draws at: a constant
 /// `fill-extrusion-opacity`, or 1 where each extrusion has its own, which
 /// its draws then apply.
-fn opacity(evaluated: &EvaluatedLayer<FillExtrusion>) -> f32 {
-    evaluated.paint.fill_extrusion_opacity.constant_or(&1.0)
+fn opacity(evaluated: &EvaluatedLayer) -> f32 {
+    FillExtrusionPaint::new(&evaluated.paint).fill_extrusion_opacity().constant_or(&1.0)
 }
 
 /// Whether the layer may draw translucent surfaces: its opacity is below 1
 /// or each extrusion has its own.
-fn translucent(evaluated: &EvaluatedLayer<FillExtrusion>) -> bool {
-    opacity(evaluated) < 1.0 || !evaluated.paint.fill_extrusion_opacity.is_constant()
+fn translucent(evaluated: &EvaluatedLayer) -> bool {
+    opacity(evaluated) < 1.0 || !FillExtrusionPaint::new(&evaluated.paint).fill_extrusion_opacity().is_constant()
 }
 
 /// Whether the layer of the values `evaluated`, with or without a pattern,
 /// covers what is behind its surfaces: at full opacity, whatever the alpha
 /// of its colors, which its shaders leave out, and without a pattern, whose
 /// images may be transparent.
-fn opaque(evaluated: &EvaluatedLayer<FillExtrusion>, has_pattern: bool) -> bool {
+fn opaque(evaluated: &EvaluatedLayer, has_pattern: bool) -> bool {
     !translucent(evaluated) && !has_pattern
 }
 
@@ -757,13 +763,12 @@ impl Layer for RenderFillExtrusionLayer {
     type Style = FillExtrusion;
     type Input = Features<PatternLayout<FillExtrusionLayoutSpec>>;
     const RETAIN_DRAWS: bool = true;
-    fn crossfades(values: &LayerValues<FillExtrusion>) -> bool {
-        !values.transitioning.fill_extrusion_pattern.is_undefined()
-            || values.transitioning.fill_extrusion_pattern.has_transition()
+    fn crossfades(values: &LayerValues) -> bool {
+        may_crossfade(&values.transitioning, paint_slots::FILL_EXTRUSION_PATTERN)
     }
 
-    fn query_radius(_data: TileData<'_, RenderFillExtrusionLayer>, layer: &EvaluatedLayer<FillExtrusion>) -> f32 {
-        let translate = layer.paint.fill_extrusion_translate.uniform();
+    fn query_radius(_data: TileData<'_, RenderFillExtrusionLayer>, layer: &EvaluatedLayer) -> f32 {
+        let translate = FillExtrusionPaint::new(&layer.paint).fill_extrusion_translate();
         (translate[0] * translate[0] + translate[1] * translate[1]).sqrt()
     }
     type Tile = ExtrusionTile;
@@ -771,13 +776,13 @@ impl Layer for RenderFillExtrusionLayer {
     const TERRAIN: OnTerrain = OnTerrain::Stands(GroundDepth::None);
     const VOLUME: bool = true;
 
-    fn new(_values: &LayerValues<FillExtrusion>) -> Self {
+    fn new(_values: &LayerValues) -> Self {
         RenderFillExtrusionLayer { static_data_vertices: None, strip_indices: None, occlusion_target: None }
     }
 
     /// A tile's draws are built for what the layer's ambient occlusion
     /// darkens and whether the layer draws opaque or needs a depth prepass.
-    fn keeps(&self, cx: &TileCx<'_, '_, Self>, tile: &ExtrusionTile) -> bool {
+    fn keeps(&self, cx: &TileCx<'_, '_>, tile: &ExtrusionTile) -> bool {
         let occludes = Occludes::of(&cx.values.evaluated, tile.stands);
         if tile.occludes != occludes {
             return false;
@@ -785,7 +790,7 @@ impl Layer for RenderFillExtrusionLayer {
         if cx.frame.is_drape() {
             return true;
         }
-        let has_pattern = !cx.values.transitioning.fill_extrusion_pattern.is_undefined();
+        let has_pattern = !is_undefined(&cx.values.transitioning, paint_slots::FILL_EXTRUSION_PATTERN);
         tile.opaque == opaque(&cx.values.evaluated, has_pattern)
     }
 
@@ -794,9 +799,9 @@ impl Layer for RenderFillExtrusionLayer {
     /// which their depth hides behind its surfaces as drawing over them did.
     /// One that darkens the ground draws onto it: over terrain, in the
     /// drapes.
-    fn evaluate(&mut self, cx: EvaluateCx<'_, Self>) -> Evaluation {
+    fn evaluate(&mut self, cx: EvaluateCx<'_>) -> Evaluation {
         let evaluated = &*cx.evaluated;
-        let has_pattern = !cx.values.transitioning.fill_extrusion_pattern.is_undefined();
+        let has_pattern = !is_undefined(&cx.values.transitioning, paint_slots::FILL_EXTRUSION_PATTERN);
         let evaluation = if opacity(evaluated) <= 0.0 {
             return Evaluation::NONE;
         } else if opaque(evaluated, has_pattern) {
@@ -804,9 +809,9 @@ impl Layer for RenderFillExtrusionLayer {
         } else {
             Evaluation::TRANSLUCENT
         };
-        let paint = &evaluated.paint;
-        let base_const = paint.fill_extrusion_base.constant();
-        let height_const = paint.fill_extrusion_height.constant();
+        let paint = FillExtrusionPaint::new(&evaluated.paint);
+        let base_const = paint.fill_extrusion_base().constant();
+        let height_const = paint.fill_extrusion_height().constant();
         let min_elevation = base_const.filter(|&value| value < 0.0).unwrap_or(0.0);
         let max_elevation = height_const.into_iter().chain(base_const).fold(0.0_f32, f32::max);
         let min_elevation_from_buckets = base_const.is_none();
@@ -819,14 +824,13 @@ impl Layer for RenderFillExtrusionLayer {
         // quads of the walls, each as far from its tile's place as the
         // layer's translation, with the base, height and opacity of its
         // extrusion.
-        let translated = *paint.fill_extrusion_translate.uniform() != [0.0, 0.0];
-        let by_zoom = paint.fill_extrusion_base.dependencies()
-            | paint.fill_extrusion_height.dependencies()
-            | paint.fill_extrusion_opacity.dependencies();
+        let translated = paint.fill_extrusion_translate() != [0.0, 0.0];
+        let by_zoom = paint.fill_extrusion_base().dependencies()
+            | paint.fill_extrusion_height().dependencies()
+            | paint.fill_extrusion_opacity().dependencies();
         Evaluation {
             draws_on_ground: true,
-            drapes_by_bearing: translated
-                && *paint.fill_extrusion_translate_anchor.uniform() == TranslateAnchorType::Viewport,
+            drapes_by_bearing: translated && paint.fill_extrusion_translate_anchor() == TranslateAnchorType::Viewport,
             drapes_by_zoom: translated || by_zoom.intersects(Dependency::ZOOM),
             ..evaluation
         }
@@ -836,15 +840,16 @@ impl Layer for RenderFillExtrusionLayer {
     /// constant paint values from uniforms, by elevation where the color
     /// reads it, and that darkens the walls where the layer does, and the
     /// ground occlusion's where the layer darkens the ground.
-    fn shaders(&self, cx: &mut ShadersCx<'_, '_, Self>) {
-        let has_pattern = !cx.values.transitioning.fill_extrusion_pattern.is_undefined();
+    fn shaders(&self, cx: &mut ShadersCx<'_, '_>) {
+        let has_pattern = !is_undefined(&cx.values.transitioning, paint_slots::FILL_EXTRUSION_PATTERN);
         let uniforms = FillExtrusionBinders::uniforms(&cx.values.evaluated.paint);
         let source_only = FillExtrusionBinders::source_rows_for(&cx.values.evaluated.paint);
         let occludes = Occludes::of(&cx.values.evaluated, cx.projection.stands());
         // A pattern draws over the color.
-        let by_elevation = !has_pattern && reads_elevation(&cx.values.evaluated.paint.fill_extrusion_color);
+        let by_elevation = !has_pattern
+            && reads_elevation(FillExtrusionPaint::new(&cx.values.evaluated.paint).fill_extrusion_color().raw());
         let shadows = cx.shadows();
-        let add_with_partial = |cx: &mut ShadersCx<'_, '_, Self>, key: ShaderKey| {
+        let add_with_partial = |cx: &mut ShadersCx<'_, '_>, key: ShaderKey| {
             cx.add(key.clone());
             cx.add(key.with_define(programs::PARTIAL_TILE));
         };
@@ -905,14 +910,14 @@ impl Layer for RenderFillExtrusionLayer {
     /// The draws of a tile's roofs and walls.
     fn tile(
         &mut self,
-        cx: &mut TileCx<'_, '_, Self>,
+        cx: &mut TileCx<'_, '_>,
         tile: FrameTile<'_, RenderFillExtrusionLayer>,
         _data: TileData<'_, RenderFillExtrusionLayer>,
         _previous: Option<ExtrusionTile>,
     ) -> Option<ExtrusionTile> {
         let render_data = tile.data_for_pass(RENDER_PASS)?;
         let binders = render_data.bucket.paint_property_binders.get(cx.base.style.base().id.as_str())?;
-        let has_pattern = !cx.values.transitioning.fill_extrusion_pattern.is_undefined();
+        let has_pattern = !is_undefined(&cx.values.transitioning, paint_slots::FILL_EXTRUSION_PATTERN);
         let layer = &*cx.values.evaluated;
         let occludes = Occludes::of(layer, cx.base.projection_variant.stands());
         Some(self.build_tile(
@@ -936,7 +941,7 @@ impl Layer for RenderFillExtrusionLayer {
         render_tiles: &[FrameTile<'_, RenderFillExtrusionLayer>],
         out: &mut Draws,
     ) {
-        let has_pattern = !cx.values.transitioning.fill_extrusion_pattern.is_undefined();
+        let has_pattern = !is_undefined(&cx.values.transitioning, paint_slots::FILL_EXTRUSION_PATTERN);
         let layer = &*cx.values.evaluated;
         let opacity = opacity(layer);
         let projection_variant = cx.base.projection_variant;
@@ -1101,7 +1106,8 @@ impl Layer for RenderFillExtrusionLayer {
                 // A drape is flat.
                 let projection_variant = if in_drape { ProjectionVariant::Mercator } else { projection_variant };
                 let geometry = GroundGeometry { corners, strip, projection_variant, rows: cached.rows.as_ref() };
-                cached.ground = geometry.draws(res, target, render_data, binders, &layer.paint);
+                cached.ground =
+                    geometry.draws(res, target, render_data, binders, FillExtrusionPaint::new(&layer.paint));
             }
             let Some(ground) = &cached.ground else { continue };
             ground.occluded.set_shader_define(res, programs::PARTIAL_TILE, clip);
@@ -1139,23 +1145,23 @@ impl Layer for RenderFillExtrusionLayer {
     // query
     fn hit(
         &self,
-        values: &LayerValues<FillExtrusion>,
+        values: &LayerValues,
         region: &QueryRegion<'_>,
         feature: &dyn mln_style::feature::GeometryTileFeature,
         geometry: mln_style::feature::GeometryRef<'_>,
         feature_state: &mln_style::feature::FeatureState,
     ) -> Hit {
-        let evaluated = &values.evaluated.paint;
+        let evaluated = FillExtrusionPaint::new(&values.evaluated.paint);
         let context = mln_style::expression::EvaluationContext::with_zoom_feature_state(
             region.view.zoom(),
             Some(feature),
             Some(feature_state),
         );
-        let base = f64::from(evaluated.fill_extrusion_base.evaluate_shown(&context));
-        let height = f64::from(evaluated.fill_extrusion_height.evaluate_shown(&context)).max(base);
-        let roof_height = f64::from(evaluated.fill_extrusion_roof_height.evaluate_shown(&context));
-        let mut offset = glam::Vec2::from(*evaluated.fill_extrusion_translate.uniform()) * region.pixels_to_tile_units;
-        if *evaluated.fill_extrusion_translate_anchor.uniform() == TranslateAnchorType::Viewport {
+        let base = f64::from(evaluated.fill_extrusion_base().evaluate_shown(&context));
+        let height = f64::from(evaluated.fill_extrusion_height().evaluate_shown(&context)).max(base);
+        let roof_height = f64::from(evaluated.fill_extrusion_roof_height().evaluate_shown(&context));
+        let mut offset = glam::Vec2::from(evaluated.fill_extrusion_translate()) * region.pixels_to_tile_units;
+        if evaluated.fill_extrusion_translate_anchor() == TranslateAnchorType::Viewport {
             offset = glam::Vec2::from_angle(region.view.bearing_rad() as f32).rotate(offset);
         }
         // The roof as the tile's layout laid it out, at the tile's zoom.
@@ -1166,25 +1172,27 @@ impl Layer for RenderFillExtrusionLayer {
         .with_canonical_tile_id(Some(&region.tile_id.canonical))
         .with_world(Some(region.view.world()))
         .with_global_state(region.global_state);
-        let layout = &values.style.layout;
-        let shape = match &layout.fill_extrusion_roof_shape {
-            PropertyValue::Undefined => FillExtrusionRoofShapeType::Flat,
-            PropertyValue::Constant(shape) => *shape,
-            PropertyValue::Expression(shape) => shape.evaluate(&layout_context, FillExtrusionRoofShapeType::Flat),
+        let layout = FillExtrusionLayoutStyle::new(values.style.layout());
+        let shape = per_feature(
+            layout.fill_extrusion_roof_shape(),
+            FILL_EXTRUSION_LAYOUT_SCHEMA
+                .default_value::<FillExtrusionRoofShapeType>(layout_slots::FILL_EXTRUSION_ROOF_SHAPE),
+        );
+        let direction = per_feature(
+            layout.fill_extrusion_roof_direction(),
+            FILL_EXTRUSION_LAYOUT_SCHEMA.default_value::<f32>(layout_slots::FILL_EXTRUSION_ROOF_DIRECTION),
+        );
+        let orientation = per_feature(
+            layout.fill_extrusion_roof_orientation(),
+            FILL_EXTRUSION_LAYOUT_SCHEMA
+                .default_value::<FillExtrusionRoofOrientationType>(layout_slots::FILL_EXTRUSION_ROOF_ORIENTATION),
+        );
+        let roof = RoofStyle {
+            shape: DataDriven::new(&shape).evaluate(&layout_context),
+            direction: DataDriven::new(&direction).evaluate(&layout_context),
+            orientation: DataDriven::new(&orientation).evaluate(&layout_context),
+            world: region.view.world(),
         };
-        let direction = match &layout.fill_extrusion_roof_direction {
-            PropertyValue::Undefined => NO_NUMBER,
-            PropertyValue::Constant(direction) => *direction,
-            PropertyValue::Expression(direction) => direction.evaluate(&layout_context, NO_NUMBER),
-        };
-        let orientation = match &layout.fill_extrusion_roof_orientation {
-            PropertyValue::Undefined => FillExtrusionRoofOrientationType::Along,
-            PropertyValue::Constant(orientation) => *orientation,
-            PropertyValue::Expression(orientation) => {
-                orientation.evaluate(&layout_context, FillExtrusionRoofOrientationType::Along)
-            }
-        };
-        let roof = RoofStyle { shape, direction, orientation, world: region.view.world() };
         let whole = roof.footprints(feature);
         let geometry = whole.as_deref().map_or(geometry, mln_style::feature::GeometryRef::from);
         super::query::hit(region, geometry, &super::query::Extrusion { base, height, roof, roof_height, offset })
@@ -1239,7 +1247,7 @@ impl TileBuilder<'_> {
         res: &mut Resources<'_>,
         tile_bucket: TileData<'_, RenderFillExtrusionLayer>,
         binders: &FillExtrusionBinders,
-        evaluated: &FillExtrusionPaintProperties<PossiblyEvaluated>,
+        evaluated: FillExtrusionPaint<'_>,
     ) -> ExtrusionTile {
         if self.walls.is_unified(res.caps()) {
             return self.build_unified(res, tile_bucket, binders, evaluated);
@@ -1278,7 +1286,7 @@ impl TileBuilder<'_> {
         };
         let wall_roofs = wall_roofs.as_ref().map(VertexBinding::of::<FillExtrusionRoofVertex>);
 
-        let uniforms = binders.row_uniforms(evaluated);
+        let uniforms = binders.row_uniforms(evaluated.raw());
         let row_layout = binders.row_layout(self.has_pattern) | u32::from(indexed) << 31;
         let mut wall_vertices: Vec<VertexBinding> = Vec::new();
         let (wall_instances, wall_vertex_count, wall_indexes, wall_ranges) = if let Some(quad_vertices) = &quads {
@@ -1489,7 +1497,7 @@ impl TileBuilder<'_> {
         res: &mut Resources<'_>,
         tile_bucket: TileData<'_, RenderFillExtrusionLayer>,
         binders: &FillExtrusionBinders,
-        evaluated: &FillExtrusionPaintProperties<PossiblyEvaluated>,
+        evaluated: FillExtrusionPaint<'_>,
     ) -> ExtrusionTile {
         let (bucket, geometry) = (tile_bucket.bucket, tile_bucket.geometry());
         let Some(indexes) =
@@ -1520,7 +1528,7 @@ impl TileBuilder<'_> {
             return self.empty_tile();
         };
 
-        let uniforms = binders.row_uniforms(evaluated);
+        let uniforms = binders.row_uniforms(evaluated.raw());
         let row_layout = binders.row_layout(false) | u32::from(indexed) << 31;
         let by_elevation = !uniforms.contains("color");
         let elevation_colors = binders.fill_extrusion_color.elevation().filter(|_| by_elevation);
@@ -1645,7 +1653,7 @@ impl GroundGeometry<'_> {
         target: &Target,
         tile_bucket: TileData<'_, RenderFillExtrusionLayer>,
         binders: &FillExtrusionBinders,
-        evaluated: &FillExtrusionPaintProperties<PossiblyEvaluated>,
+        evaluated: FillExtrusionPaint<'_>,
     ) -> Option<GroundOcclusion> {
         let (bucket, geometry) = (tile_bucket.bucket, tile_bucket.geometry());
         let indexed = !bucket.row_vertices.is_empty();
@@ -1655,7 +1663,7 @@ impl GroundGeometry<'_> {
             bucket_vertices(geometry, &bucket.vertices)
         }?;
         let walls = vertices.count().checked_sub(1).filter(|&count| count > 0)?;
-        let uniforms = binders.row_uniforms(evaluated);
+        let uniforms = binders.row_uniforms(evaluated.raw());
         let (corners, outline) = read_wall_instances(self.corners, &vertices, indexed);
         let (occluded, resolve) = ground_occlusion_keys(res, uniforms, binders.source_rows(), self.projection_variant);
         let rows = self.rows.filter(|_| occluded.includes(Variants::PerVertex));
@@ -1715,7 +1723,7 @@ impl ExtrusionTileUniforms {
 
     #[expect(clippy::too_many_arguments, reason = "precomputes tile-level UBOs once per tile")]
     fn new(
-        layer: &EvaluatedLayer<FillExtrusion>,
+        layer: &EvaluatedLayer,
         tile_id: OverscaledTileID,
         tile_bucket: TileData<'_, RenderFillExtrusionLayer>,
         binders: &FillExtrusionBinders,
@@ -1727,7 +1735,7 @@ impl ExtrusionTileUniforms {
         frame: &LayerFrame<'_>,
     ) -> Self {
         let (ground_occlusion_intensity, ground_occlusion_radius) = ground_occlusion.unwrap_or_default();
-        let evaluated = &layer.paint;
+        let evaluated = FillExtrusionPaint::new(&layer.paint);
         let state = frame.view;
         let zoom = state.zoom() as f32;
         let unwrapped = tile_id.to_unwrapped();
@@ -1736,8 +1744,8 @@ impl ExtrusionTileUniforms {
         // ground, which the surface's projection draws, and the frame reports
         // that projection (`frame_projection::compute`).
         let transform = TileTransform {
-            translate: *evaluated.fill_extrusion_translate.uniform(),
-            anchor: *evaluated.fill_extrusion_translate_anchor.uniform(),
+            translate: evaluated.fill_extrusion_translate(),
+            anchor: evaluated.fill_extrusion_translate_anchor(),
             matrix: if frame.terrain { TileMatrix::Main } else { TileMatrix::NearClipped },
         };
         let projection_zero = tile_projection_ubo_with_depth(&unwrapped, frame, transform, true, 0.0);
@@ -1777,7 +1785,7 @@ impl ExtrusionTileUniforms {
         };
 
         let (pattern_from, pattern_to, pixel_ratio_from, pixel_ratio_to) = if has_pattern {
-            let pattern = evaluated.fill_extrusion_pattern.faded();
+            let pattern = evaluated.fill_extrusion_pattern().faded();
             let tlbr = |id: &str| tile_bucket.pattern(id).map_or([0.0; 4], |position| position.tlbr().map(f32::from));
             let pixel_ratio = |id: &str| tile_bucket.pattern(id).map_or(1.0, |position| position.pixel_ratio);
             (
@@ -1829,7 +1837,7 @@ impl RenderFillExtrusionLayer {
         res: &mut Resources<'_>,
         render_data: TileData<'_, RenderFillExtrusionLayer>,
         binders: &FillExtrusionBinders,
-        layer: &EvaluatedLayer<FillExtrusion>,
+        layer: &EvaluatedLayer,
         projection_variant: ProjectionVariant,
         has_pattern: bool,
         occludes: Occludes,
@@ -1865,7 +1873,7 @@ impl RenderFillExtrusionLayer {
             occludes,
             shadow_map,
         };
-        builder.build(res, render_data, binders, &layer.paint)
+        builder.build(res, render_data, binders, FillExtrusionPaint::new(&layer.paint))
     }
     /// The target that the ground's occlusion draws into in `frame`, the
     /// map's or a drape's, if it `darkens` the ground there: half the
@@ -1907,22 +1915,22 @@ impl RenderFillExtrusionLayer {
     /// The block of the layer's values that its draws share, which draw at
     /// `opacity`, times each extrusion's own where it has one.
     fn props(
-        layer: &EvaluatedLayer<FillExtrusion>,
-        light: &EvaluatedLight,
+        layer: &EvaluatedLayer,
+        light: LightPaint<'_>,
         state: &View,
         opacity: f32,
         shadow: Option<&FrameShadow>,
     ) -> FillExtrusionPropsUBO {
-        let evaluated = &layer.paint;
+        let evaluated = FillExtrusionPaint::new(&layer.paint);
         let crossfade = layer.crossfade;
         let occlusion = Occlusion::of(layer);
         // The one color of every roof, where the layer has one.
-        let roof_color = *evaluated.fill_extrusion_roof_color.uniform();
+        let roof_color = *evaluated.fill_extrusion_roof_color().uniform();
         let frame_rx = shadow.map_or_default(FrameShadow::frame_receiver);
         FillExtrusionPropsUBO {
-            color: evaluated.fill_extrusion_color.uniform().to_premultiplied(),
+            color: evaluated.fill_extrusion_color().uniform().to_premultiplied(),
             roof_color: if roof_color == Color::NONE { [-1.0; 4] } else { roof_color.to_premultiplied() },
-            roof_height: *evaluated.fill_extrusion_roof_height.uniform(),
+            roof_height: *evaluated.fill_extrusion_roof_height().uniform(),
             ambient_light: light.ambient().map_or([0.0; 4], |(color, intensity)| {
                 let [r, g, b, _] = color.to_premultiplied();
                 [r * intensity, g * intensity, b * intensity, 1.0]
@@ -1930,10 +1938,10 @@ impl RenderFillExtrusionLayer {
             light_color: FillExtrusionBucket::light_color(light),
             wall_occlusion_intensity: occlusion.wall_intensity,
             light_position: light_position(light, state),
-            base: *evaluated.fill_extrusion_base.uniform(),
-            height: *evaluated.fill_extrusion_height.uniform(),
+            base: *evaluated.fill_extrusion_base().uniform(),
+            height: *evaluated.fill_extrusion_height().uniform(),
             light_intensity: FillExtrusionBucket::light_intensity(light),
-            vertical_gradient: if *evaluated.fill_extrusion_vertical_gradient.uniform() { 1.0 } else { 0.0 },
+            vertical_gradient: if evaluated.fill_extrusion_vertical_gradient() { 1.0 } else { 0.0 },
             opacity,
             fade: crossfade.t,
             from_scale: crossfade.from_scale,

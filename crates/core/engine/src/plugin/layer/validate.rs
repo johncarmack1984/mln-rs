@@ -12,7 +12,7 @@ use mln_style::geo::LatLng;
 use mln_style::hash::HashSet;
 use mln_style::layer::dynamic::{
     DynamicDefault, DynamicLayerDesc, DynamicPropertyDesc, DynamicStyleLayerType, MAX_DYNAMIC_DATA_DRIVEN_PAINT,
-    MAX_DYNAMIC_PROPERTIES, ResourceSpec, ResourceUse as StyleResourceUse,
+    MAX_DYNAMIC_PROPERTIES, MAX_ENUM_VARIANTS, ResourceSpec, ResourceUse as StyleResourceUse,
 };
 use mln_style::layer::{LayerTypeInfo, PropertyScope as StylePropertyScope, SourceKind};
 use mln_style::types::Rotation;
@@ -112,6 +112,12 @@ fn validate_scalar_default(prop_name: &str, default: PropertyDefault<'_>) -> Plu
             if variants.is_empty() {
                 return Err(PluginError::invalid_argument(format!(
                     "enum property '{prop_name}' must declare at least one variant"
+                )));
+            }
+            if variants.len() > MAX_ENUM_VARIANTS {
+                return Err(PluginError::invalid_argument(format!(
+                    "enum property '{prop_name}' has {} variants, exceeding maximum ({MAX_ENUM_VARIANTS})",
+                    variants.len()
                 )));
             }
             if (default_index as usize) >= variants.len() {

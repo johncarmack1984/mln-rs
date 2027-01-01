@@ -13,11 +13,11 @@ use mln_engine::draw::projection::{
 use mln_engine::draw::{DrawRange, LayerFrame, Pass, RenderTile};
 use mln_engine::image::ImageStore;
 use mln_engine::layer::dynamic::{
-    DynamicBucket, DynamicCollisionItem, DynamicEvaluatedLayer, DynamicFrameTile, DynamicPrepareCx, DynamicTileCx,
-    DynamicTileData, DynamicUpdateCx, PaintVertexCache,
+    DynamicBucket, DynamicCollisionItem, DynamicFrameTile, DynamicPrepareCx, DynamicTileCx, DynamicTileData,
+    DynamicUpdateCx, PaintVertexCache,
 };
 use mln_engine::layer::layer_resource::{DecodedResource, LayerResource, PaintResources, ResourceDecodeBuilder};
-use mln_engine::layer::{GeometryVec, bucket_indexes, bucket_vertices};
+use mln_engine::layer::{EvaluatedLayer, GeometryVec, bucket_indexes, bucket_vertices};
 use mln_engine::placement::Shape;
 use mln_engine::plugin::host::{
     EngineTileBuildCx, eval_paint_bool, eval_paint_color, eval_paint_color_constant_or, eval_paint_enum,
@@ -90,7 +90,7 @@ impl<'a, 'f> HostFrame<'a, 'f> {
 }
 
 pub(crate) struct HostUpdateCx<'a, 'p, 't> {
-    pub(crate) evaluated: &'a DynamicEvaluatedLayer,
+    pub(crate) evaluated: &'a EvaluatedLayer,
     pub(crate) source_max_zoom: Option<u8>,
     pub(crate) tiles: Vec<HostTile<'t>>,
     raw_cx: *mut DynamicUpdateCx<'a, 'p>,
@@ -98,7 +98,7 @@ pub(crate) struct HostUpdateCx<'a, 'p, 't> {
 
 impl<'a, 'p, 't> HostUpdateCx<'a, 'p, 't> {
     pub(crate) fn new(cx: &mut DynamicUpdateCx<'a, 'p>, tiles: &[DynamicFrameTile<'t>]) -> Self {
-        let evaluated: &'a DynamicEvaluatedLayer = cx.values.evaluated.as_ref();
+        let evaluated: &'a EvaluatedLayer = cx.values.evaluated.as_ref();
         let source_max_zoom = cx.source_max_zoom();
         let tiles = tiles.iter().copied().map(HostTile::new).collect();
         let raw_cx = core::ptr::from_mut(cx);
@@ -107,7 +107,7 @@ impl<'a, 'p, 't> HostUpdateCx<'a, 'p, 't> {
 }
 
 pub(crate) struct HostTileCx<'a, 'f, 't> {
-    pub(crate) evaluated: &'a DynamicEvaluatedLayer,
+    pub(crate) evaluated: &'a EvaluatedLayer,
     pub(crate) frame: HostFrame<'a, 'f>,
     pub(crate) tile: HostTile<'t>,
     pub(crate) res: HostResources,
@@ -116,7 +116,7 @@ pub(crate) struct HostTileCx<'a, 'f, 't> {
 
 impl<'a, 'f, 't> HostTileCx<'a, 'f, 't> {
     pub(crate) fn new(cx: &mut DynamicTileCx<'a, 'f>, tile: &DynamicFrameTile<'t>) -> Self {
-        let evaluated: &'a DynamicEvaluatedLayer = cx.values.evaluated.as_ref();
+        let evaluated: &'a EvaluatedLayer = cx.values.evaluated.as_ref();
         let frame = HostFrame::new(cx.frame);
         let paint_resources = cx.paint_resources;
         let res = HostResources::from_tile_cx(core::ptr::from_mut(cx));
@@ -125,7 +125,7 @@ impl<'a, 'f, 't> HostTileCx<'a, 'f, 't> {
 }
 
 pub(crate) struct HostPrepareCx<'a, 'f, 't> {
-    pub(crate) evaluated: &'a DynamicEvaluatedLayer,
+    pub(crate) evaluated: &'a EvaluatedLayer,
     pub(crate) frame: HostFrame<'a, 'f>,
     pub(crate) tiles: Vec<HostTile<'t>>,
     pub(crate) picked: &'a [OverscaledTileID],
@@ -137,7 +137,7 @@ pub(crate) struct HostPrepareCx<'a, 'f, 't> {
 
 impl<'a, 'f, 't> HostPrepareCx<'a, 'f, 't> {
     pub(crate) fn new(cx: &mut DynamicPrepareCx<'a, 'f>, tiles: &[DynamicFrameTile<'t>]) -> Self {
-        let evaluated: &'a DynamicEvaluatedLayer = cx.values.evaluated.as_ref();
+        let evaluated: &'a EvaluatedLayer = cx.values.evaluated.as_ref();
         let frame = HostFrame::new(cx.frame);
         let picked = cx.picked;
         let paint_resources = cx.paint_resources;
@@ -173,7 +173,7 @@ fn reply_loaded_resource(
 
 // Borrowed handle lookup helpers
 
-pub(crate) fn borrow_evaluated_layer<'a>(handle: u64) -> Result<&'a DynamicEvaluatedLayer, Error> {
+pub(crate) fn borrow_evaluated_layer<'a>(handle: u64) -> Result<&'a EvaluatedLayer, Error> {
     match lookup_borrowed(handle) {
         // SAFETY: borrowed handle is valid for the enclosing synchronous callback.
         Some(BorrowedEntry::EvaluatedLayer(ptr)) => Ok(unsafe { &*ptr }),
@@ -510,16 +510,16 @@ pub(crate) fn frame_info(handle: u64) -> Result<HostReply, Error> {
         placement_fade: f.placement_fade,
     };
     let light = f.light;
-    let (anchor, position) = match *light.anchor.uniform() {
-        LightAnchorType::Map => (WireLightAnchor::Map, light.position.uniform().cartesian()),
-        LightAnchorType::Viewport => (WireLightAnchor::Viewport, light.position.uniform().cartesian()),
+    let (anchor, position) = match light.anchor() {
+        LightAnchorType::Map => (WireLightAnchor::Map, light.position().cartesian()),
+        LightAnchorType::Viewport => (WireLightAnchor::Viewport, light.position().cartesian()),
         LightAnchorType::Planet => (WireLightAnchor::Map, mln_engine::draw::shadow::light_position(light, f.view)),
     };
     let light_info = WireLightInfo {
         anchor,
         position,
-        color: from_color(*light.color.uniform()),
-        intensity: *light.intensity.uniform(),
+        color: from_color(light.color()),
+        intensity: light.intensity(),
         ambient: light.ambient().map(|(color, intensity)| WireAmbientLight { color: from_color(color), intensity }),
     };
     let shadow = f.shadow.as_deref().map(|s| {
@@ -727,12 +727,15 @@ pub(crate) fn tile_paint_attributes(
     let DynamicTileData::Geometry { bucket, geometry, .. } = tile.inner.data() else {
         return HostReply::wire(&Option::<u64>::None);
     };
+    let Some(layer_type) = evaluated.dynamic_type() else {
+        return HostReply::wire(&Option::<u64>::None);
+    };
     let Some(binders) = bucket.binders.get(&evaluated.style.id) else {
         return HostReply::wire(&Option::<u64>::None);
     };
     let key_refs: Vec<(u32, &str)> = map_keys.iter().map(|(s, k)| (*s, k.as_str())).collect();
     let paint = res.with_result(|r| {
-        Ok(binders.paint_with_keys(evaluated.style.dynamic_type(), &evaluated.paint, &key_refs, |buffer, depends| {
+        Ok(binders.paint_with_keys(layer_type.style_type(), &evaluated.paint, &key_refs, |buffer, depends| {
             tile.paint_vertices.resolve_with_resources(r, geometry, buffer, depends)
         }))
     })?;

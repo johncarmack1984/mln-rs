@@ -5,12 +5,11 @@
 use mln_engine::MapMode;
 use mln_engine::draw::rows::FeatureRowVertex;
 use mln_engine::layer::{BuildCx, Layout, LayoutCx};
-use mln_style::StyleValue as _;
 use mln_style::constants::EXTENT;
 use mln_style::error::Error;
 use mln_style::expression::EvaluationContext;
 use mln_style::geometry::Point;
-use mln_style::layers::Circle;
+use mln_style::layers::CircleLayoutStyle;
 
 use crate::layers::circle::bucket::{CircleBucket, CircleLayoutVertex, CircleSegment};
 use crate::layers::sort_by_sort_key;
@@ -27,17 +26,17 @@ pub(crate) struct CircleLayout {
     pub(crate) features: Vec<CircleFeature>,
 }
 
-impl Layout<Circle> for CircleLayout {
+impl Layout for CircleLayout {
     type Bucket = CircleBucket;
 
-    fn new(cx: &mut LayoutCx<'_, Circle>) -> Result<Self, Error> {
+    fn new(cx: &mut LayoutCx<'_>) -> Result<Self, Error> {
         let zoom = cx.zoom();
         let canonical = cx.tile().canonical;
         let world = cx.world();
-        let unevaluated_layout = &cx.layers()[0].style.layout;
-        let sort_features_by_key = !unevaluated_layout.circle_sort_key.is_undefined();
-        let layout = unevaluated_layout.evaluate(&cx.parameters());
-        let sort_key_property = &layout.circle_sort_key;
+        let style = &cx.layers()[0].style;
+        let sort_features_by_key = !CircleLayoutStyle::new(style.layout()).circle_sort_key().is_undefined();
+        let layout = style.evaluate_layout(&cx.parameters());
+        let sort_key_property = mln_style::layers::CircleLayout::new(&layout).circle_sort_key();
 
         let mut features: Vec<CircleFeature> = Vec::new();
         let tile_layer = cx.source_layer()?;
@@ -66,7 +65,7 @@ impl Layout<Circle> for CircleLayout {
         Ok(CircleLayout { features })
     }
 
-    fn build(self, cx: &mut BuildCx<'_, Circle>) -> Result<Option<CircleBucket>, Error> {
+    fn build(self, cx: &mut BuildCx<'_>) -> Result<Option<CircleBucket>, Error> {
         if self.features.is_empty() {
             return Ok(None);
         }

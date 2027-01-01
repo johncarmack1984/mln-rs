@@ -8,8 +8,7 @@ use mln_style::expression::{Expr, Value};
 use mln_style::feature::Identifier;
 use mln_style::filter::Filter;
 use mln_style::geo::{LatLng, LatLngBounds};
-use mln_style::layer::{Layer, LayerStyle, SourceKind};
-use mln_style::layers::Circle;
+use mln_style::layer::{Layer, SourceKind};
 use mln_style::range::Range;
 use mln_style::size::Size;
 use mln_style::tile_id::CanonicalTileID;
@@ -213,7 +212,7 @@ fn a_failed_refresh_keeps_geometry_available_for_a_new_filter(#[case] filter_dur
     assert!(draws_circle(&scene));
     let mut layer = Layer::new(crate::tests::registry().style(), "circle", "id", "source").unwrap();
     layer.set_filter(&Filter::new(Some(Arc::new(Expr::literal(Value::Bool(false))))));
-    let filtered = EvaluatedLayer::<Circle>::registered(LayerStyle::recover(layer.style()).unwrap());
+    let filtered = EvaluatedLayer::registered(Arc::clone(layer.style()));
     scene.render.update(
         &mut scene.store,
         scene.source.clone(),

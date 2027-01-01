@@ -3,42 +3,324 @@
 
 use crate::color::Color;
 use crate::expression::Image;
-use crate::property::stage::{PropertySet, Stage, Transitionable, Unevaluated};
+use crate::property::{
+    ConstDefault, CrossFaded, DataDriven, EvaluatedProperties, LayoutValues, PaintValues,
+    PropValue, PropertyFlags, PropertySetSchema, PropertySpec, Scalar, ValueKind,
+};
 use crate::types::{LayerBlendType, TranslateAnchorType};
-/// The layout properties of a fill layer.
-#[derive(Clone, Debug, Default, PartialEq, PropertySet)]
-#[property_set(layout, crate = crate)]
-pub struct FillLayoutProperties<S: Stage = Unevaluated> {
-    #[property(data_driven, interpolated = false, default = 0.0_f32)]
-    pub fill_sort_key: S::Of<f32>,
+pub mod layout_slots {
+    pub const FILL_SORT_KEY: usize = 0;
 }
-/// The paint properties of a fill layer.
-#[derive(Clone, Debug, Default, PartialEq, PropertySet)]
-#[property_set(paint, crate = crate)]
-pub struct FillPaintProperties<S: Stage = Transitionable> {
-    #[property(default = true)]
-    pub fill_antialias: S::Of<bool>,
-    #[property(data_driven, default = Color::black())]
-    pub fill_color: S::Of<Color>,
-    #[property(default = LayerBlendType::Normal)]
-    pub fill_layer_blend: S::Of<LayerBlendType>,
-    #[property(default = 1.0_f32)]
-    pub fill_layer_opacity: S::Of<f32>,
-    #[property(data_driven, default = 1.0_f32)]
-    pub fill_opacity: S::Of<f32>,
-    #[property(data_driven, default = Color::default())]
-    pub fill_outline_color: S::Of<Color>,
-    #[property(cross_faded_data_driven, default = Image::default())]
-    pub fill_pattern: S::Of<Image>,
-    #[property(default = 0.0_f32)]
-    pub fill_rounded_corner_distance: S::Of<f32>,
-    #[property(default = [0.0_f32, 0.0_f32])]
-    pub fill_translate: S::Of<[f32; 2]>,
-    #[property(default = TranslateAnchorType::Map)]
-    pub fill_translate_anchor: S::Of<TranslateAnchorType>,
-    #[property(
-        name = "org.maplibre.mlnrs:fill-lighting-mix",
-        default = crate::interpolate::NO_NUMBER
-    )]
-    pub fill_lighting_mix: S::Of<f32>,
+pub(crate) static FILL_LAYOUT_PROPERTIES: [PropertySpec; 1] = [
+    PropertySpec::layout(
+            "fill-sort-key",
+            ValueKind::Float,
+            ConstDefault::Value(Scalar::Float(0.0_f32)),
+        )
+        .with_flags(PropertyFlags::DATA_DRIVEN),
+];
+pub(crate) static FILL_LAYOUT_BY_NAME: [u8; 1] = [0];
+pub static FILL_LAYOUT_SCHEMA: PropertySetSchema = crate::static_property_set_schema!(
+    & FILL_LAYOUT_PROPERTIES, & FILL_LAYOUT_BY_NAME
+);
+/// Zero-cost typed view of a fill layer's evaluated layout properties.
+#[derive(Clone, Copy, Debug)]
+pub struct FillLayout<'a> {
+    values: &'a EvaluatedProperties,
+}
+impl<'a> FillLayout<'a> {
+    #[inline]
+    #[must_use]
+    pub const fn new(values: &'a EvaluatedProperties) -> Self {
+        Self { values }
+    }
+    #[inline]
+    #[must_use]
+    pub const fn raw(self) -> &'a EvaluatedProperties {
+        self.values
+    }
+    #[inline]
+    #[must_use]
+    pub fn fill_sort_key(self) -> DataDriven<'a, f32> {
+        DataDriven::new(self.values.slot(layout_slots::FILL_SORT_KEY))
+    }
+}
+/// Zero-cost typed view of a fill layer's unevaluated layout properties.
+#[derive(Clone, Copy, Debug)]
+pub struct FillLayoutStyle<'a> {
+    values: &'a LayoutValues,
+}
+impl<'a> FillLayoutStyle<'a> {
+    #[inline]
+    #[must_use]
+    pub const fn new(values: &'a LayoutValues) -> Self {
+        Self { values }
+    }
+    #[inline]
+    #[must_use]
+    pub const fn raw(self) -> &'a LayoutValues {
+        self.values
+    }
+    /// The style value of `fill-sort-key`.
+    #[inline]
+    #[must_use]
+    pub fn fill_sort_key(self) -> &'a PropValue {
+        self.values.slot(layout_slots::FILL_SORT_KEY)
+    }
+}
+pub mod paint_slots {
+    pub const FILL_ANTIALIAS: usize = 0;
+    pub const FILL_COLOR: usize = 1;
+    pub const FILL_LAYER_BLEND: usize = 2;
+    pub const FILL_LAYER_OPACITY: usize = 3;
+    pub const FILL_OPACITY: usize = 4;
+    pub const FILL_OUTLINE_COLOR: usize = 5;
+    pub const FILL_PATTERN: usize = 6;
+    pub const FILL_ROUNDED_CORNER_DISTANCE: usize = 7;
+    pub const FILL_TRANSLATE: usize = 8;
+    pub const FILL_TRANSLATE_ANCHOR: usize = 9;
+    pub const FILL_LIGHTING_MIX: usize = 10;
+}
+pub(crate) static FILL_PAINT_PROPERTIES: [PropertySpec; 11] = [
+    PropertySpec::paint(
+            "fill-antialias",
+            ValueKind::Bool,
+            ConstDefault::Value(Scalar::Bool(true)),
+        )
+        .with_flags(PropertyFlags::TRANSITIONS),
+    PropertySpec::paint(
+            "fill-color",
+            ValueKind::Color,
+            ConstDefault::Value(Scalar::Color(Color::black())),
+        )
+        .with_flags(
+            PropertyFlags::DATA_DRIVEN
+                .union(PropertyFlags::INTERPOLATED)
+                .union(PropertyFlags::TRANSITIONS),
+        ),
+    PropertySpec::paint_enum(
+            "fill-layer-blend",
+            LayerBlendType::Normal as u16,
+            LayerBlendType::SPEC,
+        )
+        .with_flags(PropertyFlags::TRANSITIONS),
+    PropertySpec::paint(
+            "fill-layer-opacity",
+            ValueKind::Float,
+            ConstDefault::Value(Scalar::Float(1f32)),
+        )
+        .with_flags(PropertyFlags::INTERPOLATED.union(PropertyFlags::TRANSITIONS)),
+    PropertySpec::paint(
+            "fill-opacity",
+            ValueKind::Float,
+            ConstDefault::Value(Scalar::Float(1f32)),
+        )
+        .with_flags(
+            PropertyFlags::DATA_DRIVEN
+                .union(PropertyFlags::INTERPOLATED)
+                .union(PropertyFlags::TRANSITIONS),
+        ),
+    PropertySpec::paint(
+            "fill-outline-color",
+            ValueKind::Color,
+            ConstDefault::Value(Scalar::Color(Color::rgba(0f32, 0f32, 0f32, 0f32))),
+        )
+        .with_flags(
+            PropertyFlags::DATA_DRIVEN
+                .union(PropertyFlags::INTERPOLATED)
+                .union(PropertyFlags::TRANSITIONS),
+        ),
+    PropertySpec::paint(
+            "fill-pattern",
+            ValueKind::Image,
+            ConstDefault::Value(Scalar::Image(Image::empty())),
+        )
+        .with_flags(
+            PropertyFlags::DATA_DRIVEN
+                .union(PropertyFlags::CROSS_FADED)
+                .union(PropertyFlags::TRANSITIONS),
+        ),
+    PropertySpec::paint(
+            "fill-rounded-corner-distance",
+            ValueKind::Float,
+            ConstDefault::Value(Scalar::Float(0f32)),
+        )
+        .with_flags(PropertyFlags::INTERPOLATED.union(PropertyFlags::TRANSITIONS)),
+    PropertySpec::paint(
+            "fill-translate",
+            ValueKind::Vec2,
+            ConstDefault::Value(Scalar::Vec2([0f32, 0f32])),
+        )
+        .with_flags(PropertyFlags::INTERPOLATED.union(PropertyFlags::TRANSITIONS)),
+    PropertySpec::paint_enum(
+            "fill-translate-anchor",
+            TranslateAnchorType::Map as u16,
+            TranslateAnchorType::SPEC,
+        )
+        .with_flags(PropertyFlags::TRANSITIONS),
+    PropertySpec::paint(
+            "org.maplibre.mlnrs:fill-lighting-mix",
+            ValueKind::Float,
+            ConstDefault::Value(Scalar::Float(crate::interpolate::NO_NUMBER)),
+        )
+        .with_flags(PropertyFlags::INTERPOLATED.union(PropertyFlags::TRANSITIONS)),
+];
+pub(crate) static FILL_PAINT_BY_NAME: [u8; 11] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+pub static FILL_PAINT_SCHEMA: PropertySetSchema = crate::static_property_set_schema!(
+    & FILL_PAINT_PROPERTIES, & FILL_PAINT_BY_NAME
+);
+/// Zero-cost typed view of a fill layer's evaluated paint properties.
+#[derive(Clone, Copy, Debug)]
+pub struct FillPaint<'a> {
+    values: &'a EvaluatedProperties,
+}
+impl<'a> FillPaint<'a> {
+    #[inline]
+    #[must_use]
+    pub const fn new(values: &'a EvaluatedProperties) -> Self {
+        Self { values }
+    }
+    #[inline]
+    #[must_use]
+    pub const fn raw(self) -> &'a EvaluatedProperties {
+        self.values
+    }
+    #[inline]
+    #[must_use]
+    pub fn fill_antialias(self) -> bool {
+        self.values.slot(paint_slots::FILL_ANTIALIAS).uniform_copy()
+    }
+    #[inline]
+    #[must_use]
+    pub fn fill_color(self) -> DataDriven<'a, Color> {
+        DataDriven::new(self.values.slot(paint_slots::FILL_COLOR))
+    }
+    #[inline]
+    #[must_use]
+    pub fn fill_layer_blend(self) -> LayerBlendType {
+        self.values.slot(paint_slots::FILL_LAYER_BLEND).uniform_copy()
+    }
+    #[inline]
+    #[must_use]
+    pub fn fill_layer_opacity(self) -> f32 {
+        self.values.slot(paint_slots::FILL_LAYER_OPACITY).uniform_copy()
+    }
+    #[inline]
+    #[must_use]
+    pub fn fill_opacity(self) -> DataDriven<'a, f32> {
+        DataDriven::new(self.values.slot(paint_slots::FILL_OPACITY))
+    }
+    #[inline]
+    #[must_use]
+    pub fn fill_outline_color(self) -> DataDriven<'a, Color> {
+        DataDriven::new(self.values.slot(paint_slots::FILL_OUTLINE_COLOR))
+    }
+    #[inline]
+    #[must_use]
+    pub fn fill_pattern(self) -> CrossFaded<'a, Image> {
+        CrossFaded::new(self.values.slot(paint_slots::FILL_PATTERN))
+    }
+    #[inline]
+    #[must_use]
+    pub fn fill_rounded_corner_distance(self) -> f32 {
+        self.values.slot(paint_slots::FILL_ROUNDED_CORNER_DISTANCE).uniform_copy()
+    }
+    #[inline]
+    #[must_use]
+    pub fn fill_translate(self) -> [f32; 2] {
+        self.values.slot(paint_slots::FILL_TRANSLATE).uniform_copy()
+    }
+    #[inline]
+    #[must_use]
+    pub fn fill_translate_anchor(self) -> TranslateAnchorType {
+        self.values.slot(paint_slots::FILL_TRANSLATE_ANCHOR).uniform_copy()
+    }
+    #[inline]
+    #[must_use]
+    pub fn fill_lighting_mix(self) -> f32 {
+        self.values.slot(paint_slots::FILL_LIGHTING_MIX).uniform_copy()
+    }
+}
+/// Zero-cost typed view of a fill layer's unevaluated paint properties.
+#[derive(Clone, Copy, Debug)]
+pub struct FillPaintStyle<'a> {
+    values: &'a PaintValues,
+}
+impl<'a> FillPaintStyle<'a> {
+    #[inline]
+    #[must_use]
+    pub const fn new(values: &'a PaintValues) -> Self {
+        Self { values }
+    }
+    #[inline]
+    #[must_use]
+    pub const fn raw(self) -> &'a PaintValues {
+        self.values
+    }
+    /// The style value of `fill-antialias`.
+    #[inline]
+    #[must_use]
+    pub fn fill_antialias(self) -> &'a PropValue {
+        self.values.slot(paint_slots::FILL_ANTIALIAS)
+    }
+    /// The style value of `fill-color`.
+    #[inline]
+    #[must_use]
+    pub fn fill_color(self) -> &'a PropValue {
+        self.values.slot(paint_slots::FILL_COLOR)
+    }
+    /// The style value of `fill-layer-blend`.
+    #[inline]
+    #[must_use]
+    pub fn fill_layer_blend(self) -> &'a PropValue {
+        self.values.slot(paint_slots::FILL_LAYER_BLEND)
+    }
+    /// The style value of `fill-layer-opacity`.
+    #[inline]
+    #[must_use]
+    pub fn fill_layer_opacity(self) -> &'a PropValue {
+        self.values.slot(paint_slots::FILL_LAYER_OPACITY)
+    }
+    /// The style value of `fill-opacity`.
+    #[inline]
+    #[must_use]
+    pub fn fill_opacity(self) -> &'a PropValue {
+        self.values.slot(paint_slots::FILL_OPACITY)
+    }
+    /// The style value of `fill-outline-color`.
+    #[inline]
+    #[must_use]
+    pub fn fill_outline_color(self) -> &'a PropValue {
+        self.values.slot(paint_slots::FILL_OUTLINE_COLOR)
+    }
+    /// The style value of `fill-pattern`.
+    #[inline]
+    #[must_use]
+    pub fn fill_pattern(self) -> &'a PropValue {
+        self.values.slot(paint_slots::FILL_PATTERN)
+    }
+    /// The style value of `fill-rounded-corner-distance`.
+    #[inline]
+    #[must_use]
+    pub fn fill_rounded_corner_distance(self) -> &'a PropValue {
+        self.values.slot(paint_slots::FILL_ROUNDED_CORNER_DISTANCE)
+    }
+    /// The style value of `fill-translate`.
+    #[inline]
+    #[must_use]
+    pub fn fill_translate(self) -> &'a PropValue {
+        self.values.slot(paint_slots::FILL_TRANSLATE)
+    }
+    /// The style value of `fill-translate-anchor`.
+    #[inline]
+    #[must_use]
+    pub fn fill_translate_anchor(self) -> &'a PropValue {
+        self.values.slot(paint_slots::FILL_TRANSLATE_ANCHOR)
+    }
+    /// The style value of `org.maplibre.mlnrs:fill-lighting-mix`.
+    #[inline]
+    #[must_use]
+    pub fn fill_lighting_mix(self) -> &'a PropValue {
+        self.values.slot(paint_slots::FILL_LIGHTING_MIX)
+    }
 }

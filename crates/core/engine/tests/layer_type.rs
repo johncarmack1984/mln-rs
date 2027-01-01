@@ -6,31 +6,33 @@ use mln_engine::draw::{Draws, LendAt, Lent};
 use mln_engine::layer::{FrameTile, Layer, LayerValues, NoTiles, PrepareCx};
 use mln_style::Style;
 use mln_style::expression::functions::{RegisterError, register_builtin_functions};
-use mln_style::layer::{LayerStyle, LayerTypeInfo, SourceKind, StyleLayerType};
-use mln_style::property::stage::{PropertySet, Stage, Transitionable, Unevaluated};
+use mln_style::layer::{SourceKind, StyleLayerType};
+use mln_style::property::{ConstDefault, LayerSchema, PropertyFlags, PropertySpec, Scalar, ValueKind};
 
+static DOT_PAINT: [PropertySpec; 1] =
+    [PropertySpec::paint("dot-radius", ValueKind::Float, ConstDefault::Value(Scalar::Float(4.0)))
+        .with_flags(PropertyFlags::DATA_DRIVEN.union(PropertyFlags::INTERPOLATED).union(PropertyFlags::TRANSITIONS))];
+static DOT_LAYOUT: [PropertySpec; 1] =
+    [PropertySpec::layout("dot-sort-key", ValueKind::Float, ConstDefault::Value(Scalar::Float(0.0)))
+        .with_flags(PropertyFlags::DATA_DRIVEN)];
+static DOT_BY_NAME: [u8; 1] = [0];
+static DOT_SCHEMA: LayerSchema = mln_style::static_layer_schema!(
+    "org.example.dot",
+    SourceKind::None,
+    true,
+    &DOT_PAINT,
+    &DOT_BY_NAME,
+    &DOT_LAYOUT,
+    &DOT_BY_NAME,
+);
+
+#[derive(Default)]
 struct Dot;
 
-#[derive(Clone, Debug, Default, PartialEq, PropertySet)]
-#[property_set(paint)]
-struct DotPaint<S: Stage = Transitionable> {
-    #[property(data_driven, default = 4.0)]
-    dot_radius: S::Of<f32>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, PropertySet)]
-#[property_set(layout)]
-struct DotLayout<S: Stage = Unevaluated> {
-    #[property(data_driven, default = 0.0)]
-    dot_sort_key: S::Of<f32>,
-}
-
 impl StyleLayerType for Dot {
-    const INFO: LayerTypeInfo = LayerTypeInfo::borrowed("org.example.dot", SourceKind::None, true);
-
-    type LayoutProperties = DotLayout;
-    type PaintProperties = DotPaint;
-    type Extra = ();
+    fn schema(&self) -> &LayerSchema {
+        &DOT_SCHEMA
+    }
 }
 
 struct DotLayer {
@@ -42,7 +44,7 @@ impl Layer for DotLayer {
     type Input = NoTiles;
     type Tile = ();
 
-    fn new(_values: &LayerValues<Dot>) -> Self {
+    fn new(_values: &LayerValues) -> Self {
         DotLayer { lent: 0 }
     }
 
@@ -68,7 +70,7 @@ fn a_layer_type_of_another_crate_registers_and_parses() {
     let json = r#"{"version": 8, "sources": {}, "layers": [{"id": "dots", "type": "org.example.dot"}]}"#;
     let style = Style::from_json(registry.style(), json).unwrap();
     let layer = style.layer("dots").expect("the layer");
-    assert!(LayerStyle::<Dot>::recover(layer.style()).is_some());
+    assert_eq!(layer.style().type_name(), "org.example.dot");
 }
 
 #[test]
@@ -82,9 +84,8 @@ fn a_layer_type_of_another_crate_has_its_own_properties() {
         {"id": "dots", "type": "org.example.dot", "paint": {"dot-radius": 3}}
     ]}"#;
     let mut style = Style::from_json(registry.style(), json).unwrap();
-    let dots = LayerStyle::<Dot>::recover(style.layer("dots").unwrap().style()).unwrap();
-    assert_eq!(Some(&3.0), dots.paint.dot_radius.value.as_constant());
-    assert_eq!(4.0, DotPaint::default_dot_radius());
+    let dots = style.layer("dots").unwrap().style();
+    assert_eq!(Some(&3.0), dots.paint().slot(0).as_constant::<f32>());
 
     style.set_layer_property_json("dots", "dot-radius", r#"["get", "size"]"#).unwrap();
     style.set_layer_property_json("dots", "dot-radius-transition", r#"{"duration": 100}"#).unwrap();

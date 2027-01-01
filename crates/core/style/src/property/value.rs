@@ -1,183 +1,287 @@
-use std::fmt::Debug;
+//! Concrete unevaluated style property values ([`PropValue`]) and
+//! paint-property transition pairings ([`TransitionableProp`]).
+
 use std::sync::Arc;
 
-use crate::collections::VecSet;
-use crate::conversion::to_value::{ValueFactory, make_style_property};
-use crate::conversion::{Converter, Convertible, Error, convert};
-use crate::expression::{Dependency, Functions, Type, ValueConverter, global_state_refs_intersect};
-use crate::property::convert::parse_property_for_info;
-use crate::property::evaluated::{Evaluated, Evaluation};
-use crate::property::evaluation::PropertyEvaluationParameters;
-use crate::property::expression::{PropertyExpression, PropertyExpressionBase};
-use crate::property::table::{PropertyInfo, StyleProperty};
-use crate::property::transition::GlobalStateChange;
+use crate::collections::{VecMap, VecSet};
+use crate::conversion::to_value::make_transition_style_property;
+use crate::expression::{
+    Dependency, Expr, collect_global_state_refs, collect_host_function_refs, global_state_refs_intersect,
+};
+use crate::feature::{Value, ValueObject};
+use crate::layer::dynamic::UrlOrigin;
+use crate::property::expression::{PropertyExpressionInner, StyleExpr};
+use crate::property::scalar::{EnumSpec, Scalar, ScalarType, ValueKind};
+use crate::property::schema::{Kind, PropertySpec, StyleProperty};
+use crate::property::transition::{GlobalStateChange, PropertyTransition};
+use crate::property::view::ColorRampRef;
+use crate::wire::shared_expression;
 
-/// A style property's value: undefined (the default), a constant or an
-/// expression.
-#[derive(Debug, Default)]
-pub enum PropertyValue<T> {
+/// A style property's unevaluated value: undefined (uses schema default), a
+/// constant [`Scalar`], an expression ([`StyleExpr`]), a keyed map, or a
+/// color-ramp expression.
+#[derive(Clone, Debug, Default, PartialEq, mln_wire::Wire)]
+pub enum PropValue {
     #[default]
     Undefined,
-    Constant(T),
-    Expression(PropertyExpression<T>),
+    Constant(Scalar),
+    Expression(StyleExpr),
+    Map(Box<VecMap<String, PropValue>>),
+    ColorRamp(#[wire(with = "shared_expression")] Arc<Expr>),
 }
 
-impl<T: mln_wire::Wire> mln_wire::Wire for PropertyValue<T> {
-    #[inline(never)]
-    fn write(&self, w: &mut mln_wire::Writer<'_>) {
+const _: () = assert!(size_of::<PropValue>() <= 40);
+
+impl PropValue {
+    /// Constructs a constant property value from any [`ScalarType`].
+    #[inline]
+    #[must_use]
+    pub fn constant<T: ScalarType>(value: T) -> Self {
+        Self::Constant(value.into_scalar())
+    }
+
+    #[inline]
+    #[must_use]
+    pub const fn is_undefined(&self) -> bool {
+        matches!(self, Self::Undefined)
+    }
+
+    #[inline]
+    #[must_use]
+    pub const fn is_constant(&self) -> bool {
+        matches!(self, Self::Constant(_))
+    }
+
+    #[inline]
+    #[must_use]
+    pub const fn is_expression(&self) -> bool {
+        matches!(self, Self::Expression(_))
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn as_scalar(&self) -> Option<&Scalar> {
         match self {
-            PropertyValue::Undefined => mln_wire::write_tag(w, 0),
-            PropertyValue::Constant(v) => {
-                mln_wire::write_tag(w, 1);
-                v.write(w);
-            }
-            PropertyValue::Expression(e) => {
-                mln_wire::write_tag(w, 2);
-                e.write(w);
-            }
+            Self::Constant(s) => Some(s),
+            _ => None,
         }
     }
 
-    #[inline(never)]
-    fn read(r: &mut mln_wire::Reader<'_>) -> Option<Self> {
-        match r.tag()? {
-            0 => Some(PropertyValue::Undefined),
-            1 => Some(PropertyValue::Constant(T::read(r)?)),
-            2 => Some(PropertyValue::Expression(PropertyExpression::read(r)?)),
-            _ => {
-                let _ = r.fail_tag::<u8>();
-                None
-            }
-        }
+    /// Borrows a typed constant value directly without cloning.
+    #[inline]
+    #[must_use]
+    pub fn as_constant<T: ScalarType>(&self) -> Option<&T> {
+        self.as_scalar().and_then(T::borrow_scalar)
     }
-}
 
-// Clone and PartialEq are written out rather than derived so that they can be
-// `#[inline(never)]`: a layer's impl, its property sets and the transitions
-// clone and compare one per property, and a derive inlined there copies the
-// match into every one of them, which costs code size (the browser build's
-// wasm most) for no speed that style mutation needs.
-impl<T: Clone> Clone for PropertyValue<T> {
-    #[inline(never)]
-    fn clone(&self) -> Self {
+    #[inline]
+    #[must_use]
+    pub fn as_expression(&self) -> Option<&StyleExpr> {
         match self {
-            PropertyValue::Undefined => PropertyValue::Undefined,
-            PropertyValue::Constant(v) => PropertyValue::Constant(v.clone()),
-            PropertyValue::Expression(e) => PropertyValue::Expression(e.clone()),
+            Self::Expression(e) => Some(e),
+            _ => None,
         }
     }
-}
 
-impl<T: PartialEq> PartialEq for PropertyValue<T> {
-    #[inline(never)]
-    fn eq(&self, other: &Self) -> bool {
+    #[inline]
+    #[must_use]
+    pub fn as_map(&self) -> Option<&VecMap<String, PropValue>> {
+        match self {
+            Self::Map(m) => Some(m),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn as_color_ramp(&self) -> ColorRampRef<'_> {
+        ColorRampRef::from_prop(self)
+    }
+
+    /// Whether the value may differ by feature, or across a feature's
+    /// extrusion by elevation: tile buckets lay out its values.
+    #[must_use]
+    pub fn is_data_driven(&self) -> bool {
+        match self {
+            Self::Undefined | Self::Constant(_) | Self::ColorRamp(_) => false,
+            Self::Expression(expr) => {
+                !expr.is_feature_constant() || expr.dependencies().intersects(Dependency::ELEVATION | Dependency::TILE)
+            }
+            Self::Map(map) => map.values().any(Self::is_data_driven),
+        }
+    }
+
+    /// Whether the values differ and either may differ by feature. For maps,
+    /// edits to constant entries do not count so they don't trigger relayout.
+    #[must_use]
+    pub fn has_data_driven_difference(&self, other: &Self) -> bool {
         match (self, other) {
-            (PropertyValue::Undefined, PropertyValue::Undefined) => true,
-            (PropertyValue::Constant(a), PropertyValue::Constant(b)) => a == b,
-            (PropertyValue::Expression(a), PropertyValue::Expression(b)) => a == b,
+            (Self::Map(a), Self::Map(b)) => {
+                let da = a.iter().filter(|(_, v)| v.is_data_driven());
+                let db = b.iter().filter(|(_, v)| v.is_data_driven());
+                !da.eq(db)
+            }
+            (Self::Map(a), Self::Undefined) | (Self::Undefined, Self::Map(a)) => a.values().any(Self::is_data_driven),
+            _ => (self.is_data_driven() || other.is_data_driven()) && self != other,
+        }
+    }
+
+    /// Whether both values are constants and differ.
+    #[must_use]
+    pub fn constant_differs(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Constant(a), Self::Constant(b)) => a != b,
             _ => false,
         }
     }
-}
 
-impl<T> From<PropertyExpression<T>> for PropertyValue<T> {
-    fn from(expression: PropertyExpression<T>) -> Self {
-        PropertyValue::Expression(expression)
-    }
-}
-
-impl<T> PropertyValue<T> {
-    pub fn is_constant(&self) -> bool {
-        matches!(self, PropertyValue::Constant(_))
-    }
-
-    pub fn is_expression(&self) -> bool {
-        matches!(self, PropertyValue::Expression(_))
-    }
-
-    /// The constant, or `None` when the value isn't a constant.
-    pub fn as_constant(&self) -> Option<&T> {
+    #[must_use]
+    pub fn dependencies(&self) -> Dependency {
         match self {
-            PropertyValue::Constant(t) => Some(t),
-            _ => None,
+            Self::Undefined | Self::Constant(_) => Dependency::NONE,
+            Self::Expression(expr) => expr.dependencies(),
+            Self::ColorRamp(expr) => expr.dependencies(),
+            Self::Map(map) => map.values().fold(Dependency::NONE, |acc, v| acc | v.dependencies()),
         }
     }
 
-    /// The expression, or `None` when the value isn't an expression.
-    pub fn as_expression(&self) -> Option<&PropertyExpression<T>> {
+    pub fn collect_global_state_refs(&self, refs: &mut VecSet<String>) {
         match self {
-            PropertyValue::Expression(e) => Some(e),
-            _ => None,
+            Self::Undefined | Self::Constant(_) => {}
+            Self::Expression(expr) => {
+                if let Some(keys) = expr.global_state_refs() {
+                    refs.extend(keys.iter().cloned());
+                }
+            }
+            Self::ColorRamp(expr) => {
+                if expr.has(Dependency::GLOBAL_STATE) {
+                    collect_global_state_refs(expr.as_ref(), refs);
+                }
+            }
+            Self::Map(map) => {
+                for v in map.values() {
+                    v.collect_global_state_refs(refs);
+                }
+            }
         }
     }
 
-    /// The expression, or `None` when the value isn't an expression.
-    pub fn as_expression_mut(&mut self) -> Option<&mut PropertyExpression<T>> {
+    pub fn collect_host_function_refs(&self, refs: &mut VecSet<String>) {
         match self {
-            PropertyValue::Expression(e) => Some(e),
-            _ => None,
+            Self::Undefined | Self::Constant(_) => {}
+            Self::Expression(expr) => {
+                if let Some(names) = expr.host_function_refs() {
+                    refs.extend(names.iter().cloned());
+                }
+            }
+            Self::ColorRamp(expr) => {
+                if expr.has(Dependency::HOST) {
+                    collect_host_function_refs(expr.as_ref(), refs);
+                }
+            }
+            Self::Map(map) => {
+                for v in map.values() {
+                    v.collect_host_function_refs(refs);
+                }
+            }
         }
     }
-}
 
-/// A style value a property holds: a [`PropertyValue`], or a
-/// [`ColorRampPropertyValue`](crate::property::color_ramp::ColorRampPropertyValue).
-pub trait StyleValue: Clone + Default + Debug + PartialEq + 'static {
-    /// What the value evaluates to.
-    type Type: Clone + Debug + Default + ValueConverter;
+    /// Serializes this value as a [`StyleProperty`] using `enum_spec` for
+    /// enum variant names.
+    #[must_use]
+    pub fn style_property(&self, enum_spec: Option<&EnumSpec>) -> StyleProperty {
+        match self {
+            Self::Undefined => StyleProperty::default(),
+            Self::Constant(scalar) => StyleProperty::new(scalar.to_feature_value(enum_spec), Kind::Constant),
+            Self::Expression(expr) => StyleProperty::new(expr.expression().serialize(), Kind::Expression),
+            Self::ColorRamp(expr) => StyleProperty::new(expr.serialize(), Kind::Expression),
+            Self::Map(map) => {
+                let mut obj = ValueObject::new();
+                let mut has_expression = false;
+                for (key, value) in map.iter() {
+                    let prop = value.style_property(enum_spec);
+                    if prop.kind() == Kind::Undefined {
+                        continue;
+                    }
+                    if prop.kind() == Kind::Expression {
+                        has_expression = true;
+                    }
+                    obj.insert(key.clone(), prop.value().clone());
+                }
+                let kind = if has_expression { Kind::Expression } else { Kind::Constant };
+                StyleProperty::new(Value::Object(obj), kind)
+            }
+        }
+    }
 
-    /// Converts a style JSON value for the property `info`, parsing
-    /// expressions against `functions`.
-    fn convert(value: &Convertible<'_>, info: &PropertyInfo, functions: &Arc<Functions>) -> Result<Self, Error>;
+    /// Where a string resource property's evaluated URL can come from.
+    #[must_use]
+    pub fn url_origin(&self) -> UrlOrigin {
+        let Self::Expression(expression) = self else {
+            return UrlOrigin::Style;
+        };
+        if expression.is_feature_constant() {
+            return UrlOrigin::Style;
+        }
+        if expression.possible_outputs::<String>().iter().any(Option::is_none) {
+            UrlOrigin::TileData
+        } else {
+            UrlOrigin::Style
+        }
+    }
 
-    fn style_property(&self) -> StyleProperty;
+    /// Validates that this value matches `spec`'s expected shape and kind
+    /// (used when reading from `mln_wire`).
+    #[must_use]
+    pub(crate) fn matches_spec(&self, spec: &PropertySpec) -> bool {
+        match self {
+            Self::Undefined => true,
+            Self::Map(map) => spec.is_map() && map.values().all(|value| value.matches_value(spec)),
+            value => !spec.is_map() && value.matches_value(spec),
+        }
+    }
 
-    /// The value for a frame, with `default` for an undefined value.
-    fn evaluate(
+    /// Whether this is a value of `spec`'s property, or an entry of its map.
+    fn matches_value(&self, spec: &PropertySpec) -> bool {
+        match self {
+            Self::Undefined => true,
+            Self::Constant(value) => value.matches_spec(spec),
+            Self::Expression(expression) => expression.matches_spec(spec),
+            Self::Map(_) => false,
+            Self::ColorRamp(_) => spec.kind == ValueKind::ColorRamp,
+        }
+    }
+
+    /// Whether a change of the keys in `changed_keys` transitions this value
+    /// rather than snapping it. Images never interpolate so they never
+    /// transition on global state changes.
+    pub(crate) fn transitions_on_global_state_change(
         &self,
-        evaluation: Evaluation<Self::Type>,
-        parameters: &PropertyEvaluationParameters,
-        default: Self::Type,
-    ) -> Evaluated<Self::Type>;
-
-    fn is_undefined(&self) -> bool;
-
-    /// Whether the value may differ by feature, or across a feature's
-    /// extrusion by elevation: the buckets lay out its values.
-    fn is_data_driven(&self) -> bool;
-
-    fn dependencies(&self) -> Dependency;
-
-    fn global_state_refs(&self) -> Option<&VecSet<String>>;
-
-    fn host_function_refs(&self) -> Option<&VecSet<String>> {
-        None
+        spec: &PropertySpec,
+        changed_keys: Option<&VecSet<String>>,
+    ) -> bool {
+        match self {
+            Self::Expression(expr) if spec.kind != ValueKind::Image => {
+                expr_transitions_on_global_state_change(expr, changed_keys)
+            }
+            _ => false,
+        }
     }
 
-    /// Whether the values differ and either may differ by feature.
-    fn has_data_driven_property_difference(&self, other: &Self) -> bool {
-        (self.is_data_driven() || other.is_data_driven()) && self != other
+    /// Pins the prior global state on this value if it transitions on `change`.
+    pub(crate) fn retain_prior_global_state(&mut self, spec: &PropertySpec, change: &GlobalStateChange) {
+        if spec.kind != ValueKind::Image
+            && let Self::Expression(expr) = self
+            && expr_transitions_on_global_state_change(expr, Some(&change.changed_keys))
+        {
+            Arc::make_mut(expr).pin_global_state(Arc::clone(&change.prior_state));
+        }
     }
-
-    /// Whether both values are constants, and differ.
-    fn constant_differs(&self, _other: &Self) -> bool {
-        false
-    }
-
-    /// Whether a change of the keys in `changed_keys` transitions the value
-    /// rather than snapping it.
-    fn transitions_on_global_state_change(&self, _changed_keys: Option<&VecSet<String>>) -> bool {
-        false
-    }
-
-    /// Keeps the value reading the global state from before `change`, if it
-    /// transitions on it.
-    fn retain_prior_global_state(&mut self, _change: &GlobalStateChange) {}
 }
 
-#[inline(never)]
 fn expr_transitions_on_global_state_change(
-    expr: &PropertyExpressionBase,
+    expr: &PropertyExpressionInner,
     changed_keys: Option<&VecSet<String>>,
 ) -> bool {
     let deps = expr.dependencies();
@@ -187,110 +291,22 @@ fn expr_transitions_on_global_state_change(
         && global_state_refs_intersect(expr.global_state_refs(), changed_keys)
 }
 
-#[inline(never)]
-fn expr_retain_prior_global_state(expr: &mut PropertyExpressionBase, change: &GlobalStateChange) {
-    if expr_transitions_on_global_state_change(expr, Some(&change.changed_keys)) {
-        expr.pin_global_state(Arc::clone(&change.prior_state));
-    }
+/// One paint property's value as set in the style, paired with its optional
+/// per-property transition timing (`<name>-transition`).
+#[derive(Clone, Debug, Default, PartialEq, mln_wire::Wire)]
+pub struct TransitionableProp {
+    pub value: PropValue,
+    pub transition: PropertyTransition,
 }
 
-impl<T: Converter + ValueConverter> PropertyValue<T> {
-    pub(crate) fn parse(
-        value: &Convertible<'_>,
-        info: &PropertyInfo,
-        functions: &Arc<Functions>,
-        experimental_style: bool,
-    ) -> Result<Self, Error> {
-        let convert_default =
-            |value: &Convertible<'_>, error: &mut Error| convert::<T>(value, error).map(|d| d.to_expression_value());
-        let parsed =
-            parse_property_for_info(value, T::expression_type, convert_default, info, functions, experimental_style)?;
-        let mut error = Error::default();
-        parsed.into_property(value, experimental_style, &mut error).ok_or(error)
-    }
-}
-
-impl<T> StyleValue for PropertyValue<T>
-where
-    T: Converter + ValueConverter + ValueFactory + Clone + Debug + Default + PartialEq + 'static,
-{
-    type Type = T;
-
-    fn convert(value: &Convertible<'_>, info: &PropertyInfo, functions: &Arc<Functions>) -> Result<Self, Error> {
-        Self::parse(value, info, functions, false)
+impl TransitionableProp {
+    #[must_use]
+    pub const fn new(value: PropValue) -> Self {
+        Self { value, transition: PropertyTransition { duration: None, delay: None } }
     }
 
-    fn style_property(&self) -> StyleProperty {
-        make_style_property(self)
-    }
-
-    fn evaluate(
-        &self,
-        evaluation: Evaluation<T>,
-        parameters: &PropertyEvaluationParameters,
-        default: T,
-    ) -> Evaluated<T> {
-        evaluation(self, parameters, default)
-    }
-
-    fn is_undefined(&self) -> bool {
-        matches!(self, PropertyValue::Undefined)
-    }
-
-    fn is_data_driven(&self) -> bool {
-        match self {
-            PropertyValue::Undefined | PropertyValue::Constant(_) => false,
-            PropertyValue::Expression(fn_) => {
-                !fn_.is_feature_constant() || fn_.dependencies().intersects(Dependency::ELEVATION | Dependency::TILE)
-            }
-        }
-    }
-
-    fn dependencies(&self) -> Dependency {
-        match self {
-            PropertyValue::Undefined | PropertyValue::Constant(_) => Dependency::NONE,
-            PropertyValue::Expression(ex) => ex.dependencies(),
-        }
-    }
-
-    fn global_state_refs(&self) -> Option<&VecSet<String>> {
-        match self {
-            PropertyValue::Undefined | PropertyValue::Constant(_) => None,
-            PropertyValue::Expression(ex) => ex.global_state_refs(),
-        }
-    }
-
-    fn host_function_refs(&self) -> Option<&VecSet<String>> {
-        match self {
-            PropertyValue::Undefined | PropertyValue::Constant(_) => None,
-            PropertyValue::Expression(ex) => ex.host_function_refs(),
-        }
-    }
-
-    fn constant_differs(&self, other: &Self) -> bool {
-        match (self, other) {
-            (PropertyValue::Constant(a), PropertyValue::Constant(b)) => a != b,
-            _ => false,
-        }
-    }
-
-    /// A value that reads a changed key transitions unless it differs by
-    /// feature or is a pattern image: images are never interpolated, so a
-    /// transition would only delay the image the tiles are laid out with.
-    fn transitions_on_global_state_change(&self, changed_keys: Option<&VecSet<String>>) -> bool {
-        match self {
-            PropertyValue::Expression(expr) if T::expression_type() != Type::Image => {
-                expr_transitions_on_global_state_change(expr, changed_keys)
-            }
-            _ => false,
-        }
-    }
-
-    fn retain_prior_global_state(&mut self, change: &GlobalStateChange) {
-        if T::expression_type() != Type::Image
-            && let PropertyValue::Expression(expr) = self
-        {
-            expr_retain_prior_global_state(expr, change);
-        }
+    #[must_use]
+    pub fn style_property(&self, enum_spec: Option<&EnumSpec>, transition: bool) -> StyleProperty {
+        if transition { make_transition_style_property(&self.transition) } else { self.value.style_property(enum_spec) }
     }
 }

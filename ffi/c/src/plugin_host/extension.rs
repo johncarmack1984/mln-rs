@@ -24,7 +24,6 @@ use mln_style::error::{Error as StyleError, ErrorKind};
 use mln_style::expression::{Dependency, Functions};
 use mln_style::feature::GeometryCollection;
 use mln_style::geometry::{FeatureType, Point};
-use mln_style::layer::ErasedLayerStyle;
 use mln_style::member::{ErasedMember, Place, is_extension_member};
 use mln_style::types::VisibilityType;
 
@@ -229,7 +228,6 @@ pub(crate) fn evaluated_layer_member(handle: u64, req: &[u8]) -> Result<HostRepl
     let NameReq { name } = decode_wire(req).map_err(abi_error)?;
     let value = layer
         .style
-        .base()
         .members()
         .get_by_name::<HostMemberValue>(&name)
         .map(|v| MemberValueRef { registration_id: v.registration_id, value_handle: v.value_handle });

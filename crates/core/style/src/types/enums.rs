@@ -1,8 +1,7 @@
 // Identical style-spec enums share one `#[repr(u8)]` definition via `pub type`
 // aliases (`RasterResamplingType`, `HillshadeIlluminationAnchorType`,
 // `CirclePitchScaleType`, `LightAnchorType`, `TextVariableAnchorType`,
-// `TextOverlapType`) so generic property code compiles once per distinct set
-// of values.
+// `TextOverlapType`), so each set of values has one definition.
 
 use std::str::FromStr;
 
@@ -61,11 +60,11 @@ fn convert_enum_index(
     names: &[&str],
     error: &mut crate::conversion::Error,
 ) -> Option<u8> {
-    let Some(string) = value.to_string() else {
+    let Some(string) = value.as_str() else {
         error.message = "value must be a string".to_owned();
         return None;
     };
-    let result = parse_enum_index(&string, names);
+    let result = parse_enum_index(string, names);
     if result.is_none() {
         error.message = "value must be a valid enumeration value".to_owned();
     }
@@ -79,11 +78,11 @@ fn convert_enum_index_with_fallback(
     fallback: u8,
     error: &mut crate::conversion::Error,
 ) -> Option<u8> {
-    let Some(string) = value.to_string() else {
+    let Some(string) = value.as_str() else {
         error.message = "value must be a string".to_owned();
         return None;
     };
-    Some(parse_enum_index(&string, names).unwrap_or(fallback))
+    Some(parse_enum_index(string, names).unwrap_or(fallback))
 }
 
 /// Defines a `#[repr(u8)]` style-spec enum with its `as_str` / `FromStr`
@@ -105,8 +104,10 @@ macro_rules! style_enum {
         }
 
         impl $t {
-            const NAMES: &'static [&'static str] = &[$($name,)*];
-            const VARIANTS: &'static [Self] = &[$(Self::$variant,)*];
+            pub const NAMES: &'static [&'static str] = &[$($name,)*];
+            pub const VARIANTS: &'static [Self] = &[$(Self::$variant,)*];
+            pub const SPEC: crate::property::scalar::EnumSpec =
+                crate::property::scalar::EnumSpec::Static(Self::NAMES);
 
             #[inline]
             fn from_index(index: u8) -> Option<Self> {
@@ -151,6 +152,35 @@ macro_rules! style_enum {
         impl crate::conversion::to_value::ValueFactory for $t {
             fn make_value(&self) -> crate::feature::Value {
                 enum_make_value(self.as_str())
+            }
+        }
+
+        impl crate::property::scalar::ScalarType for $t {
+            const KIND: crate::property::scalar::ValueKind = crate::property::scalar::ValueKind::Enum;
+
+            #[inline]
+            fn borrow_scalar(scalar: &crate::property::scalar::Scalar) -> Option<&Self> {
+                match scalar {
+                    crate::property::scalar::Scalar::Enum(index) => Self::VARIANTS.get(usize::from(*index)),
+                    _ => None,
+                }
+            }
+
+            #[inline]
+            fn into_scalar(self) -> crate::property::scalar::Scalar {
+                crate::property::scalar::Scalar::Enum(u16::from(self as u8))
+            }
+
+            #[inline]
+            fn default_ref() -> &'static Self {
+                &Self::VARIANTS[0]
+            }
+        }
+
+        impl crate::property::scalar::StyleEnum for $t {
+            #[inline]
+            fn from_u8(index: u8) -> Option<Self> {
+                Self::from_index(index)
             }
         }
 

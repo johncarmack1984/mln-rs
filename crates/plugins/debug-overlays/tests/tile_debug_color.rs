@@ -1,12 +1,13 @@
 use mln_debug_overlays::{TILE_DEBUG_COLOR_EXPRESSION, TileDebugColorPlugin};
 use mln_engine::RegistryBuilder;
-use mln_style::StyleValue as _;
-use mln_style::color::Color as StyleColor;
 use mln_style::conversion::Convertible;
 use mln_style::expression::functions::register_builtin_functions;
 use mln_style::expression::{EvaluationContext, ParsingContext, Value};
-use mln_style::property::table::PropertyInfo;
-use mln_style::property::value::PropertyValue;
+use mln_style::layers::background_layer_properties::BACKGROUND_PAINT_SCHEMA;
+use mln_style::layers::background_layer_properties::paint_slots::BACKGROUND_COLOR;
+use mln_style::layers::fill_layer_properties::FILL_PAINT_SCHEMA;
+use mln_style::layers::fill_layer_properties::paint_slots::FILL_COLOR;
+use mln_style::property::convert::convert_prop_value;
 use mln_style::tile_id::CanonicalTileID;
 
 #[test]
@@ -36,8 +37,8 @@ fn tile_debug_color_hashes_canonical_tiles_and_enforces_placement_rules() {
     assert!((c1.straight_rgba()[3] - 0.75).abs() < 1e-4);
 
     // TILE allowed in data-driven paint, rejected in non-data-driven paint.
-    let paint_dd = PropertyInfo::paint("fill-color").data_driven();
-    let paint_const = PropertyInfo::paint("background-color");
-    assert!(PropertyValue::<StyleColor>::convert(&Convertible::from(&json), &paint_dd, functions).is_ok());
-    assert!(PropertyValue::<StyleColor>::convert(&Convertible::from(&json), &paint_const, functions).is_err());
+    let paint_dd = &FILL_PAINT_SCHEMA.properties()[FILL_COLOR];
+    let paint_const = &BACKGROUND_PAINT_SCHEMA.properties()[BACKGROUND_COLOR];
+    assert!(convert_prop_value(paint_dd, &Convertible::from(&json), functions, false).is_ok());
+    assert!(convert_prop_value(paint_const, &Convertible::from(&json), functions, false).is_err());
 }

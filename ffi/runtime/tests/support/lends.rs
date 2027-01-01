@@ -12,7 +12,8 @@ use mln_engine::draw::{AfterGpu, Draws, GpuEnd, LendAt, Lent};
 use mln_engine::layer::{EvaluateCx, Evaluation, FrameTile, Layer, LayerValues, NoTiles, PrepareCx};
 use mln_engine::{Registry, RegistryBuilder};
 use mln_runtime::{Applied, Error, Map, Reply, RuntimeOptions};
-use mln_style::layer::{Layer as StyleLayer, LayerStyle, LayerTypeInfo, NoProperties, SourceKind, StyleLayerType};
+use mln_style::layer::{Layer as StyleLayer, LayerStyle, SourceKind, StyleLayerType};
+use mln_style::property::LayerSchema;
 
 use super::TestRuntime;
 
@@ -70,8 +71,7 @@ pub(crate) fn runtime() -> TestRuntime {
 
 /// A `lends` layer named `id` that `host` draws.
 pub(crate) fn layer(id: &str, host: Arc<dyn LendingHost>) -> StyleLayer {
-    let mut style = LayerStyle::<Lends>::new(id.to_owned(), String::new());
-    style.extra = Some(host);
+    let style = LayerStyle::new(Arc::new(Lends), id.to_owned(), String::new()).with_extra(host);
     StyleLayer::from_style(Arc::new(style), registry().style())
 }
 
@@ -80,14 +80,15 @@ pub(crate) fn add_layer(map: &Map, id: &str, host: impl LendingHost, reply: Repl
     map.add_style_layer(layer(id, Arc::new(host)), None, reply)
 }
 
+#[derive(Default)]
 struct Lends;
 
 impl StyleLayerType for Lends {
-    const INFO: LayerTypeInfo = LayerTypeInfo::borrowed("lends", SourceKind::None, false);
-
-    type LayoutProperties = NoProperties;
-    type PaintProperties = NoProperties;
-    type Extra = Option<Arc<dyn LendingHost>>;
+    fn schema(&self) -> &LayerSchema {
+        static SCHEMA: LayerSchema =
+            mln_style::static_layer_schema!("lends", SourceKind::None, false, &[], &[], &[], &[]);
+        &SCHEMA
+    }
 }
 
 struct Lending {
@@ -118,16 +119,16 @@ impl Layer for Lending {
     type Input = NoTiles;
     type Tile = ();
 
-    fn new(values: &LayerValues<Lends>) -> Self {
-        Lending { host: values.style.extra.clone(), drew: None }
+    fn new(values: &LayerValues) -> Self {
+        Lending { host: values.style.extra_ref::<Arc<dyn LendingHost>>().cloned(), drew: None }
     }
 
-    fn evaluate(&mut self, cx: EvaluateCx<'_, Self>) -> Evaluation {
-        let host = &cx.values.style.extra;
+    fn evaluate(&mut self, cx: EvaluateCx<'_>) -> Evaluation {
+        let host = cx.evaluated.style.extra_ref::<Arc<dyn LendingHost>>();
         let same = matches!((&self.host, host), (Some(drawn), Some(host)) if Arc::ptr_eq(drawn, host));
         if !same {
             self.end();
-            self.host.clone_from(host);
+            self.host = host.cloned();
         }
         Evaluation::TRANSLUCENT
     }

@@ -30,7 +30,7 @@ use crate::layer::dynamic::DynamicLayerType;
 use crate::layer::feature_transform::SourceTransforms;
 use crate::layer::group_by_layout::{LayerGroup, group_layers_with_transforms};
 use crate::layer::layer_resource::{DecodedImage, DecodedResource, ResourceDecodeBuilder};
-use crate::layer::layer_type::ErasedEvaluatedLayer;
+use crate::layer::layer_type::EvaluatedLayer;
 use crate::layer::tile_layout::{Dependencies, Discovered, LayoutInput, LayoutParams, Resolved, build, discover};
 use crate::text::glyph::{FontFaces, same_font_faces};
 use crate::tile::dem_data::DEMData;
@@ -189,7 +189,7 @@ pub(crate) struct DataKey {
 pub(crate) struct SourceStyle {
     pub(crate) version: u64,
     /// The source's visible layers in style order, for every zoom.
-    pub(crate) layers: Vec<Arc<dyn ErasedEvaluatedLayer>>,
+    pub(crate) layers: Vec<Arc<EvaluatedLayer>>,
     /// Feature transforms attached to `layers`.
     pub(crate) transforms: Arc<SourceTransforms>,
     pub(crate) global_state: Option<Arc<GlobalStateMap>>,
@@ -226,7 +226,7 @@ impl SourceStyle {
     /// Whether this style produces the same tile layouts as these inputs.
     pub(crate) fn same_for_layout(
         &self,
-        layers: &[Arc<dyn ErasedEvaluatedLayer>],
+        layers: &[Arc<EvaluatedLayer>],
         transforms: &SourceTransforms,
         global_state: Option<&Arc<GlobalStateMap>>,
         font_faces: Option<&Arc<FontFaces>>,
@@ -254,7 +254,7 @@ impl SourceStyle {
     /// layer so the worker codec keeps referring to it by key.
     pub(crate) fn resolve(
         previous: Option<&Arc<SourceStyle>>,
-        layers: &[Arc<dyn ErasedEvaluatedLayer>],
+        layers: &[Arc<EvaluatedLayer>],
         transforms: &SourceTransforms,
         global_state: Option<&Arc<GlobalStateMap>>,
         font_faces: Option<&Arc<FontFaces>>,
@@ -276,10 +276,10 @@ impl SourceStyle {
                     {
                         return Arc::clone(old);
                     }
-                    let id = layer.style().base().id.as_str();
+                    let id = layer.style.base().id.as_str();
                     prev.layers
                         .iter()
-                        .find(|old| old.style().base().id == id && old.same_for_layout(layer.as_ref()))
+                        .find(|old| old.style.base().id == id && old.same_for_layout(layer.as_ref()))
                         .map_or_else(|| Arc::clone(layer), Arc::clone)
                 })
                 .collect(),

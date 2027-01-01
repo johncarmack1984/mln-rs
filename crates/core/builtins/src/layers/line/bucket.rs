@@ -12,11 +12,9 @@ use mln_style::crs::WorldMapping;
 use mln_style::expression::{EvaluationContext, Image};
 use mln_style::feature::{GeometryCollection, GeometryTileFeature};
 use mln_style::geometry::FeatureType;
-use mln_style::layers::Line;
-use mln_style::layers::line_layer_properties::{LineLayoutProperties, LinePaintProperties};
-use mln_style::property::evaluated::Evaluated;
-use mln_style::property::expression::PropertyExpression;
-use mln_style::property::stage::PossiblyEvaluated;
+use mln_style::layers::line_layer_properties::paint_slots;
+use mln_style::layers::{LINE_PAINT_SCHEMA, LineLayout, LinePaint};
+use mln_style::property::{CrossFaded, DataDriven, EvalProp, EvaluatedProperties};
 use mln_style::range::Range;
 use mln_style::subdivision_granularity::SubdivisionGranularitySetting;
 use mln_style::tile_id::CanonicalTileID;
@@ -34,7 +32,7 @@ use crate::layers::tile_units_per_ground_meter;
 
 mln_engine::paint_property_binders!(
     [rows]
-    pub struct LineBinders for LinePaintProperties<PossiblyEvaluated> {
+    pub struct LineBinders for LinePaint {
         // The dash entry occupies the first texel whenever it varies by feature.
         line_dasharray: DashArrayBinder => ["dasharray"],
         line_color: PaintPropertyBinder<Color> => ["color"],
@@ -60,10 +58,11 @@ pub(crate) enum DashArrayBinder {
 /// The data of a [`DashArrayBinder`] whose dash array differs by feature.
 #[derive(Clone, Debug, mln_wire::Wire)]
 pub(crate) struct PerFeatureDashes {
-    expression: PropertyExpression<Vec<f32>>,
-    default_value: Vec<f32>,
+    /// The property's per-feature value ([`EvalProp::PerFeature`]).
+    value: EvalProp,
     zoom: f32,
-    cap: Evaluated<LineCapType>,
+    /// The value of `line-cap`.
+    cap: EvalProp,
     atlas: DashAtlas,
     vertex_data: InterleavedVertexData,
 }
@@ -90,11 +89,12 @@ impl LineBinders {
     }
 }
 
-impl mln_engine::layer::binders::PaintTransition<Vec<f32>> for DashArrayBinder {}
+impl mln_engine::layer::binders::PaintTransition for DashArrayBinder {}
 
 impl DashArrayBinder {
     fn is_interpolated(&self) -> bool {
-        matches!(self, Self::PerFeature(dashes) if !dashes.expression.is_zoom_constant())
+        matches!(self, Self::PerFeature(dashes)
+            if dashes.value.expression().is_some_and(|expression| !expression.is_zoom_constant()))
     }
 
     fn set_row_field(&mut self, buffer: &mut InterleavedVertexBuffer, _source_only: bool) {
@@ -102,25 +102,26 @@ impl DashArrayBinder {
     }
 
     #[must_use]
-    pub(crate) fn create(value: &Evaluated<Vec<f32>>, zoom: f32) -> Self {
+    pub(crate) fn create(value: &EvalProp, zoom: f32) -> Self {
         match value {
-            Evaluated::Transition(t) => Self::create(&t.to, zoom),
-            Evaluated::Constant(_) | Evaluated::CrossFaded(_) => DashArrayBinder::Constant,
-            Evaluated::PerFeature { expression, default } => DashArrayBinder::PerFeature(Box::new(PerFeatureDashes {
-                expression: expression.clone(),
-                default_value: default.clone(),
+            EvalProp::Transition(t) => Self::create(&t.to, zoom),
+            EvalProp::PerFeature { .. } => DashArrayBinder::PerFeature(Box::new(PerFeatureDashes {
+                value: value.clone(),
                 zoom,
-                cap: Evaluated::Constant(LineCapType::Butt),
+                cap: EvalProp::constant(LineCapType::Butt),
                 atlas: DashAtlas::default(),
                 vertex_data: InterleavedVertexData::Uninitialized,
             })),
+            EvalProp::Constant(_) | EvalProp::CrossFaded(_) | EvalProp::Map(_) | EvalProp::ColorRamp(_) => {
+                DashArrayBinder::Constant
+            }
         }
     }
 
     /// Sets the `line-cap` that gives a feature round dashes.
-    pub(crate) fn set_line_cap(&mut self, line_cap: &Evaluated<LineCapType>) {
+    pub(crate) fn set_line_cap(&mut self, line_cap: DataDriven<'_, LineCapType>) {
         if let DashArrayBinder::PerFeature(dashes) = self {
-            dashes.cap.clone_from(line_cap);
+            dashes.cap.clone_from(line_cap.raw());
         }
     }
 
@@ -161,19 +162,21 @@ impl PaintPropertyBinderBase for DashArrayBinder {
         let DashArrayBinder::PerFeature(dashes) = self else {
             return;
         };
-        let PerFeatureDashes { expression, default_value, zoom, cap, atlas, vertex_data } = &mut **dashes;
+        let PerFeatureDashes { value, zoom, cap, atlas, vertex_data } = &mut **dashes;
         let Some(vertex_offset) = vertex_data.offset() else {
             return;
         };
         let context = EvaluationContext::with_zoom_feature(f64::from(*zoom), Some(cx.feature))
             .with_canonical_tile_id(Some(cx.canonical))
             .with_world(Some(cx.world));
-        let dasharray = expression.evaluate(&context, default_value.clone());
-        let cap =
-            if cap.evaluate(&context) == LineCapType::Round { LinePatternCap::Round } else { LinePatternCap::Square };
+        let dasharray = CrossFaded::<Vec<f32>>::new(value).evaluate(&context);
+        let cap = match DataDriven::<LineCapType>::new(cap).evaluate(&context) {
+            LineCapType::Round => LinePatternCap::Round,
+            _ => LinePatternCap::Square,
+        };
         let entry = atlas.add(&dasharray, cap);
-        let value = [entry.y, entry.height, entry.width, 0.0];
-        buffer.fill(buffer.vertex_count..cx.length, vertex_offset, bytemuck::cast_slice(&value));
+        let row = [entry.y, entry.height, entry.width, 0.0];
+        buffer.fill(buffer.vertex_count..cx.length, vertex_offset, bytemuck::cast_slice(&row));
     }
 
     fn binder_vertex_count(&self, buffer: &InterleavedVertexBuffer) -> usize {
@@ -215,7 +218,7 @@ impl LineMesh {
 
 #[derive(Clone, mln_wire::Wire)]
 pub(crate) struct LineBucket {
-    pub(crate) layout: LineLayoutProperties<PossiblyEvaluated>,
+    layout: EvaluatedProperties,
     pub(super) mesh: LineMesh,
     pub(crate) heights: Option<LineHeights>,
     /// Only buckets shared by a dashed or patterned layer need path lengths.
@@ -245,14 +248,14 @@ impl LineBucket {
     /// `subdivision_granularity` says.
     #[must_use]
     pub(crate) fn new(
-        layout: LineLayoutProperties<PossiblyEvaluated>,
+        layout: EvaluatedProperties,
         mut paint_property_binders: LayerBinders<LineBinders>,
         tile: OverscaledTileID,
         subdivision_granularity: SubdivisionGranularitySetting,
         patterned: bool,
     ) -> Self {
         for binders in paint_property_binders.values_mut() {
-            binders.line_dasharray.set_line_cap(&layout.line_cap);
+            binders.line_dasharray.set_line_cap(LineLayout::new(&layout).line_cap());
         }
         let next_row = paint_property_binders.values().any(|b| b.interleaved_vertex_buffer.stride != 0).then_some(0);
         LineBucket {
@@ -274,6 +277,11 @@ impl LineBucket {
         }
     }
 
+    /// The layers' layout values, for the tile.
+    pub(crate) fn layout(&self) -> LineLayout<'_> {
+        LineLayout::new(&self.layout)
+    }
+
     /// All parts of a multiline share a row, even across segment boundaries.
     pub(crate) fn finish_feature(&mut self) -> Option<usize> {
         let row = self.next_row.as_mut()?;
@@ -287,28 +295,28 @@ impl LineBucket {
 
     /// How far outside a feature a query for `layer` still hits it, from
     /// the layer's current values and the bucket's statistics of them.
-    pub(crate) fn query_radius(&self, layer: &EvaluatedLayer<Line>) -> f32 {
-        let evaluated = &layer.paint;
+    pub(crate) fn query_radius(&self, layer: &EvaluatedLayer) -> f32 {
+        let evaluated = LinePaint::new(&layer.paint);
         let binders = self.paint_property_binders.get(&layer.style.id);
-        let translate = evaluated.line_translate.uniform();
+        let translate = evaluated.line_translate();
         // A line is offset to either side, so the farthest is the larger of
         // the smallest and the largest offsets' sizes.
         let offset = evaluated_or_max(
-            evaluated.line_offset.constant(),
-            LinePaintProperties::default_line_offset(),
+            evaluated.line_offset().constant(),
+            LINE_PAINT_SCHEMA.default_value(paint_slots::LINE_OFFSET),
             binders.and_then(|b| {
                 let statistics = &b.line_offset.statistics;
                 Some(statistics.min()?.abs().max(statistics.max()?.abs()))
             }),
         );
         let mut line_width = evaluated_or_max(
-            evaluated.line_width.constant(),
-            LinePaintProperties::default_line_width(),
+            evaluated.line_width().constant(),
+            LINE_PAINT_SCHEMA.default_value(paint_slots::LINE_WIDTH),
             binders.and_then(|b| b.line_width.statistics.max()),
         );
         let gap_width = evaluated_or_max(
-            evaluated.line_gap_width.constant(),
-            LinePaintProperties::default_line_gap_width(),
+            evaluated.line_gap_width().constant(),
+            LINE_PAINT_SCHEMA.default_value(paint_slots::LINE_GAP_WIDTH),
             binders.and_then(|b| b.line_gap_width.statistics.max()),
         );
         if gap_width != 0.0 {
@@ -337,7 +345,7 @@ impl LineBucket {
     ) {
         let mut meters = lines.heights().map(|heights| {
             let raised = self.heights.get_or_insert_with(|| {
-                if *self.layout.line_pitch_alignment.uniform() == AlignmentType::Viewport {
+                if LineLayout::new(&self.layout).line_pitch_alignment() == AlignmentType::Viewport {
                     self.mesh =
                         LineMesh::Viewport { vertices: GeometryVec::default(), corners: GeometryVec::default() };
                 }
@@ -424,23 +432,23 @@ impl LineBucket {
             row: 0,
             distances: feature.line_distances(),
         });
-        LineOptions { clip, ..LineOptions::for_feature(&self.layout, &context, closed, self.overscaling) }
+        LineOptions { clip, ..LineOptions::for_feature(self.layout(), &context, closed, self.overscaling) }
     }
 }
 
 impl LineOptions {
     pub(crate) fn for_feature(
-        layout: &LineLayoutProperties<PossiblyEvaluated>,
+        layout: LineLayout<'_>,
         context: &EvaluationContext<'_>,
         closed: bool,
         overscaling: u32,
     ) -> Self {
         Self {
             closed,
-            join: layout.line_join.evaluate(context),
-            cap: layout.line_cap.evaluate(context),
-            miter_limit: layout.line_miter_limit.evaluate(context),
-            round_limit: layout.line_round_limit.evaluate(context),
+            join: layout.line_join().evaluate(context),
+            cap: layout.line_cap().evaluate(context),
+            miter_limit: layout.line_miter_limit().evaluate(context),
+            round_limit: layout.line_round_limit().evaluate(context),
             overscaling,
             clip: None,
         }

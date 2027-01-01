@@ -26,7 +26,7 @@ use parking_lot::Mutex;
 use crate::draw::dynamic_texture::DynamicTextureBinId;
 use crate::exec::pool::TaskGroup;
 use crate::exec::queue::Queue;
-use crate::layer::layer_type::ErasedEvaluatedLayer;
+use crate::layer::layer_type::EvaluatedLayer;
 use crate::layer::tile_layout::LayoutParams;
 use crate::map::MapMode;
 use crate::render::events::RendererEvent;
@@ -116,7 +116,7 @@ pub(super) fn image(id: &str) -> Arc<StyleImage> {
 }
 
 /// Icons of `icon-image`, at size `size`.
-pub(super) fn icons(icon_image: &json::Value, size: f32) -> Arc<dyn ErasedEvaluatedLayer> {
+pub(super) fn icons(icon_image: &json::Value, size: f32) -> Arc<EvaluatedLayer> {
     layer(json!({"id": "icons", "type": "symbol", "layout": {"icon-image": icon_image, "icon-size": size}}))
 }
 
@@ -165,7 +165,7 @@ impl Test {
     }
 
     /// A tile with `layers`, whose data arrived.
-    fn load(&mut self, layers: &[Arc<dyn ErasedEvaluatedLayer>]) {
+    fn load(&mut self, layers: &[Arc<EvaluatedLayer>]) {
         self.tile.set_style(&style(layers));
         self.tile.set_data(Some(points()));
     }
@@ -536,29 +536,44 @@ fn a_missing_image_a_relayout_drops_resolves_when_used_again() {
     assert!(!job.resolved.missing_images.contains("a"), "the answer it carries forgets the missing image");
 }
 
-/// Evaluated values of no layer type: a bug that panics when the layout
-/// asks for their type.
-struct Mistyped(Arc<dyn mln_style::layer::ErasedLayerStyle>);
+/// A layer type that panics whenever asked anything: a bug that panics when
+/// the layout asks for its layers' type.
+struct Mistyped;
 
-impl ErasedEvaluatedLayer for Mistyped {
-    fn entry(&self) -> &'static dyn crate::layer::layer_type::ErasedLayerType {
-        panic!("evaluated values of no layer type")
+impl crate::layer::layer_type::ErasedLayerType for Mistyped {
+    fn style(&self) -> Arc<dyn mln_style::layer::StyleLayerType> {
+        panic!("a layer type of no style")
     }
-    fn style(&self) -> &dyn mln_style::layer::ErasedLayerStyle {
-        &*self.0
+    fn fades_tiles(&self) -> bool {
+        panic!("a layer type that doesn't fade")
     }
-    fn shared_style(&self) -> Arc<dyn mln_style::layer::ErasedLayerStyle> {
-        Arc::clone(&self.0)
+    fn places(&self) -> bool {
+        panic!("a layer type that doesn't place")
     }
-    fn constants_mask(&self) -> u64 {
-        0
+    fn tile_fade(&self, _layer: &EvaluatedLayer) -> std::time::Duration {
+        panic!("a layer type that doesn't fade")
     }
-    fn evaluated_dependencies(&self) -> mln_style::expression::Dependency {
-        mln_style::expression::Dependency::NONE
+    fn create_render_layer(
+        &self,
+        _style: &Arc<mln_style::layer::LayerStyle>,
+    ) -> Option<Box<dyn crate::layer::render_layer::RenderLayer>> {
+        panic!("a layer type that doesn't render")
     }
-    fn collect_evaluated_global_state_refs(&self, _refs: &mut mln_style::collections::VecSet<String>) {}
-    fn write(&self, w: &mut mln_wire::Writer<'_>) {
-        w.fail("no wire form".to_owned());
+    fn needs_resources(&self, _group: &[Arc<EvaluatedLayer>]) -> bool {
+        panic!("a layer type that doesn't lay out")
+    }
+    fn create_layout(
+        &self,
+        _group: &[Arc<EvaluatedLayer>],
+        _parameters: crate::layer::layout::LayoutParameters<'_>,
+    ) -> Result<Option<Box<dyn crate::layer::layer_type::ErasedLayout>>, mln_style::error::Error> {
+        panic!("a layer type that doesn't lay out")
+    }
+    fn query_radius(&self, _contents: &crate::tile_store::contents::GeometryContents, _layer: &EvaluatedLayer) -> f32 {
+        panic!("a layer type that doesn't query")
+    }
+    fn read_bucket(&self, _r: &mut mln_wire::Reader<'_>) -> Option<Box<dyn crate::layer::bucket::ErasedBucket>> {
+        panic!("a layer type without buckets")
     }
 }
 
@@ -573,7 +588,7 @@ fn a_panicking_native_job_fails() {
         let _ = wake.send(());
     }));
     let circles = layer(json!({"id": "dots", "type": "circle"}));
-    let mistyped: Arc<dyn ErasedEvaluatedLayer> = Arc::new(Mistyped(circles.shared_style()));
+    let mistyped = Arc::new(EvaluatedLayer::new(Arc::clone(&circles.style), Arc::new(Mistyped)));
     let id = JobId::Tile {
         tile: crate::worker::job::TileKey {
             source: crate::worker::job::SourceKey(1),

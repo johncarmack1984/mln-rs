@@ -36,6 +36,9 @@ fn lon_(z: u8, x: i64) -> f64 {
 }
 
 impl LatLng {
+    /// `(0°, 0°)`.
+    pub const ZERO: Self = Self { lat: 0.0, lon: 0.0 };
+
     /// Fails with [`ErrorKind::InvalidArgument`](crate::error::ErrorKind) for a NaN
     /// coordinate, a latitude outside -90 to 90, or an infinite longitude.
     pub fn new(lat: f64, lon: f64) -> Result<Self, Error> {

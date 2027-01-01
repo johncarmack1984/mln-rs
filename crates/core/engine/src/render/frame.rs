@@ -3,14 +3,13 @@
 use std::sync::Arc;
 
 use mln_style::color::Color;
+use mln_style::property::EvaluatedProperties;
 use mln_style::time::Instant;
 
 use crate::camera::View;
 use crate::placement::TestedShape;
 use crate::render::events::Repaint;
-use crate::render::light::EvaluatedLight;
 use crate::render::paint_parameters::TransformParameters;
-use crate::render::sky::EvaluatedSky;
 
 /// A frame, as its update leaves it for its encode: the camera, the values
 /// that the whole frame draws with, and the layers it draws.
@@ -20,8 +19,10 @@ pub(crate) struct Frame {
     pub(crate) camera_moving: bool,
     /// The frame's time, from the host's clock; `None` in still modes.
     pub(crate) time_point: Option<Instant>,
-    pub(crate) light: EvaluatedLight,
-    pub(crate) sky: Option<EvaluatedSky>,
+    /// The style's light, evaluated for the frame.
+    pub(crate) light: EvaluatedProperties,
+    /// The style's sky, evaluated for the frame, if it has one.
+    pub(crate) sky: Option<EvaluatedProperties>,
     /// Whether the frame draws terrain, which the layers that drape over it
     /// don't draw onto, and under which the other 2D layers draw without
     /// depth.
@@ -51,14 +52,27 @@ pub(crate) struct Frame {
 }
 
 impl Frame {
-    /// A frame of `state` at `time_point` that draws no layers, started now.
-    pub(crate) fn new(state: &View, camera_moving: bool, time_point: Option<Instant>) -> Self {
-        let started = Instant::now();
+    /// A frame of `state` in a still mode, by the default light.
+    #[cfg(test)]
+    pub(crate) fn of_view(state: &View) -> Self {
+        let light = EvaluatedProperties::defaults(mln_style::light::Light::schema());
+        Self::new(state, false, None, light, Instant::now())
+    }
+
+    /// A frame of `state` at `time_point`, lit by `light`, that draws no
+    /// layers and whose update started at `started`.
+    pub(crate) fn new(
+        state: &View,
+        camera_moving: bool,
+        time_point: Option<Instant>,
+        light: EvaluatedProperties,
+        started: Instant,
+    ) -> Self {
         Frame {
             transform: TransformParameters::new(state),
             camera_moving,
             time_point,
-            light: EvaluatedLight::default(),
+            light,
             sky: None,
             terrain: false,
             background_color: Color::default(),

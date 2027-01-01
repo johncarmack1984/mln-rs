@@ -16,9 +16,11 @@ use crate::expression::{
     feature_property_keys,
 };
 use crate::filter::convert_filter;
-use crate::property::evaluated::Evaluated;
-use crate::property::table::PropertyInfo;
-use crate::property::value::{PropertyValue, StyleValue};
+use crate::property::convert::convert_prop_value;
+use crate::property::evaluated::{EvalProp, evaluate_prop};
+use crate::property::scalar::{ConstDefault, Scalar, ValueKind};
+use crate::property::schema::{PropertyFlags, PropertySpec};
+use crate::property::view::DataDriven;
 
 fn twice(args: &[Expr], cx: &EvaluationContext<'_>) -> EvalResult<f64> {
     Ok(2.0 * args[0].eval_num(cx)?)
@@ -295,55 +297,64 @@ fn camera_and_tile_dependencies_enforce_property_and_filter_placement_rules() {
     let host_json: mln_wire::json::Value = mln_wire::json::parse_str(r#"["test:host-scale", 2]"#).unwrap();
     let tile_json: mln_wire::json::Value = mln_wire::json::parse_str(r#"["test:tile-z"]"#).unwrap();
 
-    let paint = PropertyInfo::paint("fill-opacity");
-    let paint_dd = PropertyInfo::paint("circle-radius").data_driven();
-    let paint_cf = PropertyInfo::paint("line-dasharray").cross_faded();
-    let layout = PropertyInfo::layout("text-size").data_driven();
+    let paint = PropertySpec::paint("fill-opacity", ValueKind::Float, ConstDefault::Value(Scalar::Float(0.0)))
+        .with_flags(PropertyFlags::INTERPOLATED);
+    let paint_dd = PropertySpec::paint("circle-radius", ValueKind::Float, ConstDefault::Value(Scalar::Float(0.0)))
+        .with_flags(PropertyFlags::DATA_DRIVEN | PropertyFlags::INTERPOLATED);
+    let paint_cf = PropertySpec::paint("line-dasharray", ValueKind::Float, ConstDefault::Value(Scalar::Float(0.0)))
+        .with_flags(PropertyFlags::CROSS_FADED | PropertyFlags::DATA_DRIVEN);
+    let paint_cf_or_dd =
+        PropertySpec::paint("line-dasharray", ValueKind::Float, ConstDefault::Value(Scalar::Float(0.0)))
+            .with_flags(PropertyFlags::CROSS_FADED_OR_DATA_DRIVEN | PropertyFlags::DATA_DRIVEN);
+    let layout = PropertySpec::layout("text-size", ValueKind::Float, ConstDefault::Value(Scalar::Float(0.0)))
+        .with_flags(PropertyFlags::DATA_DRIVEN | PropertyFlags::INTERPOLATED);
 
     // CAMERA allowed in non-data-driven, non-cross-faded paint properties.
-    assert!(PropertyValue::<f32>::convert(&Convertible::from(&pitch_json), &paint, &functions).is_ok());
-    assert!(PropertyValue::<f32>::convert(&Convertible::from(&pitch_json), &paint_dd, &functions).is_ok());
+    assert!(convert_prop_value(&paint, &Convertible::from(&pitch_json), &functions, false).is_ok());
+    assert!(convert_prop_value(&paint_dd, &Convertible::from(&pitch_json), &functions, false).is_ok());
     // CAMERA rejected when combined with feature data, in layout, in cross-faded paint, and in filters.
-    assert!(PropertyValue::<f32>::convert(&Convertible::from(&pitch_data_json), &paint_dd, &functions).is_err());
-    assert!(PropertyValue::<f32>::convert(&Convertible::from(&pitch_json), &layout, &functions).is_err());
-    assert!(PropertyValue::<f32>::convert(&Convertible::from(&pitch_json), &paint_cf, &functions).is_err());
+    assert!(convert_prop_value(&paint_dd, &Convertible::from(&pitch_data_json), &functions, false).is_err());
+    assert!(convert_prop_value(&layout, &Convertible::from(&pitch_json), &functions, false).is_err());
+    assert!(convert_prop_value(&paint_cf, &Convertible::from(&pitch_json), &functions, false).is_err());
     let filter_pitch: mln_wire::json::Value = mln_wire::json::parse_str(r#"[">", ["test:pitch"], 30]"#).unwrap();
     let mut err = Error::default();
     assert!(convert_filter(&Convertible::from(&filter_pitch), &functions, &mut err).is_none());
 
     // HOST allowed everywhere (paint, layout, filters).
-    assert!(PropertyValue::<f32>::convert(&Convertible::from(&host_json), &paint, &functions).is_ok());
-    assert!(PropertyValue::<f32>::convert(&Convertible::from(&host_json), &layout, &functions).is_ok());
+    assert!(convert_prop_value(&paint, &Convertible::from(&host_json), &functions, false).is_ok());
+    assert!(convert_prop_value(&layout, &Convertible::from(&host_json), &functions, false).is_ok());
     let filter_host: mln_wire::json::Value = mln_wire::json::parse_str(r#"[">", ["test:host-scale", 1], 0]"#).unwrap();
     assert!(convert_filter(&Convertible::from(&filter_host), &functions, &mut err).is_some());
 
     // TILE allowed in layout and data-driven paint, rejected in non-data-driven paint.
-    let tile_layout = PropertyValue::<f32>::convert(&Convertible::from(&tile_json), &layout, &functions).unwrap();
+    let tile_layout = convert_prop_value(&layout, &Convertible::from(&tile_json), &functions, false).unwrap();
     let mut tile_params = PropertyEvaluationParameters::new(5.0);
     tile_params.canonical = Some(crate::tile_id::CanonicalTileID::new(7, 1, 2));
-    let evaluated_layout = Evaluated::plain(&tile_layout, &tile_params, 0.0);
-    assert_eq!(evaluated_layout.constant(), Some(7.0));
+    let evaluated_layout = evaluate_prop(&layout, &tile_layout, &tile_params);
+    assert_eq!(DataDriven::<f32>::new(&evaluated_layout).constant(), Some(7.0));
     assert!(matches!(
-        Evaluated::plain(&tile_layout, &PropertyEvaluationParameters::new(5.0), 0.0),
-        Evaluated::PerFeature { .. }
+        evaluate_prop(&layout, &tile_layout, &PropertyEvaluationParameters::new(5.0)),
+        EvalProp::PerFeature { .. }
     ));
-    let tile_paint = PropertyValue::<f32>::convert(&Convertible::from(&tile_json), &paint_dd, &functions).unwrap();
+    let tile_paint = convert_prop_value(&paint_dd, &Convertible::from(&tile_json), &functions, false).unwrap();
     assert!(tile_paint.is_data_driven(), "TILE paint expressions must be classified as data-driven");
-    let evaluated_cf = Evaluated::cross_faded_or_per_feature(&tile_paint, &PropertyEvaluationParameters::new(5.0), 0.0);
+    let evaluated_cf = evaluate_prop(&paint_cf_or_dd, &tile_paint, &PropertyEvaluationParameters::new(5.0));
     assert!(
-        matches!(evaluated_cf, Evaluated::PerFeature { .. }),
+        matches!(evaluated_cf, EvalProp::PerFeature { .. }),
         "TILE expressions in cross-faded data-driven properties must defer to PerFeature"
     );
-    assert!(PropertyValue::<f32>::convert(&Convertible::from(&tile_json), &paint, &functions).is_err());
+    assert!(convert_prop_value(&paint, &Convertible::from(&tile_json), &functions, false).is_err());
 
     // CAMERA combined with deferred dependencies (TILE or ELEVATION) must be rejected.
     let cam_tile_json: mln_wire::json::Value =
         mln_wire::json::parse_str(r#"["+", ["test:pitch"], ["test:tile-z"]]"#).unwrap();
-    assert!(PropertyValue::<f32>::convert(&Convertible::from(&cam_tile_json), &paint_dd, &functions).is_err());
-    let paint_elev = PropertyInfo::paint("fill-extrusion-height").data_driven().elevation();
+    assert!(convert_prop_value(&paint_dd, &Convertible::from(&cam_tile_json), &functions, false).is_err());
+    let paint_elev =
+        PropertySpec::paint("fill-extrusion-height", ValueKind::Float, ConstDefault::Value(Scalar::Float(0.0)))
+            .with_flags(PropertyFlags::DATA_DRIVEN | PropertyFlags::ELEVATION | PropertyFlags::INTERPOLATED);
     let cam_elev_json: mln_wire::json::Value =
         mln_wire::json::parse_str(r#"["+", ["test:pitch"], ["elevation"]]"#).unwrap();
-    assert!(PropertyValue::<f32>::convert(&Convertible::from(&cam_elev_json), &paint_elev, &functions).is_err());
+    assert!(convert_prop_value(&paint_elev, &Convertible::from(&cam_elev_json), &functions, false).is_err());
 }
 
 #[test]
@@ -368,11 +379,13 @@ fn builtin_pitch_and_bearing_read_camera_context_and_respect_camera_placement() 
 
     // Allowed in feature-constant paint (including interpolate curves over pitch/bearing),
     // rejected in layout and layer filters.
-    let paint = PropertyInfo::paint("fill-opacity");
-    let layout = PropertyInfo::layout("text-size");
+    let paint = PropertySpec::paint("fill-opacity", ValueKind::Float, ConstDefault::Value(Scalar::Float(0.0)))
+        .with_flags(PropertyFlags::INTERPOLATED);
+    let layout = PropertySpec::layout("text-size", ValueKind::Float, ConstDefault::Value(Scalar::Float(0.0)))
+        .with_flags(PropertyFlags::INTERPOLATED);
     let interp = mln_wire::json!(["interpolate", ["linear"], ["pitch"], 0, 1, 60, 0]);
-    assert!(PropertyValue::<f32>::convert(&Convertible::from(&interp), &paint, &functions).is_ok());
-    assert!(PropertyValue::<f32>::convert(&Convertible::from(&interp), &layout, &functions).is_err());
+    assert!(convert_prop_value(&paint, &Convertible::from(&interp), &functions, false).is_ok());
+    assert!(convert_prop_value(&layout, &Convertible::from(&interp), &functions, false).is_err());
     let mut err = Error::default();
     let filter_bearing = mln_wire::json!(["<", ["abs", ["bearing"]], 90]);
     assert!(convert_filter(&Convertible::from(&filter_bearing), &functions, &mut err).is_none());
@@ -384,6 +397,7 @@ fn builtin_pitch_and_bearing_read_camera_context_and_respect_camera_placement() 
 fn distance_from_camera_is_refused_outside_symbol_filters() {
     let functions = Functions::with_builtins();
     let interp = mln_wire::json!(["interpolate", ["linear"], ["distance-from-camera"], 1, 1, 4, 0]);
-    let paint = PropertyInfo::paint("fill-opacity");
-    assert!(PropertyValue::<f32>::convert(&Convertible::from(&interp), &paint, &functions).is_err());
+    let paint = PropertySpec::paint("fill-opacity", ValueKind::Float, ConstDefault::Value(Scalar::Float(0.0)))
+        .with_flags(PropertyFlags::INTERPOLATED);
+    assert!(convert_prop_value(&paint, &Convertible::from(&interp), &functions, false).is_err());
 }

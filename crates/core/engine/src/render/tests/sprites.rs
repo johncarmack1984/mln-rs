@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use mln_plugin::{PreparedSprite, SpriteInstance, SpritePlugin, SpriteRenderCx, SpriteRequest, StyleImageInfo};
 use mln_style::Style;
-use mln_style::layer::{LayerTypeInfo, NoProperties, SourceKind, StyleLayerType};
+use mln_style::layer::{SourceKind, StyleLayerType};
 use mln_style::size::Size;
 
 use super::{TestRenderer, update_parameters};
@@ -17,22 +17,24 @@ use crate::map::MapMode;
 use crate::render::events::{RenderMode, RendererEvent, Repaint};
 use crate::storage::stub_file_source::{ResponseType, StubFileSource};
 
+#[derive(Default)]
 struct Pattern;
 impl StyleLayerType for Pattern {
-    const INFO: LayerTypeInfo = LayerTypeInfo::borrowed("test.pattern", SourceKind::None, false);
-    type LayoutProperties = NoProperties;
-    type PaintProperties = NoProperties;
-    type Extra = ();
+    fn schema(&self) -> &mln_style::property::LayerSchema {
+        static SCHEMA: mln_style::property::LayerSchema =
+            mln_style::static_layer_schema!("test.pattern", SourceKind::None, false, &[], &[], &[], &[]);
+        &SCHEMA
+    }
 }
 
 impl Layer for Pattern {
     type Style = Self;
     type Input = NoTiles;
     type Tile = ();
-    fn new(_: &LayerValues<Self>) -> Self {
+    fn new(_: &LayerValues) -> Self {
         Self
     }
-    fn update(&mut self, mut cx: UpdateCx<'_, '_, Self>, _: &[FrameTile<'_, Self>]) {
+    fn update(&mut self, mut cx: UpdateCx<'_, '_>, _: &[FrameTile<'_, Self>]) {
         let _ = cx.style_image("status:live", ImageType::Pattern);
     }
 }
@@ -94,7 +96,8 @@ fn signal_style(fail: bool, asset: &str) -> (Arc<crate::Registry>, Arc<Style>) {
         )
         .unwrap(),
     );
-    let layer = mln_style::layer::LayerStyle::<Pattern>::new("p".into(), String::new());
+    let layer =
+        mln_style::layer::LayerStyle::new(mln_style::layer::style_entry::<Pattern>(), "p".into(), String::new());
     Arc::make_mut(&mut style)
         .apply(mln_style::Edit::AddLayer {
             layer: mln_style::Layer::from_style(Arc::new(layer), registry.style()),

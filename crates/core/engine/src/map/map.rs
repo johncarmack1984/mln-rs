@@ -2432,7 +2432,7 @@ impl Map {
             .layers()
             .map(|layer| LayerInfo {
                 id: layer.id().to_owned(),
-                layer_type: layer.info().name,
+                layer_type: layer.info().name.clone(),
                 source_id: Some(layer.source_id()).filter(|id| !id.is_empty()).map(str::to_owned),
                 source_layer: Some(layer.source_layer()).filter(|id| !id.is_empty()).map(str::to_owned),
                 min_zoom: Some(layer.min_zoom()).filter(|zoom| zoom.is_finite()),

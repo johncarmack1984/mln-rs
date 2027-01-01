@@ -12,7 +12,7 @@ use std::time::Duration;
 use mln_style::collections::VecMap;
 use mln_style::crs::{WorldBox, WorldMapping};
 use mln_style::geo::{LatLngBounds, WrapMode};
-use mln_style::property::value::PropertyValue;
+use mln_style::property::{PropValue, Scalar};
 use mln_style::range::Range;
 use mln_style::subdivision_granularity::SubdivisionGranularitySetting;
 use mln_style::tile_id::CanonicalTileID;
@@ -27,7 +27,7 @@ use crate::draw::context::Context;
 use crate::draw::dynamic_texture_atlas::DynamicTextureAtlas;
 use crate::layer::feature_transform::SourceTransforms;
 use crate::layer::layer_drawing::ChangedBuckets;
-use crate::layer::layer_type::ErasedEvaluatedLayer;
+use crate::layer::layer_type::EvaluatedLayer;
 use crate::layer::tile_layout::LayoutParams;
 use crate::map::MapMode;
 use crate::source::erased::UpdateParts;
@@ -72,7 +72,7 @@ const GLOBE_BASE_LEVEL_MAX_RADIUS: f64 = 2.0;
 
 pub(crate) struct CoverUpdate<'a, 'p> {
     /// The source's visible layers, in style order.
-    pub(crate) layers: &'a [Arc<dyn ErasedEvaluatedLayer>],
+    pub(crate) layers: &'a [Arc<EvaluatedLayer>],
     /// Feature transforms attached to `layers` in this style version.
     pub(crate) transforms: &'a SourceTransforms,
     pub(crate) needs_rendering: bool,
@@ -247,7 +247,7 @@ pub(crate) struct SourceTiles {
     /// Kept separate from `style` so zoom-only constant paint updates still
     /// refresh rendered buckets on the main thread without invalidating the
     /// worker-side `SourceStyle`.
-    evaluated_layers: Vec<Arc<dyn ErasedEvaluatedLayer>>,
+    evaluated_layers: Vec<Arc<EvaluatedLayer>>,
     evaluated_version: u64,
     /// The source's bounds in the world square of a registered projection,
     /// with the mapping and the bounds it was found for.
@@ -1113,42 +1113,42 @@ impl SourceTiles {
     }
 
     /// Vertex heights affect only layers that draw them.
-    pub(crate) fn height_range(&self, layer: &dyn ErasedEvaluatedLayer) -> Option<Range<f32>> {
+    pub(crate) fn height_range(&self, layer: &EvaluatedLayer) -> Option<Range<f32>> {
         if self.info.height_ranges.is_empty() || !layer.entry().draws_heights() {
             return None;
         }
-        self.info.height_ranges.get(&layer.style().base().source_layer).copied()
+        self.info.height_ranges.get(&layer.style.base().source_layer).copied()
     }
 
     /// Raises the high-water mark of the content elevation, such as
     /// `symbol-height-offset` or `fill-extrusion-height`, to `layers`' and the
     /// cover's. Vertex heights have their own lifetime, as the source can
     /// replace them without a change to the style.
-    fn content_elevations(&mut self, layers: &[Arc<dyn ErasedEvaluatedLayer>]) -> Range<f32> {
+    fn content_elevations(&mut self, layers: &[Arc<EvaluatedLayer>]) -> Range<f32> {
         let mut heights = Range::new(0.0_f32, 0.0_f32);
         let mut max = self.max_content_elevation;
         // Only the buckets know the heights of an expression.
         let mut expression_layers = Vec::new();
         for layer in layers {
             max = max.max(layer.evaluated_content_elevation());
-            if let Some(range) = self.height_range(&**layer) {
+            if let Some(range) = self.height_range(layer) {
                 heights.min = heights.min.min(range.min);
                 heights.max = heights.max.max(range.max);
             }
-            match layer.style().content_elevation() {
-                Some(PropertyValue::Constant(height_offset)) => max = max.max(*height_offset),
-                Some(PropertyValue::Expression(_)) => expression_layers.push(layer.style()),
-                Some(PropertyValue::Undefined) | None if layer.style().reports_bucket_elevation() => {
-                    expression_layers.push(layer.style());
+            match layer.style.content_elevation() {
+                Some(PropValue::Constant(Scalar::Float(height_offset))) => max = max.max(*height_offset),
+                Some(PropValue::Expression(_)) => expression_layers.push(&*layer.style),
+                Some(PropValue::Undefined) | None if layer.style.reports_bucket_elevation() => {
+                    expression_layers.push(&*layer.style);
                 }
-                Some(PropertyValue::Undefined) | None => {}
+                Some(_) | None => {}
             }
         }
         if !expression_layers.is_empty() {
             let contents = self.cover().filter_map(Tile::contents);
             for contents in contents {
                 for layer in &expression_layers {
-                    if let Some(bucket) = contents.bucket(*layer) {
+                    if let Some(bucket) = contents.bucket(layer) {
                         max = max.max(bucket.max_elevation());
                     }
                 }
@@ -1357,7 +1357,7 @@ impl SourceTiles {
     /// Has the raster tiles decode to texels in memory while a plugin layer,
     /// which reads them, draws the source. In the browser the tiles decoded
     /// without them load again once one does.
-    fn update_raster_pixels(&mut self, layers: &[Arc<dyn ErasedEvaluatedLayer>], ctx: &mut StoreContext) {
+    fn update_raster_pixels(&mut self, layers: &[Arc<EvaluatedLayer>], ctx: &mut StoreContext) {
         let pixels = self.info.kind == TileKind::Raster && layers.iter().any(|layer| layer.entry().dynamic().is_some());
         if pixels == self.info.raster_pixels {
             return;
@@ -1372,7 +1372,7 @@ impl SourceTiles {
     /// values stay the same.
     fn source_style(
         &mut self,
-        layers: &[Arc<dyn ErasedEvaluatedLayer>],
+        layers: &[Arc<EvaluatedLayer>],
         transforms: &SourceTransforms,
         parameters: &TileParameters<'_>,
     ) -> Arc<SourceStyle> {

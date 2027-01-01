@@ -59,6 +59,13 @@ pub struct Formatted {
     pub sections: Vec<FormattedSection>,
 }
 
+impl Formatted {
+    #[must_use]
+    pub const fn empty() -> Self {
+        Formatted { sections: Vec::new() }
+    }
+}
+
 /// The sections' text, concatenated.
 impl fmt::Display for Formatted {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

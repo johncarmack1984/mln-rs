@@ -16,8 +16,7 @@ use mln_engine::tile::UnwrappedTileID;
 use mln_style::feature::GeometryCoordinate;
 use mln_style::geometry::Point;
 use mln_style::hash::HashMap;
-use mln_style::layers::symbol_layer_properties::SymbolLayoutProperties;
-use mln_style::property::stage::PossiblyEvaluated;
+use mln_style::layers::SymbolLayout;
 use mln_style::types::SymbolHeightAnchorType;
 
 use crate::layers::symbol::alignment::{Alignment, LabelAlignment};
@@ -153,12 +152,8 @@ pub(crate) struct SymbolHeights<'a> {
 impl<'a> SymbolHeights<'a> {
     /// The heights of the symbols of `layout` in `tile`, over `ground` where
     /// terrain draws.
-    pub(crate) fn new(
-        ground: Option<&'a TerrainElevation>,
-        tile: UnwrappedTileID,
-        layout: &SymbolLayoutProperties<PossiblyEvaluated>,
-    ) -> Self {
-        let from_ground = *layout.symbol_height_anchor.uniform() == SymbolHeightAnchorType::Ground;
+    pub(crate) fn new(ground: Option<&'a TerrainElevation>, tile: UnwrappedTileID, layout: SymbolLayout<'_>) -> Self {
+        let from_ground = layout.symbol_height_anchor() == SymbolHeightAnchorType::Ground;
         SymbolHeights { ground: ground.filter(|_| from_ground).map(|ground| TileGround::new(ground, tile)) }
     }
 
@@ -1208,13 +1203,8 @@ mod tests {
             glyphs: LabelAlignment { pitch: Alignment::Viewport, rotation: Alignment::Map },
             keep_upright: false,
         };
-        let size = SymbolSizeBinder::Constant {
-            layout_size: 24.0,
-            covering_ranges: None,
-            expression: None,
-            default_value: 16.0,
-            canonical: None,
-        };
+        let size =
+            SymbolSizeBinder::Constant { layout_size: 24.0, covering_ranges: None, value: None, canonical: None };
         let mut vertices = Vec::new();
         let mut scratch = LinePlacerScratch::default();
         reproject_line_labels(
@@ -1278,13 +1268,8 @@ mod tests {
             glyphs: LabelAlignment { pitch: Alignment::Viewport, rotation: Alignment::Map },
             keep_upright: false,
         };
-        let size = SymbolSizeBinder::Constant {
-            layout_size: 24.0,
-            covering_ranges: None,
-            expression: None,
-            default_value: 16.0,
-            canonical: None,
-        };
+        let size =
+            SymbolSizeBinder::Constant { layout_size: 24.0, covering_ranges: None, value: None, canonical: None };
         let mut vertices = Vec::new();
         let mut scratch = LinePlacerScratch::default();
         reproject_line_labels(

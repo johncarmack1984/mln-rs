@@ -29,15 +29,13 @@ use mln_gfx::shaders::program::Variants;
 use mln_gfx::texture2d::SamplerState;
 use mln_gfx::types::{TextureChannelDataType, TextureFilterType, TextureWrapType};
 use mln_gfx::{ColorMode, CullFaceMode, DrawMode, Rgba};
-use mln_style::StyleValue as _;
 use mln_style::bitmap::PremultipliedImage;
 use mln_style::constants::EXTENT;
 use mln_style::expression::EvaluationContext;
 use mln_style::feature::{FeatureState, GeometryRef, GeometryTileFeature, classify_rings, signed_area};
 use mln_style::geometry::{FeatureType, Point};
-use mln_style::layers::Heatmap;
-use mln_style::layers::heatmap_layer_properties::{HeatmapPaintProperties, default_heatmap_color};
-use mln_style::property::stage::PossiblyEvaluated;
+use mln_style::layers::heatmap_layer_properties::{default_heatmap_color, paint_slots};
+use mln_style::layers::{HEATMAP_PAINT_SCHEMA, Heatmap, HeatmapLayoutStyle, HeatmapPaint};
 use mln_style::size::Size;
 use mln_style::types::{HeatmapGeometryModeType, TranslateAnchorType};
 
@@ -46,7 +44,7 @@ use super::mask::{Bounds, visible_bounds};
 use super::shape::{
     Corner, INTEGRAL_TABLE_SIDE, Neighbor, OWN_THIRD, Shape, ShapeInstance, ShapeTemplate, integral_table,
 };
-use crate::layers::color_ramp::{BLENDED_RAMP_WIDTH, ColorRampState, color_ramp_image};
+use crate::layers::color_ramp::{BLENDED_RAMP_WIDTH, ColorRampState, color_ramp, color_ramp_image};
 use crate::layers::heatmap::bucket::{HeatmapBinders, HeatmapBucket, HeatmapLayoutVertex};
 use crate::layers::heatmap::layout::HeatmapLayout;
 use crate::layers::heatmap::programs;
@@ -113,7 +111,7 @@ impl TargetScale {
             let scale = if let Some(current) = self.current {
                 current.clamp(min_scale, max_scale)
             } else {
-                let default_sigma = HeatmapPaintProperties::default_heatmap_radius() / 3.0;
+                let default_sigma = HEATMAP_PAINT_SCHEMA.default_value::<f32>(paint_slots::HEATMAP_RADIUS) / 3.0;
                 Self::quantize(POINT_LINE_TEXELS_PER_SIGMA / default_sigma, min_scale, max_scale)
             };
             self.current = Some(scale);
@@ -174,14 +172,14 @@ fn pitch_foreshortening(pitch: f64, fov: f64) -> f32 {
     ((cos_top * cos_top) / denom).clamp(0.0, 1.0) as f32
 }
 
-fn uses_shapes(values: &LayerValues<Heatmap>) -> bool {
+fn uses_shapes(values: &LayerValues) -> bool {
     matches!(
-        values.style.layout.heatmap_geometry_mode.as_constant(),
+        HeatmapLayoutStyle::new(values.style.layout()).heatmap_geometry_mode().as_constant(),
         Some(HeatmapGeometryModeType::Line | HeatmapGeometryModeType::Polygon)
     )
 }
 
-fn texture_shader(res: &Resources<'_>, values: &LayerValues<Heatmap>, projection: ProjectionVariant) -> ShaderKey {
+fn texture_shader(res: &Resources<'_>, values: &LayerValues, projection: ProjectionVariant) -> ShaderKey {
     let mut shader = res.shader_key(&programs::HEATMAP_TEXTURE, Uniforms::default(), projection);
     shader.set_define(programs::SHAPES, uses_shapes(values));
     shader
@@ -275,15 +273,15 @@ pub(crate) struct RenderHeatmapLayer {
 }
 
 impl RenderHeatmapLayer {
-    fn update_color_ramp(&mut self, values: &LayerValues<Heatmap>) {
-        let mut color_value = values.transitioning.heatmap_color.value().clone();
+    fn update_color_ramp(&mut self, values: &LayerValues) {
+        let mut color_value = color_ramp(&values.transitioning, paint_slots::HEATMAP_COLOR);
         if color_value.is_undefined() {
             color_value = default_heatmap_color();
         }
 
         // The texture shares the ramp image, so a new one replaces it.
         if let Some(image) = color_ramp_image(
-            &color_value,
+            color_value,
             BLENDED_RAMP_WIDTH,
             self.color_ramp_state.global_state(),
             self.color_ramp_state.camera(),
@@ -300,7 +298,7 @@ impl Layer for RenderHeatmapLayer {
 
     const TERRAIN: OnTerrain = OnTerrain::Stands(GroundDepth::Fog);
 
-    fn new(_values: &LayerValues<Heatmap>) -> Self {
+    fn new(_values: &LayerValues) -> Self {
         RenderHeatmapLayer {
             color_ramp: Rc::new(PremultipliedImage::new(Size::new(256, 1))),
             color_ramp_state: ColorRampState::default(),
@@ -315,16 +313,18 @@ impl Layer for RenderHeatmapLayer {
         }
     }
 
-    fn evaluate(&mut self, cx: EvaluateCx<'_, Self>) -> Evaluation {
+    fn evaluate(&mut self, cx: EvaluateCx<'_>) -> Evaluation {
         // Build the ramp here rather than in transition(), which has no global state.
-        let ramp_changed = self.color_ramp_state.update(cx.values.transitioning.heatmap_color.value(), cx.parameters);
+        let ramp_changed = self
+            .color_ramp_state
+            .update(color_ramp(&cx.values.transitioning, paint_slots::HEATMAP_COLOR), cx.parameters);
         if ramp_changed {
             self.update_color_ramp(cx.values);
         }
         let evaluated = &*cx.evaluated;
-        if *evaluated.paint.heatmap_opacity.uniform() > 0.0 {
+        if HeatmapPaint::new(&evaluated.paint).heatmap_opacity() > 0.0 {
             Evaluation {
-                lighting_mix: Some(*evaluated.paint.heatmap_lighting_mix.uniform()),
+                lighting_mix: Some(HeatmapPaint::new(&evaluated.paint).heatmap_lighting_mix()),
                 changed: ramp_changed,
                 ..Evaluation::TRANSLUCENT
             }
@@ -335,7 +335,7 @@ impl Layer for RenderHeatmapLayer {
 
     /// The kernels' shader, of the variant that reads the constant paint
     /// values from uniforms, and the color pass with and without a depth texture.
-    fn shaders(&self, cx: &mut ShadersCx<'_, '_, Self>) {
+    fn shaders(&self, cx: &mut ShadersCx<'_, '_>) {
         let uniforms = HeatmapBinders::uniforms(&cx.values.evaluated.paint);
         let buffers = cx.res.caps().binds_vertex_buffers();
         let kernels = cx.res.shader_key(
@@ -360,7 +360,9 @@ impl Layer for RenderHeatmapLayer {
                 cx.projection,
             );
             cx.add(shapes.clone());
-            if cx.values.style.layout.heatmap_geometry_mode.as_constant() == Some(&HeatmapGeometryModeType::Polygon) {
+            if HeatmapLayoutStyle::new(cx.values.style.layout()).heatmap_geometry_mode().as_constant()
+                == Some(&HeatmapGeometryModeType::Polygon)
+            {
                 cx.add(shapes.with_define(programs::POLYGON));
             }
         }
@@ -373,7 +375,7 @@ impl Layer for RenderHeatmapLayer {
     /// The draw of a tile's kernels into the layer's target.
     fn tile(
         &mut self,
-        _cx: &mut TileCx<'_, '_, Self>,
+        _cx: &mut TileCx<'_, '_>,
         tile: FrameTile<'_, RenderHeatmapLayer>,
         _data: TileData<'_, RenderHeatmapLayer>,
         _previous: Option<HeatmapTile>,
@@ -423,13 +425,13 @@ impl Layer for RenderHeatmapLayer {
         self.draw_texture(cx, out, density_range, cubic_size);
     }
 
-    fn query_radius(data: TileData<'_, RenderHeatmapLayer>, layer: &EvaluatedLayer<Heatmap>) -> f32 {
+    fn query_radius(data: TileData<'_, RenderHeatmapLayer>, layer: &EvaluatedLayer) -> f32 {
         data.bucket.query_radius(layer)
     }
 
     fn hit(
         &self,
-        values: &LayerValues<Heatmap>,
+        values: &LayerValues,
         region: &QueryRegion<'_>,
         feature: &dyn GeometryTileFeature,
         geometry: GeometryRef<'_>,
@@ -440,8 +442,15 @@ impl Layer for RenderHeatmapLayer {
                 .with_canonical_tile_id(Some(&region.tile_id.canonical))
                 .with_world(Some(region.view.world()))
                 .with_global_state(region.global_state);
-        let radius = values.evaluated.paint.heatmap_radius.evaluate_shown(&context).clamp(0.0, MAX_HEATMAP_RADIUS);
-        let mode = values.style.layout.heatmap_geometry_mode.as_constant().copied().unwrap_or_default();
+        let radius = HeatmapPaint::new(&values.evaluated.paint)
+            .heatmap_radius()
+            .evaluate_shown(&context)
+            .clamp(0.0, MAX_HEATMAP_RADIUS);
+        let mode = HeatmapLayoutStyle::new(values.style.layout())
+            .heatmap_geometry_mode()
+            .as_constant::<HeatmapGeometryModeType>()
+            .copied()
+            .unwrap_or_default();
         let kind = feature.feature_type();
 
         if mode == HeatmapGeometryModeType::Point || kind == FeatureType::Point {
@@ -494,7 +503,7 @@ impl RenderHeatmapLayer {
     fn meshes(
         &mut self,
         res: &mut Resources<'_>,
-        values: &LayerValues<Heatmap>,
+        values: &LayerValues,
         projection: ProjectionVariant,
         source: TileData<'_, Self>,
         bucket: &HeatmapBucket,
@@ -618,9 +627,12 @@ impl RenderHeatmapLayer {
         cx: &PrepareCx<'_, '_, Self>,
         render_tiles: &[FrameTile<'_, RenderHeatmapLayer>],
     ) -> Option<f32> {
-        let evaluated = &cx.values.evaluated.paint;
-        let constant = evaluated.heatmap_radius.constant();
-        let mode = cx.values.style.layout.heatmap_geometry_mode.as_constant().copied();
+        let evaluated = HeatmapPaint::new(&cx.values.evaluated.paint);
+        let constant = evaluated.heatmap_radius().constant();
+        let mode = HeatmapLayoutStyle::new(cx.values.style.layout())
+            .heatmap_geometry_mode()
+            .as_constant::<HeatmapGeometryModeType>()
+            .copied();
         // Fast path: point and line modes have no polygon shapes, so a uniform
         // radius determines the desired scale without scanning tiles.
         if let Some(radius) = constant
@@ -674,18 +686,18 @@ impl RenderHeatmapLayer {
 
         let PrepareCx { base, values, tiles, res, frame, .. } = cx;
 
-        let evaluated = &values.evaluated.paint;
-        let intensity = *evaluated.heatmap_intensity.uniform();
+        let evaluated = HeatmapPaint::new(&values.evaluated.paint);
+        let intensity = evaluated.heatmap_intensity();
         let max_radius = |binders: &HeatmapBinders| {
             binders
                 .heatmap_radius
                 .statistics
                 .max()
-                .unwrap_or_else(|| *evaluated.heatmap_radius.uniform())
+                .unwrap_or_else(|| *evaluated.heatmap_radius().uniform())
                 .min(MAX_HEATMAP_RADIUS)
         };
         let max_weight = |binders: &HeatmapBinders| {
-            binders.heatmap_weight.statistics.max().unwrap_or_else(|| *evaluated.heatmap_weight.uniform())
+            binders.heatmap_weight.statistics.max().unwrap_or_else(|| *evaluated.heatmap_weight().uniform())
         };
         let point_reach = |binders: &HeatmapBinders| {
             let scale = (-2.0 * (ZERO / (max_weight(binders).max(ZERO) * intensity.max(ZERO) * GAUSS_COEF)).ln())
@@ -822,7 +834,7 @@ impl RenderHeatmapLayer {
             let projection_variant = base.projection_variant;
             let mesh = draw.mesh(use_grid, |heights_buffer| {
                 let vertices = bucket_vertices(geometry, &bucket.vertices)?;
-                let uniforms = binders.row_uniforms(evaluated);
+                let uniforms = binders.row_uniforms(evaluated.raw());
                 let template = self.grid.get_or_insert_with(|| PointGridTemplate::new(res));
                 let mut instances = vec![per_quad(VertexBinding::of::<HeatmapLayoutVertex>(&vertices))];
                 if draws.point_rows.is_some() {
@@ -885,14 +897,11 @@ impl RenderHeatmapLayer {
 
     /// The block that the tiles' draws into the target share, of a
     /// layer of the paint values `evaluated`.
-    fn tile_props(
-        evaluated: &HeatmapPaintProperties<PossiblyEvaluated>,
-        density_range: f32,
-    ) -> HeatmapEvaluatedPropsUBO {
+    fn tile_props(evaluated: HeatmapPaint<'_>, density_range: f32) -> HeatmapEvaluatedPropsUBO {
         HeatmapEvaluatedPropsUBO {
-            weight: *evaluated.heatmap_weight.uniform(),
-            radius: evaluated.heatmap_radius.uniform().min(MAX_HEATMAP_RADIUS),
-            intensity: *evaluated.heatmap_intensity.uniform(),
+            weight: *evaluated.heatmap_weight().uniform(),
+            radius: evaluated.heatmap_radius().uniform().min(MAX_HEATMAP_RADIUS),
+            intensity: evaluated.heatmap_intensity(),
             density_range,
         }
     }
@@ -953,7 +962,7 @@ impl RenderHeatmapLayer {
         let Some((_, draw)) = texture.as_ref() else {
             return;
         };
-        let lighting_mix = cx.values.evaluated.paint.heatmap_lighting_mix.uniform().clamp(0.0, 1.0);
+        let lighting_mix = HeatmapPaint::new(&cx.values.evaluated.paint).heatmap_lighting_mix().clamp(0.0, 1.0);
         let view = cx.frame.view;
         let (globe_rays, globe_camera) = if lighting_mix > 0.0 && view.is_globe() {
             (
@@ -971,7 +980,7 @@ impl RenderHeatmapLayer {
         let props = HeatmapTexturePropsUBO {
             globe_rays,
             globe_camera,
-            opacity: *cx.values.evaluated.paint.heatmap_opacity.uniform(),
+            opacity: HeatmapPaint::new(&cx.values.evaluated.paint).heatmap_opacity(),
             inv_w_slope,
             inv_w_intercept,
             density_range,

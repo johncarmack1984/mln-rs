@@ -6,13 +6,12 @@ use std::sync::Arc;
 use geo_types::Point;
 use mln_style::error::Error;
 use mln_style::feature::Feature;
-use mln_style::layer::{Layer, LayerStyle, SourceKind};
-use mln_style::layers::Circle;
+use mln_style::layer::{Layer, SourceKind};
 use mln_style::size::Size;
 use mln_style::tileset::RasterEncoding;
 
 use crate::exec::pool::TaskGroup;
-use crate::layer::layer_type::{ErasedEvaluatedLayer, EvaluatedLayer};
+use crate::layer::layer_type::EvaluatedLayer;
 use crate::map::MapMode;
 use crate::tests::OneTile;
 use crate::tests::tile_jobs_test::Manual;
@@ -63,15 +62,15 @@ impl Drop for Pools {
 const KINDS: [SourceKind; 3] = [SourceKind::Geometry, SourceKind::Raster, SourceKind::RasterDem];
 
 /// A circle layer on "source".
-fn circle_layer() -> Arc<dyn ErasedEvaluatedLayer> {
+fn circle_layer() -> Arc<EvaluatedLayer> {
     let layer = Layer::new(crate::tests::registry().style(), "circle", "circle", "source").unwrap();
-    Arc::new(EvaluatedLayer::<Circle>::registered(LayerStyle::recover(layer.style()).unwrap()))
+    Arc::new(EvaluatedLayer::registered(Arc::clone(layer.style())))
 }
 
 /// Whether `tiles`' tile shows what it laid out or decoded.
-fn shows_data(tiles: &OneTile, kind: SourceKind, layer: &Arc<dyn ErasedEvaluatedLayer>) -> bool {
+fn shows_data(tiles: &OneTile, kind: SourceKind, layer: &Arc<EvaluatedLayer>) -> bool {
     match kind {
-        SourceKind::Geometry => tiles.tile().contents().and_then(|contents| contents.bucket(layer.style())).is_some(),
+        SourceKind::Geometry => tiles.tile().contents().and_then(|contents| contents.bucket(&layer.style)).is_some(),
         _ => matches!(tiles.tile().contents(), Some(Contents::Raster(_) | Contents::Dem(_))),
     }
 }
@@ -267,8 +266,6 @@ fn an_empty_load_during_a_decode_keeps_one_decode_in_flight() {
 #[cfg(feature = "mlt")]
 #[test]
 fn a_source_query_finds_the_features_of_the_source_layers_it_names() {
-    use mln_style::layers::Fill;
-
     use crate::query::SourceQueryOptions;
     use crate::tile::MltTile;
 
@@ -284,8 +281,7 @@ fn a_source_query_finds_the_features_of_the_source_layers_it_names() {
 
     let mut layer = Layer::new(crate::tests::registry().style(), "fill", "water", "source").unwrap();
     layer.set_source_layer("water");
-    let layer: Arc<dyn ErasedEvaluatedLayer> =
-        Arc::new(EvaluatedLayer::<Fill>::registered(LayerStyle::recover(layer.style()).unwrap()));
+    let layer: Arc<EvaluatedLayer> = Arc::new(EvaluatedLayer::registered(Arc::clone(layer.style())));
     tiles.set_style(&crate::tests::style(&[layer]));
     let data = crate::tests::testdata("test/fixtures/map/issue12432/0-0-0.mlt");
     tiles.set_data(Some(TileData::Mlt(MltTile::new(Arc::new(data)))));

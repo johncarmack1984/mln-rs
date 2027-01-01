@@ -21,9 +21,11 @@ use mln_rs::mln_gfx::types::CullFaceSideType;
 use mln_rs::mln_gfx::{AttributeDataType, ColorMode, CullFaceMode, DrawMode};
 use mln_rs::mln_style::bitmap::PremultipliedImage;
 use mln_rs::mln_style::conversion::{Convertible, Error};
-use mln_rs::mln_style::layer::{LayerTypeInfo, NoProperties, SourceKind, StyleLayerType};
+use mln_rs::mln_style::layer::{SourceKind, StyleLayerType};
 use mln_rs::mln_style::member::Member;
+use mln_rs::mln_style::property::LayerSchema;
 use mln_rs::mln_style::size::Size;
+use mln_rs::mln_style::static_layer_schema;
 use mln_rs::{BearingLimit, Context, ContextOptions, Map, MapOptions, MapTarget, PitchLimit, ResourceRequest};
 use parking_lot::Mutex;
 
@@ -40,16 +42,23 @@ static SOURCE: Member<Name> = Member::layer("test:source", |value, _| name(value
 static CULL_BOTH: Member<bool> =
     Member::layer("test:cull-both", |value, _| value.to_bool().ok_or_else(|| Error::new("expected a boolean")));
 
+/// The schema of a layer type named `$name` without a source or properties.
+macro_rules! target_schema {
+    ($name:literal) => {
+        static_layer_schema!($name, SourceKind::None, true, &[], &[], &[], &[])
+    };
+}
+
 /// The style half of `test.copy`, a layer without a source that draws its
 /// `test:source` target as it is.
+#[derive(Default)]
 struct Copy;
 
 impl StyleLayerType for Copy {
-    const INFO: LayerTypeInfo = LayerTypeInfo::borrowed("test.copy", SourceKind::None, true);
-
-    type LayoutProperties = NoProperties;
-    type PaintProperties = NoProperties;
-    type Extra = ();
+    fn schema(&self) -> &LayerSchema {
+        static SCHEMA: LayerSchema = target_schema!("test.copy");
+        &SCHEMA
+    }
 }
 
 /// The render half, which draws the target over the frame with the
@@ -64,7 +73,7 @@ impl Layer for CopyLayer {
     type Input = NoTiles;
     type Tile = ();
 
-    fn new(_values: &LayerValues<Copy>) -> Self {
+    fn new(_values: &LayerValues) -> Self {
         CopyLayer { mesh: None }
     }
 
@@ -110,15 +119,15 @@ impl Layer for CopyLayer {
 /// The style half of the probes, layers without a source that read their
 /// `test:source` target and draw nothing: `test.drape-probe`'s drape over
 /// terrain, and `test.stand-probe`'s stand on its ground and hide behind it.
+#[derive(Default)]
 struct Probe<const DRAPES: bool>;
 
 impl<const DRAPES: bool> StyleLayerType for Probe<DRAPES> {
-    const INFO: LayerTypeInfo =
-        LayerTypeInfo::borrowed(if DRAPES { "test.drape-probe" } else { "test.stand-probe" }, SourceKind::None, true);
-
-    type LayoutProperties = NoProperties;
-    type PaintProperties = NoProperties;
-    type Extra = ();
+    fn schema(&self) -> &LayerSchema {
+        static DRAPE: LayerSchema = target_schema!("test.drape-probe");
+        static STAND: LayerSchema = target_schema!("test.stand-probe");
+        if DRAPES { &DRAPE } else { &STAND }
+    }
 }
 
 /// What a probe saw as it made its draws.
@@ -149,7 +158,7 @@ impl<const DRAPES: bool> Layer for ProbeLayer<DRAPES> {
 
     const TERRAIN: OnTerrain = if DRAPES { OnTerrain::Drapes } else { OnTerrain::Stands(GroundDepth::Occlusion) };
 
-    fn new(_values: &LayerValues<Probe<DRAPES>>) -> Self {
+    fn new(_values: &LayerValues) -> Self {
         ProbeLayer
     }
 

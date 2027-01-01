@@ -1251,15 +1251,13 @@ fn a_download_fetches_the_files_plugin_layers_name_in_the_style() {
     };
     use mln_style::layer::{LayerTypeInfo, PropertyScope, SourceKind};
 
-    use crate::layer::dynamic::{
-        DynamicLayerConfig, DynamicLayerHandler, DynamicLayerInstance, DynamicLayerType, DynamicLayerValues,
-    };
+    use crate::layer::dynamic::{DynamicLayerConfig, DynamicLayerHandler, DynamicLayerInstance, DynamicLayerType};
 
     struct NoInstance;
     impl DynamicLayerInstance for NoInstance {}
     struct Models;
     impl DynamicLayerHandler for Models {
-        fn create_instance(&self, _values: &DynamicLayerValues) -> Box<dyn DynamicLayerInstance> {
+        fn create_instance(&self, _values: &crate::layer::LayerValues) -> Box<dyn DynamicLayerInstance> {
             Box::new(NoInstance)
         }
     }

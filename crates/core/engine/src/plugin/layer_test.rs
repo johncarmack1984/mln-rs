@@ -135,3 +135,21 @@ fn validate_layer_desc_rejects_paint_flags_on_layout_properties() {
         Some("property 'size': layout properties cannot set paint_lays_out")
     );
 }
+
+#[test]
+fn validate_layer_desc_rejects_more_enum_variants_than_a_u16_indexes() {
+    use mln_plugin::{LayerDesc, LayerInput, PropertyDefault, PropertyDesc};
+    use mln_style::layer::dynamic::MAX_ENUM_VARIANTS;
+
+    use crate::plugin::validate_layer_desc;
+
+    let names: Vec<String> = (0..=MAX_ENUM_VARIANTS).map(|i| i.to_string()).collect();
+    let variants: Vec<&str> = names.iter().map(String::as_str).collect();
+    let error = |variants| {
+        let mode = PropertyDesc::paint("mode", PropertyDefault::Enum { variants, default_index: 0 });
+        let desc = LayerDesc { properties: &[mode], ..LayerDesc::new("test", LayerInput::GeometryTiles) };
+        validate_layer_desc(&desc).err().map(mln_plugin::Error::into_message)
+    };
+    assert_eq!(error(&variants[..MAX_ENUM_VARIANTS]), None);
+    assert_eq!(error(&variants).as_deref(), Some("enum property 'mode' has 65537 variants, exceeding maximum (65536)"));
+}

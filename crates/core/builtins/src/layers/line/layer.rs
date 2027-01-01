@@ -21,19 +21,16 @@ use mln_gfx::shaders::program::Variants;
 use mln_gfx::texture2d::SamplerState;
 use mln_gfx::types::{TextureFilterType, TextureWrapType};
 use mln_gfx::{ColorMode, CullFaceMode, DepthMaskType, DrawMode};
-use mln_style::StyleValue as _;
 use mln_style::color::Color;
 use mln_style::constants::{EXTENT, TILE_SIZE_D};
 use mln_style::expression::EvaluationContext;
-use mln_style::layer::ErasedLayerStyle as _;
-use mln_style::layers::Line;
-use mln_style::layers::line_layer_properties::LinePaintProperties;
-use mln_style::property::color_ramp::ColorRampPropertyValue;
-use mln_style::property::stage::PossiblyEvaluated;
+use mln_style::layers::line_layer_properties::paint_slots;
+use mln_style::layers::{Line, LineLayoutStyle, LinePaint};
+use mln_style::property::ColorRampRef;
 use mln_style::types::{AlignmentType, HeightMode, LayerBlendType, LineCapType, TranslateAnchorType};
 
 use crate::layers::atlas_binding::AtlasBinding;
-use crate::layers::color_ramp::{BLENDED_RAMP_WIDTH, ColorRampState, color_ramp_rows};
+use crate::layers::color_ramp::{BLENDED_RAMP_WIDTH, ColorRampState, color_ramp, color_ramp_rows};
 use crate::layers::line::bucket::{LineBinders, LineBucket, LineMesh};
 use crate::layers::line::dashes::{LineAtlas, LinePatternCap};
 use crate::layers::line::mesh::{
@@ -46,8 +43,8 @@ use crate::layers::line::ubo::{
 };
 use crate::layers::pattern_layout::{LineLayoutSpec, PatternLayout};
 use crate::layers::segments::SegmentBase;
-use crate::layers::shader_tile_clip;
 use crate::layers::tile_coverage::{TileClip, tile_clips};
+use crate::layers::{is_undefined, may_crossfade, shader_tile_clip};
 
 /// The slots of the programs' textures that the draws bind.
 const ROW_TEXTURE: TextureSlot = programs::LINE.texture_slot("feature_rows");
@@ -192,16 +189,16 @@ struct DepthPasses<'a> {
 }
 
 impl<'a> DepthPasses<'a> {
-    fn new(paint: &LinePaintProperties<PossiblyEvaluated>, under_volume: bool, frame: &'a LayerFrame<'_>) -> Self {
-        let opaque = *paint.line_layer_opacity.uniform() >= 1.0;
+    fn new(paint: LinePaint<'_>, under_volume: bool, frame: &'a LayerFrame<'_>) -> Self {
+        let opaque = paint.line_layer_opacity() >= 1.0;
         Self {
-            scene: opaque && under_volume && *paint.line_layer_blend.uniform() == LayerBlendType::Normal,
+            scene: opaque && under_volume && paint.line_layer_blend() == LayerBlendType::Normal,
             shadow: frame.shadow.as_deref().filter(|_| opaque),
         }
     }
 
-    fn needs_mesh(cx: &TileCx<'_, '_, RenderLineLayer>, map_aligned: bool) -> bool {
-        let passes = DepthPasses::new(&cx.values.evaluated.paint, cx.base.writes_late_depth, cx.frame);
+    fn needs_mesh(cx: &TileCx<'_, '_>, map_aligned: bool) -> bool {
+        let passes = DepthPasses::new(LinePaint::new(&cx.values.evaluated.paint), cx.base.writes_late_depth, cx.frame);
         passes.scene || (map_aligned && passes.shadow.is_some())
     }
 }
@@ -270,7 +267,7 @@ fn cast_tlbr(a: [u16; 4]) -> [f32; 4] {
 /// bucket, so a `line-cap` that varies by feature gets square dashes; each
 /// line still gets its own cap at its ends.
 fn dash_pattern_cap(bucket: &LineBucket) -> LinePatternCap {
-    if bucket.layout.line_cap.constant_or(&LineCapType::Butt) == LineCapType::Round {
+    if bucket.layout().line_cap().constant_or(&LineCapType::Butt) == LineCapType::Round {
         LinePatternCap::Round
     } else {
         LinePatternCap::Square
@@ -279,7 +276,7 @@ fn dash_pattern_cap(bucket: &LineBucket) -> LinePatternCap {
 
 /// The passes the layer of `values` draws its lines in: those of its values
 /// of the frame but the opaque one.
-fn render_passes(values: &LayerValues<Line>) -> Passes {
+fn render_passes(values: &LayerValues) -> Passes {
     values.evaluated.render_passes.without(Pass::Opaque)
 }
 
@@ -299,7 +296,7 @@ fn step_ramp_width(max_clip_length: f64, overscaling: u32, max_texture_size: u32
 
 /// Whether `color_value` is a `step` expression, whose colors change at its
 /// stops without blending.
-fn color_ramp_steps(color_value: &ColorRampPropertyValue) -> bool {
+fn color_ramp_steps(color_value: ColorRampRef<'_>) -> bool {
     color_value.expression().is_some_and(|expression| expression.operator() == "step")
 }
 
@@ -340,17 +337,17 @@ pub(crate) struct RenderLineLayer {
 impl RenderLineLayer {
     // query
     fn line_width(
-        evaluated: &LinePaintProperties<PossiblyEvaluated>,
+        evaluated: LinePaint<'_>,
         feature: &dyn mln_style::feature::GeometryTileFeature,
         zoom: f64,
         feature_state: &mln_style::feature::FeatureState,
     ) -> f32 {
-        let line_width = evaluated.line_width.evaluate_shown(&EvaluationContext::with_zoom_feature_state(
+        let line_width = evaluated.line_width().evaluate_shown(&EvaluationContext::with_zoom_feature_state(
             zoom,
             Some(feature),
             Some(feature_state),
         ));
-        let gap_width = evaluated.line_gap_width.evaluate_shown(&EvaluationContext::with_zoom_feature_state(
+        let gap_width = evaluated.line_gap_width().evaluate_shown(&EvaluationContext::with_zoom_feature_state(
             zoom,
             Some(feature),
             Some(feature_state),
@@ -405,21 +402,19 @@ impl Layer for RenderLineLayer {
     type Style = Line;
     type Input = Features<PatternLayout<LineLayoutSpec>>;
     const RETAIN_DRAWS: bool = true;
-    fn crossfades(values: &LayerValues<Line>) -> bool {
-        !values.transitioning.line_pattern.is_undefined()
-            || values.transitioning.line_pattern.has_transition()
-            || !values.transitioning.line_dasharray.is_undefined()
-            || values.transitioning.line_dasharray.has_transition()
+    fn crossfades(values: &LayerValues) -> bool {
+        may_crossfade(&values.transitioning, paint_slots::LINE_PATTERN)
+            || may_crossfade(&values.transitioning, paint_slots::LINE_DASHARRAY)
     }
 
-    fn query_radius(data: TileData<'_, RenderLineLayer>, layer: &EvaluatedLayer<Line>) -> f32 {
+    fn query_radius(data: TileData<'_, RenderLineLayer>, layer: &EvaluatedLayer) -> f32 {
         data.bucket.query_radius(layer)
     }
     type Tile = LineTile;
     const TERRAIN: OnTerrain = OnTerrain::Drapes;
     const DRAWS_HEIGHTS: bool = true;
 
-    fn new(_values: &LayerValues<Line>) -> Self {
+    fn new(_values: &LayerValues) -> Self {
         RenderLineLayer {
             color_ramp_state: ColorRampState::default(),
             color_ramp_version: 0,
@@ -427,33 +422,35 @@ impl Layer for RenderLineLayer {
         }
     }
 
-    fn evaluate(&mut self, cx: EvaluateCx<'_, Self>) -> Evaluation {
+    fn evaluate(&mut self, cx: EvaluateCx<'_>) -> Evaluation {
         // Check the ramp here rather than in transition(), which has no global
         // state. Each tile's draw builds its own ramp, where the device's
         // texture size is known.
-        let ramp_changed = self.color_ramp_state.update(cx.values.transitioning.line_gradient.value(), cx.parameters);
+        let ramp_changed = self
+            .color_ramp_state
+            .update(color_ramp(&cx.values.transitioning, paint_slots::LINE_GRADIENT), cx.parameters);
         if ramp_changed {
             self.color_ramp_version += 1;
         }
-        let evaluated = &cx.evaluated.paint;
-        let drapes_by_bearing = *evaluated.line_translate_anchor.uniform() == TranslateAnchorType::Viewport
-            && *evaluated.line_translate.uniform() != [0.0, 0.0];
-        let evaluation = if *evaluated.line_layer_opacity.uniform() > 0.0
-            && evaluated.line_opacity.constant_or(&1.0) > 0.0
-            && evaluated.line_color.constant_or(&Color::black()).alpha() > 0.0
-            && evaluated.line_width.constant_or(&1.0) > 0.0
+        let evaluated = LinePaint::new(&cx.evaluated.paint);
+        let drapes_by_bearing = evaluated.line_translate_anchor() == TranslateAnchorType::Viewport
+            && evaluated.line_translate() != [0.0, 0.0];
+        let evaluation = if evaluated.line_layer_opacity() > 0.0
+            && evaluated.line_opacity().constant_or(&1.0) > 0.0
+            && evaluated.line_color().constant_or(&Color::black()).alpha() > 0.0
+            && evaluated.line_width().constant_or(&1.0) > 0.0
         {
             Evaluation::TRANSLUCENT
         } else {
             Evaluation::NONE
         };
-        let alignment = cx.values.style.layout.line_pitch_alignment.as_constant();
+        let alignment = LineLayoutStyle::new(cx.values.style.layout()).line_pitch_alignment().as_constant();
         Evaluation {
             casts_shadow: evaluation.draws
-                && *evaluated.line_layer_opacity.uniform() >= 1.0
+                && evaluated.line_layer_opacity() >= 1.0
                 && alignment != Some(&AlignmentType::Viewport),
             drapes_by_bearing,
-            lighting_mix: crate::layers::draped_lighting_mix(*evaluated.line_lighting_mix.uniform()),
+            lighting_mix: crate::layers::draped_lighting_mix(evaluated.line_lighting_mix()),
             changed: ramp_changed,
             ..evaluation
         }
@@ -461,7 +458,7 @@ impl Layer for RenderLineLayer {
 
     /// A tile's draw stays while it draws in the layer's passes and, of a
     /// gradient, its ramp is of the layer's color ramp.
-    fn keeps(&self, cx: &TileCx<'_, '_, Self>, tile: &LineTile) -> bool {
+    fn keeps(&self, cx: &TileCx<'_, '_>, tile: &LineTile) -> bool {
         tile.passes == render_passes(cx.values)
             && tile.depth.is_some() == DepthPasses::needs_mesh(cx, tile.map_aligned)
             && tile.color_ramp_version.is_none_or(|version| version == self.color_ramp_version)
@@ -469,26 +466,28 @@ impl Layer for RenderLineLayer {
 
     /// The lines' shader, of the variant that reads the constant paint
     /// values from uniforms.
-    fn shaders(&self, cx: &mut ShadersCx<'_, '_, Self>) {
-        let paint = &cx.values.evaluated.paint;
+    fn shaders(&self, cx: &mut ShadersCx<'_, '_>) {
+        let paint = LinePaint::new(&cx.values.evaluated.paint);
         let transitioning = &cx.values.transitioning;
-        let has_pattern = !transitioning.line_pattern.is_undefined();
+        let has_pattern = !is_undefined(transitioning, paint_slots::LINE_PATTERN);
         let has_dasharray =
-            !has_pattern && (!paint.line_dasharray.is_constant() || !paint.line_dasharray.faded().from.is_empty());
-        let has_gradient = !transitioning.line_gradient.value().is_undefined();
+            !has_pattern && (!paint.line_dasharray().is_constant() || !paint.line_dasharray().faded().from.is_empty());
+        let has_gradient = !is_undefined(transitioning, paint_slots::LINE_GRADIENT);
         let line_type = line_type(has_dasharray, has_pattern, has_gradient);
-        let shapes: &[_] = match (cx.base.raised, cx.values.style.layout.line_pitch_alignment.as_constant()) {
-            (false, _) => &[LineShape::Flat],
-            (true, Some(AlignmentType::Viewport)) => &[LineShape::Viewport],
-            (true, None) => &[LineShape::Map, LineShape::Viewport],
-            (true, _) => &[LineShape::Map],
-        };
+        let shapes: &[_] =
+            match (cx.base.raised, LineLayoutStyle::new(cx.values.style.layout()).line_pitch_alignment().as_constant())
+            {
+                (false, _) => &[LineShape::Flat],
+                (true, Some(AlignmentType::Viewport)) => &[LineShape::Viewport],
+                (true, None) => &[LineShape::Map, LineShape::Viewport],
+                (true, _) => &[LineShape::Map],
+            };
         for &shape in shapes {
             let key = line_key(
                 &mut cx.res,
                 line_type,
-                LineBinders::uniforms(paint),
-                LineBinders::source_rows_for(paint),
+                LineBinders::uniforms(paint.raw()),
+                LineBinders::source_rows_for(paint.raw()),
                 cx.projection,
                 shape,
             );
@@ -500,7 +499,7 @@ impl Layer for RenderLineLayer {
         if !cx.base.raised && !shader_tile_clip(cx.res.caps(), cx.projection) {
             cx.add_clip_masks();
         }
-        if Composite::of(*paint.line_layer_opacity.uniform(), *paint.line_layer_blend.uniform()).is_some() {
+        if Composite::of(paint.line_layer_opacity(), paint.line_layer_blend()).is_some() {
             cx.add_composite();
         }
     }
@@ -509,7 +508,7 @@ impl Layer for RenderLineLayer {
     /// what it draws them with.
     fn tile(
         &mut self,
-        cx: &mut TileCx<'_, '_, Self>,
+        cx: &mut TileCx<'_, '_>,
         tile: FrameTile<'_, RenderLineLayer>,
         _data: TileData<'_, RenderLineLayer>,
         _previous: Option<LineTile>,
@@ -521,7 +520,7 @@ impl Layer for RenderLineLayer {
             return None;
         }
         let binders = bucket.paint_property_binders.get(&cx.base.style.base().id)?;
-        self.build_tile(cx, render_data, binders, &render_data.layer.paint, passes)
+        self.build_tile(cx, render_data, binders, LinePaint::new(&render_data.layer.paint), passes)
     }
 
     /// Pushes the frame's draws of the layer, those of each of its tiles.
@@ -532,10 +531,10 @@ impl Layer for RenderLineLayer {
         out: &mut Draws,
     ) {
         self.dashes.upload(&mut cx.res);
-        let paint = &cx.values.evaluated.paint;
+        let paint = LinePaint::new(&cx.values.evaluated.paint);
         let raised = cx.base.raised;
-        let opacity = *paint.line_layer_opacity.uniform();
-        let blend = *paint.line_layer_blend.uniform();
+        let opacity = paint.line_layer_opacity();
+        let blend = paint.line_layer_blend();
         let shadow = cx.frame.shadow.as_deref().filter(|_| raised);
         let map = shadow.map(FrameShadow::map);
         let mut casts = false;
@@ -593,8 +592,8 @@ impl Layer for RenderLineLayer {
             let frame_tile = *tile;
             let tile = LineUniformTile { tile_id: tile_id.to_unwrapped(), bucket: render_data, binders };
             let transform = TileTransform {
-                translate: *paint.line_translate.uniform(),
-                anchor: *paint.line_translate_anchor.uniform(),
+                translate: paint.line_translate(),
+                anchor: paint.line_translate_anchor(),
                 matrix: if raised && !cx.frame.terrain { TileMatrix::NearClipped } else { TileMatrix::Main },
             };
             let receiver =
@@ -668,11 +667,10 @@ impl Layer for RenderLineLayer {
         }
     }
 
-    fn wants_update(&self, values: &LayerValues<Line>) -> bool {
+    fn wants_update(&self, values: &LayerValues) -> bool {
         !self.dashes.is_empty()
-            || (values.transitioning.line_pattern.is_undefined()
-                && (!values.transitioning.line_dasharray.is_undefined()
-                    || values.transitioning.line_dasharray.has_transition()))
+            || (is_undefined(&values.transitioning, paint_slots::LINE_PATTERN)
+                && may_crossfade(&values.transitioning, paint_slots::LINE_DASHARRAY))
     }
 
     /// Adds the dash patterns of the tiles' buckets to the layer's dash
@@ -680,18 +678,18 @@ impl Layer for RenderLineLayer {
     /// with when its bucket has no per-feature patterns, and drops the
     /// textures of the patterns that it added before and not now. A layer
     /// with a `line-pattern` draws no dashes.
-    fn update(&mut self, cx: UpdateCx<'_, '_, Self>, tiles: &[FrameTile<'_, RenderLineLayer>]) {
-        if !cx.values.transitioning.line_pattern.is_undefined() {
+    fn update(&mut self, cx: UpdateCx<'_, '_>, tiles: &[FrameTile<'_, RenderLineLayer>]) {
+        if !is_undefined(&cx.values.transitioning, paint_slots::LINE_PATTERN) {
             self.dashes.drop_unused();
             return;
         }
-        let layer_dasharray = cx.values.evaluated.paint.line_dasharray.faded();
+        let layer_dasharray = LinePaint::new(&cx.values.evaluated.paint).line_dasharray().faded();
         let layer_id = cx.values.style.base().id.as_str();
         for tile in tiles {
             let Some(bucket) = tile.data() else {
                 continue;
             };
-            let laid_out = &bucket.layer.paint.line_dasharray;
+            let laid_out = LinePaint::new(&bucket.layer.paint).line_dasharray();
             let dasharray = laid_out.faded();
             let has_from = !dasharray.from.is_empty();
             if !has_from && laid_out.is_constant() {
@@ -717,7 +715,7 @@ impl Layer for RenderLineLayer {
     // query
     fn hit(
         &self,
-        values: &LayerValues<Line>,
+        values: &LayerValues,
         region: &QueryRegion<'_>,
         feature: &dyn mln_style::feature::GeometryTileFeature,
         geometry: mln_style::feature::GeometryRef<'_>,
@@ -725,8 +723,8 @@ impl Layer for RenderLineLayer {
     ) -> Hit {
         let QueryRegion { geometry: query_geometry, view, pixels_to_tile_units, .. } = *region;
         let zoom = view.zoom();
-        let evaluated = &values.evaluated.paint;
-        let offset = evaluated.line_offset.evaluate_shown(&EvaluationContext::with_zoom_feature_state(
+        let evaluated = LinePaint::new(&values.evaluated.paint);
+        let offset = evaluated.line_offset().evaluate_shown(&EvaluationContext::with_zoom_feature_state(
             zoom,
             Some(feature),
             Some(feature_state),
@@ -741,8 +739,8 @@ impl Layer for RenderLineLayer {
         // Translate query geometry
         let translated_query_geometry = mln_engine::query::translate_query_geometry(
             query_geometry,
-            *evaluated.line_translate.uniform(),
-            *evaluated.line_translate_anchor.uniform(),
+            evaluated.line_translate(),
+            evaluated.line_translate_anchor(),
             -view.bearing_rad() as f32,
             pixels_to_tile_units,
         );
@@ -828,10 +826,10 @@ impl RenderLineLayer {
     /// `passes`, if the layer has what it draws with.
     fn build_tile(
         &mut self,
-        cx: &mut TileCx<'_, '_, Self>,
+        cx: &mut TileCx<'_, '_>,
         tile_bucket: TileData<'_, RenderLineLayer>,
         binders: &LineBinders,
-        evaluated: &LinePaintProperties<PossiblyEvaluated>,
+        evaluated: LinePaint<'_>,
         passes: Passes,
     ) -> Option<LineTile> {
         // A camera-facing ribbon has no fixed footprint under the light.
@@ -839,20 +837,20 @@ impl RenderLineLayer {
         let needs_depth = DepthPasses::needs_mesh(cx, map_aligned);
         let res = &mut cx.res;
         let (bucket, geometry) = (tile_bucket.bucket, tile_bucket.geometry());
-        let uniforms = binders.row_uniforms(evaluated);
+        let uniforms = binders.row_uniforms(evaluated.raw());
 
         // A pattern disables the dash array.
-        let has_pattern = !cx.values.transitioning.line_pattern.is_undefined();
+        let has_pattern = !is_undefined(&cx.values.transitioning, paint_slots::LINE_PATTERN);
         let has_dasharray = !has_pattern
-            && (!evaluated.line_dasharray.is_constant() || !evaluated.line_dasharray.faded().from.is_empty());
+            && (!evaluated.line_dasharray().is_constant() || !evaluated.line_dasharray().faded().from.is_empty());
         // A constant dash array's texture is the layer's, bound with the
         // draw's uniforms.
-        let dash_texture = if has_dasharray && !evaluated.line_dasharray.is_constant() {
+        let dash_texture = if has_dasharray && !evaluated.line_dasharray().is_constant() {
             Some(dash_atlas_texture(res, binders)?)
         } else {
             None
         };
-        let has_gradient = !cx.values.transitioning.line_gradient.value().is_undefined();
+        let has_gradient = !is_undefined(&cx.values.transitioning, paint_slots::LINE_GRADIENT);
         let line_type = line_type(has_dasharray, has_pattern, has_gradient);
 
         let mut textures = Textures::default();
@@ -987,7 +985,7 @@ impl RenderLineLayer {
     fn color_ramp_texture(
         &self,
         res: &mut Resources<'_>,
-        values: &LayerValues<Line>,
+        values: &LayerValues,
         bucket: &LineBucket,
     ) -> Option<Texture> {
         if bucket.clips.is_empty() {
@@ -997,7 +995,7 @@ impl RenderLineLayer {
         if bucket.clips.len() > max_texture_size as usize {
             return None;
         }
-        let color_value = values.transitioning.line_gradient.value();
+        let color_value = color_ramp(&values.transitioning, paint_slots::LINE_GRADIENT);
         let steps = color_ramp_steps(color_value);
         let width = if steps {
             step_ramp_width(bucket.max_clip_length, bucket.overscaling, max_texture_size)
@@ -1027,7 +1025,7 @@ impl RenderLineLayer {
     /// where it has none yet, and doesn't draw.
     fn uniforms(
         &self,
-        layer: &EvaluatedLayer<Line>,
+        layer: &EvaluatedLayer,
         tile: &LineUniformTile<'_>,
         cached: &LineTile,
         frame: &LayerFrame<'_>,
@@ -1036,7 +1034,7 @@ impl RenderLineLayer {
     ) -> Option<LineBlocks> {
         let LineUniformTile { tile_id, bucket: tile_bucket, binders } = *tile;
         let line_atlas = &self.dashes;
-        let evaluated = &layer.paint;
+        let evaluated = LinePaint::new(&layer.paint);
         let crossfade = layer.crossfade;
         let state = frame.view;
         let zoom = state.zoom() as f32;
@@ -1088,7 +1086,7 @@ impl RenderLineLayer {
                     pad2: 0.0,
                     pad3: 0.0,
                 };
-                let pattern = evaluated.line_pattern.faded();
+                let pattern = evaluated.line_pattern().faded();
                 let tlbr = |id: &str| tile_bucket.pattern(id).map_or([0.0; 4], |position| cast_tlbr(position.tlbr()));
                 let tile_props = LinePatternTilePropsUBO {
                     pattern_from: tlbr(pattern.from.id()),
@@ -1121,7 +1119,7 @@ impl RenderLineLayer {
                         sdfgamma: atlas_size.width as f32 / (min_scale * 256.0 * frame.pixel_ratio) / 2.0,
                     }
                 } else {
-                    let dasharray = evaluated.line_dasharray.faded();
+                    let dasharray = evaluated.line_dasharray().faded();
                     let dash_pattern = line_atlas.get(dasharray.from, dasharray.to, cached.dash_cap)?;
                     let texture = dash_pattern.texture()?;
                     for mesh in cached.meshes() {
@@ -1172,24 +1170,24 @@ impl RenderLineLayer {
 
     /// The block of the layer's values that its draws share.
     fn props(
-        layer: &EvaluatedLayer<Line>,
+        layer: &EvaluatedLayer,
         raised: bool,
         raised_opacity: f32,
         frame: &LayerFrame<'_>,
     ) -> LineEvaluatedPropsUBO {
-        let evaluated = &layer.paint;
+        let evaluated = LinePaint::new(&layer.paint);
         LineEvaluatedPropsUBO {
-            color: evaluated.line_color.uniform().to_premultiplied(),
-            blur: *evaluated.line_blur.uniform(),
-            opacity: *evaluated.line_opacity.uniform(),
-            gapwidth: *evaluated.line_gap_width.uniform(),
-            offset: *evaluated.line_offset.uniform(),
-            width: *evaluated.line_width.uniform(),
-            floorwidth: *evaluated.line_floor_width.uniform(),
+            color: evaluated.line_color().uniform().to_premultiplied(),
+            blur: *evaluated.line_blur().uniform(),
+            opacity: *evaluated.line_opacity().uniform(),
+            gapwidth: *evaluated.line_gap_width().uniform(),
+            offset: *evaluated.line_offset().uniform(),
+            width: *evaluated.line_width().uniform(),
+            floorwidth: *evaluated.line_floor_width().uniform(),
             lighting_mix: if raised {
-                frame.light.resolved_ground_lighting_mix(*evaluated.line_lighting_mix.uniform())
+                frame.light.resolved_ground_lighting_mix(evaluated.line_lighting_mix())
             } else {
-                crate::layers::layer_lighting_mix(frame, *evaluated.line_lighting_mix.uniform())
+                crate::layers::layer_lighting_mix(frame, evaluated.line_lighting_mix())
             },
             raised_opacity,
             line_pass: LinePass::Color as u32,

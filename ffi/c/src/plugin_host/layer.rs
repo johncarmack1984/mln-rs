@@ -8,12 +8,13 @@ use std::time::Duration;
 use mln_engine::Repaint;
 use mln_engine::draw::{Draws, LendAt, Lent, Pass};
 use mln_engine::layer::dynamic::{
-    DynamicBucket, DynamicBuildCx, DynamicEvaluateCx, DynamicEvaluatedLayer, DynamicFrameQuery, DynamicFrameTile,
-    DynamicLayerHandler, DynamicLayerInstance, DynamicLayerType, DynamicLayerValues, DynamicPrepareCx, DynamicTileCx,
-    DynamicUpdateCx,
+    DynamicBucket, DynamicBuildCx, DynamicFrameTile, DynamicLayerHandler, DynamicLayerInstance, DynamicLayerType,
+    DynamicPrepareCx, DynamicTileCx, DynamicUpdateCx,
 };
 use mln_engine::layer::layer_resource::ResourceDecodeBuilder;
-use mln_engine::layer::{DynamicPlacementParams, Evaluation, Hit, QueryRegion};
+use mln_engine::layer::{
+    DynamicPlacementParams, EvaluateCx, EvaluatedLayer, Evaluation, FrameQuery, Hit, LayerValues, QueryRegion,
+};
 use mln_engine::placement::Overlap;
 use mln_engine::plugin::host::{EngineHitCx, EngineTileBuildCx};
 use mln_engine::plugin::{ValidatedLayerDesc, validate_layer_desc};
@@ -97,13 +98,13 @@ impl Drop for PluginLayerInstance {
 struct DisabledLayerInstance;
 
 impl DynamicLayerInstance for DisabledLayerInstance {
-    fn evaluate(&mut self, _cx: &mut DynamicEvaluateCx<'_>) -> Evaluation {
+    fn evaluate(&mut self, _cx: &mut EvaluateCx<'_>) -> Evaluation {
         Evaluation::NONE
     }
 }
 
 impl DynamicLayerHandler for PluginLayerHandler {
-    fn create_instance(&self, values: &DynamicLayerValues) -> Box<dyn DynamicLayerInstance> {
+    fn create_instance(&self, values: &LayerValues) -> Box<dyn DynamicLayerInstance> {
         let Some((registration_id, target)) = self.snapshot_binding() else {
             return Box::new(DisabledLayerInstance);
         };
@@ -125,7 +126,7 @@ impl DynamicLayerHandler for PluginLayerHandler {
         Box::new(PluginLayerInstance { instance_handle, target })
     }
 
-    fn tile_fade(&self, layer: &DynamicEvaluatedLayer) -> Duration {
+    fn tile_fade(&self, layer: &EvaluatedLayer) -> Duration {
         let Some((registration_id, target)) = self.snapshot_binding() else {
             return Duration::ZERO;
         };
@@ -200,7 +201,7 @@ impl DynamicLayerHandler for PluginLayerHandler {
         }
     }
 
-    fn query_radius(&self, bucket: &DynamicBucket, layer: &DynamicEvaluatedLayer) -> f32 {
+    fn query_radius(&self, bucket: &DynamicBucket, layer: &EvaluatedLayer) -> f32 {
         let Some((registration_id, target)) = self.snapshot_binding() else {
             return 0.0;
         };
@@ -221,7 +222,7 @@ impl DynamicLayerHandler for PluginLayerHandler {
 }
 
 impl DynamicLayerInstance for PluginLayerInstance {
-    fn evaluate(&mut self, cx: &mut DynamicEvaluateCx<'_>) -> Evaluation {
+    fn evaluate(&mut self, cx: &mut EvaluateCx<'_>) -> Evaluation {
         let time_point = cx.time_point();
         let host_cx = HostEvaluateCx { parameters: cx.parameters };
         let scope = CallScope::enter();
@@ -433,7 +434,7 @@ impl DynamicLayerInstance for PluginLayerInstance {
 
     fn hit(
         &self,
-        values: &DynamicLayerValues,
+        values: &LayerValues,
         region: &QueryRegion<'_>,
         feature: &dyn GeometryTileFeature,
         geometry: GeometryRef<'_>,
@@ -457,7 +458,7 @@ impl DynamicLayerInstance for PluginLayerInstance {
         }
     }
 
-    fn hit_frame(&self, query: &DynamicFrameQuery<'_>, hits: &mut Vec<Feature>) {
+    fn hit_frame(&self, query: &FrameQuery<'_>, hits: &mut Vec<Feature>) {
         let mut host_cx = HostFrameQueryCx::new(query, hits);
         let scope = CallScope::enter();
         let frame_query_cx = scope.register(BorrowedEntry::FrameQueryCx(core::ptr::from_mut(&mut host_cx).cast()));

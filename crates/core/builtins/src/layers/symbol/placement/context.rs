@@ -9,8 +9,7 @@ use mln_engine::placement::{CollisionGroup, Overlap};
 use mln_engine::tile::UnwrappedTileID;
 use mln_style::constants::{EXTENT, TILE_SIZE_D};
 use mln_style::geometry::Point;
-use mln_style::layers::symbol_layer_properties::SymbolLayoutProperties;
-use mln_style::property::stage::PossiblyEvaluated;
+use mln_style::layers::SymbolLayout;
 use mln_style::types::{IconTextFitType, SymbolPlacementType, SymbolZOrderType};
 
 use super::camera_filter::CameraFilterPass;
@@ -113,9 +112,9 @@ impl<'a> PlacementContext<'a> {
         let scale = 2f64.powf(f64::from(placement_zoom - f32::from(overscaled_id.overscaled_z))) as f32;
         let pixel_ratio = (TILE_SIZE_D * f64::from(overscaled_id.overscale_factor()) / f64::from(EXTENT)) as f32;
 
-        let layout = &*bucket.layout;
+        let layout = bucket.layout();
         let text_alignment = LabelAlignment::text(layout);
-        let keep_text_upright = *layout.text_keep_upright.uniform();
+        let keep_text_upright = layout.text_keep_upright();
         let text_translation = translation(&tile.id, &data.text_translate, view);
         let icon_translation = translation(&tile.id, &data.icon_translate, view);
         let tile_projector = TileProjector::with_data(view, &tile.id, tile.projection);
@@ -151,10 +150,9 @@ impl<'a> PlacementContext<'a> {
             icon_size: bucket.icon_size_binder.evaluate_for_zoom(f64::from(placement_zoom)),
             text_overlap_mode,
             icon_overlap_mode,
-            always_show_text: text_always && (icon_always || !has_icons || *layout.icon_optional.uniform()),
-            always_show_icon: icon_always
-                && (text_always || !bucket.has_text_data() || *layout.text_optional.uniform()),
-            has_icon_text_fit: *layout.icon_text_fit.uniform() != IconTextFitType::None,
+            always_show_text: text_always && (icon_always || !has_icons || layout.icon_optional()),
+            always_show_icon: icon_always && (text_always || !bucket.has_text_data() || layout.text_optional()),
+            has_icon_text_fit: layout.icon_text_fit() != IconTextFitType::None,
             tile_borders,
             avoid_edges,
             records_shapes,
@@ -162,8 +160,8 @@ impl<'a> PlacementContext<'a> {
         }
     }
 
-    pub(crate) fn layout(&self) -> &'a SymbolLayoutProperties<PossiblyEvaluated> {
-        &self.bucket.layout
+    pub(crate) fn layout(&self) -> SymbolLayout<'a> {
+        self.bucket.layout()
     }
 
     pub(crate) fn tile(&self) -> &'a PlacedTile {
@@ -222,7 +220,7 @@ impl<'a> PlacementContext<'a> {
     /// clears first.
     pub(crate) fn bucket_symbols_into(&self, order: &mut Vec<usize>) {
         let symbols = &self.bucket.symbol_instances;
-        if *self.layout().symbol_z_order.uniform() == SymbolZOrderType::ViewportY {
+        if self.layout().symbol_z_order() == SymbolZOrderType::ViewportY {
             symbols_by_viewport_y_into(symbols, self.bearing, order);
             order.reverse();
             return;
@@ -246,6 +244,6 @@ impl<'a> PlacementContext<'a> {
 
     /// Whether the bucket places its text along lines.
     pub(crate) fn along_line(&self) -> bool {
-        *self.layout().symbol_placement.uniform() != SymbolPlacementType::Point
+        self.layout().symbol_placement() != SymbolPlacementType::Point
     }
 }

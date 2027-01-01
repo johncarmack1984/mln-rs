@@ -2,36 +2,156 @@
 // (tools/style-codegen/v8.json). Do not edit.
 
 use crate::color::Color;
-use crate::property::stage::{PropertySet, Stage, Transitionable};
+use crate::property::{
+    ConstDefault, EvaluatedProperties, PropertyFlags, PropertySetSchema, PropertySpec,
+    Scalar, ValueKind,
+};
 use crate::types::{
     ColorArray, HillshadeIlluminationAnchorType, HillshadeMethodType, NumberArray,
     ResamplingType,
 };
-/// The paint properties of a hillshade layer.
-#[derive(Clone, Debug, Default, PartialEq, PropertySet)]
-#[property_set(paint, crate = crate)]
-pub struct HillshadePaintProperties<S: Stage = Transitionable> {
-    #[property(default = Color::black())]
-    pub hillshade_accent_color: S::Of<Color>,
-    #[property(default = 0.5_f32)]
-    pub hillshade_exaggeration: S::Of<f32>,
-    #[property(default = ColorArray::new(vec![Color::white()]))]
-    pub hillshade_highlight_color: S::Of<ColorArray>,
-    #[property(default = NumberArray::new(vec![45.0_f32]))]
-    pub hillshade_illumination_altitude: S::Of<NumberArray>,
-    #[property(default = HillshadeIlluminationAnchorType::Viewport)]
-    pub hillshade_illumination_anchor: S::Of<HillshadeIlluminationAnchorType>,
-    #[property(default = NumberArray::new(vec![335.0_f32]))]
-    pub hillshade_illumination_direction: S::Of<NumberArray>,
-    #[property(default = HillshadeMethodType::Standard)]
-    pub hillshade_method: S::Of<HillshadeMethodType>,
-    #[property(default = ColorArray::new(vec![Color::black()]))]
-    pub hillshade_shadow_color: S::Of<ColorArray>,
-    #[property(
-        name = "org.maplibre.mlnrs:hillshade-lighting-mix",
-        default = crate::interpolate::NO_NUMBER
-    )]
-    pub hillshade_lighting_mix: S::Of<f32>,
-    #[property(default = ResamplingType::Linear)]
-    pub resampling: S::Of<ResamplingType>,
+pub mod paint_slots {
+    pub const HILLSHADE_ACCENT_COLOR: usize = 0;
+    pub const HILLSHADE_EXAGGERATION: usize = 1;
+    pub const HILLSHADE_HIGHLIGHT_COLOR: usize = 2;
+    pub const HILLSHADE_ILLUMINATION_ALTITUDE: usize = 3;
+    pub const HILLSHADE_ILLUMINATION_ANCHOR: usize = 4;
+    pub const HILLSHADE_ILLUMINATION_DIRECTION: usize = 5;
+    pub const HILLSHADE_METHOD: usize = 6;
+    pub const HILLSHADE_SHADOW_COLOR: usize = 7;
+    pub const HILLSHADE_LIGHTING_MIX: usize = 8;
+    pub const RESAMPLING: usize = 9;
+}
+pub(crate) static HILLSHADE_PAINT_PROPERTIES: [PropertySpec; 10] = [
+    PropertySpec::paint(
+            "hillshade-accent-color",
+            ValueKind::Color,
+            ConstDefault::Value(Scalar::Color(Color::black())),
+        )
+        .with_flags(PropertyFlags::INTERPOLATED.union(PropertyFlags::TRANSITIONS)),
+    PropertySpec::paint(
+            "hillshade-exaggeration",
+            ValueKind::Float,
+            ConstDefault::Value(Scalar::Float(0.5f32)),
+        )
+        .with_flags(PropertyFlags::INTERPOLATED.union(PropertyFlags::TRANSITIONS)),
+    PropertySpec::paint(
+            "hillshade-highlight-color",
+            ValueKind::ColorArray,
+            ConstDefault::ColorArray(&[Color::white()]),
+        )
+        .with_flags(PropertyFlags::INTERPOLATED.union(PropertyFlags::TRANSITIONS)),
+    PropertySpec::paint(
+            "hillshade-illumination-altitude",
+            ValueKind::NumberArray,
+            ConstDefault::NumberArray(&[45f32]),
+        )
+        .with_flags(PropertyFlags::INTERPOLATED.union(PropertyFlags::TRANSITIONS)),
+    PropertySpec::paint_enum(
+            "hillshade-illumination-anchor",
+            HillshadeIlluminationAnchorType::Viewport as u16,
+            HillshadeIlluminationAnchorType::SPEC,
+        )
+        .with_flags(PropertyFlags::TRANSITIONS),
+    PropertySpec::paint(
+            "hillshade-illumination-direction",
+            ValueKind::NumberArray,
+            ConstDefault::NumberArray(&[335f32]),
+        )
+        .with_flags(PropertyFlags::INTERPOLATED.union(PropertyFlags::TRANSITIONS)),
+    PropertySpec::paint_enum(
+            "hillshade-method",
+            HillshadeMethodType::Standard as u16,
+            HillshadeMethodType::SPEC,
+        )
+        .with_flags(PropertyFlags::TRANSITIONS),
+    PropertySpec::paint(
+            "hillshade-shadow-color",
+            ValueKind::ColorArray,
+            ConstDefault::ColorArray(&[Color::black()]),
+        )
+        .with_flags(PropertyFlags::INTERPOLATED.union(PropertyFlags::TRANSITIONS)),
+    PropertySpec::paint(
+            "org.maplibre.mlnrs:hillshade-lighting-mix",
+            ValueKind::Float,
+            ConstDefault::Value(Scalar::Float(crate::interpolate::NO_NUMBER)),
+        )
+        .with_flags(PropertyFlags::INTERPOLATED.union(PropertyFlags::TRANSITIONS)),
+    PropertySpec::paint_enum(
+            "resampling",
+            ResamplingType::Linear as u16,
+            ResamplingType::SPEC,
+        )
+        .with_flags(PropertyFlags::TRANSITIONS),
+];
+pub(crate) static HILLSHADE_PAINT_BY_NAME: [u8; 10] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+pub static HILLSHADE_PAINT_SCHEMA: PropertySetSchema = crate::static_property_set_schema!(
+    & HILLSHADE_PAINT_PROPERTIES, & HILLSHADE_PAINT_BY_NAME
+);
+/// Zero-cost typed view of a hillshade layer's evaluated paint properties.
+#[derive(Clone, Copy, Debug)]
+pub struct HillshadePaint<'a> {
+    values: &'a EvaluatedProperties,
+}
+impl<'a> HillshadePaint<'a> {
+    #[inline]
+    #[must_use]
+    pub const fn new(values: &'a EvaluatedProperties) -> Self {
+        Self { values }
+    }
+    #[inline]
+    #[must_use]
+    pub const fn raw(self) -> &'a EvaluatedProperties {
+        self.values
+    }
+    #[inline]
+    #[must_use]
+    pub fn hillshade_accent_color(self) -> Color {
+        self.values.slot(paint_slots::HILLSHADE_ACCENT_COLOR).uniform_copy()
+    }
+    #[inline]
+    #[must_use]
+    pub fn hillshade_exaggeration(self) -> f32 {
+        self.values.slot(paint_slots::HILLSHADE_EXAGGERATION).uniform_copy()
+    }
+    #[inline]
+    #[must_use]
+    pub fn hillshade_highlight_color(self) -> &'a ColorArray {
+        self.values.slot(paint_slots::HILLSHADE_HIGHLIGHT_COLOR).uniform_ref()
+    }
+    #[inline]
+    #[must_use]
+    pub fn hillshade_illumination_altitude(self) -> &'a NumberArray {
+        self.values.slot(paint_slots::HILLSHADE_ILLUMINATION_ALTITUDE).uniform_ref()
+    }
+    #[inline]
+    #[must_use]
+    pub fn hillshade_illumination_anchor(self) -> HillshadeIlluminationAnchorType {
+        self.values.slot(paint_slots::HILLSHADE_ILLUMINATION_ANCHOR).uniform_copy()
+    }
+    #[inline]
+    #[must_use]
+    pub fn hillshade_illumination_direction(self) -> &'a NumberArray {
+        self.values.slot(paint_slots::HILLSHADE_ILLUMINATION_DIRECTION).uniform_ref()
+    }
+    #[inline]
+    #[must_use]
+    pub fn hillshade_method(self) -> HillshadeMethodType {
+        self.values.slot(paint_slots::HILLSHADE_METHOD).uniform_copy()
+    }
+    #[inline]
+    #[must_use]
+    pub fn hillshade_shadow_color(self) -> &'a ColorArray {
+        self.values.slot(paint_slots::HILLSHADE_SHADOW_COLOR).uniform_ref()
+    }
+    #[inline]
+    #[must_use]
+    pub fn hillshade_lighting_mix(self) -> f32 {
+        self.values.slot(paint_slots::HILLSHADE_LIGHTING_MIX).uniform_copy()
+    }
+    #[inline]
+    #[must_use]
+    pub fn resampling(self) -> ResamplingType {
+        self.values.slot(paint_slots::RESAMPLING).uniform_copy()
+    }
 }

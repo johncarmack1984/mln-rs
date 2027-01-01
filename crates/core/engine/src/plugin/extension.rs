@@ -18,12 +18,12 @@ use mln_plugin::{
 use mln_style::color::Color;
 use mln_style::conversion::{Convertible, Error as ConversionError, feature_value_to_string};
 use mln_style::error::Error as StyleError;
-use mln_style::expression::{Dependency, EvaluationContext, Functions, ValueConverter};
+use mln_style::expression::{Dependency, EvaluationContext, Functions};
 use mln_style::feature::GeometryCollection;
 use mln_style::geometry::{FeatureType, Point};
 use mln_style::member::{ErasedMember, Place, is_extension_member};
-use mln_style::property::convert::{ParseOptions, convert_property_value};
-use mln_style::property::value::PropertyValue;
+use mln_style::property::convert::convert_prop_value;
+use mln_style::property::{ConstDefault, PropValue, PropertyFlags, PropertySpec, Scalar, ScalarType, ValueKind};
 use mln_style::types::VisibilityType;
 use mln_style::{PropertyEvaluationParameters, Style};
 
@@ -36,9 +36,9 @@ use crate::plugin::layer::convert::{from_feature_type, from_identifier};
 
 #[derive(Debug)]
 pub enum EngineCompiledExpr {
-    F32(PropertyValue<f32>),
-    Color(PropertyValue<Color>),
-    Vec2(PropertyValue<[f32; 2]>),
+    F32(PropValue),
+    Color(PropValue),
+    Vec2(PropValue),
 }
 
 impl CompiledExprHandle for EngineCompiledExpr {
@@ -47,44 +47,45 @@ impl CompiledExprHandle for EngineCompiledExpr {
     }
 }
 
-pub fn compile_property_value<T>(json: &str, functions: &Arc<Functions>) -> PluginResult<(PropertyValue<T>, Dependency)>
-where
-    T: mln_style::conversion::Converter + ValueConverter + Clone,
-{
+/// Parses `json`, a constant or an expression of `T` that reads no feature,
+/// with its dependencies.
+pub fn compile_property_value<T: ScalarType>(
+    json: &str,
+    functions: &Arc<Functions>,
+) -> PluginResult<(PropValue, Dependency)> {
     let value =
         mln_wire::json::parse_str(json).map_err(|err| PluginError::invalid_argument(format!("invalid JSON: {err}")))?;
     let convertible = Convertible::from(&value);
-    let mut error = ConversionError::default();
-    let Some(prop) = convert_property_value::<T>(
-        &convertible,
-        &mut error,
-        ParseOptions { allow_data_expressions: false, convert_tokens: false, interpolated: T::INTERPOLATED },
-        functions,
-    ) else {
-        return Err(PluginError::invalid_argument(error.message));
+    let default = match T::KIND {
+        ValueKind::Float => ConstDefault::Value(Scalar::Float(0.0)),
+        ValueKind::Color => ConstDefault::Value(Scalar::Color(Color::default())),
+        ValueKind::Vec2 => ConstDefault::Value(Scalar::Vec2([0.0, 0.0])),
+        kind => return Err(PluginError::invalid_argument(format!("expressions of {kind:?} don't compile"))),
     };
-    let deps = match &prop {
-        PropertyValue::Expression(expr) => expr.dependencies(),
-        PropertyValue::Undefined | PropertyValue::Constant(_) => Dependency::NONE,
-    };
-    Ok((prop, deps))
+    let spec = PropertySpec::paint("", T::KIND, default).with_flags(PropertyFlags::INTERPOLATED);
+    let prop = convert_prop_value(&spec, &convertible, functions, false)
+        .map_err(|error: ConversionError| PluginError::invalid_argument(error.message))?;
+    let dependencies = prop.dependencies();
+    Ok((prop, dependencies))
 }
 
-pub fn eval_property_value<T: Clone + ValueConverter>(
-    prop: &PropertyValue<T>,
+/// Evaluates `prop`, a value [`compile_property_value`] parsed, at
+/// `parameters`, or `fallback` where it's undefined or fails.
+pub fn eval_property_value<T: ScalarType>(
+    prop: &PropValue,
     parameters: &PropertyEvaluationParameters,
     fallback: T,
 ) -> T {
     match prop {
-        PropertyValue::Undefined => fallback,
-        PropertyValue::Constant(value) => value.clone(),
-        PropertyValue::Expression(expr) => {
+        PropValue::Constant(value) => T::from_scalar(value).unwrap_or(fallback),
+        PropValue::Expression(expr) => {
             let context = EvaluationContext::new(parameters.zoom())
                 .with_global_state(parameters.global_state.as_deref())
                 .with_camera(parameters.camera)
                 .with_canonical_tile_id(parameters.canonical.as_ref());
-            expr.evaluate(&context, fallback)
+            expr.try_evaluate(&context).unwrap_or(fallback)
         }
+        PropValue::Undefined | PropValue::Map(_) | PropValue::ColorRamp(_) => fallback,
     }
 }
 
@@ -155,30 +156,30 @@ impl ExprCompileCxBackend for EngineExprCompileCx<'_> {
     fn compile_f32(&mut self, json: &str) -> PluginResult<CompiledExpr<f32>> {
         let (prop, deps) = compile_property_value::<f32>(json, self.functions)?;
         self.dependencies |= deps;
-        match prop {
-            PropertyValue::Constant(value) => Ok(CompiledExpr::constant(value)),
-            other => Ok(CompiledExpr::from_handle(Box::new(EngineCompiledExpr::F32(other)))),
+        match prop.as_scalar().and_then(f32::from_scalar) {
+            Some(value) => Ok(CompiledExpr::constant(value)),
+            None => Ok(CompiledExpr::from_handle(Box::new(EngineCompiledExpr::F32(prop)))),
         }
     }
 
     fn compile_color(&mut self, json: &str) -> PluginResult<CompiledExpr<PluginColor>> {
         let (prop, deps) = compile_property_value::<Color>(json, self.functions)?;
         self.dependencies |= deps;
-        match prop {
-            PropertyValue::Constant(c) => {
+        match prop.as_scalar().and_then(Color::from_scalar) {
+            Some(c) => {
                 let [r, g, b, a] = c.straight_rgba();
                 Ok(CompiledExpr::constant(PluginColor::rgba(r, g, b, a)))
             }
-            other => Ok(CompiledExpr::from_handle(Box::new(EngineCompiledExpr::Color(other)))),
+            None => Ok(CompiledExpr::from_handle(Box::new(EngineCompiledExpr::Color(prop)))),
         }
     }
 
     fn compile_vec2(&mut self, json: &str) -> PluginResult<CompiledExpr<PluginVec2>> {
         let (prop, deps) = compile_property_value::<[f32; 2]>(json, self.functions)?;
         self.dependencies |= deps;
-        match prop {
-            PropertyValue::Constant([x, y]) => Ok(CompiledExpr::constant(PluginVec2::new(x, y))),
-            other => Ok(CompiledExpr::from_handle(Box::new(EngineCompiledExpr::Vec2(other)))),
+        match prop.as_scalar().and_then(<[f32; 2]>::from_scalar) {
+            Some([x, y]) => Ok(CompiledExpr::constant(PluginVec2::new(x, y))),
+            None => Ok(CompiledExpr::from_handle(Box::new(EngineCompiledExpr::Vec2(prop)))),
         }
     }
 }

@@ -3,61 +3,467 @@
 
 use crate::color::Color;
 use crate::expression::Image;
-use crate::property::stage::{PropertySet, Stage, Transitionable, Unevaluated};
+use crate::property::{
+    ConstDefault, CrossFaded, DataDriven, EvaluatedProperties, LayoutValues, PaintValues,
+    PropValue, PropertyFlags, PropertySetSchema, PropertySpec, Scalar, ValueKind,
+};
 use crate::types::{
     FillExtrusionRoofOrientationType, FillExtrusionRoofShapeType, TranslateAnchorType,
 };
-/// The layout properties of a fill-extrusion layer.
-#[derive(Clone, Debug, Default, PartialEq, PropertySet)]
-#[property_set(layout, crate = crate)]
-pub struct FillExtrusionLayoutProperties<S: Stage = Unevaluated> {
-    #[property(
-        data_driven,
-        interpolated = false,
-        default = crate::interpolate::NO_NUMBER
-    )]
-    pub fill_extrusion_roof_direction: S::Of<f32>,
-    #[property(data_driven, default = FillExtrusionRoofShapeType::Flat)]
-    pub fill_extrusion_roof_shape: S::Of<FillExtrusionRoofShapeType>,
-    #[property(interpolated = false, default = 0.0_f32)]
-    pub fill_extrusion_rounded_corner_distance: S::Of<f32>,
-    #[property(
-        name = "org.maplibre.mlnrs:fill-extrusion-roof-orientation",
-        data_driven,
-        default = FillExtrusionRoofOrientationType::Along
-    )]
-    pub fill_extrusion_roof_orientation: S::Of<FillExtrusionRoofOrientationType>,
+pub mod layout_slots {
+    pub const FILL_EXTRUSION_ROOF_DIRECTION: usize = 0;
+    pub const FILL_EXTRUSION_ROOF_SHAPE: usize = 1;
+    pub const FILL_EXTRUSION_ROUNDED_CORNER_DISTANCE: usize = 2;
+    pub const FILL_EXTRUSION_ROOF_ORIENTATION: usize = 3;
 }
-/// The paint properties of a fill-extrusion layer.
-#[derive(Clone, Debug, Default, PartialEq, PropertySet)]
-#[property_set(paint, crate = crate)]
-pub struct FillExtrusionPaintProperties<S: Stage = Transitionable> {
-    #[property(default = 0.0_f32)]
-    pub fill_extrusion_ambient_occlusion_ground_intensity: S::Of<f32>,
-    #[property(default = 3.0_f32)]
-    pub fill_extrusion_ambient_occlusion_ground_radius: S::Of<f32>,
-    #[property(default = 0.0_f32)]
-    pub fill_extrusion_ambient_occlusion_wall_intensity: S::Of<f32>,
-    #[property(default = 3.0_f32)]
-    pub fill_extrusion_ambient_occlusion_wall_radius: S::Of<f32>,
-    #[property(data_driven, default = 0.0_f32)]
-    pub fill_extrusion_base: S::Of<f32>,
-    #[property(data_driven, elevation, default = Color::black())]
-    pub fill_extrusion_color: S::Of<Color>,
-    #[property(data_driven, default = 0.0_f32)]
-    pub fill_extrusion_height: S::Of<f32>,
-    #[property(data_driven, default = 1.0_f32)]
-    pub fill_extrusion_opacity: S::Of<f32>,
-    #[property(cross_faded_data_driven, default = Image::default())]
-    pub fill_extrusion_pattern: S::Of<Image>,
-    #[property(data_driven, default = Color::NONE)]
-    pub fill_extrusion_roof_color: S::Of<Color>,
-    #[property(data_driven, default = crate::interpolate::NO_NUMBER)]
-    pub fill_extrusion_roof_height: S::Of<f32>,
-    #[property(default = [0.0_f32, 0.0_f32])]
-    pub fill_extrusion_translate: S::Of<[f32; 2]>,
-    #[property(default = TranslateAnchorType::Map)]
-    pub fill_extrusion_translate_anchor: S::Of<TranslateAnchorType>,
-    #[property(default = true)]
-    pub fill_extrusion_vertical_gradient: S::Of<bool>,
+pub(crate) static FILL_EXTRUSION_LAYOUT_PROPERTIES: [PropertySpec; 4] = [
+    PropertySpec::layout(
+            "fill-extrusion-roof-direction",
+            ValueKind::Float,
+            ConstDefault::Value(Scalar::Float(crate::interpolate::NO_NUMBER)),
+        )
+        .with_flags(PropertyFlags::DATA_DRIVEN),
+    PropertySpec::layout_enum(
+            "fill-extrusion-roof-shape",
+            FillExtrusionRoofShapeType::Flat as u16,
+            FillExtrusionRoofShapeType::SPEC,
+        )
+        .with_experimental_enum_from(FillExtrusionRoofShapeType::SideHipped as u8)
+        .with_flags(
+            PropertyFlags::DATA_DRIVEN.union(PropertyFlags::UNKNOWN_ENUM_FALLBACK),
+        ),
+    PropertySpec::layout(
+        "fill-extrusion-rounded-corner-distance",
+        ValueKind::Float,
+        ConstDefault::Value(Scalar::Float(0f32)),
+    ),
+    PropertySpec::layout_enum(
+            "org.maplibre.mlnrs:fill-extrusion-roof-orientation",
+            FillExtrusionRoofOrientationType::Along as u16,
+            FillExtrusionRoofOrientationType::SPEC,
+        )
+        .with_flags(
+            PropertyFlags::DATA_DRIVEN.union(PropertyFlags::UNKNOWN_ENUM_FALLBACK),
+        ),
+];
+pub(crate) static FILL_EXTRUSION_LAYOUT_BY_NAME: [u8; 4] = [0, 1, 2, 3];
+pub static FILL_EXTRUSION_LAYOUT_SCHEMA: PropertySetSchema = crate::static_property_set_schema!(
+    & FILL_EXTRUSION_LAYOUT_PROPERTIES, & FILL_EXTRUSION_LAYOUT_BY_NAME
+);
+/// Zero-cost typed view of a fill-extrusion layer's evaluated layout properties.
+#[derive(Clone, Copy, Debug)]
+pub struct FillExtrusionLayout<'a> {
+    values: &'a EvaluatedProperties,
+}
+impl<'a> FillExtrusionLayout<'a> {
+    #[inline]
+    #[must_use]
+    pub const fn new(values: &'a EvaluatedProperties) -> Self {
+        Self { values }
+    }
+    #[inline]
+    #[must_use]
+    pub const fn raw(self) -> &'a EvaluatedProperties {
+        self.values
+    }
+    #[inline]
+    #[must_use]
+    pub fn fill_extrusion_roof_direction(self) -> DataDriven<'a, f32> {
+        DataDriven::new(self.values.slot(layout_slots::FILL_EXTRUSION_ROOF_DIRECTION))
+    }
+    #[inline]
+    #[must_use]
+    pub fn fill_extrusion_roof_shape(
+        self,
+    ) -> DataDriven<'a, FillExtrusionRoofShapeType> {
+        DataDriven::new(self.values.slot(layout_slots::FILL_EXTRUSION_ROOF_SHAPE))
+    }
+    #[inline]
+    #[must_use]
+    pub fn fill_extrusion_rounded_corner_distance(self) -> f32 {
+        self.values
+            .slot(layout_slots::FILL_EXTRUSION_ROUNDED_CORNER_DISTANCE)
+            .uniform_copy()
+    }
+    #[inline]
+    #[must_use]
+    pub fn fill_extrusion_roof_orientation(
+        self,
+    ) -> DataDriven<'a, FillExtrusionRoofOrientationType> {
+        DataDriven::new(self.values.slot(layout_slots::FILL_EXTRUSION_ROOF_ORIENTATION))
+    }
+}
+/// Zero-cost typed view of a fill-extrusion layer's unevaluated layout properties.
+#[derive(Clone, Copy, Debug)]
+pub struct FillExtrusionLayoutStyle<'a> {
+    values: &'a LayoutValues,
+}
+impl<'a> FillExtrusionLayoutStyle<'a> {
+    #[inline]
+    #[must_use]
+    pub const fn new(values: &'a LayoutValues) -> Self {
+        Self { values }
+    }
+    #[inline]
+    #[must_use]
+    pub const fn raw(self) -> &'a LayoutValues {
+        self.values
+    }
+    /// The style value of `fill-extrusion-roof-direction`.
+    #[inline]
+    #[must_use]
+    pub fn fill_extrusion_roof_direction(self) -> &'a PropValue {
+        self.values.slot(layout_slots::FILL_EXTRUSION_ROOF_DIRECTION)
+    }
+    /// The style value of `fill-extrusion-roof-shape`.
+    #[inline]
+    #[must_use]
+    pub fn fill_extrusion_roof_shape(self) -> &'a PropValue {
+        self.values.slot(layout_slots::FILL_EXTRUSION_ROOF_SHAPE)
+    }
+    /// The style value of `fill-extrusion-rounded-corner-distance`.
+    #[inline]
+    #[must_use]
+    pub fn fill_extrusion_rounded_corner_distance(self) -> &'a PropValue {
+        self.values.slot(layout_slots::FILL_EXTRUSION_ROUNDED_CORNER_DISTANCE)
+    }
+    /// The style value of `org.maplibre.mlnrs:fill-extrusion-roof-orientation`.
+    #[inline]
+    #[must_use]
+    pub fn fill_extrusion_roof_orientation(self) -> &'a PropValue {
+        self.values.slot(layout_slots::FILL_EXTRUSION_ROOF_ORIENTATION)
+    }
+}
+pub mod paint_slots {
+    pub const FILL_EXTRUSION_AMBIENT_OCCLUSION_GROUND_INTENSITY: usize = 0;
+    pub const FILL_EXTRUSION_AMBIENT_OCCLUSION_GROUND_RADIUS: usize = 1;
+    pub const FILL_EXTRUSION_AMBIENT_OCCLUSION_WALL_INTENSITY: usize = 2;
+    pub const FILL_EXTRUSION_AMBIENT_OCCLUSION_WALL_RADIUS: usize = 3;
+    pub const FILL_EXTRUSION_BASE: usize = 4;
+    pub const FILL_EXTRUSION_COLOR: usize = 5;
+    pub const FILL_EXTRUSION_HEIGHT: usize = 6;
+    pub const FILL_EXTRUSION_OPACITY: usize = 7;
+    pub const FILL_EXTRUSION_PATTERN: usize = 8;
+    pub const FILL_EXTRUSION_ROOF_COLOR: usize = 9;
+    pub const FILL_EXTRUSION_ROOF_HEIGHT: usize = 10;
+    pub const FILL_EXTRUSION_TRANSLATE: usize = 11;
+    pub const FILL_EXTRUSION_TRANSLATE_ANCHOR: usize = 12;
+    pub const FILL_EXTRUSION_VERTICAL_GRADIENT: usize = 13;
+}
+pub(crate) static FILL_EXTRUSION_PAINT_PROPERTIES: [PropertySpec; 14] = [
+    PropertySpec::paint(
+            "fill-extrusion-ambient-occlusion-ground-intensity",
+            ValueKind::Float,
+            ConstDefault::Value(Scalar::Float(0f32)),
+        )
+        .with_flags(PropertyFlags::INTERPOLATED.union(PropertyFlags::TRANSITIONS)),
+    PropertySpec::paint(
+            "fill-extrusion-ambient-occlusion-ground-radius",
+            ValueKind::Float,
+            ConstDefault::Value(Scalar::Float(3f32)),
+        )
+        .with_flags(PropertyFlags::INTERPOLATED.union(PropertyFlags::TRANSITIONS)),
+    PropertySpec::paint(
+            "fill-extrusion-ambient-occlusion-wall-intensity",
+            ValueKind::Float,
+            ConstDefault::Value(Scalar::Float(0f32)),
+        )
+        .with_flags(PropertyFlags::INTERPOLATED.union(PropertyFlags::TRANSITIONS)),
+    PropertySpec::paint(
+            "fill-extrusion-ambient-occlusion-wall-radius",
+            ValueKind::Float,
+            ConstDefault::Value(Scalar::Float(3f32)),
+        )
+        .with_flags(PropertyFlags::INTERPOLATED.union(PropertyFlags::TRANSITIONS)),
+    PropertySpec::paint(
+            "fill-extrusion-base",
+            ValueKind::Float,
+            ConstDefault::Value(Scalar::Float(0f32)),
+        )
+        .with_flags(
+            PropertyFlags::DATA_DRIVEN
+                .union(PropertyFlags::INTERPOLATED)
+                .union(PropertyFlags::TRANSITIONS),
+        ),
+    PropertySpec::paint(
+            "fill-extrusion-color",
+            ValueKind::Color,
+            ConstDefault::Value(Scalar::Color(Color::black())),
+        )
+        .with_flags(
+            PropertyFlags::DATA_DRIVEN
+                .union(PropertyFlags::INTERPOLATED)
+                .union(PropertyFlags::ELEVATION)
+                .union(PropertyFlags::TRANSITIONS),
+        ),
+    PropertySpec::paint(
+            "fill-extrusion-height",
+            ValueKind::Float,
+            ConstDefault::Value(Scalar::Float(0f32)),
+        )
+        .with_flags(
+            PropertyFlags::DATA_DRIVEN
+                .union(PropertyFlags::INTERPOLATED)
+                .union(PropertyFlags::TRANSITIONS),
+        ),
+    PropertySpec::paint(
+            "fill-extrusion-opacity",
+            ValueKind::Float,
+            ConstDefault::Value(Scalar::Float(1f32)),
+        )
+        .with_flags(
+            PropertyFlags::DATA_DRIVEN
+                .union(PropertyFlags::INTERPOLATED)
+                .union(PropertyFlags::TRANSITIONS),
+        ),
+    PropertySpec::paint(
+            "fill-extrusion-pattern",
+            ValueKind::Image,
+            ConstDefault::Value(Scalar::Image(Image::empty())),
+        )
+        .with_flags(
+            PropertyFlags::DATA_DRIVEN
+                .union(PropertyFlags::CROSS_FADED)
+                .union(PropertyFlags::TRANSITIONS),
+        ),
+    PropertySpec::paint(
+            "fill-extrusion-roof-color",
+            ValueKind::Color,
+            ConstDefault::Value(Scalar::Color(Color::NONE)),
+        )
+        .with_flags(
+            PropertyFlags::DATA_DRIVEN
+                .union(PropertyFlags::INTERPOLATED)
+                .union(PropertyFlags::TRANSITIONS),
+        ),
+    PropertySpec::paint(
+            "fill-extrusion-roof-height",
+            ValueKind::Float,
+            ConstDefault::Value(Scalar::Float(crate::interpolate::NO_NUMBER)),
+        )
+        .with_flags(
+            PropertyFlags::DATA_DRIVEN
+                .union(PropertyFlags::INTERPOLATED)
+                .union(PropertyFlags::TRANSITIONS),
+        ),
+    PropertySpec::paint(
+            "fill-extrusion-translate",
+            ValueKind::Vec2,
+            ConstDefault::Value(Scalar::Vec2([0f32, 0f32])),
+        )
+        .with_flags(PropertyFlags::INTERPOLATED.union(PropertyFlags::TRANSITIONS)),
+    PropertySpec::paint_enum(
+            "fill-extrusion-translate-anchor",
+            TranslateAnchorType::Map as u16,
+            TranslateAnchorType::SPEC,
+        )
+        .with_flags(PropertyFlags::TRANSITIONS),
+    PropertySpec::paint(
+            "fill-extrusion-vertical-gradient",
+            ValueKind::Bool,
+            ConstDefault::Value(Scalar::Bool(true)),
+        )
+        .with_flags(PropertyFlags::TRANSITIONS),
+];
+pub(crate) static FILL_EXTRUSION_PAINT_BY_NAME: [u8; 14] = [
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13,
+];
+pub static FILL_EXTRUSION_PAINT_SCHEMA: PropertySetSchema = crate::static_property_set_schema!(
+    & FILL_EXTRUSION_PAINT_PROPERTIES, & FILL_EXTRUSION_PAINT_BY_NAME
+);
+/// Zero-cost typed view of a fill-extrusion layer's evaluated paint properties.
+#[derive(Clone, Copy, Debug)]
+pub struct FillExtrusionPaint<'a> {
+    values: &'a EvaluatedProperties,
+}
+impl<'a> FillExtrusionPaint<'a> {
+    #[inline]
+    #[must_use]
+    pub const fn new(values: &'a EvaluatedProperties) -> Self {
+        Self { values }
+    }
+    #[inline]
+    #[must_use]
+    pub const fn raw(self) -> &'a EvaluatedProperties {
+        self.values
+    }
+    #[inline]
+    #[must_use]
+    pub fn fill_extrusion_ambient_occlusion_ground_intensity(self) -> f32 {
+        self.values
+            .slot(paint_slots::FILL_EXTRUSION_AMBIENT_OCCLUSION_GROUND_INTENSITY)
+            .uniform_copy()
+    }
+    #[inline]
+    #[must_use]
+    pub fn fill_extrusion_ambient_occlusion_ground_radius(self) -> f32 {
+        self.values
+            .slot(paint_slots::FILL_EXTRUSION_AMBIENT_OCCLUSION_GROUND_RADIUS)
+            .uniform_copy()
+    }
+    #[inline]
+    #[must_use]
+    pub fn fill_extrusion_ambient_occlusion_wall_intensity(self) -> f32 {
+        self.values
+            .slot(paint_slots::FILL_EXTRUSION_AMBIENT_OCCLUSION_WALL_INTENSITY)
+            .uniform_copy()
+    }
+    #[inline]
+    #[must_use]
+    pub fn fill_extrusion_ambient_occlusion_wall_radius(self) -> f32 {
+        self.values
+            .slot(paint_slots::FILL_EXTRUSION_AMBIENT_OCCLUSION_WALL_RADIUS)
+            .uniform_copy()
+    }
+    #[inline]
+    #[must_use]
+    pub fn fill_extrusion_base(self) -> DataDriven<'a, f32> {
+        DataDriven::new(self.values.slot(paint_slots::FILL_EXTRUSION_BASE))
+    }
+    #[inline]
+    #[must_use]
+    pub fn fill_extrusion_color(self) -> DataDriven<'a, Color> {
+        DataDriven::new(self.values.slot(paint_slots::FILL_EXTRUSION_COLOR))
+    }
+    #[inline]
+    #[must_use]
+    pub fn fill_extrusion_height(self) -> DataDriven<'a, f32> {
+        DataDriven::new(self.values.slot(paint_slots::FILL_EXTRUSION_HEIGHT))
+    }
+    #[inline]
+    #[must_use]
+    pub fn fill_extrusion_opacity(self) -> DataDriven<'a, f32> {
+        DataDriven::new(self.values.slot(paint_slots::FILL_EXTRUSION_OPACITY))
+    }
+    #[inline]
+    #[must_use]
+    pub fn fill_extrusion_pattern(self) -> CrossFaded<'a, Image> {
+        CrossFaded::new(self.values.slot(paint_slots::FILL_EXTRUSION_PATTERN))
+    }
+    #[inline]
+    #[must_use]
+    pub fn fill_extrusion_roof_color(self) -> DataDriven<'a, Color> {
+        DataDriven::new(self.values.slot(paint_slots::FILL_EXTRUSION_ROOF_COLOR))
+    }
+    #[inline]
+    #[must_use]
+    pub fn fill_extrusion_roof_height(self) -> DataDriven<'a, f32> {
+        DataDriven::new(self.values.slot(paint_slots::FILL_EXTRUSION_ROOF_HEIGHT))
+    }
+    #[inline]
+    #[must_use]
+    pub fn fill_extrusion_translate(self) -> [f32; 2] {
+        self.values.slot(paint_slots::FILL_EXTRUSION_TRANSLATE).uniform_copy()
+    }
+    #[inline]
+    #[must_use]
+    pub fn fill_extrusion_translate_anchor(self) -> TranslateAnchorType {
+        self.values.slot(paint_slots::FILL_EXTRUSION_TRANSLATE_ANCHOR).uniform_copy()
+    }
+    #[inline]
+    #[must_use]
+    pub fn fill_extrusion_vertical_gradient(self) -> bool {
+        self.values.slot(paint_slots::FILL_EXTRUSION_VERTICAL_GRADIENT).uniform_copy()
+    }
+}
+/// Zero-cost typed view of a fill-extrusion layer's unevaluated paint properties.
+#[derive(Clone, Copy, Debug)]
+pub struct FillExtrusionPaintStyle<'a> {
+    values: &'a PaintValues,
+}
+impl<'a> FillExtrusionPaintStyle<'a> {
+    #[inline]
+    #[must_use]
+    pub const fn new(values: &'a PaintValues) -> Self {
+        Self { values }
+    }
+    #[inline]
+    #[must_use]
+    pub const fn raw(self) -> &'a PaintValues {
+        self.values
+    }
+    /// The style value of `fill-extrusion-ambient-occlusion-ground-intensity`.
+    #[inline]
+    #[must_use]
+    pub fn fill_extrusion_ambient_occlusion_ground_intensity(self) -> &'a PropValue {
+        self.values.slot(paint_slots::FILL_EXTRUSION_AMBIENT_OCCLUSION_GROUND_INTENSITY)
+    }
+    /// The style value of `fill-extrusion-ambient-occlusion-ground-radius`.
+    #[inline]
+    #[must_use]
+    pub fn fill_extrusion_ambient_occlusion_ground_radius(self) -> &'a PropValue {
+        self.values.slot(paint_slots::FILL_EXTRUSION_AMBIENT_OCCLUSION_GROUND_RADIUS)
+    }
+    /// The style value of `fill-extrusion-ambient-occlusion-wall-intensity`.
+    #[inline]
+    #[must_use]
+    pub fn fill_extrusion_ambient_occlusion_wall_intensity(self) -> &'a PropValue {
+        self.values.slot(paint_slots::FILL_EXTRUSION_AMBIENT_OCCLUSION_WALL_INTENSITY)
+    }
+    /// The style value of `fill-extrusion-ambient-occlusion-wall-radius`.
+    #[inline]
+    #[must_use]
+    pub fn fill_extrusion_ambient_occlusion_wall_radius(self) -> &'a PropValue {
+        self.values.slot(paint_slots::FILL_EXTRUSION_AMBIENT_OCCLUSION_WALL_RADIUS)
+    }
+    /// The style value of `fill-extrusion-base`.
+    #[inline]
+    #[must_use]
+    pub fn fill_extrusion_base(self) -> &'a PropValue {
+        self.values.slot(paint_slots::FILL_EXTRUSION_BASE)
+    }
+    /// The style value of `fill-extrusion-color`.
+    #[inline]
+    #[must_use]
+    pub fn fill_extrusion_color(self) -> &'a PropValue {
+        self.values.slot(paint_slots::FILL_EXTRUSION_COLOR)
+    }
+    /// The style value of `fill-extrusion-height`.
+    #[inline]
+    #[must_use]
+    pub fn fill_extrusion_height(self) -> &'a PropValue {
+        self.values.slot(paint_slots::FILL_EXTRUSION_HEIGHT)
+    }
+    /// The style value of `fill-extrusion-opacity`.
+    #[inline]
+    #[must_use]
+    pub fn fill_extrusion_opacity(self) -> &'a PropValue {
+        self.values.slot(paint_slots::FILL_EXTRUSION_OPACITY)
+    }
+    /// The style value of `fill-extrusion-pattern`.
+    #[inline]
+    #[must_use]
+    pub fn fill_extrusion_pattern(self) -> &'a PropValue {
+        self.values.slot(paint_slots::FILL_EXTRUSION_PATTERN)
+    }
+    /// The style value of `fill-extrusion-roof-color`.
+    #[inline]
+    #[must_use]
+    pub fn fill_extrusion_roof_color(self) -> &'a PropValue {
+        self.values.slot(paint_slots::FILL_EXTRUSION_ROOF_COLOR)
+    }
+    /// The style value of `fill-extrusion-roof-height`.
+    #[inline]
+    #[must_use]
+    pub fn fill_extrusion_roof_height(self) -> &'a PropValue {
+        self.values.slot(paint_slots::FILL_EXTRUSION_ROOF_HEIGHT)
+    }
+    /// The style value of `fill-extrusion-translate`.
+    #[inline]
+    #[must_use]
+    pub fn fill_extrusion_translate(self) -> &'a PropValue {
+        self.values.slot(paint_slots::FILL_EXTRUSION_TRANSLATE)
+    }
+    /// The style value of `fill-extrusion-translate-anchor`.
+    #[inline]
+    #[must_use]
+    pub fn fill_extrusion_translate_anchor(self) -> &'a PropValue {
+        self.values.slot(paint_slots::FILL_EXTRUSION_TRANSLATE_ANCHOR)
+    }
+    /// The style value of `fill-extrusion-vertical-gradient`.
+    #[inline]
+    #[must_use]
+    pub fn fill_extrusion_vertical_gradient(self) -> &'a PropValue {
+        self.values.slot(paint_slots::FILL_EXTRUSION_VERTICAL_GRADIENT)
+    }
 }

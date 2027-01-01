@@ -28,13 +28,13 @@ use mln_style::color::Color;
 use mln_style::expression::{Dependency, EvaluationContext, feature_property_keys};
 use mln_style::feature::GeometryTileFeature;
 use mln_style::hash::HashMap;
-use mln_style::layers::FillExtrusion;
-use mln_style::property::evaluated::Evaluated;
-use mln_style::property::expression::PropertyExpression;
-use mln_style::property::value::PropertyValue;
+use mln_style::layers::{FillExtrusionPaint, FillExtrusionPaintStyle};
+use mln_style::property::{DataDriven, EvalProp, PropValue, Scalar, StyleExpr};
 use mln_style::range::Range as ZoomRange;
 use mln_style::size::Size;
 use mln_wire::Wire as _;
+
+use crate::layers::per_feature;
 
 /// The define of the programs' variants that color extrusions by elevation.
 pub(crate) const ELEVATION_COLOR_DEFINE: &str = "ELEVATION_COLOR";
@@ -68,8 +68,8 @@ struct Run {
 /// extrusions of a bucket.
 #[derive(Clone, Debug, mln_wire::Wire)]
 pub(crate) struct ElevationColors {
-    expression: PropertyExpression<Color>,
-    default: Color,
+    /// The color's per-feature value ([`EvalProp::PerFeature`]).
+    value: EvalProp,
     /// The tile's zoom.
     zoom: f32,
     /// The zooms that the colors interpolate between, the same twice for a
@@ -90,16 +90,15 @@ pub(crate) struct ElevationColors {
 }
 
 impl ElevationColors {
-    /// The colors of `expression`, of a tile at `zoom`, with `default`
-    /// where it gives none.
-    fn new(expression: PropertyExpression<Color>, default: Color, zoom: f32) -> ElevationColors {
+    /// The colors of `value`, whose per-feature expression is `expression`,
+    /// of a tile at `zoom`.
+    fn new(value: &EvalProp, expression: &StyleExpr, zoom: f32) -> ElevationColors {
         let zooms =
             if expression.is_zoom_constant() { ZoomRange::new(zoom, zoom) } else { ZoomRange::new(zoom, zoom + 1.0) };
         let keys = feature_property_keys(expression.expression());
         ElevationColors {
             keys,
-            expression,
-            default,
+            value: value.clone(),
             zoom,
             zooms,
             vertex_data: InterleavedVertexData::Uninitialized,
@@ -124,7 +123,7 @@ impl ElevationColors {
                 elevation: Some(elevation),
                 ..*inputs
             };
-            self.expression.evaluate(&context, self.default)
+            DataDriven::<Color>::new(&self.value).evaluate(&context)
         };
         let step_texel = |zoom: f32, step: u32| {
             let elevation = |step: f32| step / STEPS_PER_METER;
@@ -263,26 +262,24 @@ fn change(at: &impl Fn(f32) -> Color, here: &Color, next: &Color) -> u8 {
 /// it has at any zoom in between, which a height that reads only the zoom
 /// has at the frame's. That value is highest at either zoom or at a stop of
 /// its zoom curve between them.
-fn top(
-    layer: &EvaluatedLayer<FillExtrusion>,
-    feature: &dyn GeometryTileFeature,
-    zoom: f32,
-    inputs: &EvaluationContext<'_>,
-) -> f32 {
+fn top(layer: &EvaluatedLayer, feature: &dyn GeometryTileFeature, zoom: f32, inputs: &EvaluationContext<'_>) -> f32 {
     let context = |zoom: f32| EvaluationContext { zoom: Some(f64::from(zoom)), feature: Some(feature), ..*inputs };
-    let laid_out = |zoom: f32| layer.paint.fill_extrusion_height.evaluate(&context(zoom));
+    let laid_out = |zoom: f32| FillExtrusionPaint::new(&layer.paint).fill_extrusion_height().evaluate(&context(zoom));
     let ends = laid_out(zoom).max(laid_out(zoom + 1.0));
-    match &layer.style.paint.fill_extrusion_height.value {
-        PropertyValue::Undefined => ends,
-        PropertyValue::Constant(height) => ends.max(*height),
-        PropertyValue::Expression(expression) => {
+    let height = FillExtrusionPaintStyle::new(layer.style.paint()).fill_extrusion_height();
+    match height {
+        PropValue::Constant(Scalar::Float(constant)) => ends.max(*constant),
+        PropValue::Expression(expression) => {
+            let value = per_feature(height, 0.0);
+            let height = DataDriven::<f32>::new(&value);
             let stops = expression.zoom_stops().into_iter().map(|stop| stop as f32);
             [zoom, zoom + 1.0]
                 .into_iter()
                 .chain(stops.filter(|stop| (zoom..zoom + 1.0).contains(stop)))
-                .map(|zoom| expression.evaluate(&context(zoom), 0.0))
+                .map(|zoom| height.evaluate(&context(zoom)))
                 .fold(ends, f32::max)
         }
+        _ => ends,
     }
 }
 
@@ -297,16 +294,16 @@ pub(crate) enum FillExtrusionColorBinder {
 
 /// Whether the color `value` reads the elevation of the point it colors,
 /// which the draws read by elevation ([`ELEVATION_COLOR_DEFINE`]).
-pub(crate) fn reads_elevation(value: &Evaluated<Color>) -> bool {
-    matches!(value, Evaluated::PerFeature { expression, .. } if expression.expression().has(Dependency::ELEVATION))
+pub(crate) fn reads_elevation(value: &EvalProp) -> bool {
+    matches!(value, EvalProp::PerFeature { expression, .. } if expression.dependencies().intersects(Dependency::ELEVATION))
 }
 
-impl PaintTransition<Color> for FillExtrusionColorBinder {
+impl PaintTransition for FillExtrusionColorBinder {
     fn is_dynamic(&self) -> bool {
         matches!(self, Self::Plain(binder) if binder.is_dynamic())
     }
 
-    fn step(&mut self, value: &Evaluated<Color>, buffer: &mut InterleavedVertexBuffer) -> PaintStep {
+    fn step(&mut self, value: &EvalProp, buffer: &mut InterleavedVertexBuffer) -> PaintStep {
         match self {
             Self::Plain(binder) => binder.step(value, buffer),
             Self::Elevation(_) => PaintStep::Unchanged,
@@ -316,10 +313,10 @@ impl PaintTransition<Color> for FillExtrusionColorBinder {
 
 impl FillExtrusionColorBinder {
     /// The binder of `value`, of a tile at `zoom`.
-    pub(crate) fn create(value: &Evaluated<Color>, zoom: f32) -> Self {
+    pub(crate) fn create(value: &EvalProp, zoom: f32) -> Self {
         match value {
-            Evaluated::PerFeature { expression, default } if reads_elevation(value) => {
-                FillExtrusionColorBinder::Elevation(ElevationColors::new(expression.clone(), *default, zoom))
+            EvalProp::PerFeature { expression, .. } if reads_elevation(value) => {
+                FillExtrusionColorBinder::Elevation(ElevationColors::new(value, expression, zoom))
             }
             _ => FillExtrusionColorBinder::Plain(PaintPropertyBinder::create(value, zoom)),
         }
@@ -328,7 +325,7 @@ impl FillExtrusionColorBinder {
     pub(crate) fn is_interpolated(&self) -> bool {
         match self {
             Self::Plain(binder) => binder.is_interpolated(),
-            Self::Elevation(colors) => !colors.expression.is_zoom_constant(),
+            Self::Elevation(colors) => colors.zooms.min < colors.zooms.max,
         }
     }
 
@@ -357,12 +354,14 @@ impl FillExtrusionColorBinder {
     pub(crate) fn interpolation_factor(&self, zoom: f32) -> f32 {
         match self {
             FillExtrusionColorBinder::Plain(binder) => binder.interpolation_factor(zoom),
-            FillExtrusionColorBinder::Elevation(colors) if colors.zooms.min < colors.zooms.max => {
-                let possibly_rounded = if colors.expression.use_integer_zoom() { zoom.floor() } else { zoom };
-                let zooms = ZoomRange::new(f64::from(colors.zooms.min), f64::from(colors.zooms.max));
-                colors.expression.interpolation_factor(zooms, f64::from(possibly_rounded)).clamp(0.0, 1.0)
-            }
-            FillExtrusionColorBinder::Elevation(_) => 0.0,
+            FillExtrusionColorBinder::Elevation(colors) => match colors.value.expression() {
+                Some(expression) if colors.zooms.min < colors.zooms.max => {
+                    let possibly_rounded = if expression.use_integer_zoom() { zoom.floor() } else { zoom };
+                    let zooms = ZoomRange::new(f64::from(colors.zooms.min), f64::from(colors.zooms.max));
+                    expression.interpolation_factor(zooms, f64::from(possibly_rounded)).clamp(0.0, 1.0)
+                }
+                _ => 0.0,
+            },
         }
     }
 }
@@ -440,7 +439,7 @@ impl PaintPropertyBinderBase for FillExtrusionColorBinder {
 /// reads the elevation.
 pub(crate) fn add_elevation_colors<'a>(
     binders: impl Iterator<Item = (&'a str, &'a mut super::bucket::FillExtrusionBinders)>,
-    cx: &BuildCx<'_, FillExtrusion>,
+    cx: &BuildCx<'_>,
     feature: &dyn GeometryTileFeature,
     row: usize,
 ) {

@@ -13,7 +13,7 @@ fn relayouts(mut layer: Layer, changes: &[(&str, &str)]) -> bool {
         let error = layer.set_property(name, &Convertible::from(&value), None);
         assert!(error.is_none(), "{name}: {error:?}");
     }
-    before.layout_difference(&**layer.style())
+    before.layout_difference(layer.style())
 }
 
 const FILTER: (&str, &str) = ("filter", r#"["==", "class", "road"]"#);

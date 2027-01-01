@@ -19,7 +19,7 @@ use crate::expression::{
 use crate::feature::{Value, ValueObject};
 use crate::filter::{Filter, convert_filter_reading_camera};
 use crate::member::Members;
-use crate::property::table::{SetPropertyError, StyleProperty};
+use crate::property::schema::{SetPropertyError, StyleProperty};
 use crate::registry::{LayerParser, MemberValue, StyleRegistry};
 use crate::types::VisibilityType;
 
@@ -33,16 +33,13 @@ mod type_;
 pub use convert::convert_layer;
 pub(crate) use convert::{InvalidProperty, convert_layer_with};
 pub use list::LayerList;
-pub use type_::{
-    ErasedLayerStyle, ErasedStyleLayerType, LayerBase, LayerStyle, LayerTypeEntry, LayerTypeInfo, LayoutSet,
-    NoProperties, PaintSet, SourceKind, StyleLayerType, layer_type_name, layer_type_source, style_entry,
-};
+pub use type_::{LayerBase, LayerStyle, LayerTypeInfo, SourceKind, StyleLayerType, style_entry};
 
 pub(crate) type FontStack = Vec<String>;
 
 /// The font stacks `layers` use, found by statically evaluating their
 /// `text-font` values.
-pub fn font_stacks<L: AsRef<dyn ErasedLayerStyle>>(layers: impl IntoIterator<Item = L>) -> VecSet<FontStack> {
+pub fn font_stacks<L: AsRef<LayerStyle>>(layers: impl IntoIterator<Item = L>) -> VecSet<FontStack> {
     let mut result = VecSet::new();
     for layer in layers {
         layer.as_ref().populate_font_stack(&mut result);
@@ -51,8 +48,8 @@ pub fn font_stacks<L: AsRef<dyn ErasedLayerStyle>>(layers: impl IntoIterator<Ite
 }
 
 /// The URLs of the files that the resource properties of `layers` name in
-/// the style alone ([`ErasedLayerStyle::populate_resource_urls`]).
-pub fn resource_urls<L: AsRef<dyn ErasedLayerStyle>>(layers: impl IntoIterator<Item = L>) -> VecSet<String> {
+/// the style alone ([`LayerStyle::populate_resource_urls`]).
+pub fn resource_urls<L: AsRef<LayerStyle>>(layers: impl IntoIterator<Item = L>) -> VecSet<String> {
     let mut result = VecSet::new();
     for layer in layers {
         layer.as_ref().populate_resource_urls(&mut result);
@@ -66,14 +63,20 @@ pub enum PropertyScope {
     Layout,
 }
 
-/// A layer from the MapLibre Style Spec, of any layer type: its style data,
-/// and the expression functions its property values parse against. A clone
-/// shares them until either changes.
+/// A layer from the MapLibre Style Spec, of any layer type: its concrete
+/// [`LayerStyle`], and the expression functions its property values parse
+/// against. A clone shares them until either changes.
 #[derive(Clone)]
 pub struct Layer {
-    style: Arc<dyn ErasedLayerStyle>,
-    layer_type: Arc<dyn ErasedStyleLayerType>,
+    style: Arc<LayerStyle>,
     parser: Arc<LayerParser>,
+}
+
+impl AsRef<LayerStyle> for Layer {
+    #[inline]
+    fn as_ref(&self) -> &LayerStyle {
+        &self.style
+    }
 }
 
 impl Layer {
@@ -92,13 +95,15 @@ impl Layer {
         if !layer_type.info().from_json {
             return Err(crate::error::Error::invalid_argument(format!("layer type '{kind}' can't be created by name")));
         }
-        let style = layer_type.create(id, source);
-        Ok(Layer { style, layer_type, parser: Arc::clone(&registry.parser) })
+        let style = Arc::new(LayerStyle::new(layer_type, id.to_owned(), source.to_owned()));
+        Ok(Layer { style, parser: Arc::clone(&registry.parser) })
     }
 
-    /// An experimental layer can carry values that a default registry
-    /// would refuse to parse. Keep the parsing policy of subsequent edits
-    /// consistent with that of the receiving style.
+    /// Takes on the parsing policy of the receiving style for subsequent
+    /// edits. Fails for a layer that the style's own couldn't be: an
+    /// experimental one, which can carry values that a default registry
+    /// would refuse to parse, or one whose type only shares its name with the
+    /// registry's.
     pub(crate) fn bind_registry(&mut self, registry: &StyleRegistry) -> Result<(), crate::error::Error> {
         if self.parser.experimental_style && !registry.experimental_style() {
             return Err(crate::error::Error::invalid_argument(format!(
@@ -106,25 +111,36 @@ impl Layer {
                 self.id()
             )));
         }
+        let info = self.info();
+        if let Some(layer_type) = registry.layer_type(info.name())
+            && !layer_type.schema().same_schema(self.style.schema())
+        {
+            return Err(crate::error::Error::invalid_argument(format!(
+                "layer '{}' is of another type named '{}' than the style's",
+                self.id(),
+                info.name()
+            )));
+        }
         self.parser = Arc::clone(&registry.parser);
         Ok(())
     }
 
     /// The layer of `style`, whose property values parse against `registry`.
+    /// Adding it to a style fails where the style's registry has another
+    /// layer type of the name of `style`'s.
     #[must_use]
-    pub fn from_style(style: Arc<dyn ErasedLayerStyle>, registry: &StyleRegistry) -> Layer {
-        let layer_type = style.layer_type();
-        Layer { style, layer_type, parser: Arc::clone(&registry.parser) }
+    pub fn from_style(style: Arc<LayerStyle>, registry: &StyleRegistry) -> Layer {
+        Layer { style, parser: Arc::clone(&registry.parser) }
     }
 
     #[must_use]
-    pub fn style(&self) -> &Arc<dyn ErasedLayerStyle> {
+    pub fn style(&self) -> &Arc<LayerStyle> {
         &self.style
     }
 
     /// Changes the base members, copying the style data if it is shared.
-    fn mutate_base(&mut self, f: &mut dyn FnMut(&mut LayerBase)) {
-        self.layer_type.mutate_base(&mut self.style, f);
+    fn mutate_base(&mut self, f: impl FnOnce(&mut LayerBase)) {
+        f(Arc::make_mut(&mut self.style).base_mut());
     }
 
     #[must_use]
@@ -143,7 +159,7 @@ impl Layer {
     pub fn serialize(&self) -> Value {
         let mut result = ValueObject::new();
         result.insert("id".to_owned(), Value::String(self.id().to_owned()));
-        result.insert("type".to_owned(), Value::String(self.info().name.into_owned()));
+        result.insert("type".to_owned(), Value::String(self.info().name().to_owned()));
 
         let source = self.source_id();
         if !source.is_empty() {
@@ -191,8 +207,7 @@ impl Layer {
         if held == value.as_ref().map(|(json, _)| json) {
             return;
         }
-        let mut value = value;
-        self.mutate_base(&mut |base| base.members.set(name, value.take()));
+        self.mutate_base(|base| base.members.set(name, value));
     }
 
     /// Sets the property `name` of the layer's type, or its
@@ -204,15 +219,8 @@ impl Layer {
         value: &Convertible<'_>,
         scope: Option<PropertyScope>,
     ) -> Option<Result<(), Error>> {
-        if self.parser.experimental_style
-            && name == "fill-extrusion-roof-shape"
-            && let Some(result) =
-                type_::set_experimental_roof_shape(&mut self.style, name, scope, value, &self.parser.functions)
-        {
-            return Some(result);
-        }
         if !self.parser.experimental_style {
-            let layer_kind = self.layer_type.name();
+            let layer_kind = self.style.type_name();
             let base = name.strip_suffix("-transition").unwrap_or(name);
             let blocked_layout = scope != Some(PropertyScope::Paint)
                 && ((matches!(
@@ -235,19 +243,14 @@ impl Layer {
                 ))));
             }
         }
-        if self.parser.experimental_style
-            && matches!(name, TEXT_OVERRIDE_COLORS | "text-field")
-            && let Some(result) = crate::layers::symbol_layer::set_palette_property(
-                &mut LayerStyle::slot(&mut self.style),
-                name,
-                scope,
-                value,
-                &self.parser.functions,
-            )
-        {
-            return Some(result);
-        }
-        match self.layer_type.set_property(&mut self.style, name, scope, value, &self.parser.functions) {
+        match LayerStyle::set_property_cow(
+            &mut self.style,
+            name,
+            scope,
+            value,
+            &self.parser.functions,
+            self.parser.experimental_style,
+        ) {
             Ok(()) => Some(Ok(())),
             Err(SetPropertyError::Invalid(error)) => Some(Err(error)),
             Err(SetPropertyError::Unknown) => None,
@@ -281,7 +284,7 @@ impl Layer {
                 return None;
             }
         } else if name == "filter" {
-            let reads_camera = self.layer_type.filter_reads_camera();
+            let reads_camera = self.style.schema().filter_reads_camera;
             if let Some(filter) = convert_filter_reading_camera(value, &self.parser.functions, reads_camera, &mut error)
             {
                 self.set_filter(&filter);
@@ -324,11 +327,8 @@ impl Layer {
                 return Some(Error::new(r#"visibility expressions may only use the "global-state" expression"#));
             }
 
-            // The layer may not belong to a style yet, so its global state is not
-            // available here. The style reevaluates the expression when the layer
-            // is added or changed.
             let expression: Arc<Expr> = Arc::from(parsed);
-            self.mutate_base(&mut |base| base.visibility_expression = Some(Arc::clone(&expression)));
+            self.mutate_base(|base| base.visibility_expression = Some(Arc::clone(&expression)));
             return None;
         }
 
@@ -362,14 +362,14 @@ impl Layer {
         if self.style.base().source_layer == source_layer {
             return;
         }
-        self.mutate_base(&mut |base| base.source_layer = source_layer.to_owned());
+        self.mutate_base(|base| base.source_layer = source_layer.to_owned());
     }
 
     pub fn set_source_id(&mut self, source_id: &str) {
         if self.style.base().source == source_id {
             return;
         }
-        self.mutate_base(&mut |base| base.source = source_id.to_owned());
+        self.mutate_base(|base| base.source = source_id.to_owned());
     }
 
     #[must_use]
@@ -381,7 +381,7 @@ impl Layer {
         if self.style.base().filter == *filter {
             return;
         }
-        self.mutate_base(&mut |base| base.filter = filter.clone());
+        self.mutate_base(|base| base.filter = filter.clone());
     }
 
     #[must_use]
@@ -393,22 +393,20 @@ impl Layer {
         if value == self.visibility() && self.style.base().visibility_expression.is_none() {
             return;
         }
-        self.mutate_base(&mut |base| {
+        self.mutate_base(|base| {
             base.visibility = value;
-            // Setting a constant visibility replaces any visibility expression.
             base.visibility_expression = None;
         });
     }
 
-    /// Re-evaluates the layer's visibility expression (a "visibility" layout
-    /// value using "global-state"), if any, against the given global state.
+    /// Re-evaluates the layer's visibility expression against `global_state`.
     /// Returns a warning if the expression did not evaluate to `"visible"` or
     /// `"none"`.
     pub fn reevaluate_visibility(&mut self, global_state: &GlobalStateMap) -> Option<&'static str> {
         let expression = self.style.base().visibility_expression.as_ref()?;
         let (value, warning) = evaluate_visibility_expression(expression.as_ref(), global_state);
         if value != self.style.base().visibility {
-            self.mutate_base(&mut |base| base.visibility = value);
+            self.mutate_base(|base| base.visibility = value);
         }
         warning
     }
@@ -448,18 +446,18 @@ impl Layer {
         if self.min_zoom() == min_zoom {
             return;
         }
-        self.mutate_base(&mut |base| base.min_zoom = min_zoom);
+        self.mutate_base(|base| base.min_zoom = min_zoom);
     }
 
     pub fn set_max_zoom(&mut self, max_zoom: f64) {
         if self.max_zoom() == max_zoom {
             return;
         }
-        self.mutate_base(&mut |base| base.max_zoom = max_zoom);
+        self.mutate_base(|base| base.max_zoom = max_zoom);
     }
 
     #[must_use]
-    pub fn info(&self) -> LayerTypeInfo {
+    pub fn info(&self) -> &LayerTypeInfo {
         self.style.info()
     }
 }
@@ -481,7 +479,6 @@ fn evaluate_visibility_expression(
     )
 }
 
-// Prints what tells layers apart rather than every property.
 impl std::fmt::Debug for Layer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Layer")

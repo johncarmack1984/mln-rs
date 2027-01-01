@@ -18,7 +18,8 @@ use mln_gfx::shaders::program::Program;
 use mln_gfx::{ColorMode, CullFaceMode, DepthMaskType, DrawMode};
 use mln_style::collections::VecMap;
 use mln_style::image::StyleImage;
-use mln_style::layers::Background;
+use mln_style::layers::background_layer_properties::paint_slots;
+use mln_style::layers::{Background, BackgroundPaint};
 use mln_style::range::Range;
 use mln_style::subdivision_granularity::SubdivisionGranularitySetting;
 use mln_style::tile_id::CanonicalTileID;
@@ -27,7 +28,7 @@ use crate::layers::background::programs;
 use crate::layers::background::ubo::{BackgroundPatternDrawableUBO, BackgroundPatternPropsUBO, BackgroundPropsUBO};
 use crate::layers::pattern::pattern_pixel_coord;
 use crate::layers::quads::{QUAD_RANGE, positions, quad_triangle_indices, tile_vertices};
-use crate::layers::{draped_lighting_mix, layer_lighting_mix};
+use crate::layers::{draped_lighting_mix, is_undefined, layer_lighting_mix, may_crossfade};
 
 /// What the layer keeps of a tile: its mesh, and the passes it was built
 /// for and whether with a pattern.
@@ -113,9 +114,9 @@ impl RenderBackgroundLayer {
     /// The passes a tile's draw draws in with the layer's `values`, and
     /// whether it draws a pattern: whenever `background-pattern` is set,
     /// even to a name that no image has, which draws nothing.
-    fn built_for(values: &LayerValues<Background>) -> (Passes, bool) {
+    fn built_for(values: &LayerValues) -> (Passes, bool) {
         let layer = &*values.evaluated;
-        let has_pattern = !values.transitioning.background_pattern.is_undefined();
+        let has_pattern = !is_undefined(&values.transitioning, paint_slots::BACKGROUND_PATTERN);
         (layer.render_passes, has_pattern)
     }
 
@@ -179,26 +180,25 @@ impl Layer for RenderBackgroundLayer {
     type Style = Background;
     type Input = NoTiles;
     const RETAIN_DRAWS: bool = true;
-    fn crossfades(values: &LayerValues<Background>) -> bool {
-        !values.transitioning.background_pattern.is_undefined()
-            || values.transitioning.background_pattern.has_transition()
+    fn crossfades(values: &LayerValues) -> bool {
+        may_crossfade(&values.transitioning, paint_slots::BACKGROUND_PATTERN)
     }
     type Tile = BackgroundTile;
     const TERRAIN: OnTerrain = OnTerrain::Drapes;
     const PICKS_TILES: bool = true;
 
-    fn new(_values: &LayerValues<Background>) -> Self {
+    fn new(_values: &LayerValues) -> Self {
         RenderBackgroundLayer { patterns: None, geometry: BackgroundGeometry::default() }
     }
 
     /// Keeps a tile's draw built for the passes and pattern the layer draws
     /// in this frame.
-    fn keeps(&self, cx: &TileCx<'_, '_, Self>, tile: &BackgroundTile) -> bool {
+    fn keeps(&self, cx: &TileCx<'_, '_>, tile: &BackgroundTile) -> bool {
         tile.built_for == Self::built_for(cx.values)
     }
 
     /// The shader of the color, or of the pattern.
-    fn shaders(&self, cx: &mut ShadersCx<'_, '_, Self>) {
+    fn shaders(&self, cx: &mut ShadersCx<'_, '_>) {
         let (_, has_pattern) = Self::built_for(cx.values);
         let key = cx.res.shader_key(background_program(has_pattern), Uniforms::default(), cx.projection);
         cx.add(key);
@@ -218,9 +218,9 @@ impl Layer for RenderBackgroundLayer {
         let built_for = Self::built_for(cx.values);
         let (draw_passes, has_pattern) = built_for;
         let layer = &*cx.values.evaluated;
-        let evaluated = &layer.paint;
+        let evaluated = BackgroundPaint::new(&layer.paint);
 
-        let faded = evaluated.background_pattern.faded();
+        let faded = evaluated.background_pattern().faded();
         let resolved_pattern = if has_pattern {
             let Some(cached) = patterns.as_ref() else {
                 // The pattern isn't valid: the layer draws nothing.
@@ -278,8 +278,8 @@ impl Layer for RenderBackgroundLayer {
             }
         }
 
-        let opacity = *evaluated.background_opacity.uniform();
-        let lighting_mix = layer_lighting_mix(frame, *evaluated.background_lighting_mix.uniform());
+        let opacity = evaluated.background_opacity();
+        let lighting_mix = layer_lighting_mix(frame, evaluated.background_lighting_mix());
         let group = out.main();
         if let Some((from, to, _, texsize)) = resolved_pattern {
             let crossfade = &layer.crossfade;
@@ -301,7 +301,7 @@ impl Layer for RenderBackgroundLayer {
             group.block(&props);
         } else {
             let props = BackgroundPropsUBO {
-                color: evaluated.background_color.uniform().to_premultiplied(),
+                color: evaluated.background_color().to_premultiplied(),
                 opacity,
                 lighting_mix,
                 pad2: 0.0,
@@ -314,11 +314,11 @@ impl Layer for RenderBackgroundLayer {
     /// Draws nothing where the layer is transparent, and in the opaque pass
     /// too where it is opaque, for the layers below the frame's opaque pass
     /// cutoff. Without a pattern and where it shows, it is one solid color.
-    fn evaluate(&mut self, cx: EvaluateCx<'_, Self>) -> Evaluation {
-        let evaluated = &cx.evaluated.paint;
-        let opacity = *evaluated.background_opacity.uniform();
-        let color = *evaluated.background_color.uniform();
-        let pattern = !cx.values.transitioning.background_pattern.is_undefined();
+    fn evaluate(&mut self, cx: EvaluateCx<'_>) -> Evaluation {
+        let evaluated = BackgroundPaint::new(&cx.evaluated.paint);
+        let opacity = evaluated.background_opacity();
+        let color = evaluated.background_color();
+        let pattern = !is_undefined(&cx.values.transitioning, paint_slots::BACKGROUND_PATTERN);
         let evaluation = if opacity == 0.0 {
             Evaluation::NONE
         } else if pattern || opacity < 1.0 || color.alpha() < 1.0 {
@@ -330,7 +330,7 @@ impl Layer for RenderBackgroundLayer {
         Evaluation {
             solid,
             drapes_by_zoom: opacity > 0.0 && pattern,
-            lighting_mix: draped_lighting_mix(*evaluated.background_lighting_mix.uniform()),
+            lighting_mix: draped_lighting_mix(evaluated.background_lighting_mix()),
             ..evaluation
         }
     }
@@ -338,7 +338,7 @@ impl Layer for RenderBackgroundLayer {
     /// Picks the tiles that cover the view, which the layer draws, having no
     /// source, and packs its patterns, again those whose images the style
     /// replaced.
-    fn update(&mut self, mut cx: UpdateCx<'_, '_, Self>, _tiles: &[FrameTile<'_, RenderBackgroundLayer>]) {
+    fn update(&mut self, mut cx: UpdateCx<'_, '_>, _tiles: &[FrameTile<'_, RenderBackgroundLayer>]) {
         let (state, update_parameters) = (cx.parameters.view, cx.parameters.update_parameters);
         let zoom = state.integer_zoom();
         let tiles = tile_cover(
@@ -357,8 +357,8 @@ impl Layer for RenderBackgroundLayer {
         );
         cx.pick_tiles(tiles);
 
-        let evaluated = &cx.values.evaluated.paint;
-        let faded = evaluated.background_pattern.faded();
+        let evaluated = BackgroundPaint::new(&cx.values.evaluated.paint);
+        let faded = evaluated.background_pattern().faded();
         let next_images = (!faded.to.is_empty()).then(|| {
             let from = cx.style_image(faded.from.id(), mln_engine::image::ImageType::Pattern).cloned();
             let to = cx.style_image(faded.to.id(), mln_engine::image::ImageType::Pattern).cloned();

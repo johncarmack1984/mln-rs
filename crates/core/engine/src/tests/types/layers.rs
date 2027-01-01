@@ -21,10 +21,13 @@ use mln_style::error::Error;
 use mln_style::expression::functions::RegisterError;
 use mln_style::expression::{Dependency, EvaluationContext};
 use mln_style::feature::GeometryTileFeature;
-use mln_style::layer::{PaintSet, StyleLayerType};
+use mln_style::layer::StyleLayerType;
 use mln_style::layers::{
-    Background, Circle, ColorRelief, Fill, FillExtrusion, Heatmap, Hillshade, Line, Raster, Symbol,
+    Background, BackgroundPaint, Circle, ColorRelief, Fill, FillExtrusion, FillPaint, Heatmap, Hillshade,
+    HillshadePaint, Line, LinePaint, Raster, RasterPaint, Symbol, background_layer_properties, fill_layer_properties,
+    symbol_layer_properties,
 };
+use mln_style::property::{EvaluatedProperties, TransitioningProperties};
 use mln_style::range::Range;
 use mln_style::types::{HillshadeIlluminationAnchorType, LayerBlendType, TranslateAnchorType};
 
@@ -155,39 +158,36 @@ fn square_of(res: &mut Resources<'_>, shader: ShaderKey) -> Mesh {
 /// A geometry layer type whose render half the tests give: how its layers
 /// meet terrain and turn with the map, and the binders of its data-driven
 /// paint values, which feature state rewrites.
-pub(crate) trait TestGeometry: StyleLayerType + Sized {
-    type Binders: PaintBinders<Paint = <Self::PaintProperties as PaintSet>::PossiblyEvaluated>;
+pub(crate) trait TestGeometry: StyleLayerType + Default + Sized {
+    type Binders: PaintBinders;
     const TERRAIN: OnTerrain = OnTerrain::Flat;
     const VOLUME: bool = false;
     const DRAWS_HEIGHTS: bool = false;
 
     /// The pattern that `layer` draws with, an image its layout waits for.
-    fn pattern(_layer: &EvaluatedLayer<Self>) -> Option<String> {
+    fn pattern(_layer: &EvaluatedLayer) -> Option<String> {
         None
     }
 
     /// Whether the layer draws by the map's bearing with `paint`.
-    fn drapes_by_bearing(_paint: &<Self::PaintProperties as PaintSet>::PossiblyEvaluated) -> bool {
+    fn drapes_by_bearing(_paint: &EvaluatedProperties) -> bool {
         false
     }
 
     /// Whether the layer draws a drape by the map's zoom beyond its evaluated
     /// paint properties.
-    fn drapes_by_zoom(
-        _transitioning: &<Self::PaintProperties as PaintSet>::Transitioning,
-        _paint: &<Self::PaintProperties as PaintSet>::PossiblyEvaluated,
-    ) -> bool {
+    fn drapes_by_zoom(_transitioning: &TransitioningProperties, _paint: &EvaluatedProperties) -> bool {
         true
     }
 
     /// How the layer composites onto the frame with `paint`, as a layer of
     /// a layer opacity or blend does: `None` where it draws onto the frame.
-    fn composite(_paint: &<Self::PaintProperties as PaintSet>::PossiblyEvaluated) -> Option<Composite> {
+    fn composite(_paint: &EvaluatedProperties) -> Option<Composite> {
         None
     }
 
     /// Whether a layout of `group` may ask for glyphs or images.
-    fn needs_resources(group: &[Arc<EvaluatedLayer<Self>>]) -> bool {
+    fn needs_resources(group: &[Arc<EvaluatedLayer>]) -> bool {
         group.iter().any(|layer| Self::pattern(layer).is_some())
     }
 
@@ -196,7 +196,7 @@ pub(crate) trait TestGeometry: StyleLayerType + Sized {
 
     /// Asks for what `feature`, which the layout selects, draws with but
     /// the group's pattern.
-    fn need(_cx: &mut LayoutCx<'_, Self>, _feature: &dyn GeometryTileFeature) {}
+    fn need(_cx: &mut LayoutCx<'_>, _feature: &dyn GeometryTileFeature) {}
 }
 
 pub(crate) use binders::{
@@ -209,48 +209,42 @@ pub(crate) use binders::{
 #[expect(dead_code, reason = "the binders' draws, which the tests' layers don't make")]
 mod binders {
     use mln_style::color::Color;
-    use mln_style::layers::circle_layer_properties::CirclePaintProperties;
-    use mln_style::layers::fill_extrusion_layer_properties::FillExtrusionPaintProperties;
-    use mln_style::layers::fill_layer_properties::FillPaintProperties;
-    use mln_style::layers::heatmap_layer_properties::HeatmapPaintProperties;
-    use mln_style::layers::line_layer_properties::LinePaintProperties;
-    use mln_style::layers::symbol_layer_properties::SymbolPaintProperties;
-    use mln_style::property::stage::PossiblyEvaluated;
+    use mln_style::layers::{CirclePaint, FillExtrusionPaint, FillPaint, HeatmapPaint, LinePaint, SymbolPaint};
 
     use crate::layer::paint_property_binder::PaintPropertyBinder;
 
     crate::paint_property_binders!(
-        pub struct TestFillBinders for FillPaintProperties<PossiblyEvaluated> {
+        pub struct TestFillBinders for FillPaint {
             fill_color: PaintPropertyBinder<Color> => ["color"],
         }
     );
 
     crate::paint_property_binders!(
-        pub struct TestLineBinders for LinePaintProperties<PossiblyEvaluated> {
+        pub struct TestLineBinders for LinePaint {
             line_color: PaintPropertyBinder<Color> => ["color"],
         }
     );
 
     crate::paint_property_binders!(
-        pub struct TestCircleBinders for CirclePaintProperties<PossiblyEvaluated> {
+        pub struct TestCircleBinders for CirclePaint {
             circle_color: PaintPropertyBinder<Color> => ["color"],
         }
     );
 
     crate::paint_property_binders!(
-        pub struct TestHeatmapBinders for HeatmapPaintProperties<PossiblyEvaluated> {
+        pub struct TestHeatmapBinders for HeatmapPaint {
             heatmap_weight: PaintPropertyBinder<f32> => ["weight"],
         }
     );
 
     crate::paint_property_binders!(
-        pub struct TestFillExtrusionBinders for FillExtrusionPaintProperties<PossiblyEvaluated> {
+        pub struct TestFillExtrusionBinders for FillExtrusionPaint {
             fill_extrusion_color: PaintPropertyBinder<Color> => ["color"],
         }
     );
 
     crate::paint_property_binders!(
-        pub struct TestSymbolBinders for SymbolPaintProperties<PossiblyEvaluated> {
+        pub struct TestSymbolBinders for SymbolPaint {
             text_color: PaintPropertyBinder<Color> => ["color"],
         }
     );
@@ -260,25 +254,26 @@ impl TestGeometry for Fill {
     type Binders = TestFillBinders;
     const TERRAIN: OnTerrain = OnTerrain::Drapes;
 
-    fn pattern(layer: &EvaluatedLayer<Self>) -> Option<String> {
-        let pattern = layer.paint.fill_pattern.faded().to.id();
+    fn pattern(layer: &EvaluatedLayer) -> Option<String> {
+        let pattern = FillPaint::new(&layer.paint).fill_pattern().faded().to.id();
         (!pattern.is_empty()).then(|| pattern.to_owned())
     }
 
-    fn drapes_by_zoom(
-        transitioning: &<Self::PaintProperties as PaintSet>::Transitioning,
-        paint: &<Self::PaintProperties as PaintSet>::PossiblyEvaluated,
-    ) -> bool {
-        !transitioning.fill_pattern.is_undefined()
-            || *paint.fill_translate.uniform() != [0.0, 0.0]
-            || (paint.fill_color.dependencies()
-                | paint.fill_outline_color.dependencies()
-                | paint.fill_opacity.dependencies())
+    fn drapes_by_zoom(transitioning: &TransitioningProperties, paint: &EvaluatedProperties) -> bool {
+        let paint = FillPaint::new(paint);
+        transitioning
+            .get(fill_layer_properties::paint_slots::FILL_PATTERN)
+            .is_some_and(|pattern| !pattern.is_undefined())
+            || paint.fill_translate() != [0.0, 0.0]
+            || (paint.fill_color().dependencies()
+                | paint.fill_outline_color().dependencies()
+                | paint.fill_opacity().dependencies())
             .intersects(Dependency::ZOOM)
     }
 
-    fn composite(paint: &<Self::PaintProperties as PaintSet>::PossiblyEvaluated) -> Option<Composite> {
-        Composite::of(*paint.fill_layer_opacity.uniform(), *paint.fill_layer_blend.uniform())
+    fn composite(paint: &EvaluatedProperties) -> Option<Composite> {
+        let paint = FillPaint::new(paint);
+        Composite::of(paint.fill_layer_opacity(), paint.fill_layer_blend())
     }
 }
 
@@ -288,9 +283,9 @@ impl TestGeometry for Line {
     const TERRAIN: OnTerrain = OnTerrain::Drapes;
 
     /// A line translated in the viewport turns with the map.
-    fn drapes_by_bearing(paint: &<Self::PaintProperties as PaintSet>::PossiblyEvaluated) -> bool {
-        *paint.line_translate_anchor.uniform() == TranslateAnchorType::Viewport
-            && *paint.line_translate.uniform() != [0.0, 0.0]
+    fn drapes_by_bearing(paint: &EvaluatedProperties) -> bool {
+        let paint = LinePaint::new(paint);
+        paint.line_translate_anchor() == TranslateAnchorType::Viewport && paint.line_translate() != [0.0, 0.0]
     }
 }
 
@@ -316,20 +311,21 @@ impl TestGeometry for Symbol {
     type Binders = TestSymbolBinders;
     const PLACES: bool = true;
 
-    fn needs_resources(_group: &[Arc<EvaluatedLayer<Self>>]) -> bool {
+    fn needs_resources(_group: &[Arc<EvaluatedLayer>]) -> bool {
         true
     }
 
     /// Asks for the glyphs of the feature's text, in the stack of its
     /// section or of `text-font`, the images of its text's image sections,
     /// and its icon, as the leader's layout evaluates them.
-    fn need(cx: &mut LayoutCx<'_, Self>, feature: &dyn GeometryTileFeature) {
-        let layout = cx.layers()[0].style.layout.evaluate(&cx.parameters());
+    fn need(cx: &mut LayoutCx<'_>, feature: &dyn GeometryTileFeature) {
+        let layout = cx.layers()[0].style.evaluate_layout(&cx.parameters());
+        let layout = symbol_layer_properties::SymbolLayout::new(&layout);
         let context = EvaluationContext::with_zoom_feature(cx.zoom(), Some(feature))
             .with_available_images(Some(cx.available_images()))
             .with_unavailable_images(Some(cx.unavailable_images()));
-        let text = layout.text_field.evaluate(&context);
-        let font_stack: Vec<String> = layout.text_font.evaluate(&context);
+        let text = layout.text_field().evaluate(&context);
+        let font_stack: Vec<String> = layout.text_font().evaluate(&context);
         for section in &text.sections {
             if let Some(image) = &section.image {
                 if !image.is_empty() {
@@ -341,7 +337,7 @@ impl TestGeometry for Symbol {
             let ids = section.text.chars().filter_map(GlyphID::from_char);
             cx.glyphs().record_pbf_glyphs(&stack, 0, ids);
         }
-        let icon = layout.icon_image.evaluate(&context);
+        let icon = layout.icon_image().evaluate(&context);
         if !icon.is_empty() {
             cx.need_image(icon.id(), ImageType::Icon);
         }
@@ -384,14 +380,14 @@ pub(crate) struct TestLayout<S> {
     style: PhantomData<fn() -> S>,
 }
 
-impl<S: TestGeometry> Layout<S> for TestLayout<S> {
+impl<S: TestGeometry> Layout for TestLayout<S> {
     type Bucket = TestBucket<S::Binders>;
 
-    fn needs_resources(group: &[Arc<EvaluatedLayer<S>>]) -> bool {
+    fn needs_resources(group: &[Arc<EvaluatedLayer>]) -> bool {
         S::needs_resources(group)
     }
 
-    fn new(cx: &mut LayoutCx<'_, S>) -> Result<Self, Error> {
+    fn new(cx: &mut LayoutCx<'_>) -> Result<Self, Error> {
         for layer in cx.layers() {
             if let Some(pattern) = S::pattern(layer) {
                 cx.need_image(&pattern, ImageType::Pattern);
@@ -413,7 +409,7 @@ impl<S: TestGeometry> Layout<S> for TestLayout<S> {
         Ok(TestLayout { features, style: PhantomData })
     }
 
-    fn build(self, cx: &mut BuildCx<'_, S>) -> Result<Option<Self::Bucket>, Error> {
+    fn build(self, cx: &mut BuildCx<'_>) -> Result<Option<Self::Bucket>, Error> {
         let source_layer = cx.source_layer()?;
         let mut bucket = TestBucket {
             vertices: GeometryVec::default(),
@@ -457,11 +453,11 @@ impl<S: TestGeometry> Layer for TestFeatures<S> {
     const DRAWS_HEIGHTS: bool = S::DRAWS_HEIGHTS;
     const PLACES: bool = S::PLACES;
 
-    fn new(_values: &LayerValues<S>) -> Self {
+    fn new(_values: &LayerValues) -> Self {
         TestFeatures(PhantomData)
     }
 
-    fn evaluate(&mut self, cx: EvaluateCx<'_, Self>) -> Evaluation {
+    fn evaluate(&mut self, cx: EvaluateCx<'_>) -> Evaluation {
         Evaluation {
             drapes_by_bearing: S::drapes_by_bearing(&cx.evaluated.paint),
             drapes_by_zoom: S::drapes_by_zoom(&cx.values.transitioning, &cx.evaluated.paint),
@@ -471,7 +467,7 @@ impl<S: TestGeometry> Layer for TestFeatures<S> {
 
     fn tile(
         &mut self,
-        cx: &mut TileCx<'_, '_, Self>,
+        cx: &mut TileCx<'_, '_>,
         _tile: FrameTile<'_, Self>,
         data: TileData<'_, Self>,
         _previous: Option<Mesh>,
@@ -516,22 +512,23 @@ impl Layer for TestRaster {
     type Tile = Mesh;
     const TERRAIN: OnTerrain = OnTerrain::Drapes;
 
-    fn new(_values: &LayerValues<Raster>) -> Self {
+    fn new(_values: &LayerValues) -> Self {
         TestRaster
     }
 
     /// The style's `raster-fade-duration`, as the raster layer type fades.
-    fn tile_fade(values: &EvaluatedLayer<Raster>) -> std::time::Duration {
-        std::time::Duration::from_secs_f64(f64::from(values.paint.raster_fade_duration.uniform().max(0.0)) / 1000.0)
+    fn tile_fade(values: &EvaluatedLayer) -> std::time::Duration {
+        let duration = RasterPaint::new(&values.paint).raster_fade_duration();
+        std::time::Duration::from_secs_f64(f64::from(duration.max(0.0)) / 1000.0)
     }
 
-    fn evaluate(&mut self, _cx: EvaluateCx<'_, Self>) -> Evaluation {
+    fn evaluate(&mut self, _cx: EvaluateCx<'_>) -> Evaluation {
         Evaluation { drapes_by_zoom: false, ..Evaluation::TRANSLUCENT }
     }
 
     fn tile(
         &mut self,
-        cx: &mut TileCx<'_, '_, Self>,
+        cx: &mut TileCx<'_, '_>,
         _tile: FrameTile<'_, Self>,
         _data: TileData<'_, Self>,
         _previous: Option<Mesh>,
@@ -546,18 +543,18 @@ impl Layer for TestRaster {
 }
 
 /// A raster-dem layer type whose render half the tests give.
-pub(crate) trait TestDemStyle: StyleLayerType + Sized {
+pub(crate) trait TestDemStyle: StyleLayerType + Default + Sized {
     /// Whether the terrain's surface shades the layer's drapes by the map's
     /// bearing with `layer`'s values.
-    fn lit_by_bearing(_layer: &EvaluatedLayer<Self>) -> bool {
+    fn lit_by_bearing(_layer: &EvaluatedLayer) -> bool {
         false
     }
 }
 
 /// A hillshade lit from the viewport.
 impl TestDemStyle for Hillshade {
-    fn lit_by_bearing(layer: &EvaluatedLayer<Self>) -> bool {
-        *layer.paint.hillshade_illumination_anchor.uniform() == HillshadeIlluminationAnchorType::Viewport
+    fn lit_by_bearing(layer: &EvaluatedLayer) -> bool {
+        HillshadePaint::new(&layer.paint).hillshade_illumination_anchor() == HillshadeIlluminationAnchorType::Viewport
     }
 }
 
@@ -582,15 +579,15 @@ impl<S: TestDemStyle> Layer for TestDem<S> {
     type Tile = Mesh;
     const TERRAIN: OnTerrain = OnTerrain::Drapes;
 
-    fn new(_values: &LayerValues<S>) -> Self {
+    fn new(_values: &LayerValues) -> Self {
         TestDem(PhantomData, TestSurfaceShading)
     }
 
-    fn surface_shading(&mut self, values: &LayerValues<S>, _frame: &LayerFrame<'_>) -> Option<&mut dyn SurfaceShading> {
+    fn surface_shading(&mut self, values: &LayerValues, _frame: &LayerFrame<'_>) -> Option<&mut dyn SurfaceShading> {
         if S::lit_by_bearing(&values.evaluated) { Some(&mut self.1) } else { None }
     }
 
-    fn evaluate(&mut self, cx: EvaluateCx<'_, Self>) -> Evaluation {
+    fn evaluate(&mut self, cx: EvaluateCx<'_>) -> Evaluation {
         Evaluation {
             drapes_by_bearing: S::lit_by_bearing(cx.evaluated),
             drapes_by_zoom: false,
@@ -600,7 +597,7 @@ impl<S: TestDemStyle> Layer for TestDem<S> {
 
     fn tile(
         &mut self,
-        cx: &mut TileCx<'_, '_, Self>,
+        cx: &mut TileCx<'_, '_>,
         _tile: FrameTile<'_, Self>,
         dem: TileData<'_, Self>,
         _previous: Option<Mesh>,
@@ -633,24 +630,30 @@ impl Layer for TestBackground {
     const TERRAIN: OnTerrain = OnTerrain::Drapes;
     const PICKS_TILES: bool = true;
 
-    fn crossfades(values: &LayerValues<Background>) -> bool {
-        !values.transitioning.background_pattern.is_undefined()
-            || values.transitioning.background_pattern.has_transition()
+    fn crossfades(values: &LayerValues) -> bool {
+        values
+            .transitioning
+            .get(background_layer_properties::paint_slots::BACKGROUND_PATTERN)
+            .is_some_and(|pattern| !pattern.is_undefined() || pattern.has_transition())
     }
 
-    fn new(_values: &LayerValues<Background>) -> Self {
+    fn new(_values: &LayerValues) -> Self {
         TestBackground
     }
 
-    fn evaluate(&mut self, cx: EvaluateCx<'_, Self>) -> Evaluation {
-        if *cx.evaluated.paint.background_opacity.uniform() == 0.0 {
+    fn evaluate(&mut self, cx: EvaluateCx<'_>) -> Evaluation {
+        if BackgroundPaint::new(&cx.evaluated.paint).background_opacity() == 0.0 {
             return Evaluation::NONE;
         }
-        let pattern = !cx.values.transitioning.background_pattern.is_undefined();
+        let pattern = cx
+            .values
+            .transitioning
+            .get(background_layer_properties::paint_slots::BACKGROUND_PATTERN)
+            .is_some_and(|pattern| !pattern.is_undefined());
         Evaluation { drapes_by_zoom: pattern, ..Evaluation::TRANSLUCENT }
     }
 
-    fn update(&mut self, mut cx: UpdateCx<'_, '_, Self>, _tiles: &[FrameTile<'_, Self>]) {
+    fn update(&mut self, mut cx: UpdateCx<'_, '_>, _tiles: &[FrameTile<'_, Self>]) {
         let (view, update) = (cx.parameters.view, cx.parameters.update_parameters);
         let zoom = view.integer_zoom();
         let tiles = tile_cover(
@@ -669,7 +672,7 @@ impl Layer for TestBackground {
         cx.pick_tiles(tiles);
     }
 
-    fn shaders(&self, cx: &mut ShadersCx<'_, '_, Self>) {
+    fn shaders(&self, cx: &mut ShadersCx<'_, '_>) {
         let key = background_shader(&mut cx.res, cx.base, cx.projection);
         cx.add(key);
     }
@@ -685,7 +688,7 @@ impl Layer for TestBackground {
         }
         push_draws(cx, &picked, out);
         // Below full opacity, it composites, as a layer of a layer opacity does.
-        let opacity = *cx.values.evaluated.paint.background_opacity.uniform();
+        let opacity = BackgroundPaint::new(&cx.values.evaluated.paint).background_opacity();
         out.main().composite(Composite::of(opacity, LayerBlendType::Normal));
     }
 }

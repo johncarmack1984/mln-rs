@@ -28,7 +28,7 @@ use mln_gfx::texture2d::SamplerState;
 use mln_gfx::types::{TextureFilterType, TextureWrapType};
 use mln_gfx::{ColorMode, CullFaceMode, DrawMode};
 use mln_style::hash::HashMap;
-use mln_style::layers::Raster;
+use mln_style::layers::{Raster, RasterPaint};
 use mln_style::types::{RasterResamplingType, ResamplingType};
 
 use crate::layers::quads::{MaskedTileGeometry, TileGeometry};
@@ -107,26 +107,26 @@ impl RenderRasterLayer {
 
     /// How the draws of the layer of `values` composite onto the frame: as
     /// one surface, for a `raster-layer-blend` other than `normal`.
-    fn composite(values: &EvaluatedLayer<Raster>) -> Option<Composite> {
-        Composite::of(1.0, *values.paint.raster_layer_blend.uniform())
+    fn composite(values: &EvaluatedLayer) -> Option<Composite> {
+        Composite::of(1.0, RasterPaint::new(&values.paint).raster_layer_blend())
     }
 
     /// Whether the layer of `values` draws opaque images opaque: at full
     /// opacity, straight onto the frame rather than through a layer
     /// composite, which a layer draws only in the translucent pass.
-    fn draws_opaque(values: &EvaluatedLayer<Raster>) -> bool {
-        *values.paint.raster_opacity.uniform() >= 1.0 && Self::composite(values).is_none()
+    fn draws_opaque(values: &EvaluatedLayer) -> bool {
+        RasterPaint::new(&values.paint).raster_opacity() >= 1.0 && Self::composite(values).is_none()
     }
 
     /// Whether any color adjustment property of `values` differs from
     /// identity.
-    fn color_adjusted(values: &EvaluatedLayer<Raster>) -> bool {
-        let paint = &values.paint;
-        *paint.raster_hue_rotate.uniform() != 0.0
-            || *paint.raster_saturation.uniform() != 0.0
-            || *paint.raster_contrast.uniform() != 0.0
-            || *paint.raster_brightness_min.uniform() != 0.0
-            || *paint.raster_brightness_max.uniform() != 1.0
+    fn color_adjusted(values: &EvaluatedLayer) -> bool {
+        let paint = RasterPaint::new(&values.paint);
+        paint.raster_hue_rotate() != 0.0
+            || paint.raster_saturation() != 0.0
+            || paint.raster_contrast() != 0.0
+            || paint.raster_brightness_min() != 0.0
+            || paint.raster_brightness_max() != 1.0
     }
 
     /// The sampler of the layer's tile textures for the evaluated
@@ -135,11 +135,11 @@ impl RenderRasterLayer {
     /// pitch, or smaller than its texture, doesn't alias. A nearest one reads
     /// their first level only, as a sampler's one filter is its minifying
     /// one too.
-    fn sampler_state(values: &LayerValues<Raster>, mipmapped: bool) -> SamplerState {
-        let evaluated = &values.evaluated.paint;
+    fn sampler_state(values: &LayerValues, mipmapped: bool) -> SamplerState {
+        let evaluated = RasterPaint::new(&values.evaluated.paint);
         // Either property asking for Nearest draws Nearest.
-        let nearest = *evaluated.raster_resampling.uniform() == RasterResamplingType::Nearest
-            || *evaluated.resampling.uniform() == ResamplingType::Nearest;
+        let nearest = evaluated.raster_resampling() == RasterResamplingType::Nearest
+            || evaluated.resampling() == ResamplingType::Nearest;
         SamplerState {
             filter: if nearest { TextureFilterType::Nearest } else { TextureFilterType::Linear },
             wrap_u: TextureWrapType::Clamp,
@@ -200,17 +200,17 @@ impl RenderRasterLayer {
     /// Gives the frame's draws of the layer of `values`, in `group`, what
     /// they share: how they composite, and their block, which puts their
     /// vertices on `quad`.
-    fn share_frame_draws(values: &LayerValues<Raster>, frame: &LayerFrame<'_>, group: &mut Group, quad: &ImageQuad) {
+    fn share_frame_draws(values: &LayerValues, frame: &LayerFrame<'_>, group: &mut Group, quad: &ImageQuad) {
         let composite = Self::composite(&values.evaluated);
-        let evaluated = &values.evaluated.paint;
+        let evaluated = RasterPaint::new(&values.evaluated.paint);
         let props = RasterEvaluatedPropsUBO {
-            spin_weights: spin_weights(*evaluated.raster_hue_rotate.uniform()),
-            opacity: *evaluated.raster_opacity.uniform(),
-            brightness_low: *evaluated.raster_brightness_min.uniform(),
-            brightness_high: *evaluated.raster_brightness_max.uniform(),
-            saturation_factor: saturation_factor(*evaluated.raster_saturation.uniform()),
-            contrast_factor: contrast_factor(*evaluated.raster_contrast.uniform()),
-            lighting_mix: layer_lighting_mix(frame, *evaluated.raster_lighting_mix.uniform()),
+            spin_weights: spin_weights(evaluated.raster_hue_rotate()),
+            opacity: evaluated.raster_opacity(),
+            brightness_low: evaluated.raster_brightness_min(),
+            brightness_high: evaluated.raster_brightness_max(),
+            saturation_factor: saturation_factor(evaluated.raster_saturation()),
+            contrast_factor: contrast_factor(evaluated.raster_contrast()),
+            lighting_mix: layer_lighting_mix(frame, evaluated.raster_lighting_mix()),
             pad2: 0.0,
             pad3: 0.0,
             coords_top: quad.coords_top,
@@ -327,33 +327,33 @@ impl Layer for RenderRasterLayer {
     const TERRAIN: OnTerrain = OnTerrain::Drapes;
     const RETAIN_DRAWS: bool = true;
 
-    fn new(_values: &LayerValues<Raster>) -> Self {
+    fn new(_values: &LayerValues) -> Self {
         RenderRasterLayer { geometry: MaskedTileGeometry::new(), parent_textures: HashMap::default() }
     }
 
-    fn tile_fade(values: &EvaluatedLayer<Raster>) -> Duration {
-        let milliseconds = f64::from(values.paint.raster_fade_duration.uniform().max(0.0));
+    fn tile_fade(values: &EvaluatedLayer) -> Duration {
+        let milliseconds = f64::from(RasterPaint::new(&values.paint).raster_fade_duration().max(0.0));
         Duration::try_from_secs_f64(milliseconds / 1000.0).unwrap_or(Duration::MAX)
     }
 
     /// The layer may draw in the opaque pass where it draws opaque images
     /// opaque ([`draws_opaque`](Self::draws_opaque)): each draw of an image
     /// with a transparent texel still blends in the translucent pass.
-    fn evaluate(&mut self, cx: EvaluateCx<'_, Self>) -> Evaluation {
+    fn evaluate(&mut self, cx: EvaluateCx<'_>) -> Evaluation {
         let evaluated = &*cx.evaluated;
-        if *evaluated.paint.raster_opacity.uniform() <= 0.0 {
+        if RasterPaint::new(&evaluated.paint).raster_opacity() <= 0.0 {
             return Evaluation::NONE;
         }
         let evaluation = if Self::draws_opaque(evaluated) { Evaluation::OPAQUE } else { Evaluation::TRANSLUCENT };
         Evaluation {
             drapes_by_zoom: false,
-            lighting_mix: draped_lighting_mix(*evaluated.paint.raster_lighting_mix.uniform()),
+            lighting_mix: draped_lighting_mix(RasterPaint::new(&evaluated.paint).raster_lighting_mix()),
             ..evaluation
         }
     }
 
     /// The images' shader.
-    fn shaders(&self, cx: &mut ShadersCx<'_, '_, Self>) {
+    fn shaders(&self, cx: &mut ShadersCx<'_, '_>) {
         let mut key = cx.res.shader_key(&programs::RASTER, Uniforms::default(), cx.projection);
         if Self::color_adjusted(&cx.values.evaluated) {
             key = key.with_define(programs::RASTER_COLOR_ADJUST);
@@ -372,7 +372,7 @@ impl Layer for RenderRasterLayer {
     /// image that has no mesh yet.
     fn tile(
         &mut self,
-        cx: &mut TileCx<'_, '_, Self>,
+        cx: &mut TileCx<'_, '_>,
         tile: FrameTile<'_, RenderRasterLayer>,
         data: TileData<'_, RenderRasterLayer>,
         previous: Option<ImageDraw>,

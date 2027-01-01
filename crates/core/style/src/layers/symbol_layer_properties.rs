@@ -4,7 +4,11 @@
 use crate::color::Color;
 use crate::expression::{Formatted, Image};
 use crate::padding::Padding;
-use crate::property::stage::{PropertySet, Stage, Transitionable, Unevaluated};
+use crate::property::{
+    ConstDefault, DataDriven, EnumVecView, EvaluatedProperties, LayoutValues,
+    PaintValues, PropMapView, PropValue, PropertyFlags, PropertySetSchema, PropertySpec,
+    Scalar, ValueKind,
+};
 use crate::types::{
     AlignmentType, IconOverlapType, IconTextFitType, SymbolAnchorType,
     SymbolHeightAnchorType, SymbolPlacementType, SymbolZOrderType, TextJustifyType,
@@ -12,157 +16,1266 @@ use crate::types::{
     TextVariableAnchorType, TextWritingModeType, TranslateAnchorType,
     VariableAnchorOffsetCollection,
 };
-/// The layout properties of a symbol layer.
-#[derive(Clone, Debug, Default, PartialEq, PropertySet)]
-#[property_set(layout, crate = crate)]
-pub struct SymbolLayoutProperties<S: Stage = Unevaluated> {
-    #[property(default = false)]
-    pub icon_allow_overlap: S::Of<bool>,
-    #[property(data_driven, default = SymbolAnchorType::Center)]
-    pub icon_anchor: S::Of<SymbolAnchorType>,
-    #[property(default = false)]
-    pub icon_ignore_placement: S::Of<bool>,
-    #[property(data_driven, tokens, default = Image::default())]
-    pub icon_image: S::Of<Image>,
-    #[property(default = false)]
-    pub icon_keep_upright: S::Of<bool>,
-    #[property(data_driven, default = [0.0_f32, 0.0_f32])]
-    pub icon_offset: S::Of<[f32; 2]>,
-    #[property(default = false)]
-    pub icon_optional: S::Of<bool>,
-    #[property(default = IconOverlapType::Undefined)]
-    pub icon_overlap: S::Of<IconOverlapType>,
-    #[property(data_driven, default = Padding::uniform(2.0_f32))]
-    pub icon_padding: S::Of<Padding>,
-    #[property(default = AlignmentType::Auto)]
-    pub icon_pitch_alignment: S::Of<AlignmentType>,
-    #[property(data_driven, default = 0.0_f32)]
-    pub icon_rotate: S::Of<f32>,
-    #[property(data_driven, default = AlignmentType::Auto)]
-    pub icon_rotation_alignment: S::Of<AlignmentType>,
-    #[property(data_driven, default = 1.0_f32)]
-    pub icon_size: S::Of<f32>,
-    #[property(default = IconTextFitType::None)]
-    pub icon_text_fit: S::Of<IconTextFitType>,
-    #[property(default = [0.0_f32, 0.0_f32, 0.0_f32, 0.0_f32])]
-    pub icon_text_fit_padding: S::Of<[f32; 4]>,
-    #[property(
-        name = "org.maplibre.mlnrs:symbol-collision-groups",
-        default = vec!["default".to_owned()]
-    )]
-    pub symbol_collision_groups: S::Unevaluated<Vec<String>>,
-    #[property(
-        name = "org.maplibre.mlnrs:text-language",
-        data_driven,
-        default = String::new()
-    )]
-    pub text_language: S::Of<String>,
-    #[property(default = false)]
-    pub symbol_avoid_edges: S::Of<bool>,
-    #[property(default = SymbolHeightAnchorType::Ground)]
-    pub symbol_height_anchor: S::Of<SymbolHeightAnchorType>,
-    #[property(data_driven, default = 0.0_f32)]
-    pub symbol_height_offset: S::Of<f32>,
-    #[property(default = SymbolPlacementType::Point)]
-    pub symbol_placement: S::Of<SymbolPlacementType>,
-    #[property(data_driven, interpolated = false, default = 0.0_f32)]
-    pub symbol_sort_key: S::Of<f32>,
-    #[property(default = 250.0_f32)]
-    pub symbol_spacing: S::Of<f32>,
-    #[property(default = SymbolZOrderType::Auto)]
-    pub symbol_z_order: S::Of<SymbolZOrderType>,
-    #[property(default = false)]
-    pub text_allow_overlap: S::Of<bool>,
-    #[property(data_driven, default = SymbolAnchorType::Center)]
-    pub text_anchor: S::Of<SymbolAnchorType>,
-    #[property(data_driven, tokens, default = Formatted::default())]
-    pub text_field: S::Of<Formatted>,
-    #[property(
-        data_driven,
-        default = vec!["Open Sans Regular".to_owned(),
-        "Arial Unicode MS Regular".to_owned()]
-    )]
-    pub text_font: S::Of<Vec<String>>,
-    #[property(default = false)]
-    pub text_ignore_placement: S::Of<bool>,
-    #[property(data_driven, default = TextJustifyType::Center)]
-    pub text_justify: S::Of<TextJustifyType>,
-    #[property(default = true)]
-    pub text_keep_upright: S::Of<bool>,
-    #[property(data_driven, default = 0.0_f32)]
-    pub text_letter_spacing: S::Of<f32>,
-    #[property(default = 1.2_f32)]
-    pub text_line_height: S::Of<f32>,
-    #[property(default = 45.0_f32)]
-    pub text_max_angle: S::Of<f32>,
-    #[property(data_driven, default = 10.0_f32)]
-    pub text_max_width: S::Of<f32>,
-    #[property(data_driven, default = [0.0_f32, 0.0_f32])]
-    pub text_offset: S::Of<[f32; 2]>,
-    #[property(default = false)]
-    pub text_optional: S::Of<bool>,
-    #[property(default = TextOverlapType::Undefined)]
-    pub text_overlap: S::Of<TextOverlapType>,
-    #[property(default = 2.0_f32)]
-    pub text_padding: S::Of<f32>,
-    #[property(default = AlignmentType::Auto)]
-    pub text_pitch_alignment: S::Of<AlignmentType>,
-    #[property(data_driven, default = 0.0_f32)]
-    pub text_radial_offset: S::Of<f32>,
-    #[property(data_driven, default = 0.0_f32)]
-    pub text_rotate: S::Of<f32>,
-    #[property(default = TextRotationAlignmentType::Auto)]
-    pub text_rotation_alignment: S::Of<TextRotationAlignmentType>,
-    #[property(data_driven, default = 16.0_f32)]
-    pub text_size: S::Of<f32>,
-    #[property(data_driven, default = TextTransformType::None)]
-    pub text_transform: S::Of<TextTransformType>,
-    #[property(default = Vec::new())]
-    pub text_variable_anchor: S::Of<Vec<TextVariableAnchorType>>,
-    #[property(data_driven, default = VariableAnchorOffsetCollection::default())]
-    pub text_variable_anchor_offset: S::Of<VariableAnchorOffsetCollection>,
-    #[property(default = Vec::new())]
-    pub text_writing_mode: S::Of<Vec<TextWritingModeType>>,
+pub mod layout_slots {
+    pub const ICON_ALLOW_OVERLAP: usize = 0;
+    pub const ICON_ANCHOR: usize = 1;
+    pub const ICON_IGNORE_PLACEMENT: usize = 2;
+    pub const ICON_IMAGE: usize = 3;
+    pub const ICON_KEEP_UPRIGHT: usize = 4;
+    pub const ICON_OFFSET: usize = 5;
+    pub const ICON_OPTIONAL: usize = 6;
+    pub const ICON_OVERLAP: usize = 7;
+    pub const ICON_PADDING: usize = 8;
+    pub const ICON_PITCH_ALIGNMENT: usize = 9;
+    pub const ICON_ROTATE: usize = 10;
+    pub const ICON_ROTATION_ALIGNMENT: usize = 11;
+    pub const ICON_SIZE: usize = 12;
+    pub const ICON_TEXT_FIT: usize = 13;
+    pub const ICON_TEXT_FIT_PADDING: usize = 14;
+    pub const SYMBOL_COLLISION_GROUPS: usize = 15;
+    pub const TEXT_LANGUAGE: usize = 16;
+    pub const SYMBOL_AVOID_EDGES: usize = 17;
+    pub const SYMBOL_HEIGHT_ANCHOR: usize = 18;
+    pub const SYMBOL_HEIGHT_OFFSET: usize = 19;
+    pub const SYMBOL_PLACEMENT: usize = 20;
+    pub const SYMBOL_SORT_KEY: usize = 21;
+    pub const SYMBOL_SPACING: usize = 22;
+    pub const SYMBOL_Z_ORDER: usize = 23;
+    pub const TEXT_ALLOW_OVERLAP: usize = 24;
+    pub const TEXT_ANCHOR: usize = 25;
+    pub const TEXT_FIELD: usize = 26;
+    pub const TEXT_FONT: usize = 27;
+    pub const TEXT_IGNORE_PLACEMENT: usize = 28;
+    pub const TEXT_JUSTIFY: usize = 29;
+    pub const TEXT_KEEP_UPRIGHT: usize = 30;
+    pub const TEXT_LETTER_SPACING: usize = 31;
+    pub const TEXT_LINE_HEIGHT: usize = 32;
+    pub const TEXT_MAX_ANGLE: usize = 33;
+    pub const TEXT_MAX_WIDTH: usize = 34;
+    pub const TEXT_OFFSET: usize = 35;
+    pub const TEXT_OPTIONAL: usize = 36;
+    pub const TEXT_OVERLAP: usize = 37;
+    pub const TEXT_PADDING: usize = 38;
+    pub const TEXT_PITCH_ALIGNMENT: usize = 39;
+    pub const TEXT_RADIAL_OFFSET: usize = 40;
+    pub const TEXT_ROTATE: usize = 41;
+    pub const TEXT_ROTATION_ALIGNMENT: usize = 42;
+    pub const TEXT_SIZE: usize = 43;
+    pub const TEXT_TRANSFORM: usize = 44;
+    pub const TEXT_VARIABLE_ANCHOR: usize = 45;
+    pub const TEXT_VARIABLE_ANCHOR_OFFSET: usize = 46;
+    pub const TEXT_WRITING_MODE: usize = 47;
 }
-/// The paint properties of a symbol layer.
-#[derive(Clone, Debug, Default, PartialEq, PropertySet)]
-#[property_set(paint, crate = crate)]
-pub struct SymbolPaintProperties<S: Stage = Transitionable> {
-    #[property(data_driven, default = Color::black())]
-    pub icon_color: S::Of<Color>,
-    #[property(data_driven, default = 0.0_f32)]
-    pub icon_halo_blur: S::Of<f32>,
-    #[property(data_driven, default = Color::default())]
-    pub icon_halo_color: S::Of<Color>,
-    #[property(data_driven, default = 0.0_f32)]
-    pub icon_halo_width: S::Of<f32>,
-    #[property(data_driven, default = 1.0_f32)]
-    pub icon_opacity: S::Of<f32>,
-    #[property(default = [0.0_f32, 0.0_f32])]
-    pub icon_translate: S::Of<[f32; 2]>,
-    #[property(default = TranslateAnchorType::Map)]
-    pub icon_translate_anchor: S::Of<TranslateAnchorType>,
-    #[property(name = "org.maplibre.mlnrs:symbol-lighting-mix", default = 0.0_f32)]
-    pub symbol_lighting_mix: S::Of<f32>,
-    #[property(
-        name = "org.maplibre.mlnrs:text-override-colors",
-        data_driven,
-        overridable,
-        default = Color::black()
-    )]
-    pub text_override_colors: S::MapOf<Color>,
-    #[property(data_driven, overridable, default = Color::black())]
-    pub text_color: S::Of<Color>,
-    #[property(data_driven, default = 0.0_f32)]
-    pub text_halo_blur: S::Of<f32>,
-    #[property(data_driven, default = Color::default())]
-    pub text_halo_color: S::Of<Color>,
-    #[property(data_driven, default = 0.0_f32)]
-    pub text_halo_width: S::Of<f32>,
-    #[property(data_driven, default = 1.0_f32)]
-    pub text_opacity: S::Of<f32>,
-    #[property(default = [0.0_f32, 0.0_f32])]
-    pub text_translate: S::Of<[f32; 2]>,
-    #[property(default = TranslateAnchorType::Map)]
-    pub text_translate_anchor: S::Of<TranslateAnchorType>,
+pub(crate) static SYMBOL_LAYOUT_PROPERTIES: [PropertySpec; 48] = [
+    PropertySpec::layout(
+        "icon-allow-overlap",
+        ValueKind::Bool,
+        ConstDefault::Value(Scalar::Bool(false)),
+    ),
+    PropertySpec::layout_enum(
+            "icon-anchor",
+            SymbolAnchorType::Center as u16,
+            SymbolAnchorType::SPEC,
+        )
+        .with_flags(PropertyFlags::DATA_DRIVEN),
+    PropertySpec::layout(
+        "icon-ignore-placement",
+        ValueKind::Bool,
+        ConstDefault::Value(Scalar::Bool(false)),
+    ),
+    PropertySpec::layout(
+            "icon-image",
+            ValueKind::Image,
+            ConstDefault::Value(Scalar::Image(Image::empty())),
+        )
+        .with_flags(PropertyFlags::DATA_DRIVEN.union(PropertyFlags::TOKENS)),
+    PropertySpec::layout(
+        "icon-keep-upright",
+        ValueKind::Bool,
+        ConstDefault::Value(Scalar::Bool(false)),
+    ),
+    PropertySpec::layout(
+            "icon-offset",
+            ValueKind::Vec2,
+            ConstDefault::Value(Scalar::Vec2([0f32, 0f32])),
+        )
+        .with_flags(PropertyFlags::DATA_DRIVEN.union(PropertyFlags::INTERPOLATED)),
+    PropertySpec::layout(
+        "icon-optional",
+        ValueKind::Bool,
+        ConstDefault::Value(Scalar::Bool(false)),
+    ),
+    PropertySpec::layout_enum(
+        "icon-overlap",
+        IconOverlapType::Undefined as u16,
+        IconOverlapType::SPEC,
+    ),
+    PropertySpec::layout(
+            "icon-padding",
+            ValueKind::Padding,
+            ConstDefault::Value(Scalar::Padding(Padding::uniform(2f32))),
+        )
+        .with_flags(PropertyFlags::DATA_DRIVEN.union(PropertyFlags::INTERPOLATED)),
+    PropertySpec::layout_enum(
+        "icon-pitch-alignment",
+        AlignmentType::Auto as u16,
+        AlignmentType::SPEC,
+    ),
+    PropertySpec::layout(
+            "icon-rotate",
+            ValueKind::Float,
+            ConstDefault::Value(Scalar::Float(0f32)),
+        )
+        .with_flags(PropertyFlags::DATA_DRIVEN.union(PropertyFlags::INTERPOLATED)),
+    PropertySpec::layout_enum(
+            "icon-rotation-alignment",
+            AlignmentType::Auto as u16,
+            AlignmentType::SPEC,
+        )
+        .with_flags(PropertyFlags::DATA_DRIVEN),
+    PropertySpec::layout(
+            "icon-size",
+            ValueKind::Float,
+            ConstDefault::Value(Scalar::Float(1f32)),
+        )
+        .with_flags(PropertyFlags::DATA_DRIVEN.union(PropertyFlags::INTERPOLATED)),
+    PropertySpec::layout_enum(
+        "icon-text-fit",
+        IconTextFitType::None as u16,
+        IconTextFitType::SPEC,
+    ),
+    PropertySpec::layout(
+            "icon-text-fit-padding",
+            ValueKind::Vec4,
+            ConstDefault::Value(Scalar::Vec4([0f32, 0f32, 0f32, 0f32])),
+        )
+        .with_flags(PropertyFlags::INTERPOLATED),
+    PropertySpec::layout(
+            "org.maplibre.mlnrs:symbol-collision-groups",
+            ValueKind::StringVec,
+            ConstDefault::StringSlice(&["default"]),
+        )
+        .with_flags(PropertyFlags::UNEVALUATED),
+    PropertySpec::layout(
+            "org.maplibre.mlnrs:text-language",
+            ValueKind::String,
+            ConstDefault::str(""),
+        )
+        .with_flags(PropertyFlags::DATA_DRIVEN),
+    PropertySpec::layout(
+        "symbol-avoid-edges",
+        ValueKind::Bool,
+        ConstDefault::Value(Scalar::Bool(false)),
+    ),
+    PropertySpec::layout_enum(
+        "symbol-height-anchor",
+        SymbolHeightAnchorType::Ground as u16,
+        SymbolHeightAnchorType::SPEC,
+    ),
+    PropertySpec::layout(
+            "symbol-height-offset",
+            ValueKind::Float,
+            ConstDefault::Value(Scalar::Float(0f32)),
+        )
+        .with_flags(PropertyFlags::DATA_DRIVEN.union(PropertyFlags::INTERPOLATED)),
+    PropertySpec::layout_enum(
+        "symbol-placement",
+        SymbolPlacementType::Point as u16,
+        SymbolPlacementType::SPEC,
+    ),
+    PropertySpec::layout(
+            "symbol-sort-key",
+            ValueKind::Float,
+            ConstDefault::Value(Scalar::Float(0.0_f32)),
+        )
+        .with_flags(PropertyFlags::DATA_DRIVEN),
+    PropertySpec::layout(
+            "symbol-spacing",
+            ValueKind::Float,
+            ConstDefault::Value(Scalar::Float(250f32)),
+        )
+        .with_flags(PropertyFlags::INTERPOLATED),
+    PropertySpec::layout_enum(
+        "symbol-z-order",
+        SymbolZOrderType::Auto as u16,
+        SymbolZOrderType::SPEC,
+    ),
+    PropertySpec::layout(
+        "text-allow-overlap",
+        ValueKind::Bool,
+        ConstDefault::Value(Scalar::Bool(false)),
+    ),
+    PropertySpec::layout_enum(
+            "text-anchor",
+            SymbolAnchorType::Center as u16,
+            SymbolAnchorType::SPEC,
+        )
+        .with_flags(PropertyFlags::DATA_DRIVEN),
+    PropertySpec::layout(
+            "text-field",
+            ValueKind::Formatted,
+            ConstDefault::Value(Scalar::Formatted(Formatted::empty())),
+        )
+        .with_flags(PropertyFlags::DATA_DRIVEN.union(PropertyFlags::TOKENS)),
+    PropertySpec::layout(
+            "text-font",
+            ValueKind::StringVec,
+            ConstDefault::StringSlice(&["Open Sans Regular", "Arial Unicode MS Regular"]),
+        )
+        .with_flags(PropertyFlags::DATA_DRIVEN),
+    PropertySpec::layout(
+        "text-ignore-placement",
+        ValueKind::Bool,
+        ConstDefault::Value(Scalar::Bool(false)),
+    ),
+    PropertySpec::layout_enum(
+            "text-justify",
+            TextJustifyType::Center as u16,
+            TextJustifyType::SPEC,
+        )
+        .with_flags(PropertyFlags::DATA_DRIVEN),
+    PropertySpec::layout(
+        "text-keep-upright",
+        ValueKind::Bool,
+        ConstDefault::Value(Scalar::Bool(true)),
+    ),
+    PropertySpec::layout(
+            "text-letter-spacing",
+            ValueKind::Float,
+            ConstDefault::Value(Scalar::Float(0f32)),
+        )
+        .with_flags(PropertyFlags::DATA_DRIVEN.union(PropertyFlags::INTERPOLATED)),
+    PropertySpec::layout(
+            "text-line-height",
+            ValueKind::Float,
+            ConstDefault::Value(Scalar::Float(1.2f32)),
+        )
+        .with_flags(PropertyFlags::INTERPOLATED),
+    PropertySpec::layout(
+            "text-max-angle",
+            ValueKind::Float,
+            ConstDefault::Value(Scalar::Float(45f32)),
+        )
+        .with_flags(PropertyFlags::INTERPOLATED),
+    PropertySpec::layout(
+            "text-max-width",
+            ValueKind::Float,
+            ConstDefault::Value(Scalar::Float(10f32)),
+        )
+        .with_flags(PropertyFlags::DATA_DRIVEN.union(PropertyFlags::INTERPOLATED)),
+    PropertySpec::layout(
+            "text-offset",
+            ValueKind::Vec2,
+            ConstDefault::Value(Scalar::Vec2([0f32, 0f32])),
+        )
+        .with_flags(PropertyFlags::DATA_DRIVEN.union(PropertyFlags::INTERPOLATED)),
+    PropertySpec::layout(
+        "text-optional",
+        ValueKind::Bool,
+        ConstDefault::Value(Scalar::Bool(false)),
+    ),
+    PropertySpec::layout_enum(
+        "text-overlap",
+        TextOverlapType::Undefined as u16,
+        TextOverlapType::SPEC,
+    ),
+    PropertySpec::layout(
+            "text-padding",
+            ValueKind::Float,
+            ConstDefault::Value(Scalar::Float(2f32)),
+        )
+        .with_flags(PropertyFlags::INTERPOLATED),
+    PropertySpec::layout_enum(
+        "text-pitch-alignment",
+        AlignmentType::Auto as u16,
+        AlignmentType::SPEC,
+    ),
+    PropertySpec::layout(
+            "text-radial-offset",
+            ValueKind::Float,
+            ConstDefault::Value(Scalar::Float(0f32)),
+        )
+        .with_flags(PropertyFlags::DATA_DRIVEN.union(PropertyFlags::INTERPOLATED)),
+    PropertySpec::layout(
+            "text-rotate",
+            ValueKind::Float,
+            ConstDefault::Value(Scalar::Float(0f32)),
+        )
+        .with_flags(PropertyFlags::DATA_DRIVEN.union(PropertyFlags::INTERPOLATED)),
+    PropertySpec::layout_enum(
+        "text-rotation-alignment",
+        TextRotationAlignmentType::Auto as u16,
+        TextRotationAlignmentType::SPEC,
+    ),
+    PropertySpec::layout(
+            "text-size",
+            ValueKind::Float,
+            ConstDefault::Value(Scalar::Float(16f32)),
+        )
+        .with_flags(PropertyFlags::DATA_DRIVEN.union(PropertyFlags::INTERPOLATED)),
+    PropertySpec::layout_enum(
+            "text-transform",
+            TextTransformType::None as u16,
+            TextTransformType::SPEC,
+        )
+        .with_flags(PropertyFlags::DATA_DRIVEN),
+    PropertySpec::layout_enum_vec("text-variable-anchor", TextVariableAnchorType::SPEC),
+    PropertySpec::layout(
+            "text-variable-anchor-offset",
+            ValueKind::VariableAnchorOffsetCollection,
+            ConstDefault::Value(
+                Scalar::VariableAnchorOffsetCollection(
+                    VariableAnchorOffsetCollection::empty(),
+                ),
+            ),
+        )
+        .with_flags(PropertyFlags::DATA_DRIVEN.union(PropertyFlags::INTERPOLATED)),
+    PropertySpec::layout_enum_vec("text-writing-mode", TextWritingModeType::SPEC),
+];
+pub(crate) static SYMBOL_LAYOUT_BY_NAME: [u8; 48] = [
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
+    24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44,
+    45, 46, 47,
+];
+pub static SYMBOL_LAYOUT_SCHEMA: PropertySetSchema = crate::static_property_set_schema!(
+    & SYMBOL_LAYOUT_PROPERTIES, & SYMBOL_LAYOUT_BY_NAME
+);
+/// Zero-cost typed view of a symbol layer's evaluated layout properties.
+#[derive(Clone, Copy, Debug)]
+pub struct SymbolLayout<'a> {
+    values: &'a EvaluatedProperties,
+}
+impl<'a> SymbolLayout<'a> {
+    #[inline]
+    #[must_use]
+    pub const fn new(values: &'a EvaluatedProperties) -> Self {
+        Self { values }
+    }
+    #[inline]
+    #[must_use]
+    pub const fn raw(self) -> &'a EvaluatedProperties {
+        self.values
+    }
+    #[inline]
+    #[must_use]
+    pub fn icon_allow_overlap(self) -> bool {
+        self.values.slot(layout_slots::ICON_ALLOW_OVERLAP).uniform_copy()
+    }
+    #[inline]
+    #[must_use]
+    pub fn icon_anchor(self) -> DataDriven<'a, SymbolAnchorType> {
+        DataDriven::new(self.values.slot(layout_slots::ICON_ANCHOR))
+    }
+    #[inline]
+    #[must_use]
+    pub fn icon_ignore_placement(self) -> bool {
+        self.values.slot(layout_slots::ICON_IGNORE_PLACEMENT).uniform_copy()
+    }
+    #[inline]
+    #[must_use]
+    pub fn icon_image(self) -> DataDriven<'a, Image> {
+        DataDriven::new(self.values.slot(layout_slots::ICON_IMAGE))
+    }
+    #[inline]
+    #[must_use]
+    pub fn icon_keep_upright(self) -> bool {
+        self.values.slot(layout_slots::ICON_KEEP_UPRIGHT).uniform_copy()
+    }
+    #[inline]
+    #[must_use]
+    pub fn icon_offset(self) -> DataDriven<'a, [f32; 2]> {
+        DataDriven::new(self.values.slot(layout_slots::ICON_OFFSET))
+    }
+    #[inline]
+    #[must_use]
+    pub fn icon_optional(self) -> bool {
+        self.values.slot(layout_slots::ICON_OPTIONAL).uniform_copy()
+    }
+    #[inline]
+    #[must_use]
+    pub fn icon_overlap(self) -> IconOverlapType {
+        self.values.slot(layout_slots::ICON_OVERLAP).uniform_copy()
+    }
+    #[inline]
+    #[must_use]
+    pub fn icon_padding(self) -> DataDriven<'a, Padding> {
+        DataDriven::new(self.values.slot(layout_slots::ICON_PADDING))
+    }
+    #[inline]
+    #[must_use]
+    pub fn icon_pitch_alignment(self) -> AlignmentType {
+        self.values.slot(layout_slots::ICON_PITCH_ALIGNMENT).uniform_copy()
+    }
+    #[inline]
+    #[must_use]
+    pub fn icon_rotate(self) -> DataDriven<'a, f32> {
+        DataDriven::new(self.values.slot(layout_slots::ICON_ROTATE))
+    }
+    #[inline]
+    #[must_use]
+    pub fn icon_rotation_alignment(self) -> DataDriven<'a, AlignmentType> {
+        DataDriven::new(self.values.slot(layout_slots::ICON_ROTATION_ALIGNMENT))
+    }
+    #[inline]
+    #[must_use]
+    pub fn icon_size(self) -> DataDriven<'a, f32> {
+        DataDriven::new(self.values.slot(layout_slots::ICON_SIZE))
+    }
+    #[inline]
+    #[must_use]
+    pub fn icon_text_fit(self) -> IconTextFitType {
+        self.values.slot(layout_slots::ICON_TEXT_FIT).uniform_copy()
+    }
+    #[inline]
+    #[must_use]
+    pub fn icon_text_fit_padding(self) -> [f32; 4] {
+        self.values.slot(layout_slots::ICON_TEXT_FIT_PADDING).uniform_copy()
+    }
+    #[inline]
+    #[must_use]
+    pub fn text_language(self) -> DataDriven<'a, String> {
+        DataDriven::new(self.values.slot(layout_slots::TEXT_LANGUAGE))
+    }
+    #[inline]
+    #[must_use]
+    pub fn symbol_avoid_edges(self) -> bool {
+        self.values.slot(layout_slots::SYMBOL_AVOID_EDGES).uniform_copy()
+    }
+    #[inline]
+    #[must_use]
+    pub fn symbol_height_anchor(self) -> SymbolHeightAnchorType {
+        self.values.slot(layout_slots::SYMBOL_HEIGHT_ANCHOR).uniform_copy()
+    }
+    #[inline]
+    #[must_use]
+    pub fn symbol_height_offset(self) -> DataDriven<'a, f32> {
+        DataDriven::new(self.values.slot(layout_slots::SYMBOL_HEIGHT_OFFSET))
+    }
+    #[inline]
+    #[must_use]
+    pub fn symbol_placement(self) -> SymbolPlacementType {
+        self.values.slot(layout_slots::SYMBOL_PLACEMENT).uniform_copy()
+    }
+    #[inline]
+    #[must_use]
+    pub fn symbol_sort_key(self) -> DataDriven<'a, f32> {
+        DataDriven::new(self.values.slot(layout_slots::SYMBOL_SORT_KEY))
+    }
+    #[inline]
+    #[must_use]
+    pub fn symbol_spacing(self) -> f32 {
+        self.values.slot(layout_slots::SYMBOL_SPACING).uniform_copy()
+    }
+    #[inline]
+    #[must_use]
+    pub fn symbol_z_order(self) -> SymbolZOrderType {
+        self.values.slot(layout_slots::SYMBOL_Z_ORDER).uniform_copy()
+    }
+    #[inline]
+    #[must_use]
+    pub fn text_allow_overlap(self) -> bool {
+        self.values.slot(layout_slots::TEXT_ALLOW_OVERLAP).uniform_copy()
+    }
+    #[inline]
+    #[must_use]
+    pub fn text_anchor(self) -> DataDriven<'a, SymbolAnchorType> {
+        DataDriven::new(self.values.slot(layout_slots::TEXT_ANCHOR))
+    }
+    #[inline]
+    #[must_use]
+    pub fn text_field(self) -> DataDriven<'a, Formatted> {
+        DataDriven::new(self.values.slot(layout_slots::TEXT_FIELD))
+    }
+    #[inline]
+    #[must_use]
+    pub fn text_font(self) -> DataDriven<'a, Vec<String>> {
+        DataDriven::new(self.values.slot(layout_slots::TEXT_FONT))
+    }
+    #[inline]
+    #[must_use]
+    pub fn text_ignore_placement(self) -> bool {
+        self.values.slot(layout_slots::TEXT_IGNORE_PLACEMENT).uniform_copy()
+    }
+    #[inline]
+    #[must_use]
+    pub fn text_justify(self) -> DataDriven<'a, TextJustifyType> {
+        DataDriven::new(self.values.slot(layout_slots::TEXT_JUSTIFY))
+    }
+    #[inline]
+    #[must_use]
+    pub fn text_keep_upright(self) -> bool {
+        self.values.slot(layout_slots::TEXT_KEEP_UPRIGHT).uniform_copy()
+    }
+    #[inline]
+    #[must_use]
+    pub fn text_letter_spacing(self) -> DataDriven<'a, f32> {
+        DataDriven::new(self.values.slot(layout_slots::TEXT_LETTER_SPACING))
+    }
+    #[inline]
+    #[must_use]
+    pub fn text_line_height(self) -> f32 {
+        self.values.slot(layout_slots::TEXT_LINE_HEIGHT).uniform_copy()
+    }
+    #[inline]
+    #[must_use]
+    pub fn text_max_angle(self) -> f32 {
+        self.values.slot(layout_slots::TEXT_MAX_ANGLE).uniform_copy()
+    }
+    #[inline]
+    #[must_use]
+    pub fn text_max_width(self) -> DataDriven<'a, f32> {
+        DataDriven::new(self.values.slot(layout_slots::TEXT_MAX_WIDTH))
+    }
+    #[inline]
+    #[must_use]
+    pub fn text_offset(self) -> DataDriven<'a, [f32; 2]> {
+        DataDriven::new(self.values.slot(layout_slots::TEXT_OFFSET))
+    }
+    #[inline]
+    #[must_use]
+    pub fn text_optional(self) -> bool {
+        self.values.slot(layout_slots::TEXT_OPTIONAL).uniform_copy()
+    }
+    #[inline]
+    #[must_use]
+    pub fn text_overlap(self) -> TextOverlapType {
+        self.values.slot(layout_slots::TEXT_OVERLAP).uniform_copy()
+    }
+    #[inline]
+    #[must_use]
+    pub fn text_padding(self) -> f32 {
+        self.values.slot(layout_slots::TEXT_PADDING).uniform_copy()
+    }
+    #[inline]
+    #[must_use]
+    pub fn text_pitch_alignment(self) -> AlignmentType {
+        self.values.slot(layout_slots::TEXT_PITCH_ALIGNMENT).uniform_copy()
+    }
+    #[inline]
+    #[must_use]
+    pub fn text_radial_offset(self) -> DataDriven<'a, f32> {
+        DataDriven::new(self.values.slot(layout_slots::TEXT_RADIAL_OFFSET))
+    }
+    #[inline]
+    #[must_use]
+    pub fn text_rotate(self) -> DataDriven<'a, f32> {
+        DataDriven::new(self.values.slot(layout_slots::TEXT_ROTATE))
+    }
+    #[inline]
+    #[must_use]
+    pub fn text_rotation_alignment(self) -> TextRotationAlignmentType {
+        self.values.slot(layout_slots::TEXT_ROTATION_ALIGNMENT).uniform_copy()
+    }
+    #[inline]
+    #[must_use]
+    pub fn text_size(self) -> DataDriven<'a, f32> {
+        DataDriven::new(self.values.slot(layout_slots::TEXT_SIZE))
+    }
+    #[inline]
+    #[must_use]
+    pub fn text_transform(self) -> DataDriven<'a, TextTransformType> {
+        DataDriven::new(self.values.slot(layout_slots::TEXT_TRANSFORM))
+    }
+    #[inline]
+    #[must_use]
+    pub fn text_variable_anchor(self) -> EnumVecView<'a, TextVariableAnchorType> {
+        EnumVecView::new(self.values.slot(layout_slots::TEXT_VARIABLE_ANCHOR))
+    }
+    #[inline]
+    #[must_use]
+    pub fn text_variable_anchor_offset(
+        self,
+    ) -> DataDriven<'a, VariableAnchorOffsetCollection> {
+        DataDriven::new(self.values.slot(layout_slots::TEXT_VARIABLE_ANCHOR_OFFSET))
+    }
+    #[inline]
+    #[must_use]
+    pub fn text_writing_mode(self) -> EnumVecView<'a, TextWritingModeType> {
+        EnumVecView::new(self.values.slot(layout_slots::TEXT_WRITING_MODE))
+    }
+}
+/// Zero-cost typed view of a symbol layer's unevaluated layout properties.
+#[derive(Clone, Copy, Debug)]
+pub struct SymbolLayoutStyle<'a> {
+    values: &'a LayoutValues,
+}
+impl<'a> SymbolLayoutStyle<'a> {
+    #[inline]
+    #[must_use]
+    pub const fn new(values: &'a LayoutValues) -> Self {
+        Self { values }
+    }
+    #[inline]
+    #[must_use]
+    pub const fn raw(self) -> &'a LayoutValues {
+        self.values
+    }
+    /// The style value of `icon-allow-overlap`.
+    #[inline]
+    #[must_use]
+    pub fn icon_allow_overlap(self) -> &'a PropValue {
+        self.values.slot(layout_slots::ICON_ALLOW_OVERLAP)
+    }
+    /// The style value of `icon-anchor`.
+    #[inline]
+    #[must_use]
+    pub fn icon_anchor(self) -> &'a PropValue {
+        self.values.slot(layout_slots::ICON_ANCHOR)
+    }
+    /// The style value of `icon-ignore-placement`.
+    #[inline]
+    #[must_use]
+    pub fn icon_ignore_placement(self) -> &'a PropValue {
+        self.values.slot(layout_slots::ICON_IGNORE_PLACEMENT)
+    }
+    /// The style value of `icon-image`.
+    #[inline]
+    #[must_use]
+    pub fn icon_image(self) -> &'a PropValue {
+        self.values.slot(layout_slots::ICON_IMAGE)
+    }
+    /// The style value of `icon-keep-upright`.
+    #[inline]
+    #[must_use]
+    pub fn icon_keep_upright(self) -> &'a PropValue {
+        self.values.slot(layout_slots::ICON_KEEP_UPRIGHT)
+    }
+    /// The style value of `icon-offset`.
+    #[inline]
+    #[must_use]
+    pub fn icon_offset(self) -> &'a PropValue {
+        self.values.slot(layout_slots::ICON_OFFSET)
+    }
+    /// The style value of `icon-optional`.
+    #[inline]
+    #[must_use]
+    pub fn icon_optional(self) -> &'a PropValue {
+        self.values.slot(layout_slots::ICON_OPTIONAL)
+    }
+    /// The style value of `icon-overlap`.
+    #[inline]
+    #[must_use]
+    pub fn icon_overlap(self) -> &'a PropValue {
+        self.values.slot(layout_slots::ICON_OVERLAP)
+    }
+    /// The style value of `icon-padding`.
+    #[inline]
+    #[must_use]
+    pub fn icon_padding(self) -> &'a PropValue {
+        self.values.slot(layout_slots::ICON_PADDING)
+    }
+    /// The style value of `icon-pitch-alignment`.
+    #[inline]
+    #[must_use]
+    pub fn icon_pitch_alignment(self) -> &'a PropValue {
+        self.values.slot(layout_slots::ICON_PITCH_ALIGNMENT)
+    }
+    /// The style value of `icon-rotate`.
+    #[inline]
+    #[must_use]
+    pub fn icon_rotate(self) -> &'a PropValue {
+        self.values.slot(layout_slots::ICON_ROTATE)
+    }
+    /// The style value of `icon-rotation-alignment`.
+    #[inline]
+    #[must_use]
+    pub fn icon_rotation_alignment(self) -> &'a PropValue {
+        self.values.slot(layout_slots::ICON_ROTATION_ALIGNMENT)
+    }
+    /// The style value of `icon-size`.
+    #[inline]
+    #[must_use]
+    pub fn icon_size(self) -> &'a PropValue {
+        self.values.slot(layout_slots::ICON_SIZE)
+    }
+    /// The style value of `icon-text-fit`.
+    #[inline]
+    #[must_use]
+    pub fn icon_text_fit(self) -> &'a PropValue {
+        self.values.slot(layout_slots::ICON_TEXT_FIT)
+    }
+    /// The style value of `icon-text-fit-padding`.
+    #[inline]
+    #[must_use]
+    pub fn icon_text_fit_padding(self) -> &'a PropValue {
+        self.values.slot(layout_slots::ICON_TEXT_FIT_PADDING)
+    }
+    /// The style value of `org.maplibre.mlnrs:symbol-collision-groups`.
+    #[inline]
+    #[must_use]
+    pub fn symbol_collision_groups(self) -> &'a PropValue {
+        self.values.slot(layout_slots::SYMBOL_COLLISION_GROUPS)
+    }
+    /// The style value of `org.maplibre.mlnrs:text-language`.
+    #[inline]
+    #[must_use]
+    pub fn text_language(self) -> &'a PropValue {
+        self.values.slot(layout_slots::TEXT_LANGUAGE)
+    }
+    /// The style value of `symbol-avoid-edges`.
+    #[inline]
+    #[must_use]
+    pub fn symbol_avoid_edges(self) -> &'a PropValue {
+        self.values.slot(layout_slots::SYMBOL_AVOID_EDGES)
+    }
+    /// The style value of `symbol-height-anchor`.
+    #[inline]
+    #[must_use]
+    pub fn symbol_height_anchor(self) -> &'a PropValue {
+        self.values.slot(layout_slots::SYMBOL_HEIGHT_ANCHOR)
+    }
+    /// The style value of `symbol-height-offset`.
+    #[inline]
+    #[must_use]
+    pub fn symbol_height_offset(self) -> &'a PropValue {
+        self.values.slot(layout_slots::SYMBOL_HEIGHT_OFFSET)
+    }
+    /// The style value of `symbol-placement`.
+    #[inline]
+    #[must_use]
+    pub fn symbol_placement(self) -> &'a PropValue {
+        self.values.slot(layout_slots::SYMBOL_PLACEMENT)
+    }
+    /// The style value of `symbol-sort-key`.
+    #[inline]
+    #[must_use]
+    pub fn symbol_sort_key(self) -> &'a PropValue {
+        self.values.slot(layout_slots::SYMBOL_SORT_KEY)
+    }
+    /// The style value of `symbol-spacing`.
+    #[inline]
+    #[must_use]
+    pub fn symbol_spacing(self) -> &'a PropValue {
+        self.values.slot(layout_slots::SYMBOL_SPACING)
+    }
+    /// The style value of `symbol-z-order`.
+    #[inline]
+    #[must_use]
+    pub fn symbol_z_order(self) -> &'a PropValue {
+        self.values.slot(layout_slots::SYMBOL_Z_ORDER)
+    }
+    /// The style value of `text-allow-overlap`.
+    #[inline]
+    #[must_use]
+    pub fn text_allow_overlap(self) -> &'a PropValue {
+        self.values.slot(layout_slots::TEXT_ALLOW_OVERLAP)
+    }
+    /// The style value of `text-anchor`.
+    #[inline]
+    #[must_use]
+    pub fn text_anchor(self) -> &'a PropValue {
+        self.values.slot(layout_slots::TEXT_ANCHOR)
+    }
+    /// The style value of `text-field`.
+    #[inline]
+    #[must_use]
+    pub fn text_field(self) -> &'a PropValue {
+        self.values.slot(layout_slots::TEXT_FIELD)
+    }
+    /// The style value of `text-font`.
+    #[inline]
+    #[must_use]
+    pub fn text_font(self) -> &'a PropValue {
+        self.values.slot(layout_slots::TEXT_FONT)
+    }
+    /// The style value of `text-ignore-placement`.
+    #[inline]
+    #[must_use]
+    pub fn text_ignore_placement(self) -> &'a PropValue {
+        self.values.slot(layout_slots::TEXT_IGNORE_PLACEMENT)
+    }
+    /// The style value of `text-justify`.
+    #[inline]
+    #[must_use]
+    pub fn text_justify(self) -> &'a PropValue {
+        self.values.slot(layout_slots::TEXT_JUSTIFY)
+    }
+    /// The style value of `text-keep-upright`.
+    #[inline]
+    #[must_use]
+    pub fn text_keep_upright(self) -> &'a PropValue {
+        self.values.slot(layout_slots::TEXT_KEEP_UPRIGHT)
+    }
+    /// The style value of `text-letter-spacing`.
+    #[inline]
+    #[must_use]
+    pub fn text_letter_spacing(self) -> &'a PropValue {
+        self.values.slot(layout_slots::TEXT_LETTER_SPACING)
+    }
+    /// The style value of `text-line-height`.
+    #[inline]
+    #[must_use]
+    pub fn text_line_height(self) -> &'a PropValue {
+        self.values.slot(layout_slots::TEXT_LINE_HEIGHT)
+    }
+    /// The style value of `text-max-angle`.
+    #[inline]
+    #[must_use]
+    pub fn text_max_angle(self) -> &'a PropValue {
+        self.values.slot(layout_slots::TEXT_MAX_ANGLE)
+    }
+    /// The style value of `text-max-width`.
+    #[inline]
+    #[must_use]
+    pub fn text_max_width(self) -> &'a PropValue {
+        self.values.slot(layout_slots::TEXT_MAX_WIDTH)
+    }
+    /// The style value of `text-offset`.
+    #[inline]
+    #[must_use]
+    pub fn text_offset(self) -> &'a PropValue {
+        self.values.slot(layout_slots::TEXT_OFFSET)
+    }
+    /// The style value of `text-optional`.
+    #[inline]
+    #[must_use]
+    pub fn text_optional(self) -> &'a PropValue {
+        self.values.slot(layout_slots::TEXT_OPTIONAL)
+    }
+    /// The style value of `text-overlap`.
+    #[inline]
+    #[must_use]
+    pub fn text_overlap(self) -> &'a PropValue {
+        self.values.slot(layout_slots::TEXT_OVERLAP)
+    }
+    /// The style value of `text-padding`.
+    #[inline]
+    #[must_use]
+    pub fn text_padding(self) -> &'a PropValue {
+        self.values.slot(layout_slots::TEXT_PADDING)
+    }
+    /// The style value of `text-pitch-alignment`.
+    #[inline]
+    #[must_use]
+    pub fn text_pitch_alignment(self) -> &'a PropValue {
+        self.values.slot(layout_slots::TEXT_PITCH_ALIGNMENT)
+    }
+    /// The style value of `text-radial-offset`.
+    #[inline]
+    #[must_use]
+    pub fn text_radial_offset(self) -> &'a PropValue {
+        self.values.slot(layout_slots::TEXT_RADIAL_OFFSET)
+    }
+    /// The style value of `text-rotate`.
+    #[inline]
+    #[must_use]
+    pub fn text_rotate(self) -> &'a PropValue {
+        self.values.slot(layout_slots::TEXT_ROTATE)
+    }
+    /// The style value of `text-rotation-alignment`.
+    #[inline]
+    #[must_use]
+    pub fn text_rotation_alignment(self) -> &'a PropValue {
+        self.values.slot(layout_slots::TEXT_ROTATION_ALIGNMENT)
+    }
+    /// The style value of `text-size`.
+    #[inline]
+    #[must_use]
+    pub fn text_size(self) -> &'a PropValue {
+        self.values.slot(layout_slots::TEXT_SIZE)
+    }
+    /// The style value of `text-transform`.
+    #[inline]
+    #[must_use]
+    pub fn text_transform(self) -> &'a PropValue {
+        self.values.slot(layout_slots::TEXT_TRANSFORM)
+    }
+    /// The style value of `text-variable-anchor`.
+    #[inline]
+    #[must_use]
+    pub fn text_variable_anchor(self) -> &'a PropValue {
+        self.values.slot(layout_slots::TEXT_VARIABLE_ANCHOR)
+    }
+    /// The style value of `text-variable-anchor-offset`.
+    #[inline]
+    #[must_use]
+    pub fn text_variable_anchor_offset(self) -> &'a PropValue {
+        self.values.slot(layout_slots::TEXT_VARIABLE_ANCHOR_OFFSET)
+    }
+    /// The style value of `text-writing-mode`.
+    #[inline]
+    #[must_use]
+    pub fn text_writing_mode(self) -> &'a PropValue {
+        self.values.slot(layout_slots::TEXT_WRITING_MODE)
+    }
+}
+pub mod paint_slots {
+    pub const ICON_COLOR: usize = 0;
+    pub const ICON_HALO_BLUR: usize = 1;
+    pub const ICON_HALO_COLOR: usize = 2;
+    pub const ICON_HALO_WIDTH: usize = 3;
+    pub const ICON_OPACITY: usize = 4;
+    pub const ICON_TRANSLATE: usize = 5;
+    pub const ICON_TRANSLATE_ANCHOR: usize = 6;
+    pub const SYMBOL_LIGHTING_MIX: usize = 7;
+    pub const TEXT_OVERRIDE_COLORS: usize = 8;
+    pub const TEXT_COLOR: usize = 9;
+    pub const TEXT_HALO_BLUR: usize = 10;
+    pub const TEXT_HALO_COLOR: usize = 11;
+    pub const TEXT_HALO_WIDTH: usize = 12;
+    pub const TEXT_OPACITY: usize = 13;
+    pub const TEXT_TRANSLATE: usize = 14;
+    pub const TEXT_TRANSLATE_ANCHOR: usize = 15;
+}
+pub(crate) static SYMBOL_PAINT_PROPERTIES: [PropertySpec; 16] = [
+    PropertySpec::paint(
+            "icon-color",
+            ValueKind::Color,
+            ConstDefault::Value(Scalar::Color(Color::black())),
+        )
+        .with_flags(
+            PropertyFlags::DATA_DRIVEN
+                .union(PropertyFlags::INTERPOLATED)
+                .union(PropertyFlags::TRANSITIONS),
+        ),
+    PropertySpec::paint(
+            "icon-halo-blur",
+            ValueKind::Float,
+            ConstDefault::Value(Scalar::Float(0f32)),
+        )
+        .with_flags(
+            PropertyFlags::DATA_DRIVEN
+                .union(PropertyFlags::INTERPOLATED)
+                .union(PropertyFlags::TRANSITIONS),
+        ),
+    PropertySpec::paint(
+            "icon-halo-color",
+            ValueKind::Color,
+            ConstDefault::Value(Scalar::Color(Color::rgba(0f32, 0f32, 0f32, 0f32))),
+        )
+        .with_flags(
+            PropertyFlags::DATA_DRIVEN
+                .union(PropertyFlags::INTERPOLATED)
+                .union(PropertyFlags::TRANSITIONS),
+        ),
+    PropertySpec::paint(
+            "icon-halo-width",
+            ValueKind::Float,
+            ConstDefault::Value(Scalar::Float(0f32)),
+        )
+        .with_flags(
+            PropertyFlags::DATA_DRIVEN
+                .union(PropertyFlags::INTERPOLATED)
+                .union(PropertyFlags::TRANSITIONS),
+        ),
+    PropertySpec::paint(
+            "icon-opacity",
+            ValueKind::Float,
+            ConstDefault::Value(Scalar::Float(1f32)),
+        )
+        .with_flags(
+            PropertyFlags::DATA_DRIVEN
+                .union(PropertyFlags::INTERPOLATED)
+                .union(PropertyFlags::TRANSITIONS),
+        ),
+    PropertySpec::paint(
+            "icon-translate",
+            ValueKind::Vec2,
+            ConstDefault::Value(Scalar::Vec2([0f32, 0f32])),
+        )
+        .with_flags(PropertyFlags::INTERPOLATED.union(PropertyFlags::TRANSITIONS)),
+    PropertySpec::paint_enum(
+            "icon-translate-anchor",
+            TranslateAnchorType::Map as u16,
+            TranslateAnchorType::SPEC,
+        )
+        .with_flags(PropertyFlags::TRANSITIONS),
+    PropertySpec::paint(
+            "org.maplibre.mlnrs:symbol-lighting-mix",
+            ValueKind::Float,
+            ConstDefault::Value(Scalar::Float(0f32)),
+        )
+        .with_flags(PropertyFlags::INTERPOLATED.union(PropertyFlags::TRANSITIONS)),
+    PropertySpec::paint(
+            "org.maplibre.mlnrs:text-override-colors",
+            ValueKind::Color,
+            ConstDefault::Value(Scalar::Color(Color::black())),
+        )
+        .with_flags(
+            PropertyFlags::DATA_DRIVEN
+                .union(PropertyFlags::OVERRIDABLE)
+                .union(PropertyFlags::INTERPOLATED)
+                .union(PropertyFlags::TRANSITIONS)
+                .union(PropertyFlags::IS_MAP)
+                .union(PropertyFlags::PAINT_ROWS_MAP),
+        ),
+    PropertySpec::paint(
+            "text-color",
+            ValueKind::Color,
+            ConstDefault::Value(Scalar::Color(Color::black())),
+        )
+        .with_flags(
+            PropertyFlags::DATA_DRIVEN
+                .union(PropertyFlags::OVERRIDABLE)
+                .union(PropertyFlags::INTERPOLATED)
+                .union(PropertyFlags::TRANSITIONS),
+        ),
+    PropertySpec::paint(
+            "text-halo-blur",
+            ValueKind::Float,
+            ConstDefault::Value(Scalar::Float(0f32)),
+        )
+        .with_flags(
+            PropertyFlags::DATA_DRIVEN
+                .union(PropertyFlags::INTERPOLATED)
+                .union(PropertyFlags::TRANSITIONS),
+        ),
+    PropertySpec::paint(
+            "text-halo-color",
+            ValueKind::Color,
+            ConstDefault::Value(Scalar::Color(Color::rgba(0f32, 0f32, 0f32, 0f32))),
+        )
+        .with_flags(
+            PropertyFlags::DATA_DRIVEN
+                .union(PropertyFlags::INTERPOLATED)
+                .union(PropertyFlags::TRANSITIONS),
+        ),
+    PropertySpec::paint(
+            "text-halo-width",
+            ValueKind::Float,
+            ConstDefault::Value(Scalar::Float(0f32)),
+        )
+        .with_flags(
+            PropertyFlags::DATA_DRIVEN
+                .union(PropertyFlags::INTERPOLATED)
+                .union(PropertyFlags::TRANSITIONS),
+        ),
+    PropertySpec::paint(
+            "text-opacity",
+            ValueKind::Float,
+            ConstDefault::Value(Scalar::Float(1f32)),
+        )
+        .with_flags(
+            PropertyFlags::DATA_DRIVEN
+                .union(PropertyFlags::INTERPOLATED)
+                .union(PropertyFlags::TRANSITIONS),
+        ),
+    PropertySpec::paint(
+            "text-translate",
+            ValueKind::Vec2,
+            ConstDefault::Value(Scalar::Vec2([0f32, 0f32])),
+        )
+        .with_flags(PropertyFlags::INTERPOLATED.union(PropertyFlags::TRANSITIONS)),
+    PropertySpec::paint_enum(
+            "text-translate-anchor",
+            TranslateAnchorType::Map as u16,
+            TranslateAnchorType::SPEC,
+        )
+        .with_flags(PropertyFlags::TRANSITIONS),
+];
+pub(crate) static SYMBOL_PAINT_BY_NAME: [u8; 16] = [
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+];
+pub static SYMBOL_PAINT_SCHEMA: PropertySetSchema = crate::static_property_set_schema!(
+    & SYMBOL_PAINT_PROPERTIES, & SYMBOL_PAINT_BY_NAME
+);
+/// Zero-cost typed view of a symbol layer's evaluated paint properties.
+#[derive(Clone, Copy, Debug)]
+pub struct SymbolPaint<'a> {
+    values: &'a EvaluatedProperties,
+}
+impl<'a> SymbolPaint<'a> {
+    #[inline]
+    #[must_use]
+    pub const fn new(values: &'a EvaluatedProperties) -> Self {
+        Self { values }
+    }
+    #[inline]
+    #[must_use]
+    pub const fn raw(self) -> &'a EvaluatedProperties {
+        self.values
+    }
+    #[inline]
+    #[must_use]
+    pub fn icon_color(self) -> DataDriven<'a, Color> {
+        DataDriven::new(self.values.slot(paint_slots::ICON_COLOR))
+    }
+    #[inline]
+    #[must_use]
+    pub fn icon_halo_blur(self) -> DataDriven<'a, f32> {
+        DataDriven::new(self.values.slot(paint_slots::ICON_HALO_BLUR))
+    }
+    #[inline]
+    #[must_use]
+    pub fn icon_halo_color(self) -> DataDriven<'a, Color> {
+        DataDriven::new(self.values.slot(paint_slots::ICON_HALO_COLOR))
+    }
+    #[inline]
+    #[must_use]
+    pub fn icon_halo_width(self) -> DataDriven<'a, f32> {
+        DataDriven::new(self.values.slot(paint_slots::ICON_HALO_WIDTH))
+    }
+    #[inline]
+    #[must_use]
+    pub fn icon_opacity(self) -> DataDriven<'a, f32> {
+        DataDriven::new(self.values.slot(paint_slots::ICON_OPACITY))
+    }
+    #[inline]
+    #[must_use]
+    pub fn icon_translate(self) -> [f32; 2] {
+        self.values.slot(paint_slots::ICON_TRANSLATE).uniform_copy()
+    }
+    #[inline]
+    #[must_use]
+    pub fn icon_translate_anchor(self) -> TranslateAnchorType {
+        self.values.slot(paint_slots::ICON_TRANSLATE_ANCHOR).uniform_copy()
+    }
+    #[inline]
+    #[must_use]
+    pub fn symbol_lighting_mix(self) -> f32 {
+        self.values.slot(paint_slots::SYMBOL_LIGHTING_MIX).uniform_copy()
+    }
+    #[inline]
+    #[must_use]
+    pub fn text_override_colors(self) -> PropMapView<'a, Color> {
+        PropMapView::new(self.values.slot(paint_slots::TEXT_OVERRIDE_COLORS))
+    }
+    #[inline]
+    #[must_use]
+    pub fn text_color(self) -> DataDriven<'a, Color> {
+        DataDriven::new(self.values.slot(paint_slots::TEXT_COLOR))
+    }
+    #[inline]
+    #[must_use]
+    pub fn text_halo_blur(self) -> DataDriven<'a, f32> {
+        DataDriven::new(self.values.slot(paint_slots::TEXT_HALO_BLUR))
+    }
+    #[inline]
+    #[must_use]
+    pub fn text_halo_color(self) -> DataDriven<'a, Color> {
+        DataDriven::new(self.values.slot(paint_slots::TEXT_HALO_COLOR))
+    }
+    #[inline]
+    #[must_use]
+    pub fn text_halo_width(self) -> DataDriven<'a, f32> {
+        DataDriven::new(self.values.slot(paint_slots::TEXT_HALO_WIDTH))
+    }
+    #[inline]
+    #[must_use]
+    pub fn text_opacity(self) -> DataDriven<'a, f32> {
+        DataDriven::new(self.values.slot(paint_slots::TEXT_OPACITY))
+    }
+    #[inline]
+    #[must_use]
+    pub fn text_translate(self) -> [f32; 2] {
+        self.values.slot(paint_slots::TEXT_TRANSLATE).uniform_copy()
+    }
+    #[inline]
+    #[must_use]
+    pub fn text_translate_anchor(self) -> TranslateAnchorType {
+        self.values.slot(paint_slots::TEXT_TRANSLATE_ANCHOR).uniform_copy()
+    }
+}
+/// Zero-cost typed view of a symbol layer's unevaluated paint properties.
+#[derive(Clone, Copy, Debug)]
+pub struct SymbolPaintStyle<'a> {
+    values: &'a PaintValues,
+}
+impl<'a> SymbolPaintStyle<'a> {
+    #[inline]
+    #[must_use]
+    pub const fn new(values: &'a PaintValues) -> Self {
+        Self { values }
+    }
+    #[inline]
+    #[must_use]
+    pub const fn raw(self) -> &'a PaintValues {
+        self.values
+    }
+    /// The style value of `icon-color`.
+    #[inline]
+    #[must_use]
+    pub fn icon_color(self) -> &'a PropValue {
+        self.values.slot(paint_slots::ICON_COLOR)
+    }
+    /// The style value of `icon-halo-blur`.
+    #[inline]
+    #[must_use]
+    pub fn icon_halo_blur(self) -> &'a PropValue {
+        self.values.slot(paint_slots::ICON_HALO_BLUR)
+    }
+    /// The style value of `icon-halo-color`.
+    #[inline]
+    #[must_use]
+    pub fn icon_halo_color(self) -> &'a PropValue {
+        self.values.slot(paint_slots::ICON_HALO_COLOR)
+    }
+    /// The style value of `icon-halo-width`.
+    #[inline]
+    #[must_use]
+    pub fn icon_halo_width(self) -> &'a PropValue {
+        self.values.slot(paint_slots::ICON_HALO_WIDTH)
+    }
+    /// The style value of `icon-opacity`.
+    #[inline]
+    #[must_use]
+    pub fn icon_opacity(self) -> &'a PropValue {
+        self.values.slot(paint_slots::ICON_OPACITY)
+    }
+    /// The style value of `icon-translate`.
+    #[inline]
+    #[must_use]
+    pub fn icon_translate(self) -> &'a PropValue {
+        self.values.slot(paint_slots::ICON_TRANSLATE)
+    }
+    /// The style value of `icon-translate-anchor`.
+    #[inline]
+    #[must_use]
+    pub fn icon_translate_anchor(self) -> &'a PropValue {
+        self.values.slot(paint_slots::ICON_TRANSLATE_ANCHOR)
+    }
+    /// The style value of `org.maplibre.mlnrs:symbol-lighting-mix`.
+    #[inline]
+    #[must_use]
+    pub fn symbol_lighting_mix(self) -> &'a PropValue {
+        self.values.slot(paint_slots::SYMBOL_LIGHTING_MIX)
+    }
+    /// The style value of `org.maplibre.mlnrs:text-override-colors`.
+    #[inline]
+    #[must_use]
+    pub fn text_override_colors(self) -> &'a PropValue {
+        self.values.slot(paint_slots::TEXT_OVERRIDE_COLORS)
+    }
+    /// The style value of `text-color`.
+    #[inline]
+    #[must_use]
+    pub fn text_color(self) -> &'a PropValue {
+        self.values.slot(paint_slots::TEXT_COLOR)
+    }
+    /// The style value of `text-halo-blur`.
+    #[inline]
+    #[must_use]
+    pub fn text_halo_blur(self) -> &'a PropValue {
+        self.values.slot(paint_slots::TEXT_HALO_BLUR)
+    }
+    /// The style value of `text-halo-color`.
+    #[inline]
+    #[must_use]
+    pub fn text_halo_color(self) -> &'a PropValue {
+        self.values.slot(paint_slots::TEXT_HALO_COLOR)
+    }
+    /// The style value of `text-halo-width`.
+    #[inline]
+    #[must_use]
+    pub fn text_halo_width(self) -> &'a PropValue {
+        self.values.slot(paint_slots::TEXT_HALO_WIDTH)
+    }
+    /// The style value of `text-opacity`.
+    #[inline]
+    #[must_use]
+    pub fn text_opacity(self) -> &'a PropValue {
+        self.values.slot(paint_slots::TEXT_OPACITY)
+    }
+    /// The style value of `text-translate`.
+    #[inline]
+    #[must_use]
+    pub fn text_translate(self) -> &'a PropValue {
+        self.values.slot(paint_slots::TEXT_TRANSLATE)
+    }
+    /// The style value of `text-translate-anchor`.
+    #[inline]
+    #[must_use]
+    pub fn text_translate_anchor(self) -> &'a PropValue {
+        self.values.slot(paint_slots::TEXT_TRANSLATE_ANCHOR)
+    }
 }

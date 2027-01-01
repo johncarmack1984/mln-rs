@@ -1,17 +1,27 @@
 use super::*;
 use crate::conversion::Convertible;
 use crate::expression::dsl::{get_str, literal, number};
+use crate::expression::value::Value;
 use crate::expression::{Functions, ParsingContext, Type};
 use crate::feature::Value as FeatureValue;
+use crate::property::evaluated::EvalProp;
+use crate::property::view::DataDriven;
 use crate::tests::util::{StubGeometryTileFeature, property_map};
+
+fn eval_f32(expression: &StyleExpr, cx: &EvaluationContext<'_>, default: f32) -> f32 {
+    let eval = EvalProp::PerFeature { expression: Arc::clone(expression), default: Scalar::Float(default) };
+    DataDriven::<f32>::new(&eval).evaluate(cx)
+}
 
 /// Where the expression fails, as `number` does on a string, the property
 /// takes the default it's evaluated with.
 #[test]
 fn falls_back_to_the_given_default_where_evaluation_fails() {
-    let no_default = PropertyExpression::<f32>::from_expr(number(get_str("property"), None));
-    let with_default =
-        PropertyExpression::<f32>::from_expr(number(get_str("property"), Some(literal(Value::Number(0.0)))));
+    let no_default = PropertyExpressionInner::from_expr(number(get_str("property"), None), ValueKind::Float);
+    let with_default = PropertyExpressionInner::from_expr(
+        number(get_str("property"), Some(literal(Value::Number(0.0)))),
+        ValueKind::Float,
+    );
     for (value, expression, evaluated) in [
         (FeatureValue::Uint(1), &with_default, 1.0),
         (FeatureValue::Double(1.0), &with_default, 1.0),
@@ -19,7 +29,7 @@ fn falls_back_to_the_given_default_where_evaluation_fails() {
         (FeatureValue::String("1".into()), &no_default, 2.0),
     ] {
         let feature = StubGeometryTileFeature::new(property_map(&[("property", value.clone())]));
-        assert_eq!(expression.evaluate(&EvaluationContext::from_feature(Some(&feature)), 2.0), evaluated, "{value:?}");
+        assert_eq!(eval_f32(expression, &EvaluationContext::from_feature(Some(&feature)), 2.0), evaluated, "{value:?}");
     }
 }
 
@@ -30,18 +40,20 @@ fn captured_global_state_serves_where_the_evaluation_carries_none() {
     let functions = Functions::with_builtins();
     let json = mln_wire::json!(["to-number", ["global-state", "width"]]);
     let mut ctx = ParsingContext::with_expected(&functions, Type::Number);
-    let mut expression =
-        PropertyExpression::<f32>::from_expr(ctx.parse_expression(&Convertible::from(&json), None).unwrap());
+    let mut expression = PropertyExpressionInner::from_expr(
+        ctx.parse_expression(&Convertible::from(&json), None).unwrap(),
+        ValueKind::Float,
+    );
     assert_eq!(expression.global_state_refs(), Some(&VecSet::from(["width".to_owned()])));
     let width = |width: f64| GlobalStateMap::from([("width".to_owned(), FeatureValue::Double(width))]);
 
-    assert_eq!(expression.evaluate(&EvaluationContext::new(0.0), 0.0), 0.0);
-    assert_eq!(expression.evaluate(&EvaluationContext::new(0.0).with_global_state(Some(&width(3.0))), 0.0), 3.0);
-    expression.capture_global_state(Some(Arc::new(width(3.0))));
-    assert_eq!(expression.evaluate(&EvaluationContext::new(0.0), 0.0), 3.0);
-    assert_eq!(expression.evaluate(&EvaluationContext::new(0.0).with_global_state(Some(&width(7.0))), 0.0), 7.0);
+    assert_eq!(eval_f32(&expression, &EvaluationContext::new(0.0), 0.0), 0.0);
+    assert_eq!(eval_f32(&expression, &EvaluationContext::new(0.0).with_global_state(Some(&width(3.0))), 0.0), 3.0);
+    Arc::make_mut(&mut expression).capture_global_state(Some(Arc::new(width(3.0))));
+    assert_eq!(eval_f32(&expression, &EvaluationContext::new(0.0), 0.0), 3.0);
+    assert_eq!(eval_f32(&expression, &EvaluationContext::new(0.0).with_global_state(Some(&width(7.0))), 0.0), 7.0);
 
-    let plain = PropertyExpression::<f32>::from_expr(number(get_str("width"), None));
+    let plain = PropertyExpressionInner::from_expr(number(get_str("width"), None), ValueKind::Float);
     assert_eq!(plain.global_state_refs(), None);
 }
 
@@ -71,11 +83,11 @@ fn zoom_interpolation_factor_survives_wire_round_trip() {
     ] {
         let mut ctx = ParsingContext::with_expected(&functions, Type::Number);
         let parsed = ctx.parse_layer_property_expression(&Convertible::from(&json)).unwrap();
-        let expression = PropertyExpression::<f32>::from_expr(parsed);
+        let expression = PropertyExpressionInner::from_expr(parsed, ValueKind::Float);
         assert_eq!(expression.interpolation_factor(levels, 1.0), expected, "{json}");
 
         let encoded = mln_wire::to_vec(&expression).unwrap();
-        let decoded: PropertyExpression<f32> = mln_wire::from_slice_in(&encoded, &*registry).unwrap();
+        let decoded: StyleExpr = mln_wire::from_slice_in(&encoded, &*registry).unwrap();
         assert_eq!(decoded.interpolation_factor(levels, 1.0), expected, "{json} after wire");
     }
 }

@@ -7,7 +7,7 @@ use crate::bitmap::PremultipliedImage;
 use crate::color::Color;
 use crate::error::ErrorKind;
 use crate::expression::Functions;
-use crate::property::value::{PropertyValue, StyleValue as _};
+use crate::projection::ProjectionKind;
 use crate::size::Size;
 use crate::source::SourceData;
 use crate::sources::geojson::{GeoJSONOptions, GeoJsonSourceType, geojson_source};
@@ -94,7 +94,7 @@ fn the_projection_loads_and_changes() {
     assert!(style.projection().kind().is_undefined());
 
     let mut projection = Projection::new();
-    projection.set_type(PropertyValue::Constant(ProjectionDefinition::new("vertical-perspective")));
+    projection.set_type(ProjectionKind::Constant(ProjectionDefinition::new("vertical-perspective")));
     edit(&mut style, Edit::SetProjection(projection));
     assert_eq!(ProjectionDefinition::new("vertical-perspective"), *style.projection().kind().as_constant().unwrap());
 
@@ -408,17 +408,19 @@ fn a_visibility_expression_reads_only_the_global_state() {
 
 #[test]
 fn the_sky_loads_and_is_replaced_whole() {
+    use crate::sky::SkyPaintStyle;
+
     let mut style = stub_style();
 
     assert!(style.sky().is_none());
 
     style.load_json(r#"{"sky":{}}"#);
-    assert!(style.sky().expect("sky").properties.sky_color.value.is_undefined());
+    assert!(SkyPaintStyle::new(&style.sky().expect("sky").properties).sky_color().is_undefined());
 
     style.load_json(r#"{"sky":{"sky-color":"blue","atmosphere-blend":0.4}}"#);
-    let sky = style.sky().expect("sky");
-    assert_eq!(Color::blue(), *sky.properties.sky_color.value.as_constant().unwrap());
-    assert_ulps_eq!(0.4, *sky.properties.atmosphere_blend.value.as_constant().unwrap());
+    let sky = SkyPaintStyle::new(&style.sky().expect("sky").properties);
+    assert_eq!(Color::blue(), *sky.sky_color().as_constant::<Color>().unwrap());
+    assert_ulps_eq!(0.4, *sky.atmosphere_blend().as_constant::<f32>().unwrap());
 
     let mut replacement = Sky::new();
     assert!(
@@ -427,10 +429,10 @@ fn the_sky_loads_and_is_replaced_whole() {
             .is_none()
     );
     edit(&mut style, Edit::SetSky(Some(Box::new(replacement))));
-    let sky = style.sky().expect("sky");
-    assert!(sky.properties.sky_color.value.is_undefined());
-    assert!(sky.properties.atmosphere_blend.value.is_undefined());
-    assert_eq!(Color::red(), *sky.properties.fog_color.value.as_constant().unwrap());
+    let sky = SkyPaintStyle::new(&style.sky().expect("sky").properties);
+    assert!(sky.sky_color().is_undefined());
+    assert!(sky.atmosphere_blend().is_undefined());
+    assert_eq!(Color::red(), *sky.fog_color().as_constant::<Color>().unwrap());
 
     edit(&mut style, Edit::SetSky(None));
     assert!(style.sky().is_none());
@@ -729,4 +731,33 @@ fn a_description_reaches_the_load_it_belongs_to() {
     let before = style.clone();
     edit(&mut style, describe("geojson", &geojson, Arc::new(())));
     assert!(before.is_same_version(&style));
+}
+
+/// The slots of a layer's values are its own type's, so a style takes no
+/// layer of another type that has the name of one of its own.
+#[test]
+fn a_layer_of_another_type_of_the_same_name_is_refused() {
+    use crate::layer::dynamic::{DynamicLayerDesc, DynamicStyleLayerType};
+    use crate::layer::{LayerStyle, LayerTypeInfo, StyleLayerType};
+
+    let desc = DynamicLayerDesc {
+        info: LayerTypeInfo::borrowed("background", SourceKind::None, true),
+        properties: Vec::new(),
+        reports_content_elevation: false,
+    };
+    let layer_type: Arc<dyn StyleLayerType> = Arc::new(DynamicStyleLayerType::new(desc).unwrap());
+    let mut style = stub_style();
+    edit(&mut style, Edit::AddLayer { layer: new_layer("background", "own", ""), before: None });
+    let foreign = |id: &str, style: &Style| {
+        let layer = LayerStyle::new(Arc::clone(&layer_type), id.to_owned(), String::new());
+        Layer::from_style(Arc::new(layer), style.registry())
+    };
+
+    let added = foreign("added", &style);
+    let set = foreign("own", &style);
+    for refused in [Edit::AddLayer { layer: added, before: None }, Edit::SetLayer(set)] {
+        assert_eq!(style.apply(refused).unwrap_err().kind(), ErrorKind::InvalidArgument);
+    }
+    assert!(style.layer("added").is_none());
+    assert_eq!(style.layer("own").unwrap().info(), new_layer("background", "own", "").info());
 }

@@ -6,32 +6,23 @@
 // A `TileLayer` borrows its tile data, so the layout keeps feature indices
 // and gets the features when it builds the bucket.
 
+use std::marker::PhantomData;
 use std::sync::Arc;
 
 use mln_engine::image::ImageType;
 use mln_engine::layer::binders::{PatternDependency, PatternLayerMap};
 use mln_engine::layer::{Bucket, BuildCx, EvaluatedLayer, Layout, LayoutCx};
-use mln_style::PropertyEvaluationParameters;
-#[cfg(any(feature = "layer-fill", feature = "layer-line"))]
-use mln_style::StyleValue as _;
 use mln_style::crs::WorldMapping;
 use mln_style::error::Error;
 use mln_style::expression::{EvaluationContext, Image};
 use mln_style::feature::{GeometryCollection, GeometryTileFeature};
-use mln_style::layer::{ErasedLayerStyle as _, StyleLayerType};
-#[cfg(feature = "layer-fill")]
-use mln_style::layers::Fill;
-#[cfg(feature = "layer-line")]
-use mln_style::layers::Line;
 #[cfg(feature = "layer-fill")]
 use mln_style::layers::fill_layer::{needs_outlines, rounds_corners};
 #[cfg(feature = "layer-fill")]
-use mln_style::layers::fill_layer_properties::FillLayoutProperties;
+use mln_style::layers::{FillLayout, FillLayoutStyle, FillPaint};
 #[cfg(feature = "layer-line")]
-use mln_style::layers::line_layer_properties::LineLayoutProperties;
-use mln_style::property::evaluated::Evaluated;
-#[cfg(any(feature = "layer-fill", feature = "layer-line"))]
-use mln_style::property::stage::PossiblyEvaluated;
+use mln_style::layers::{LineLayout, LineLayoutStyle, LinePaint, LinePaintStyle};
+use mln_style::property::{CrossFaded, EvaluatedProperties};
 use mln_style::tile_id::CanonicalTileID;
 
 #[cfg(feature = "layer-fill")]
@@ -66,13 +57,9 @@ struct PatternFeature {
 
 /// The template arguments of a `PatternLayout` instantiation.
 pub(crate) trait PatternLayoutSpec: Send + Sized + 'static {
-    /// The layer type the layout lays out.
-    type Type: StyleLayerType;
     type Bucket: Bucket;
-    type Layout: Clone + Send + Sync;
 
-    fn evaluate_layout(layer: &EvaluatedLayer<Self::Type>, parameters: &PropertyEvaluationParameters) -> Self::Layout;
-    fn pattern_property(layer: &EvaluatedLayer<Self::Type>) -> &Evaluated<Image>;
+    fn pattern_property(layer: &EvaluatedLayer) -> CrossFaded<'_, Image>;
     /// Whether the layer type draws `feature`'s kind of geometry. A feature
     /// it doesn't draw stays out of the bucket and the feature index. The
     /// default draws every feature.
@@ -81,22 +68,22 @@ pub(crate) trait PatternLayoutSpec: Send + Sized + 'static {
     }
     /// Whether the layout of a group led by `leader` sorts its features by
     /// key (see the file comment).
-    fn sorted(leader: &EvaluatedLayer<Self::Type>) -> bool;
+    fn sorted(leader: &EvaluatedLayer) -> bool;
     /// The sort key of `feature`, in the tile `canonical` of the world
     /// square of `world`, at `zoom`.
     fn sort_key(
-        layout: &Self::Layout,
+        layout: &EvaluatedProperties,
         feature: &dyn GeometryTileFeature,
         zoom: f64,
         canonical: &CanonicalTileID,
         world: &WorldMapping,
     ) -> f32;
     /// The bucket of the layout, with no features yet.
-    fn create_bucket(layout: &Self::Layout, cx: &BuildCx<'_, Self::Type>) -> Self::Bucket;
+    fn create_bucket(layout: &EvaluatedProperties, cx: &BuildCx<'_>) -> Self::Bucket;
     /// Adds `feature` to `bucket` and indexes the geometry it draws for queries.
     fn add_feature(
         bucket: &mut Self::Bucket,
-        cx: &mut BuildCx<'_, Self::Type>,
+        cx: &mut BuildCx<'_>,
         index: usize,
         feature: &dyn GeometryTileFeature,
         geometry: &GeometryCollection,
@@ -112,19 +99,20 @@ pub(crate) trait PatternLayoutSpec: Send + Sized + 'static {
 
 pub(crate) struct PatternLayout<S: PatternLayoutSpec> {
     features: Features,
-    layout: Option<S::Layout>,
+    layout: Option<EvaluatedProperties>,
+    spec: PhantomData<fn() -> S>,
 }
 
-impl<S: PatternLayoutSpec> Layout<S::Type> for PatternLayout<S> {
+impl<S: PatternLayoutSpec> Layout for PatternLayout<S> {
     type Bucket = S::Bucket;
 
     /// Whether a layer of the group has a pattern.
-    fn needs_resources(group: &[Arc<EvaluatedLayer<S::Type>>]) -> bool {
+    fn needs_resources(group: &[Arc<EvaluatedLayer>]) -> bool {
         uses_pattern::<S>(group)
     }
 
     /// Selects the features and records the patterns they need.
-    fn new(cx: &mut LayoutCx<'_, S::Type>) -> Result<Self, Error> {
+    fn new(cx: &mut LayoutCx<'_>) -> Result<Self, Error> {
         let group = cx.layers();
         let sorted = S::sorted(&group[0]);
         let tile_layer = cx.source_layer()?;
@@ -151,18 +139,18 @@ impl<S: PatternLayoutSpec> Layout<S::Type> for PatternLayout<S> {
         let selection = cx.select(&tile_layer, context);
         if !sorted && data_driven.is_empty() {
             let indexes = selection.indexes(&tile_layer)?;
-            let layout = (!indexes.is_empty()).then(|| S::evaluate_layout(&group[0], &cx.parameters()));
-            return Ok(PatternLayout { features: Features::Indexes(indexes), layout });
+            let layout = (!indexes.is_empty()).then(|| group[0].style.evaluate_layout(&cx.parameters()));
+            return Ok(PatternLayout { features: Features::Indexes(indexes), layout, spec: PhantomData });
         }
 
-        let mut layout: Option<S::Layout> = None;
+        let mut layout: Option<EvaluatedProperties> = None;
         let mut features: Vec<PatternFeature> = Vec::new();
         for i in selection.candidates(tile_layer.len()) {
             let feature = tile_layer.feature(i)?;
             if !S::draws(&feature) || !selection.selects(&feature) {
                 continue;
             }
-            let evaluated_layout = layout.get_or_insert_with(|| S::evaluate_layout(&group[0], &cx.parameters()));
+            let evaluated_layout = layout.get_or_insert_with(|| group[0].style.evaluate_layout(&cx.parameters()));
             let mut pattern_dependency_map = PatternLayerMap::default();
             for &(layer_id, pattern_property) in &data_driven {
                 let at = |zoom| {
@@ -197,10 +185,10 @@ impl<S: PatternLayoutSpec> Layout<S::Type> for PatternLayout<S> {
             sort_by_sort_key(&mut features, |f| f.sort_key);
         }
 
-        Ok(PatternLayout { features: Features::Evaluated(features), layout })
+        Ok(PatternLayout { features: Features::Evaluated(features), layout, spec: PhantomData })
     }
 
-    fn build(self, cx: &mut BuildCx<'_, S::Type>) -> Result<Option<S::Bucket>, Error> {
+    fn build(self, cx: &mut BuildCx<'_>) -> Result<Option<S::Bucket>, Error> {
         if self.features.is_empty() {
             return Ok(None);
         }
@@ -261,34 +249,29 @@ pub(crate) struct FillLayoutSpec;
 
 #[cfg(feature = "layer-fill")]
 impl PatternLayoutSpec for FillLayoutSpec {
-    type Type = Fill;
     type Bucket = FillBucket;
-    type Layout = FillLayoutProperties<PossiblyEvaluated>;
 
-    fn evaluate_layout(layer: &EvaluatedLayer<Fill>, parameters: &PropertyEvaluationParameters) -> Self::Layout {
-        layer.style.layout.evaluate(parameters)
-    }
-    fn pattern_property(layer: &EvaluatedLayer<Fill>) -> &Evaluated<Image> {
-        &layer.paint.fill_pattern
+    fn pattern_property(layer: &EvaluatedLayer) -> CrossFaded<'_, Image> {
+        FillPaint::new(&layer.paint).fill_pattern()
     }
     /// Whether the leader's unevaluated layout sets `fill-sort-key`.
-    fn sorted(leader: &EvaluatedLayer<Fill>) -> bool {
-        !leader.style.layout.fill_sort_key.is_undefined()
+    fn sorted(leader: &EvaluatedLayer) -> bool {
+        !FillLayoutStyle::new(leader.style.layout()).fill_sort_key().is_undefined()
     }
     fn sort_key(
-        layout: &Self::Layout,
+        layout: &EvaluatedProperties,
         feature: &dyn GeometryTileFeature,
         zoom: f64,
         canonical: &CanonicalTileID,
         world: &WorldMapping,
     ) -> f32 {
-        layout.fill_sort_key.evaluate(
+        FillLayout::new(layout).fill_sort_key().evaluate(
             &EvaluationContext::with_zoom_feature(zoom, Some(feature))
                 .with_canonical_tile_id(Some(canonical))
                 .with_world(Some(world)),
         )
     }
-    fn create_bucket(_layout: &Self::Layout, cx: &BuildCx<'_, Fill>) -> FillBucket {
+    fn create_bucket(_layout: &EvaluatedProperties, cx: &BuildCx<'_>) -> FillBucket {
         // Layers that differ in whether they round or outline lay out apart.
         let rounds_corners = cx.layers().first().is_some_and(|leader| rounds_corners(&leader.style));
         let needs_outlines = cx.layers().iter().any(|layer| needs_outlines(&layer.style));
@@ -298,7 +281,7 @@ impl PatternLayoutSpec for FillLayoutSpec {
     }
     fn add_feature(
         bucket: &mut FillBucket,
-        cx: &mut BuildCx<'_, Fill>,
+        cx: &mut BuildCx<'_>,
         index: usize,
         feature: &dyn GeometryTileFeature,
         geometry: &GeometryCollection,
@@ -324,44 +307,39 @@ pub(crate) struct LineLayoutSpec;
 
 #[cfg(feature = "layer-line")]
 impl PatternLayoutSpec for LineLayoutSpec {
-    type Type = Line;
     type Bucket = LineBucket;
-    type Layout = LineLayoutProperties<PossiblyEvaluated>;
 
-    fn evaluate_layout(layer: &EvaluatedLayer<Line>, parameters: &PropertyEvaluationParameters) -> Self::Layout {
-        layer.style.layout.evaluate(parameters)
-    }
-    fn pattern_property(layer: &EvaluatedLayer<Line>) -> &Evaluated<Image> {
-        &layer.paint.line_pattern
+    fn pattern_property(layer: &EvaluatedLayer) -> CrossFaded<'_, Image> {
+        LinePaint::new(&layer.paint).line_pattern()
     }
     /// Whether the leader's unevaluated layout sets `line-sort-key`.
-    fn sorted(leader: &EvaluatedLayer<Line>) -> bool {
-        !leader.style.layout.line_sort_key.is_undefined()
+    fn sorted(leader: &EvaluatedLayer) -> bool {
+        !LineLayoutStyle::new(leader.style.layout()).line_sort_key().is_undefined()
     }
     fn sort_key(
-        layout: &Self::Layout,
+        layout: &EvaluatedProperties,
         feature: &dyn GeometryTileFeature,
         zoom: f64,
         canonical: &CanonicalTileID,
         world: &WorldMapping,
     ) -> f32 {
-        layout.line_sort_key.evaluate(
+        LineLayout::new(layout).line_sort_key().evaluate(
             &EvaluationContext::with_zoom_feature(zoom, Some(feature))
                 .with_canonical_tile_id(Some(canonical))
                 .with_world(Some(world)),
         )
     }
-    fn create_bucket(layout: &Self::Layout, cx: &BuildCx<'_, Line>) -> LineBucket {
+    fn create_bucket(layout: &EvaluatedProperties, cx: &BuildCx<'_>) -> LineBucket {
         // Both cross-faded properties trigger layout when they change.
         let patterned = cx.layers().iter().any(|layer| {
-            let paint = &layer.style.paint;
-            !paint.line_pattern.value.is_undefined() || !paint.line_dasharray.value.is_undefined()
+            let paint = LinePaintStyle::new(layer.style.paint());
+            !paint.line_pattern().is_undefined() || !paint.line_dasharray().is_undefined()
         });
         LineBucket::new(layout.clone(), cx.binders(), cx.tile(), cx.subdivision_granularity(), patterned)
     }
     fn add_feature(
         bucket: &mut LineBucket,
-        cx: &mut BuildCx<'_, Line>,
+        cx: &mut BuildCx<'_>,
         index: usize,
         feature: &dyn GeometryTileFeature,
         geometry: &GeometryCollection,
@@ -381,7 +359,7 @@ impl PatternLayoutSpec for LineLayoutSpec {
 
 /// Whether a layer of `group` uses its `*-pattern` property, so that the
 /// group's layout needs images.
-pub(crate) fn uses_pattern<S: PatternLayoutSpec>(group: &[Arc<EvaluatedLayer<S::Type>>]) -> bool {
+pub(crate) fn uses_pattern<S: PatternLayoutSpec>(group: &[Arc<EvaluatedLayer>]) -> bool {
     group.iter().any(|layer_properties| {
         let pattern_property = S::pattern_property(layer_properties);
         !pattern_property.is_constant() || !pattern_property.faded().to.id().is_empty()

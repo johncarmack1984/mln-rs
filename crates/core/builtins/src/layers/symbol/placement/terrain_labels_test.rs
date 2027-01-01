@@ -9,8 +9,8 @@ use mln_engine::tile::OverscaledTileID;
 use mln_style::bitmap::PremultipliedImage;
 use mln_style::constants::{EXTENT, TILE_SIZE_D};
 use mln_style::geo::UnwrappedLatLng;
-use mln_style::layers::symbol_layer_properties::SymbolLayoutProperties;
-use mln_style::property::stage::PossiblyEvaluated;
+use mln_style::layers::{SYMBOL_LAYOUT_SCHEMA, SymbolLayout};
+use mln_style::property::EvaluatedProperties;
 use mln_style::size::Size;
 use mln_style::tile_id::CanonicalTileID;
 use mln_style::tileset::RasterEncoding;
@@ -87,8 +87,8 @@ fn assert_glyphs_draw_in_circles(dem: fn() -> PremultipliedImage, pitch: Alignme
     let ground = mln_engine::bench::ground(tile, dem_tile, &dem(), RasterEncoding::Terrarium, 100.0).unwrap();
     let unwrapped = tile.to_unwrapped();
     let zoom = view.zoom() as f32;
-    let layout = SymbolLayoutProperties::<PossiblyEvaluated>::default();
-    let heights = SymbolHeights::new(Some(&ground), unwrapped, &layout);
+    let layout = EvaluatedProperties::defaults(&SYMBOL_LAYOUT_SCHEMA);
+    let heights = SymbolHeights::new(Some(&ground), unwrapped, SymbolLayout::new(&layout));
     let projector = TileProjector::new(&view, &unwrapped);
 
     // An east-west line across the tile's middle, up the DEM's slope, and a
@@ -129,13 +129,7 @@ fn assert_glyphs_draw_in_circles(dem: fn() -> PremultipliedImage, pitch: Alignme
     // The glyphs as they draw, in the viewport.
     let alignment =
         LineLabelAlignment { glyphs: LabelAlignment { pitch, rotation: Alignment::Map }, keep_upright: false };
-    let size = SymbolSizeBinder::Constant {
-        layout_size: 24.0,
-        covering_ranges: None,
-        expression: None,
-        default_value: 16.0,
-        canonical: None,
-    };
+    let size = SymbolSizeBinder::Constant { layout_size: 24.0, covering_ranges: None, value: None, canonical: None };
     let mut vertices = Vec::new();
     let mut scratch = LinePlacerScratch::default();
     reproject_line_labels(

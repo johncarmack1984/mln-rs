@@ -29,7 +29,7 @@ use crate::exec::pool::{Pool, TaskGroup};
 use crate::image::image_store::ImageStore;
 use crate::layer::feature_transform::TransformPlanning;
 use crate::layer::layer_drawing::ChangedBuckets;
-use crate::layer::layer_type::ErasedEvaluatedLayer;
+use crate::layer::layer_type::EvaluatedLayer;
 use crate::layer::render_layer::{FrameSourceTiles, RenderLayer, SceneGeometry};
 use crate::placement::Placements;
 use crate::render::events::{RendererEvent, Repaint};
@@ -122,7 +122,7 @@ pub(crate) struct RenderOrchestrator {
     initial_load_complete: bool,
 
     /// Visible evaluated layers per source, aligned with `sources_by_id`.
-    filtered_layers_by_source: Vec<Vec<Arc<dyn ErasedEvaluatedLayer>>>,
+    filtered_layers_by_source: Vec<Vec<Arc<EvaluatedLayer>>>,
     /// Whether `filtered_layers_by_source[source_idx]` must be rebuilt before
     /// updating that source.
     source_filtered_dirty: Vec<bool>,
@@ -307,10 +307,7 @@ impl RenderOrchestrator {
     /// only what draws it on the GPU, uploading the tiles' atlas and
     /// buckets and making the layers' draws.
     pub(crate) fn update(&mut self, update_parameters: &Arc<UpdateParameters>) -> Option<Frame> {
-        let mut frame =
-            Frame::new(&update_parameters.view, update_parameters.camera_moving, update_parameters.time_point);
-        frame.background_color = update_parameters.clear_color;
-        frame.transform.tile_projections = std::mem::take(&mut self.tile_projections);
+        let started = Instant::now();
         let camera_changed = self.last_camera.is_some_and(|prev| prev != update_parameters.view.camera_context());
         let mut clock = self.advance_clock(update_parameters);
         let style = &update_parameters.style;
@@ -329,8 +326,16 @@ impl RenderOrchestrator {
         self.tile_store.mark_update_ingested();
 
         self.update_light_and_sky(style, &mut clock);
-        frame.light = self.render_light.evaluated().clone();
-        frame.sky = self.render_sky.as_ref().map(|render_sky| render_sky.evaluated().clone());
+        let mut frame = Frame::new(
+            &update_parameters.view,
+            update_parameters.camera_moving,
+            update_parameters.time_point,
+            self.render_light.evaluated().raw().clone(),
+            started,
+        );
+        frame.background_color = update_parameters.clear_color;
+        frame.transform.tile_projections = std::mem::take(&mut self.tile_projections);
+        frame.sky = self.render_sky.as_ref().map(|render_sky| render_sky.evaluated().raw().clone());
 
         // The previous sources may hold the last references to replaced
         // data, such as a GeoJSON source's index, which can take
@@ -600,11 +605,10 @@ impl RenderOrchestrator {
         keys: &mut Vec<ShaderKey>,
     ) {
         let light = self.render_light.evaluated();
-        let light_casts_shadows =
-            allow_shadows && *light.shadow_intensity.uniform() > 0.0 && *light.intensity.uniform() > 0.0;
+        let light_casts_shadows = allow_shadows && light.shadow_intensity() > 0.0 && light.intensity() > 0.0;
         let shadows = light_casts_shadows
             && (terrain || self.layers.iter().any(|layer| layer.is_renderable() && layer.casts_shadow()));
-        let ground_lighting = *light.ground_lighting_mix.uniform() > 0.0;
+        let ground_lighting = light.ground_lighting_mix() > 0.0;
         let env = crate::layer::render_layer::ShaderEnv { globe, terrain, shadows, ground_lighting };
         for layer in self.layers.iter_mut().filter(|layer| layer.is_renderable()) {
             layer.add_shaders(Resources::new(&mut *gpu, &mut *context), env, false, keys);
@@ -813,7 +817,7 @@ impl RenderOrchestrator {
     }
 
     #[cfg(test)]
-    pub(crate) fn layer_evaluated(&self, id: &str) -> Option<&Arc<dyn ErasedEvaluatedLayer>> {
+    pub(crate) fn layer_evaluated(&self, id: &str) -> Option<&Arc<EvaluatedLayer>> {
         self.layers.iter().find(|layer| layer.id() == id).map(|layer| &layer.base().evaluated_properties)
     }
 

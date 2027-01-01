@@ -19,7 +19,7 @@ use super::layer;
 use super::tile_jobs_test::{Manual, icons, points};
 use crate::exec::pool::TaskGroup;
 use crate::layer::layer_drawing::ChangedBuckets;
-use crate::layer::layer_type::ErasedEvaluatedLayer;
+use crate::layer::layer_type::EvaluatedLayer;
 use crate::map::MapMode;
 use crate::query::SourceQueryOptions;
 use crate::storage::Response;
@@ -66,7 +66,7 @@ fn not_modified() -> Response {
     expired(Response::not_modified())
 }
 
-fn water_layer(id: &str, color: &str) -> Arc<dyn ErasedEvaluatedLayer> {
+fn water_layer(id: &str, color: &str) -> Arc<EvaluatedLayer> {
     layer(json!({"id": id, "type": "fill", "source-layer": "water", "paint": {"fill-color": color}}))
 }
 

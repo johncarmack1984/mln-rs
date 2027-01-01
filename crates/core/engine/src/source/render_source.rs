@@ -10,7 +10,7 @@ use mln_style::{Source, sort};
 
 use crate::draw::context::Context;
 use crate::layer::feature_transform::SourceTransforms;
-use crate::layer::layer_type::ErasedEvaluatedLayer;
+use crate::layer::layer_type::EvaluatedLayer;
 use crate::registry::Registry;
 use crate::render::paint_parameters::TransformParameters;
 use crate::render::tile::{RenderFade, RenderTile, TileContent};
@@ -158,7 +158,7 @@ impl RenderSource {
         &mut self,
         store: &mut TileStore,
         style_source: Source,
-        layers: &[Arc<dyn ErasedEvaluatedLayer>],
+        layers: &[Arc<EvaluatedLayer>],
         needs_rendering: bool,
         needs_relayout: bool,
         parameters: &TileParameters<'_>,
@@ -180,7 +180,7 @@ impl RenderSource {
         &mut self,
         store: &mut TileStore,
         style_source: Source,
-        layers: &[Arc<dyn ErasedEvaluatedLayer>],
+        layers: &[Arc<EvaluatedLayer>],
         transforms: &SourceTransforms,
         aux_reads: &[DataTileID],
         needs_rendering: bool,

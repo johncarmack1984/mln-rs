@@ -9,8 +9,8 @@ use crate::conversion::{Convertible, Error, value_to_json};
 use crate::expression::{Functions, ParsingContext};
 use crate::feature::Value;
 use crate::layer::{Layer, convert_layer};
-use crate::layers::FillExtrusion;
-use crate::tests::util::{parse_json, style_of};
+use crate::layers::FillExtrusionPaintStyle;
+use crate::tests::util::parse_json;
 
 fn convert(json: &mln_wire::json::Value) -> Layer {
     let mut error = Error::default();
@@ -19,7 +19,7 @@ fn convert(json: &mln_wire::json::Value) -> Layer {
 }
 
 #[derive(mln_wire::Wire)]
-struct Crossing(#[wire(with = "shared::ByKey::<SharedLayer>")] Arc<dyn ErasedLayerStyle>);
+struct Crossing(#[wire(with = "shared::ByKey::<SharedLayer>")] Arc<LayerStyle>);
 
 /// The layer's serialized value, after checking that its style data crosses
 /// to one that encodes the same, and that the value converts back to a layer
@@ -103,7 +103,7 @@ fn edge_cases_serialize_to_what_they_convert_to() {
 #[test]
 fn a_named_image_converts_back_to_a_runtime_constant() {
     let runtime_constant = |layer: &Layer| {
-        let pattern = &style_of::<FillExtrusion>(layer).paint.fill_extrusion_pattern.value;
+        let pattern = FillExtrusionPaintStyle::new(layer.style().paint()).fill_extrusion_pattern();
         pattern.as_expression().unwrap().is_runtime_constant()
     };
     let extrusion = layer("fill-extrusion", "paint", r#"{"fill-extrusion-pattern": {"stops": [[0, "a"], [19, "b"]]}}"#);

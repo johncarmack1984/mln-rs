@@ -4,91 +4,266 @@ use crate::color::Color;
 use crate::conversion::{Convertible, Error};
 use crate::expression::Functions;
 use crate::interpolate::NO_NUMBER;
-use crate::layer::NoProperties;
-use crate::property::stage::{PossiblyEvaluated, PropertySet, Stage, Transitionable};
-use crate::property::table::{self, InPlace, Properties, SetPropertyError, StyleProperty};
+use crate::property::scalar::{ConstDefault, Scalar, ValueKind};
+use crate::property::schema::{PropertyFlags, PropertySetSchema, PropertySpec, SetPropertyError, StyleProperty};
+use crate::property::set::{EvaluatedProperties, PaintValues, TransitioningProperties};
+use crate::property::transition::{PropertyTransition, TransitionParameters};
+use crate::property::value::PropValue;
 use crate::types::{LightAnchorType, Position};
 
-/// The light's properties.
-#[derive(Clone, Debug, Default, PartialEq, PropertySet)]
-#[property_set(paint, crate = crate)]
-pub struct LightProperties<S: Stage = Transitionable> {
-    #[property(default = LightAnchorType::Viewport)]
-    pub anchor: S::Of<LightAnchorType>,
-    #[property(default = Position::new([1.15_f32, 210.0_f32, 30.0_f32]))]
-    pub position: S::Of<Position>,
-    #[property(default = Color::white())]
-    pub color: S::Of<Color>,
-    #[property(default = 0.5_f32)]
-    pub intensity: S::Of<f32>,
-    #[property(default = 0.0_f32)]
-    pub shadow_intensity: S::Of<f32>,
-    /// [`Color::NONE`] inherits the directional light's `color`.
-    #[property(default = Color::NONE)]
-    pub ambient_color: S::Of<Color>,
-    /// [`NO_NUMBER`] gives the ambient light an intensity of `1 - intensity`.
-    #[property(default = NO_NUMBER)]
-    pub ambient_intensity: S::Of<f32>,
-    /// Default lighting mix for draped ground layers (`0` = unlit, `1` = fully lit).
-    #[property(name = "org.maplibre.mlnrs:ground-lighting-mix", default = 0.0_f32)]
-    pub ground_lighting_mix: S::Of<f32>,
+pub mod slots {
+    pub const ANCHOR: usize = 0;
+    pub const POSITION: usize = 1;
+    pub const COLOR: usize = 2;
+    pub const INTENSITY: usize = 3;
+    pub const SHADOW_INTENSITY: usize = 4;
+    pub const AMBIENT_COLOR: usize = 5;
+    pub const AMBIENT_INTENSITY: usize = 6;
+    pub const GROUND_LIGHTING_MIX: usize = 7;
 }
 
-impl LightProperties<PossiblyEvaluated> {
+/// A property whose values interpolate and transition.
+const fn interpolated(name: &'static str, kind: ValueKind, default: ConstDefault) -> PropertySpec {
+    PropertySpec::paint(name, kind, default).with_flags(PropertyFlags::INTERPOLATED.union(PropertyFlags::TRANSITIONS))
+}
+
+const fn color(name: &'static str, default: Color) -> PropertySpec {
+    interpolated(name, ValueKind::Color, ConstDefault::Value(Scalar::Color(default)))
+}
+
+const fn float(name: &'static str, default: f32) -> PropertySpec {
+    interpolated(name, ValueKind::Float, ConstDefault::Value(Scalar::Float(default)))
+}
+
+static LIGHT_PROPERTIES: [PropertySpec; 8] = [
+    PropertySpec::paint_enum("anchor", LightAnchorType::Viewport as u16, LightAnchorType::SPEC)
+        .with_flags(PropertyFlags::TRANSITIONS),
+    interpolated("position", ValueKind::Position, ConstDefault::Position([1.15, 210.0, 30.0])),
+    color("color", Color::white()),
+    float("intensity", 0.5),
+    float("shadow-intensity", 0.0),
+    color("ambient-color", Color::NONE),
+    float("ambient-intensity", NO_NUMBER),
+    float("org.maplibre.mlnrs:ground-lighting-mix", 0.0),
+];
+static LIGHT_BY_NAME: [u8; LIGHT_PROPERTIES.len()] = PropertySetSchema::sorted_by_name(&LIGHT_PROPERTIES);
+
+pub static LIGHT_SCHEMA: PropertySetSchema = crate::static_property_set_schema!(&LIGHT_PROPERTIES, &LIGHT_BY_NAME);
+
+/// Zero-cost `Copy` typed view over evaluated light paint properties.
+#[derive(Clone, Copy, Debug)]
+pub struct LightPaint<'a> {
+    values: &'a EvaluatedProperties,
+}
+
+impl<'a> LightPaint<'a> {
+    #[inline]
+    #[must_use]
+    pub const fn new(values: &'a EvaluatedProperties) -> Self {
+        Self { values }
+    }
+
+    #[inline]
+    #[must_use]
+    pub const fn raw(self) -> &'a EvaluatedProperties {
+        self.values
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn anchor(self) -> LightAnchorType {
+        self.values.slot(slots::ANCHOR).uniform_copy()
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn position(self) -> Position {
+        self.values.slot(slots::POSITION).uniform_copy()
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn color(self) -> Color {
+        self.values.slot(slots::COLOR).uniform_copy()
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn intensity(self) -> f32 {
+        self.values.slot(slots::INTENSITY).uniform_copy()
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn shadow_intensity(self) -> f32 {
+        self.values.slot(slots::SHADOW_INTENSITY).uniform_copy()
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn ambient_color(self) -> Color {
+        self.values.slot(slots::AMBIENT_COLOR).uniform_copy()
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn ambient_intensity(self) -> f32 {
+        self.values.slot(slots::AMBIENT_INTENSITY).uniform_copy()
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn ground_lighting_mix(self) -> f32 {
+        self.values.slot(slots::GROUND_LIGHTING_MIX).uniform_copy()
+    }
+
     /// The ambient override for this frame, with either missing component
     /// derived from the evaluated directional light. Without an override,
     /// surfaces keep their own implicit ambient shading.
     #[must_use]
-    pub fn ambient(&self) -> Option<(Color, f32)> {
-        let color = *self.ambient_color.uniform();
-        let intensity = *self.ambient_intensity.uniform();
+    pub fn ambient(self) -> Option<(Color, f32)> {
+        let color = self.ambient_color();
+        let intensity = self.ambient_intensity();
         if color == Color::NONE && intensity == NO_NUMBER {
             return None;
         }
         Some((
-            if color == Color::NONE { *self.color.uniform() } else { color },
-            if intensity == NO_NUMBER { 1.0 - self.intensity.uniform() } else { intensity },
+            if color == Color::NONE { self.color() } else { color },
+            if intensity == NO_NUMBER { 1.0 - self.intensity() } else { intensity },
         ))
     }
 
     /// Resolves a draped ground layer's lighting mix in `[0, 1]`, falling back
     /// to `ground_lighting_mix` when `layer_mix` is unset ([`NO_NUMBER`]).
     #[must_use]
-    pub fn resolved_ground_lighting_mix(&self, layer_mix: f32) -> f32 {
-        let raw = if layer_mix <= NO_NUMBER { *self.ground_lighting_mix.uniform() } else { layer_mix };
+    pub fn resolved_ground_lighting_mix(self, layer_mix: f32) -> f32 {
+        let raw = if layer_mix <= NO_NUMBER { self.ground_lighting_mix() } else { layer_mix };
         raw.clamp(0.0, 1.0)
     }
 }
 
-/// The style's light.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Light {
-    pub properties: LightProperties,
+/// Zero-cost `Copy` typed view over unevaluated light paint properties.
+#[derive(Clone, Copy, Debug)]
+pub struct LightPaintStyle<'a> {
+    values: &'a PaintValues,
 }
 
-impl Properties for Light {
-    type Paint = LightProperties;
-    type Layout = NoProperties;
-
-    fn paint(&self) -> &LightProperties {
-        &self.properties
+impl<'a> LightPaintStyle<'a> {
+    #[inline]
+    #[must_use]
+    pub const fn new(values: &'a PaintValues) -> Self {
+        Self { values }
     }
 
-    fn paint_mut(&mut self) -> &mut LightProperties {
-        &mut self.properties
+    #[inline]
+    #[must_use]
+    pub const fn raw(self) -> &'a PaintValues {
+        self.values
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn anchor(self) -> &'a PropValue {
+        self.values.slot(slots::ANCHOR)
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn position(self) -> &'a PropValue {
+        self.values.slot(slots::POSITION)
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn color(self) -> &'a PropValue {
+        self.values.slot(slots::COLOR)
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn intensity(self) -> &'a PropValue {
+        self.values.slot(slots::INTENSITY)
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn intensity_transition(self) -> PropertyTransition {
+        self.values.transition_at(slots::INTENSITY)
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn shadow_intensity(self) -> &'a PropValue {
+        self.values.slot(slots::SHADOW_INTENSITY)
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn ambient_color(self) -> &'a PropValue {
+        self.values.slot(slots::AMBIENT_COLOR)
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn ambient_intensity(self) -> &'a PropValue {
+        self.values.slot(slots::AMBIENT_INTENSITY)
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn ground_lighting_mix(self) -> &'a PropValue {
+        self.values.slot(slots::GROUND_LIGHTING_MIX)
+    }
+}
+
+/// The style's light.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Light {
+    pub properties: PaintValues,
+}
+
+impl Default for Light {
+    fn default() -> Self {
+        Self { properties: PaintValues::new(&LIGHT_SCHEMA) }
     }
 }
 
 impl Light {
     #[must_use]
     pub fn new() -> Self {
-        Light::default()
+        Self::default()
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn schema() -> &'static PropertySetSchema {
+        &LIGHT_SCHEMA
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn style_view(&self) -> LightPaintStyle<'_> {
+        LightPaintStyle::new(&self.properties)
+    }
+
+    #[must_use]
+    pub fn untransitioned(&self) -> TransitioningProperties {
+        self.properties.untransitioned(&LIGHT_SCHEMA)
+    }
+
+    #[must_use]
+    pub fn transitioned(
+        &self,
+        parameters: &TransitionParameters,
+        prior: TransitioningProperties,
+    ) -> TransitioningProperties {
+        self.properties.transitioned(&LIGHT_SCHEMA, parameters, prior)
     }
 
     /// Sets a property (or `<name>-transition`) from a style JSON value,
     /// whose expressions parse against `functions`.
     pub fn set_property(&mut self, name: &str, value: &Convertible<'_>, functions: &Arc<Functions>) -> Option<Error> {
-        match table::set_property(&mut InPlace(self), name, None, value, functions) {
+        match self.properties.set_property(&LIGHT_SCHEMA, name, value, functions) {
             Ok(()) => None,
             Err(SetPropertyError::Invalid(error)) => Some(error),
             Err(SetPropertyError::Unknown) => Some(Error::new("light doesn't support this property")),
@@ -97,7 +272,11 @@ impl Light {
 
     #[must_use]
     pub fn property(&self, name: &str) -> StyleProperty {
-        table::property(self, name)
+        let Some((slot, is_transition)) = LIGHT_SCHEMA.resolve_paint(name) else {
+            return StyleProperty::default();
+        };
+        let enum_spec = LIGHT_SCHEMA.get(slot).and_then(|s| s.enum_spec.as_ref());
+        self.properties.get(slot).map_or_else(StyleProperty::default, |p| p.style_property(enum_spec, is_transition))
     }
 }
 
@@ -112,7 +291,7 @@ fn is_experimental_light_property(name: &str) -> bool {
 }
 
 fn contains_string(value: &Convertible<'_>, needle: &str) -> bool {
-    if value.to_string().as_deref() == Some(needle) {
+    if value.as_str() == Some(needle) {
         return true;
     }
     if value.is_array() {
@@ -153,7 +332,7 @@ pub(crate) fn convert_light_with(
     }
 
     let mut light = Light::new();
-    for name in table::names::<Light>() {
+    for name in LIGHT_SCHEMA.paint_names() {
         let Some(member) = value.object_member(&name) else {
             continue;
         };
@@ -188,7 +367,6 @@ pub(crate) fn convert_light_with(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::property::value::StyleValue as _;
     use crate::tests::util::parse_json;
 
     fn convert(json: &str) -> Result<Light, String> {
@@ -204,18 +382,18 @@ mod tests {
                 "intensity-transition": {"duration": 1000}}"#,
         )
         .unwrap();
-        let properties = &light.properties;
-        assert!(properties.anchor.value.is_undefined());
-        assert_eq!(Some(&0.3), properties.intensity.value.as_constant());
-        assert_eq!(Some(std::time::Duration::from_millis(1000)), properties.intensity.options.duration);
-        assert_eq!(None, properties.intensity.options.delay);
-        assert!(!properties.color.value.as_expression().unwrap().is_zoom_constant());
-        assert_eq!(Some(&Position::new([3.0, 90.0, 90.0])), properties.position.value.as_constant());
+        let view = light.style_view();
+        assert!(view.anchor().is_undefined());
+        assert_eq!(Some(&0.3), view.intensity().as_constant::<f32>());
+        assert_eq!(Some(std::time::Duration::from_millis(1000)), view.intensity_transition().duration);
+        assert_eq!(None, view.intensity_transition().delay);
+        assert!(!view.color().as_expression().unwrap().is_zoom_constant());
+        assert_eq!(Some(&Position::new([3.0, 90.0, 90.0])), view.position().as_constant::<Position>());
 
         let mut light = convert("{}").unwrap();
         let blue = mln_wire::json!("blue");
         assert!(light.set_property("color", &Convertible::from(&blue), &Functions::with_builtins()).is_none());
-        assert_eq!(Some(&Color::blue()), light.properties.color.value.as_constant());
+        assert_eq!(Some(&Color::blue()), light.style_view().color().as_constant::<Color>());
         let error = light.set_property("colour", &Convertible::from(&blue), &Functions::with_builtins());
         assert_eq!(Some("light doesn't support this property"), error.as_ref().map(|error| error.message.as_str()));
     }

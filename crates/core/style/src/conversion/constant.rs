@@ -2,8 +2,8 @@ use super::{Converter, Convertible, Error, convert};
 use crate::color::Color;
 use crate::padding::Padding;
 use crate::types::{
-    AnchorOffsetPair, ColorArray, NumberArray, ProjectionDefinition, SymbolAnchorType, TextWritingModeType,
-    VariableAnchorOffsetCollection, is_interpolable_projection_name, is_plain_only_projection_name,
+    AnchorOffsetPair, ColorArray, NumberArray, ProjectionDefinition, SymbolAnchorType, VariableAnchorOffsetCollection,
+    is_interpolable_projection_name, is_plain_only_projection_name,
 };
 
 impl Converter for bool {
@@ -50,42 +50,14 @@ impl Converter for String {
     }
 }
 
-fn convert_enum_vector<T: Converter>(value: &Convertible<'_>, error: &mut Error) -> Option<Vec<T>> {
-    if !value.is_array() {
-        error.message = "value must be an array".to_owned();
-        return None;
-    }
-
-    let mut result = Vec::with_capacity(value.array_length());
-
-    for i in 0..value.array_length() {
-        let enum_item = T::convert(&value.array_member(i), error)?;
-        result.push(enum_item);
-    }
-
-    Some(result)
-}
-
-impl Converter for Vec<SymbolAnchorType> {
-    fn convert(value: &Convertible<'_>, error: &mut Error) -> Option<Self> {
-        convert_enum_vector::<SymbolAnchorType>(value, error)
-    }
-}
-
-impl Converter for Vec<TextWritingModeType> {
-    fn convert(value: &Convertible<'_>, error: &mut Error) -> Option<Self> {
-        convert_enum_vector::<TextWritingModeType>(value, error)
-    }
-}
-
 impl Converter for Color {
     fn convert(value: &Convertible<'_>, error: &mut Error) -> Option<Color> {
-        let Some(string) = value.to_string() else {
+        let Some(string) = value.as_str() else {
             error.message = "value must be a string".to_owned();
             return None;
         };
 
-        let color = Color::parse(&string);
+        let color = Color::parse(string);
         if color.is_none() {
             error.message = "value must be a valid color".to_owned();
             return None;

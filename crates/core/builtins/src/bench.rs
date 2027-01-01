@@ -10,8 +10,6 @@ use mln_engine::UpdateParameters;
 use mln_engine::bench::{HeldBuckets, LaidOut, PlacingLayers, place_alone, placing_layers, render_tiles};
 use mln_engine::placement::LaidBuckets;
 use mln_style::error::Error;
-use mln_style::layer::LayerStyle;
-use mln_style::layers::Symbol;
 use mln_style::property::evaluation::PropertyEvaluationParameters;
 use mln_style::types::VisibilityType;
 
@@ -43,12 +41,15 @@ impl Drop for SymbolView {
 
 impl SymbolView {
     /// The view that `update` shows of `tiles`, laid out by the visible
-    /// symbol layers on `source` in `update`'s style. Fails for a layer the
-    /// renderer has no type for.
+    /// symbol layers on `source` in `update`'s style.
     ///
     /// The harness makes the update, since its fields are what a renderer
     /// takes from a map: a comparison builds this module against libraries
     /// whose updates have other fields.
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "a comparison builds the harness, which takes a result, against libraries where it can fail"
+    )]
     pub fn new(source: &str, tiles: &[&LaidOut], update: UpdateParameters) -> Result<SymbolView, Error> {
         let render_tiles = render_tiles(tiles.iter().map(|laid_out| laid_out.id()), &update.view);
 
@@ -61,10 +62,8 @@ impl SymbolView {
             {
                 continue;
             }
-            let style = LayerStyle::<Symbol>::recover(layer.style())
-                .ok_or_else(|| Error::invalid_argument(format!("no render layer for {}", layer.id())))?;
             // As the participant collects the layer's tiles' buckets.
-            let values = mln_engine::bench::evaluate::<RenderSymbolLayer>(style, &parameters);
+            let values = mln_engine::bench::evaluate::<RenderSymbolLayer>(Arc::clone(layer.style()), &parameters);
             let translates = symbol_translates(&values);
             let mut symbol_layer = SymbolLayer::new(layers.len(), Arc::clone(&values.style));
             let mut buckets = HeldBuckets::take();

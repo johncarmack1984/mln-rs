@@ -1,7 +1,7 @@
 //! What a crate needs to write a layer type: the engine's layer contract
 //! ([`Layer`] and its contexts, inputs, layouts and buckets, which derive
 //! [`Wire`] to cross to and from tile workers), the style half
-//! ([`StyleLayerType`], its properties declared with [`PropertySet`]
+//! ([`StyleLayerType`], its properties declared in a [`LayerSchema`]
 //! and the extension members it reads, [`Member`]), the registration
 //! ([`RegistryBuilder::add_layer_type`]), and what a layer draws with
 //! ([`draw`], [`shaders`]) and places with ([`placement`]).
@@ -33,9 +33,13 @@ pub use mln_engine::placement;
 pub use mln_engine::placement::Placement;
 pub use mln_engine::{Registry, RegistryBuilder, paint_property_binders};
 pub use mln_style::expression::functions::RegisterError;
-pub use mln_style::layer::{LayerStyle, LayerTypeInfo, NoProperties, SourceKind, StyleLayerType};
+pub use mln_style::layer::{LayerBase, LayerStyle, LayerTypeInfo, PropertyScope, SourceKind, StyleLayerType};
 pub use mln_style::member::Member;
-pub use mln_style::property::stage::{PropertySet, Stage, Transitionable, Unevaluated};
+pub use mln_style::property::{
+    ConstDefault, CrossFaded, DataDriven, EnumSpec, EvalProp, EvaluatedProperties, LayerSchema, LayoutValues,
+    PaintValues, PropValue, PropertyFlags, PropertySetSchema, PropertySpec, Scalar, ScalarType, TransitionableProp,
+    TransitioningProperties, ValueKind,
+};
 
 /// A layer type's programs: their attributes, blocks, textures and text in
 /// each shading language, and the projection variants they're built for.

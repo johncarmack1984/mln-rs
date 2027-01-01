@@ -15,7 +15,7 @@ use mln_gfx::{ColorMode, CullFaceMode, DrawMode};
 use mln_style::color::Color;
 use mln_style::expression::EvaluationContext;
 use mln_style::geometry::Point;
-use mln_style::layers::Circle;
+use mln_style::layers::{Circle, CirclePaint};
 use mln_style::types::{AlignmentType, CirclePitchScaleType};
 
 use crate::layers::circle::bucket::{CircleBinders, CircleLayoutVertex};
@@ -99,26 +99,26 @@ impl RenderCircleLayer {
     /// its circles' extrusion, and the interpolation of the layer's values;
     /// and its projection.
     fn uniforms(
-        layer: &EvaluatedLayer<Circle>,
+        layer: &EvaluatedLayer,
         tile_id: &OverscaledTileID,
         binders: &CircleBinders,
         row_layout: u32,
         frame: &LayerFrame<'_>,
     ) -> (CircleDrawableUBO, ProjectionUBO) {
-        let evaluated = &layer.paint;
+        let evaluated = CirclePaint::new(&layer.paint);
         let zoom = frame.view.zoom() as f32;
         let tile_id = tile_id.to_unwrapped();
         let projection = tile_projection_ubo(
             &tile_id,
             frame,
             TileTransform {
-                translate: *evaluated.circle_translate.uniform(),
-                anchor: *evaluated.circle_translate_anchor.uniform(),
+                translate: evaluated.circle_translate(),
+                anchor: evaluated.circle_translate_anchor(),
                 ..TileTransform::NONE
             },
         );
 
-        let pitch_with_map = *evaluated.circle_pitch_alignment.uniform() == AlignmentType::Map;
+        let pitch_with_map = evaluated.circle_pitch_alignment() == AlignmentType::Map;
         let pixels_to_tile_units = tile_id.pixels_to_tile_units(1.0, zoom);
         let draw_ubo = CircleDrawableUBO {
             extrude_scale: if pitch_with_map {
@@ -141,19 +141,19 @@ impl RenderCircleLayer {
     }
 
     /// The block of the layer's values that its draws share.
-    fn props(layer: &EvaluatedLayer<Circle>) -> CircleEvaluatedPropsUBO {
-        let evaluated = &layer.paint;
+    fn props(layer: &EvaluatedLayer) -> CircleEvaluatedPropsUBO {
+        let evaluated = CirclePaint::new(&layer.paint);
         CircleEvaluatedPropsUBO {
-            color: evaluated.circle_color.uniform().to_premultiplied(),
-            stroke_color: evaluated.circle_stroke_color.uniform().to_premultiplied(),
-            radius: *evaluated.circle_radius.uniform(),
-            blur: *evaluated.circle_blur.uniform(),
-            opacity: *evaluated.circle_opacity.uniform(),
-            stroke_width: *evaluated.circle_stroke_width.uniform(),
-            stroke_opacity: *evaluated.circle_stroke_opacity.uniform(),
-            scale_with_map: i32::from(*evaluated.circle_pitch_scale.uniform() == CirclePitchScaleType::Map),
-            pitch_with_map: i32::from(*evaluated.circle_pitch_alignment.uniform() == AlignmentType::Map),
-            lighting_mix: evaluated.circle_lighting_mix.uniform().clamp(0.0, 1.0),
+            color: evaluated.circle_color().uniform().to_premultiplied(),
+            stroke_color: evaluated.circle_stroke_color().uniform().to_premultiplied(),
+            radius: *evaluated.circle_radius().uniform(),
+            blur: *evaluated.circle_blur().uniform(),
+            opacity: *evaluated.circle_opacity().uniform(),
+            stroke_width: *evaluated.circle_stroke_width().uniform(),
+            stroke_opacity: *evaluated.circle_stroke_opacity().uniform(),
+            scale_with_map: i32::from(evaluated.circle_pitch_scale() == CirclePitchScaleType::Map),
+            pitch_with_map: i32::from(evaluated.circle_pitch_alignment() == AlignmentType::Map),
+            lighting_mix: evaluated.circle_lighting_mix().clamp(0.0, 1.0),
         }
     }
 }
@@ -163,26 +163,27 @@ impl Layer for RenderCircleLayer {
     type Input = Features<CircleLayout>;
     const RETAIN_DRAWS: bool = true;
 
-    fn query_radius(data: TileData<'_, RenderCircleLayer>, layer: &EvaluatedLayer<Circle>) -> f32 {
+    fn query_radius(data: TileData<'_, RenderCircleLayer>, layer: &EvaluatedLayer) -> f32 {
         data.bucket.query_radius(layer)
     }
     type Tile = CircleTile;
 
     const TERRAIN: OnTerrain = OnTerrain::Stands(GroundDepth::Occlusion);
 
-    fn new(_values: &LayerValues<Circle>) -> Self {
+    fn new(_values: &LayerValues) -> Self {
         RenderCircleLayer::default()
     }
 
-    fn evaluate(&mut self, cx: EvaluateCx<'_, Self>) -> Evaluation {
-        let evaluated = &cx.evaluated.paint;
-        if (evaluated.circle_radius.constant_or(&1.0) > 0.0 || evaluated.circle_stroke_width.constant_or(&1.0) > 0.0)
-            && (evaluated.circle_color.constant_or(&Color::black()).alpha() > 0.0
-                || evaluated.circle_stroke_color.constant_or(&Color::black()).alpha() > 0.0)
-            && (evaluated.circle_opacity.constant_or(&1.0) > 0.0
-                || evaluated.circle_stroke_opacity.constant_or(&1.0) > 0.0)
+    fn evaluate(&mut self, cx: EvaluateCx<'_>) -> Evaluation {
+        let evaluated = CirclePaint::new(&cx.evaluated.paint);
+        if (evaluated.circle_radius().constant_or(&1.0) > 0.0
+            || evaluated.circle_stroke_width().constant_or(&1.0) > 0.0)
+            && (evaluated.circle_color().constant_or(&Color::black()).alpha() > 0.0
+                || evaluated.circle_stroke_color().constant_or(&Color::black()).alpha() > 0.0)
+            && (evaluated.circle_opacity().constant_or(&1.0) > 0.0
+                || evaluated.circle_stroke_opacity().constant_or(&1.0) > 0.0)
         {
-            Evaluation { lighting_mix: Some(*evaluated.circle_lighting_mix.uniform()), ..Evaluation::TRANSLUCENT }
+            Evaluation { lighting_mix: Some(evaluated.circle_lighting_mix()), ..Evaluation::TRANSLUCENT }
         } else {
             Evaluation::NONE
         }
@@ -190,7 +191,7 @@ impl Layer for RenderCircleLayer {
 
     /// The circles' shader, of the variant that reads the constant paint
     /// values from uniforms.
-    fn shaders(&self, cx: &mut ShadersCx<'_, '_, Self>) {
+    fn shaders(&self, cx: &mut ShadersCx<'_, '_>) {
         let uniforms = CircleBinders::uniforms(&cx.values.evaluated.paint);
         let program = if cx.res.caps().binds_vertex_buffers() { &programs::CIRCLE_BUFFER } else { &programs::CIRCLE };
         let key = cx.res.shader_key(program, uniforms, cx.projection);
@@ -200,7 +201,7 @@ impl Layer for RenderCircleLayer {
     /// The draw of a tile's circles.
     fn tile(
         &mut self,
-        cx: &mut TileCx<'_, '_, Self>,
+        cx: &mut TileCx<'_, '_>,
         tile: FrameTile<'_, RenderCircleLayer>,
         _data: TileData<'_, RenderCircleLayer>,
         _previous: Option<CircleTile>,
@@ -269,8 +270,8 @@ impl Layer for RenderCircleLayer {
     ) {
         let layer_id = cx.base.style.base().id.as_str();
         let layer = &*cx.values.evaluated;
-        let evaluated = &layer.paint;
-        let pitch_with_map = *evaluated.circle_pitch_alignment.uniform() == AlignmentType::Map;
+        let evaluated = CirclePaint::new(&layer.paint);
+        let pitch_with_map = evaluated.circle_pitch_alignment() == AlignmentType::Map;
         let is_globe = cx.base.projection_variant.is_globe();
         // Over terrain, the circles stand on the frame's ground and hide
         // behind it.
@@ -302,12 +303,12 @@ impl Layer for RenderCircleLayer {
             }
             let (draw_ubo, projection) = Self::uniforms(layer, &tile_id, binders, draw.row_layout, cx.frame);
             let max_radius =
-                binders.circle_radius.statistics.max().unwrap_or_else(|| *evaluated.circle_radius.uniform());
+                binders.circle_radius.statistics.max().unwrap_or_else(|| *evaluated.circle_radius().uniform());
             let max_stroke = binders
                 .circle_stroke_width
                 .statistics
                 .max()
-                .unwrap_or_else(|| *evaluated.circle_stroke_width.uniform());
+                .unwrap_or_else(|| *evaluated.circle_stroke_width().uniform());
             let use_grid = is_globe
                 && pitch_with_map
                 && !bucket.segments.is_empty()
@@ -352,7 +353,7 @@ impl Layer for RenderCircleLayer {
     // query
     fn hit(
         &self,
-        values: &LayerValues<Circle>,
+        values: &LayerValues,
         region: &QueryRegion<'_>,
         feature: &dyn mln_style::feature::GeometryTileFeature,
         geometry: mln_style::feature::GeometryRef<'_>,
@@ -361,9 +362,9 @@ impl Layer for RenderCircleLayer {
         let QueryRegion { geometry: query_geometry, screen, ground, view, projector, pixels_to_tile_units, .. } =
             *region;
         let zoom = view.zoom();
-        let evaluated = &values.evaluated.paint;
-        let translate = *evaluated.circle_translate.uniform();
-        let anchor = *evaluated.circle_translate_anchor.uniform();
+        let evaluated = CirclePaint::new(&values.evaluated.paint);
+        let translate = evaluated.circle_translate();
+        let anchor = evaluated.circle_translate_anchor();
         // Translate query geometry
         let translated = mln_engine::query::translate_query_geometry(
             query_geometry,
@@ -375,12 +376,12 @@ impl Layer for RenderCircleLayer {
         let translated_query_geometry = translated.as_ref().unwrap_or(query_geometry);
 
         // Evaluate functions
-        let radius = evaluated.circle_radius.evaluate_shown(&EvaluationContext::with_zoom_feature_state(
+        let radius = evaluated.circle_radius().evaluate_shown(&EvaluationContext::with_zoom_feature_state(
             zoom,
             Some(feature),
             Some(feature_state),
         ));
-        let stroke = evaluated.circle_stroke_width.evaluate_shown(&EvaluationContext::with_zoom_feature_state(
+        let stroke = evaluated.circle_stroke_width().evaluate_shown(&EvaluationContext::with_zoom_feature_state(
             zoom,
             Some(feature),
             Some(feature_state),
@@ -399,7 +400,7 @@ impl Layer for RenderCircleLayer {
         // where the query's lines of sight meet it; aligned with the
         // viewport, it shows where it draws, which the query's screen points
         // test, wherever their lines of sight meet the ground.
-        let align_with_map = *evaluated.circle_pitch_alignment.uniform() == AlignmentType::Map;
+        let align_with_map = evaluated.circle_pitch_alignment() == AlignmentType::Map;
         let projected;
         let viewport_query_geometry = if align_with_map {
             translated_query_geometry
@@ -421,8 +422,8 @@ impl Layer for RenderCircleLayer {
         // That test traces the ground, so it runs only for a point whose
         // outline meets the query.
         let drawn_translation = RenderTile::tile_unit_translation(projector.tile_id(), translate, anchor, view);
-        let pitch_scale = *evaluated.circle_pitch_scale.uniform();
-        let pitch_alignment = *evaluated.circle_pitch_alignment.uniform();
+        let pitch_scale = evaluated.circle_pitch_scale();
+        let pitch_alignment = evaluated.circle_pitch_alignment();
         for ring in geometry {
             for point in ring {
                 let elevation = region.ground_height(*point);

@@ -15,6 +15,8 @@ pub struct Position {
 }
 
 impl Position {
+    pub const ZERO: Self = Self { radial: 0.0, azimuthal: 0.0, polar: 0.0, x: 0.0, y: 0.0, z: 0.0 };
+
     #[must_use]
     pub fn new(position: [f32; 3]) -> Self {
         let mut p = Position { radial: position[0], azimuthal: position[1], polar: position[2], ..Default::default() };

@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use super::*;
 use crate::feature::Value;
-use crate::property::table::Kind;
+use crate::property::Kind;
 
 fn fixtures_dir() -> PathBuf {
     std::path::Path::new(&std::env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("testdata/style_parser")
