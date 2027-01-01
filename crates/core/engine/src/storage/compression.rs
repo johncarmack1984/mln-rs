@@ -38,7 +38,7 @@ pub(crate) fn is_compressed(v: &[u8]) -> bool {
 /// Inflates a zlib or gzip stream (zlib's header auto-detection,
 /// `MAX_WBITS + 32`). Bytes after the end of the stream are ignored, and a
 /// stream that ends early is an error.
-#[cfg(any(has_cache_database, feature = "pmtiles", test))]
+#[cfg(any(has_cache_database, all(feature = "pmtiles", not(target_family = "wasm")), test))]
 pub(crate) fn decompress(raw: &[u8]) -> Result<Vec<u8>, String> {
     let mut inflate = if raw.len() >= 2 && raw[0] == 0x1f && raw[1] == 0x8b {
         // gzip (rfc1952): one member; zlib checks the CRC-32 and size trailer.
@@ -66,6 +66,107 @@ pub(crate) fn decompress(raw: &[u8]) -> Result<Vec<u8>, String> {
                 }
             }
         }
+    }
+}
+
+/// Callback invoked with the inflated bytes or an error message.
+#[cfg(feature = "pmtiles")]
+pub(crate) type DecompressCallback = Box<dyn FnOnce(Result<Vec<u8>, String>) + Send>;
+
+/// Inflates a gzip or zlib stream and delivers the result to `then` (either
+/// inline or asynchronously).
+#[cfg(feature = "pmtiles")]
+pub(crate) trait Decompressor: Send + Sync {
+    fn decompress(&self, raw: &[u8], then: DecompressCallback);
+}
+
+/// The platform's default decompressor: inline `flate2`/`zlib-rs` natively,
+/// and the browser's `DecompressionStream` on WebAssembly (rejecting trailing
+/// bytes after the compressed stream, which matches PMTiles v3 exact byte
+/// ranges).
+#[cfg(feature = "pmtiles")]
+pub(crate) struct PlatformDecompressor;
+
+#[cfg(feature = "pmtiles")]
+impl Decompressor for PlatformDecompressor {
+    fn decompress(&self, raw: &[u8], then: DecompressCallback) {
+        #[cfg(not(target_family = "wasm"))]
+        {
+            then(decompress(raw));
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            let format = if raw.len() >= 2 && raw[0] == 0x1f && raw[1] == 0x8b { "gzip" } else { "deflate" };
+            let bytes = (!raw.is_empty()).then(|| js_sys::Uint8Array::from(raw));
+            wasm_bindgen_futures::spawn_local(async move {
+                let result = match bytes {
+                    Some(bytes) => web::decompress_bytes(&bytes, format).await,
+                    None => Err("decompression error".to_owned()),
+                };
+                then(result);
+            });
+        }
+    }
+}
+
+#[cfg(all(feature = "pmtiles", target_family = "wasm"))]
+mod web {
+    use wasm_bindgen::prelude::*;
+    use wasm_bindgen_futures::JsFuture;
+
+    #[wasm_bindgen]
+    extern "C" {
+        type DecompressionStream;
+
+        #[wasm_bindgen(constructor, catch)]
+        fn new(format: &str) -> Result<DecompressionStream, JsValue>;
+
+        type ReadableStream;
+
+        #[wasm_bindgen(method, catch, js_name = pipeThrough)]
+        fn pipe_through(this: &ReadableStream, transform: &DecompressionStream) -> Result<ReadableStream, JsValue>;
+
+        #[wasm_bindgen(js_name = Response)]
+        type StreamResponse;
+
+        #[wasm_bindgen(constructor, catch, js_class = "Response")]
+        fn from_bytes(body: &js_sys::Uint8Array) -> Result<StreamResponse, JsValue>;
+
+        #[wasm_bindgen(constructor, catch, js_class = "Response")]
+        fn from_stream(body: &ReadableStream) -> Result<StreamResponse, JsValue>;
+
+        #[wasm_bindgen(method, getter, js_class = "Response")]
+        fn body(this: &StreamResponse) -> Option<ReadableStream>;
+
+        #[wasm_bindgen(method, catch, js_class = "Response", js_name = arrayBuffer)]
+        fn array_buffer(this: &StreamResponse) -> Result<js_sys::Promise, JsValue>;
+    }
+
+    fn js_error(err: &JsValue) -> String {
+        if let Some(s) = err.as_string()
+            && !s.is_empty()
+        {
+            return s;
+        }
+        if let Some(err) = err.dyn_ref::<js_sys::Error>() {
+            let msg = String::from(err.message());
+            if !msg.is_empty() {
+                return msg;
+            }
+            return String::from(err.name());
+        }
+        "decompression error".to_owned()
+    }
+
+    pub(super) async fn decompress_bytes(bytes: &js_sys::Uint8Array, format: &str) -> Result<Vec<u8>, String> {
+        let input = StreamResponse::from_bytes(bytes).map_err(|e| js_error(&e))?;
+        let stream = input.body().ok_or_else(|| "decompression stream unavailable".to_owned())?;
+        let decompressor = DecompressionStream::new(format).map_err(|e| js_error(&e))?;
+        let decompressed = stream.pipe_through(&decompressor).map_err(|e| js_error(&e))?;
+        let output = StreamResponse::from_stream(&decompressed).map_err(|e| js_error(&e))?;
+        let promise = output.array_buffer().map_err(|e| js_error(&e))?;
+        let buffer = JsFuture::from(promise).await.map_err(|e| js_error(&e))?;
+        Ok(js_sys::Uint8Array::new(&buffer).to_vec())
     }
 }
 
