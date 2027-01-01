@@ -37,7 +37,6 @@ use mln_style::types::Rotation;
 use mln_style::wire::SharedLayer;
 use mln_style::{PropertyEvaluationParameters, TransitionParameters};
 use mln_wire::{Reader, Wire, Writer, shared};
-use smallvec::SmallVec;
 
 use crate::camera::View;
 use crate::draw::context::Context;
@@ -1763,6 +1762,7 @@ pub(crate) struct DynamicHosted {
     image_dependencies_epoch: u64,
     offscreen_eviction_epoch: u64,
     retain_offscreen: bool,
+    frame_tiles: Vec<DynamicFrameTile<'static>>,
 }
 
 impl DynamicHosted {
@@ -1783,6 +1783,7 @@ impl DynamicHosted {
             image_dependencies_epoch: 0,
             offscreen_eviction_epoch: 0,
             retain_offscreen: true,
+            frame_tiles: Vec::new(),
         }
     }
 
@@ -1970,6 +1971,7 @@ impl RenderLayer for DynamicHosted {
             values,
             tiles: map,
             picked,
+            frame_tiles: stored_frame_tiles,
             instance,
             offscreen_eviction_epoch,
             retain_offscreen,
@@ -1997,7 +1999,8 @@ impl RenderLayer for DynamicHosted {
             .placements
             .get_by_layer_type(layer_type.style_type().name())
             .and_then(|p| p.downcast_ref::<DynamicPlacement>());
-        let mut frame_tiles: SmallVec<[DynamicFrameTile<'_>; 64]> = SmallVec::new();
+        let mut frame_tiles: Vec<DynamicFrameTile<'_>> =
+            crate::layer::render_layer::recycle_empty(std::mem::take(stored_frame_tiles));
         if let Some((source_tiles, order)) =
             parameters.tiles(layer_type.config().tile_order, base.evaluation.casts_shadow)
         {
@@ -2034,6 +2037,7 @@ impl RenderLayer for DynamicHosted {
         instance.update(&mut cx, &frame_tiles);
         map.set_tiles_with_cache(frame_tiles.iter().map(DynamicFrameTile::id), parameters.retain_offscreen);
         crate::layer::render_layer::prune_evicted_offscreen(map, parameters, offscreen_eviction_epoch);
+        *stored_frame_tiles = crate::layer::render_layer::recycle_empty(frame_tiles);
     }
 
     fn update_draws(
@@ -2064,31 +2068,32 @@ impl RenderLayer for DynamicHosted {
             .and_then(|p| p.downcast_ref::<DynamicPlacement>());
         match source.map(|source| (source, source.found(found_range))) {
             Some((source, found)) if !found.is_empty() => {
-                let tiles: SmallVec<[DynamicFrameTile<'_>; 64]> = found
-                    .iter()
-                    .filter_map(|&FoundTile { tile: index, view }| {
-                        let render_tile = source.tile(index)?;
-                        let data = source
-                            .content(index)
-                            .zip(view)
-                            .and_then(|(content, place)| dynamic_tile_data_at(content, place, &self.layer_type))
-                            .unwrap_or(DynamicTileData::None);
-                        let (placement_version, placement_states) = match (data, placement) {
-                            (DynamicTileData::Geometry { bucket_id, .. }, Some(placement)) => {
-                                placement.bucket_state(bucket_id, render_tile.id.wrap).unwrap_or((0, &[]))
-                            }
-                            _ => (0, &[][..]),
-                        };
-                        Some(DynamicFrameTile {
-                            tile: render_tile,
-                            wrap: render_tile.id.wrap,
-                            data,
-                            placement_version,
-                            placement_states,
-                        })
-                    })
-                    .collect();
+                let mut tiles: Vec<DynamicFrameTile<'_>> =
+                    crate::layer::render_layer::recycle_empty(std::mem::take(&mut self.frame_tiles));
+                tiles.reserve(found.len());
+                for &FoundTile { tile: index, view } in found {
+                    let Some(render_tile) = source.tile(index) else { continue };
+                    let data = source
+                        .content(index)
+                        .zip(view)
+                        .and_then(|(content, place)| dynamic_tile_data_at(content, place, &self.layer_type))
+                        .unwrap_or(DynamicTileData::None);
+                    let (placement_version, placement_states) = match (data, placement) {
+                        (DynamicTileData::Geometry { bucket_id, .. }, Some(placement)) => {
+                            placement.bucket_state(bucket_id, render_tile.id.wrap).unwrap_or((0, &[]))
+                        }
+                        _ => (0, &[][..]),
+                    };
+                    tiles.push(DynamicFrameTile {
+                        tile: render_tile,
+                        wrap: render_tile.id.wrap,
+                        data,
+                        placement_version,
+                        placement_states,
+                    });
+                }
                 self.draw(gpu, parameters, &tiles, source.occluders(), DynamicDrawsFor::Map(targets), stores.images);
+                self.frame_tiles = crate::layer::render_layer::recycle_empty(tiles);
             }
             _ => self.remove_frame_draws(),
         }
@@ -2151,36 +2156,36 @@ impl RenderLayer for DynamicHosted {
             .placements
             .get_by_layer_type(self.layer_type.style_type().name())
             .and_then(|p| p.downcast_ref::<DynamicPlacement>());
-        let (tiles, occluders): (SmallVec<[DynamicFrameTile<'_>; 64]>, Vec<UnwrappedTileID>) = match source {
+        let mut tiles: Vec<DynamicFrameTile<'_>> =
+            crate::layer::render_layer::recycle_empty(std::mem::take(&mut self.frame_tiles));
+        let occluders: Vec<UnwrappedTileID> = match source {
             Some(source) => {
                 let drape_id = drape.tile.to_unwrapped();
                 let found = source.found(self.base.found());
-                let tiles = source
-                    .overlaps(found, drape_id, drape.globe)
-                    .map(|(&FoundTile { tile: index, view }, render_tile, wrap)| {
-                        let data = source
-                            .content(index)
-                            .zip(view)
-                            .and_then(|(content, place)| dynamic_tile_data_at(content, place, &self.layer_type))
-                            .unwrap_or(DynamicTileData::None);
-                        let (placement_version, placement_states) = match (data, placement) {
-                            (DynamicTileData::Geometry { bucket_id, .. }, Some(placement)) => placement
-                                .bucket_state(bucket_id, wrap)
-                                .or_else(|| placement.bucket_state(bucket_id, render_tile.id.wrap))
-                                .unwrap_or((0, &[])),
-                            _ => (0, &[][..]),
-                        };
-                        DynamicFrameTile { tile: render_tile, wrap, data, placement_version, placement_states }
-                    })
-                    .collect();
-                let occluders = if source.occluders().is_empty() {
+                for (&FoundTile { tile: index, view }, render_tile, wrap) in
+                    source.overlaps(found, drape_id, drape.globe)
+                {
+                    let data = source
+                        .content(index)
+                        .zip(view)
+                        .and_then(|(content, place)| dynamic_tile_data_at(content, place, &self.layer_type))
+                        .unwrap_or(DynamicTileData::None);
+                    let (placement_version, placement_states) = match (data, placement) {
+                        (DynamicTileData::Geometry { bucket_id, .. }, Some(placement)) => placement
+                            .bucket_state(bucket_id, wrap)
+                            .or_else(|| placement.bucket_state(bucket_id, render_tile.id.wrap))
+                            .unwrap_or((0, &[])),
+                        _ => (0, &[][..]),
+                    };
+                    tiles.push(DynamicFrameTile { tile: render_tile, wrap, data, placement_version, placement_states });
+                }
+                if source.occluders().is_empty() {
                     Vec::new()
                 } else {
                     source.overlapping_occluders(drape_id, drape.globe).collect()
-                };
-                (tiles, occluders)
+                }
             }
-            None => (SmallVec::new(), Vec::new()),
+            None => Vec::new(),
         };
         if tiles.is_empty() {
             draws.clear();
@@ -2194,6 +2199,7 @@ impl RenderLayer for DynamicHosted {
                 drape.stores.images,
             );
         }
+        self.frame_tiles = crate::layer::render_layer::recycle_empty(tiles);
     }
 
     fn mark_changed(&mut self, changed: &ChangedBuckets) {
@@ -2245,6 +2251,7 @@ impl RenderLayer for DynamicHosted {
     fn remove_all_draws(&mut self) {
         self.tiles.clear();
         self.draws.clear();
+        self.frame_tiles = Vec::new();
     }
 
     fn remove_frame_draws(&mut self) {

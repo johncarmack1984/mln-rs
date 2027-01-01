@@ -20,10 +20,11 @@ use crate::Registry;
 use crate::camera::View;
 use crate::layer::layer_drawing::ChangedBuckets;
 use crate::layer::layer_type::EvaluatedLayer;
-use crate::layer::render_layer::{FrameSourceTiles, Layer, RenderLayer};
+use crate::layer::render_layer::{FrameSourceTiles, Layer, RenderLayer, recycle_empty};
 use crate::map::MapMode;
 use crate::placement::CollisionIndex;
 use crate::render::terrain::TerrainElevation;
+use crate::render::tile::FrameTile;
 use crate::render::update_parameters::UpdateParameters;
 use crate::worker::job::SourceKey;
 
@@ -56,18 +57,25 @@ pub(crate) trait ErasedPlacement {
     fn as_any(&self) -> &dyn Any;
 }
 
-/// A new participant of `P`'s type, as the engine calls it.
-pub(crate) fn participant<P: Placement>() -> Box<dyn ErasedPlacement> {
-    Box::new(P::default())
+struct HostedPlacement<P: Placement> {
+    participant: P,
+    /// Reusable scratch buffer for per-frame `FrameTile` slices passed to
+    /// [`Placement::collect`].
+    frame_tiles: Vec<FrameTile<'static, P::Layer>>,
 }
 
-impl<P: Placement> ErasedPlacement for P {
+/// A new participant of `P`'s type, as the engine calls it.
+pub(crate) fn participant<P: Placement>() -> Box<dyn ErasedPlacement> {
+    Box::new(HostedPlacement { participant: P::default(), frame_tiles: Vec::new() })
+}
+
+impl<P: Placement> ErasedPlacement for HostedPlacement<P> {
     fn layer_type(&self) -> &str {
         layer_type_name::<<P::Layer as Layer>::Style>()
     }
 
     fn begin_frame(&mut self) {
-        Placement::begin_frame(self);
+        Placement::begin_frame(&mut self.participant);
     }
 
     fn collect(
@@ -83,53 +91,57 @@ impl<P: Placement> ErasedPlacement for P {
             debug_assert!(false, "a layer of another type than its participant's");
             return false;
         };
-        let tiles =
-            tiles.map_or_default(|tiles| tiles.at::<P::Layer>(tiles.found(base.found()), &base.style.base().id));
-        Placement::collect(self, &CollectCx { key, values, source }, &tiles)
+        let mut frame_tiles: Vec<FrameTile<'_, P::Layer>> = recycle_empty(std::mem::take(&mut self.frame_tiles));
+        if let Some(tiles) = tiles {
+            tiles.at_into::<P::Layer>(tiles.found(base.found()), &base.style.base().id, &mut frame_tiles);
+        }
+        let placed = Placement::collect(&mut self.participant, &CollectCx { key, values, source }, &frame_tiles);
+        self.frame_tiles = recycle_empty(frame_tiles);
+        placed
     }
 
     fn prepare(&mut self, layers: &[PlacingLayer], cx: &mut PrepareCx<'_>) -> Prepared {
-        Placement::prepare(self, layers, cx)
+        Placement::prepare(&mut self.participant, layers, cx)
     }
 
     fn begin(&mut self, cx: &mut PlaceCx<'_>) {
-        Placement::begin(self, cx);
+        Placement::begin(&mut self.participant, cx);
     }
 
     fn place_crossing(&mut self, layers: &[PlacingLayer], cx: &mut PlaceCx<'_>) {
-        Placement::place_crossing(self, layers, cx);
+        Placement::place_crossing(&mut self.participant, layers, cx);
     }
 
     fn place(&mut self, layer: &PlacingLayer, cx: &mut PlaceCx<'_>) {
-        Placement::place(self, layer, cx);
+        Placement::place(&mut self.participant, layer, cx);
     }
 
     fn commit(&mut self, cx: &mut CommitCx<'_>) -> Placed {
-        Placement::commit(self, cx)
+        Placement::commit(&mut self.participant, cx)
     }
 
     fn update(&mut self, cx: &mut UpdateCx<'_>) {
-        Placement::update(self, cx);
+        Placement::update(&mut self.participant, cx);
     }
 
     fn forget_buckets(&mut self) {
-        Placement::forget_buckets(self);
+        Placement::forget_buckets(&mut self.participant);
     }
 
     fn forget_placement(&mut self) {
-        Placement::forget_placement(self);
+        Placement::forget_placement(&mut self.participant);
     }
 
     fn clear_offscreen(&mut self) {
-        Placement::clear_offscreen(self);
+        Placement::clear_offscreen(&mut self.participant);
     }
 
     fn handle_wrap_jump(&mut self, wrap_delta: i16) {
-        Placement::handle_wrap_jump(self, wrap_delta);
+        Placement::handle_wrap_jump(&mut self.participant, wrap_delta);
     }
 
     fn as_any(&self) -> &dyn Any {
-        self
+        &self.participant
     }
 }
 
@@ -577,15 +589,17 @@ pub(crate) fn placing_layers(
 /// which the benchmarks prepared from `buckets`, in a continuous map after
 /// one that placed nothing.
 #[cfg(feature = "bench")]
-pub(crate) fn place_alone(
-    participant: &mut dyn ErasedPlacement,
+pub(crate) fn place_alone<P: Placement>(
+    participant: &mut P,
     layers: &PlacingLayers,
     update_parameters: &UpdateParameters,
     buckets: &dyn LaidBuckets,
 ) {
+    let mut hosted = HostedPlacement { participant: std::mem::take(participant), frame_tiles: Vec::new() };
     let order: Vec<(usize, PlacingLayer)> = layers.iter().rev().map(|layer| (0, *layer)).collect();
     let inputs = PlacementInputs::new(update_parameters, None);
     let prev = PlacementState::new_default();
     let placement = PlacementState::create(inputs, update_parameters.time_point, Some(prev));
-    run(placement, &mut [participant], &order, &[layers.to_vec()], &layers.collisions, buckets);
+    run(placement, &mut [&mut hosted], &order, &[layers.to_vec()], &layers.collisions, buckets);
+    *participant = hosted.participant;
 }

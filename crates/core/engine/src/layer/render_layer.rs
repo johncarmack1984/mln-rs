@@ -79,9 +79,13 @@ pub struct FrameSourceTiles<'a> {
     occluders: &'a [UnwrappedTileID],
 }
 
-/// The tiles of a layer of the type `L` in a frame, each with what it shows
-/// the layer, which keeps up to 64 of them on the stack.
-pub(crate) type FrameTiles<'a, L> = SmallVec<[FrameTile<'a, L>; 64]>;
+/// Reuses an emptied `Vec`'s heap allocation for a type of identical layout
+/// (such as `FrameTile<'static, L>` ↔ `FrameTile<'a, L>`) without `unsafe`,
+/// via `std::vec::Vec`'s in-place `FromIterator` specialization.
+pub(crate) fn recycle_empty<T, U>(mut vec: Vec<T>) -> Vec<U> {
+    vec.clear();
+    vec.into_iter().filter_map(|_| None).collect()
+}
 
 impl<'a> FrameSourceTiles<'a> {
     /// The render tiles `tiles`, which show `contents`, at their indexes,
@@ -128,12 +132,19 @@ impl<'a> FrameSourceTiles<'a> {
         self.tiles.get(index)
     }
 
-    /// The tiles at the indexes of `order`, in that order, as the layer
-    /// `layer_id` of the type `T` sees them, each with what it shows the
-    /// layer, found by the layer's id. `found` keeps where. Returns empty
-    /// without pushing to `found` when no tile in `order` holds data or an
-    /// active fade for the layer.
-    fn find<L: Layer>(self, order: &[usize], layer_id: &str, found: &mut Vec<FoundTile>) -> FrameTiles<'a, L> {
+    /// Fills `tiles` with the tiles at the indexes of `order`, in that order,
+    /// as the layer `layer_id` of the type `L` sees them, each with what it
+    /// shows the layer, found by the layer's id. `found` keeps where. Leaves
+    /// `tiles` empty without pushing to `found` when no tile in `order` holds
+    /// data or an active fade for the layer.
+    fn find_into<L: Layer>(
+        self,
+        order: &[usize],
+        layer_id: &str,
+        found: &mut Vec<FoundTile>,
+        tiles: &mut Vec<FrameTile<'a, L>>,
+    ) {
+        tiles.clear();
         let mut first_active = None;
         for (pos, &index) in order.iter().enumerate() {
             let Some(tile) = self.tiles.get(index) else { continue };
@@ -144,9 +155,9 @@ impl<'a> FrameSourceTiles<'a> {
             }
         }
         let Some((first_pos, first_index, first_frame_tile, first_view)) = first_active else {
-            return FrameTiles::new();
+            return;
         };
-        let mut tiles = FrameTiles::new();
+        tiles.reserve(order.len());
         for &index in &order[..first_pos] {
             let Some(tile) = self.tiles.get(index) else { continue };
             tiles.push(FrameTile::<L>::empty(tile));
@@ -160,11 +171,10 @@ impl<'a> FrameSourceTiles<'a> {
             tiles.push(frame_tile.with_fade(self.fade(tile, layer_id)));
             found.push(FoundTile { tile: index, view });
         }
-        tiles
     }
 
     /// Finds the tiles of `order` for layer `layer_id` without materializing
-    /// [`FrameTiles`], pushing their [`FoundTile`] entries to `found` and
+    /// `FrameTile`s, pushing their [`FoundTile`] entries to `found` and
     /// returning the union of their layout passes. Returns `None` when no tile
     /// in `order` holds data or an active fade for the layer.
     fn find_found<L: Layer>(self, order: &[usize], layer_id: &str, found: &mut Vec<FoundTile>) -> Option<Passes> {
@@ -212,15 +222,18 @@ impl<'a> FrameSourceTiles<'a> {
         self.found.get(found).unwrap_or_default()
     }
 
-    /// The tiles of `found`, as [`find`](Self::find) found them for the
-    /// layer `layer_id` of the type `T` in the same frame.
-    pub(crate) fn at<'f, L: Layer>(
+    /// Fills `tiles` with the tiles of `found`, as [`find_into`](Self::find_into)
+    /// found them for the layer `layer_id` of the type `L` in the same frame.
+    pub(crate) fn at_into<'f, L: Layer>(
         self,
         found: impl IntoIterator<Item = &'f FoundTile>,
         layer_id: &str,
-    ) -> FrameTiles<'a, L> {
-        let mut tiles = FrameTiles::new();
-        for &FoundTile { tile, view } in found {
+        tiles: &mut Vec<FrameTile<'a, L>>,
+    ) {
+        tiles.clear();
+        let iter = found.into_iter();
+        tiles.reserve(iter.size_hint().0);
+        for &FoundTile { tile, view } in iter {
             let render_tile = self.tiles.get(tile);
             debug_assert!(render_tile.is_some(), "a tile found past the frame's render tiles");
             let Some(render_tile) = render_tile else { continue };
@@ -230,7 +243,6 @@ impl<'a> FrameSourceTiles<'a> {
             }
             tiles.push(frame_tile);
         }
-        tiles
     }
 
     /// How `tile` fades for the layer `layer_id` of the type `L`, with what
@@ -245,25 +257,25 @@ impl<'a> FrameSourceTiles<'a> {
         Some(TileFade::new(parent, fade.elapsed, fade.fade_in))
     }
 
-    /// The tiles of the found tiles at `found`, as [`at`](Self::at) gives
-    /// them, that overlap `tile` (what they show covers part of it), each in
-    /// the world copy that does: on Mercator their own, so those of `tile`'s
-    /// copy; on the `globe`, which has no copies, whatever their copy, one by
-    /// `tile`'s. A drape of `tile` draws each in that copy
-    /// ([`FrameTile::draw_id`]).
-    pub(crate) fn overlapping<L: Layer>(
+    /// Fills `tiles` with the tiles of the found tiles at `found`, as
+    /// [`at_into`](Self::at_into) gives them, that overlap `tile` (what they
+    /// show covers part of it), each in the world copy that does: on Mercator
+    /// their own, so those of `tile`'s copy; on the `globe`, which has no
+    /// copies, whatever their copy, one by `tile`'s. A drape of `tile` draws
+    /// each in that copy ([`FrameTile::draw_id`]).
+    pub(crate) fn overlapping_into<L: Layer>(
         self,
         found: Range<usize>,
         layer_id: &str,
         tile: UnwrappedTileID,
         globe: bool,
-    ) -> FrameTiles<'a, L> {
+        tiles: &mut Vec<FrameTile<'a, L>>,
+    ) {
+        tiles.clear();
         let found = self.found(found);
-        self.overlaps(found, tile, globe)
-            .map(|(&FoundTile { tile: index, view }, render_tile, wrap)| {
-                FrameTile::at(render_tile, self.content(index), layer_id, view).in_copy(wrap)
-            })
-            .collect()
+        for (&FoundTile { tile: index, view }, render_tile, wrap) in self.overlaps(found, tile, globe) {
+            tiles.push(FrameTile::at(render_tile, self.content(index), layer_id, view).in_copy(wrap));
+        }
     }
 
     /// What a layer draws of the tiles that
@@ -1263,6 +1275,9 @@ pub(crate) struct Hosted<L: Layer> {
     offscreen_eviction_epoch: u64,
     /// Whether the last frame allowed offscreen tile retention in `tiles`.
     retain_offscreen: bool,
+    /// Reusable scratch buffer for per-frame `FrameTile` slices, kept empty
+    /// between calls so its heap capacity is reused in place.
+    frame_tiles: Vec<FrameTile<'static, L>>,
     layer: L,
 }
 
@@ -1284,6 +1299,7 @@ impl<L: Layer> Hosted<L> {
             deferred_shaders_added: None,
             offscreen_eviction_epoch: 0,
             retain_offscreen: true,
+            frame_tiles: Vec::new(),
             layer,
         }
     }
@@ -1956,6 +1972,7 @@ impl<L: Layer> RenderLayer for Hosted<L> {
             draws_dirty,
             offscreen_eviction_epoch,
             retain_offscreen,
+            frame_tiles: stored_frame_tiles,
             layer,
             ..
         } = self;
@@ -2009,10 +2026,10 @@ impl<L: Layer> RenderLayer for Hosted<L> {
             prune_evicted_offscreen(map, parameters, offscreen_eviction_epoch);
             return;
         }
-        let tiles = match parameters.tiles(L::TILE_ORDER, casts_shadow) {
-            Some((tiles, order)) => tiles.find::<L>(order, &base.style.base().id, parameters.found),
-            None => FrameTiles::new(),
-        };
+        let mut tiles: Vec<FrameTile<'_, L>> = recycle_empty(std::mem::take(stored_frame_tiles));
+        if let Some((source_tiles, order)) = parameters.tiles(L::TILE_ORDER, casts_shadow) {
+            source_tiles.find_into::<L>(order, &base.style.base().id, parameters.found, &mut tiles);
+        }
         base.found = start..parameters.found.len();
         if tiles.is_empty() {
             if base.passes != prev_passes {
@@ -2034,23 +2051,23 @@ impl<L: Layer> RenderLayer for Hosted<L> {
             } else if !parameters.retain_offscreen {
                 map.clear_offscreen();
             }
-            prune_evicted_offscreen(map, parameters, offscreen_eviction_epoch);
-            return;
-        }
-        for data in tiles.iter().filter_map(|tile| tile.data()) {
-            base.passes |= <L::Input as Find<L::Style>>::passes(data);
-        }
-        if base.passes != prev_passes {
-            *draws_dirty = true;
-        }
-        layer.update(
-            UpdateCx { values, parameters, picked, draws_dirty, image_dependencies: &mut base.image_dependencies },
-            &tiles,
-        );
-        if map.set_tiles_with_cache(tiles.iter().map(|tile| tile.id()), parameters.retain_offscreen) {
-            *draws_dirty = true;
+        } else {
+            for data in tiles.iter().filter_map(|tile| tile.data()) {
+                base.passes |= <L::Input as Find<L::Style>>::passes(data);
+            }
+            if base.passes != prev_passes {
+                *draws_dirty = true;
+            }
+            layer.update(
+                UpdateCx { values, parameters, picked, draws_dirty, image_dependencies: &mut base.image_dependencies },
+                &tiles,
+            );
+            if map.set_tiles_with_cache(tiles.iter().map(|tile| tile.id()), parameters.retain_offscreen) {
+                *draws_dirty = true;
+            }
         }
         prune_evicted_offscreen(map, parameters, offscreen_eviction_epoch);
+        *stored_frame_tiles = recycle_empty(tiles);
     }
 
     fn add_shaders(&mut self, res: Resources<'_>, env: ShaderEnv, deferred: bool, keys: &mut Vec<ShaderKey>) {
@@ -2108,8 +2125,10 @@ impl<L: Layer> RenderLayer for Hosted<L> {
         };
         let stands = self.terrain().stands() && parameters.ground.is_some();
         self.use_projection_variant(ProjectionVariant::new(parameters.view().is_globe(), stands));
-        let tiles = source.at::<L>(found, self.id());
+        let mut tiles: Vec<FrameTile<'_, L>> = recycle_empty(std::mem::take(&mut self.frame_tiles));
+        source.at_into::<L>(found, self.id(), &mut tiles);
         self.draw(gpu, parameters, &tiles, source.occluders(), DrawsFor::Map(targets), stores);
+        self.frame_tiles = recycle_empty(tiles);
     }
 
     fn set_height_range(&mut self, range: Option<mln_style::range::Range<f32>>, under_volume: bool) {
@@ -2200,24 +2219,25 @@ impl<L: Layer> RenderLayer for Hosted<L> {
             self.draw(gpu, parameters, &[], &[], DrawsFor::Drape(draws, &drape.tile), drape.stores);
             return;
         }
-        let (tiles, occluders) = match source {
+        let mut tiles: Vec<FrameTile<'_, L>> = recycle_empty(std::mem::take(&mut self.frame_tiles));
+        let occluders: Vec<UnwrappedTileID> = match source {
             Some(source) => {
                 let drape_id = drape.tile.to_unwrapped();
-                let tiles = source.overlapping::<L>(self.base.found.clone(), self.id(), drape_id, drape.globe);
-                let occluders: Vec<UnwrappedTileID> = if source.occluders().is_empty() {
+                source.overlapping_into::<L>(self.base.found.clone(), self.id(), drape_id, drape.globe, &mut tiles);
+                if source.occluders().is_empty() {
                     Vec::new()
                 } else {
                     source.overlapping_occluders(drape_id, drape.globe).collect()
-                };
-                (tiles, occluders)
+                }
             }
-            None => (FrameTiles::new(), Vec::new()),
+            None => Vec::new(),
         };
         if tiles.is_empty() {
             draws.clear();
         } else {
             self.draw(gpu, parameters, &tiles, &occluders, DrawsFor::Drape(draws, &drape.tile), drape.stores);
         }
+        self.frame_tiles = recycle_empty(tiles);
     }
 
     fn mark_changed(&mut self, changed: &ChangedBuckets) {
@@ -2251,6 +2271,7 @@ impl<L: Layer> RenderLayer for Hosted<L> {
         self.draws_dirty = true;
         self.prepared_epochs = None;
         self.clip_occluders.clear();
+        self.frame_tiles = Vec::new();
     }
 
     fn remove_frame_draws(&mut self) {
@@ -2328,5 +2349,28 @@ impl<L: Layer> RenderLayer for Hosted<L> {
             let ground = ground.filter(|_| self.terrain() != OnTerrain::Flat);
             self.layer.hit_frame(&FrameQuery { values: &self.values, view, geometry, ground }, hits);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recycle_empty_reuses_heap_allocation_in_place() {
+        let mut stored: Vec<&'static u64> = Vec::with_capacity(16);
+        let ptr = stored.as_ptr() as usize;
+        let cap = stored.capacity();
+
+        let local = 42_u64;
+        let mut borrowed: Vec<&u64> = recycle_empty(std::mem::take(&mut stored));
+        assert_eq!(borrowed.as_ptr() as usize, ptr);
+        assert_eq!(borrowed.capacity(), cap);
+        borrowed.push(&local);
+
+        stored = recycle_empty(borrowed);
+        assert_eq!(stored.len(), 0);
+        assert_eq!(stored.as_ptr() as usize, ptr);
+        assert_eq!(stored.capacity(), cap);
     }
 }

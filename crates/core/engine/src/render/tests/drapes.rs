@@ -56,11 +56,15 @@ fn a_drape_draws_the_tiles_that_overlap_its_tile() {
         let contents = vec![None; render_tiles.len()];
         let found: Vec<FoundTile> = (0..render_tiles.len()).map(|tile| FoundTile { tile, view: None }).collect();
         let source = FrameSourceTiles::new(&render_tiles, &contents, &found, &[]);
-        let drawn: Vec<UnwrappedTileID> = source
-            .overlapping::<crate::tests::types::layers::TestRaster>(0..found.len(), "raster", drape, globe)
-            .iter()
-            .map(|tile| tile.tile.id)
-            .collect();
+        let mut tiles = Vec::new();
+        source.overlapping_into::<crate::tests::types::layers::TestRaster>(
+            0..found.len(),
+            "raster",
+            drape,
+            globe,
+            &mut tiles,
+        );
+        let drawn: Vec<UnwrappedTileID> = tiles.iter().map(|tile| tile.tile.id).collect();
         assert_eq!(expected, &drawn[..], "drape {drape:?}, globe {globe}");
     }
 }
