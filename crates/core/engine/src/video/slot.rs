@@ -185,7 +185,6 @@ impl FrameSlot {
             }
             state.failure = Some(message.to_owned());
         }
-        tracing::warn!(target: crate::log_target::STYLE, reason = %message, "A video source failed");
         self.wake();
     }
 

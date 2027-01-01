@@ -21,7 +21,7 @@ pub(super) enum Converted {
     Frame(VideoFrame),
     /// A frame in GPU memory that can't be shared as a dmabuf: the player
     /// asks for frames in memory instead.
-    Unshareable(String),
+    Unshareable,
 }
 
 /// The frame of `sample`. A frame in a dmabuf keeps the sample, so that the
@@ -60,7 +60,7 @@ pub(super) fn convert(api: &Api, sample: MiniRef) -> Result<Converted, String> {
             let drm_format = api.structure_string(structure, c"drm-format").unwrap_or_default();
             match dma_buf(api, sample, buffer, &drm_format, color) {
                 Ok(frame) => VideoPixels::gpu(frame),
-                Err(why) => return Ok(Converted::Unshareable(why)),
+                Err(_) => return Ok(Converted::Unshareable),
             }
         } else {
             let format = api.structure_string(structure, c"format").unwrap_or_default();

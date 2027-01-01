@@ -38,7 +38,6 @@ use mln_style::error::{Error as StyleError, ErrorKind};
 use mln_style::feature::{FeatureState, GeometryRef, GeometryTileFeature};
 
 use crate::error::Error;
-use crate::log_target;
 use crate::plugin_host::context::{HostEvaluateCx, HostPrepareCx, HostTileCx, HostUpdateCx};
 use crate::plugin_host::query::HostFrameQueryCx;
 use crate::plugin_host::resources::{HostDraws, to_layer_blend};
@@ -80,10 +79,8 @@ impl PluginLayerHandler {
 }
 
 struct PluginLayerInstance {
-    name: Arc<str>,
     instance_handle: u64,
     target: Arc<GuestTarget>,
-    warned_unsupported_lend: bool,
 }
 
 impl Drop for PluginLayerInstance {
@@ -113,42 +110,19 @@ impl DynamicLayerHandler for PluginLayerHandler {
         let scope = CallScope::enter();
         let evaluated = scope.register(BorrowedEntry::EvaluatedLayer(core::ptr::from_ref(values.evaluated.as_ref())));
         let req = LayerCreateInstanceReqPod { evaluated }.to_bytes();
-        let reply = match target.invoke_scoped(&scope, GuestOp::LayerCreateInstance, registration_id, &req, &[]) {
-            Ok(reply) => reply,
-            Err(err) => {
-                tracing::error!(
-                    target: log_target::GENERAL,
-                    layer_type = %self.name,
-                    status = crate::error::error_status(&err),
-                    error = err.message(),
-                    "plugin layer create_instance failed; disabling layer instance"
-                );
-                return Box::new(DisabledLayerInstance);
-            }
+        let Ok(reply) = target.invoke_scoped(&scope, GuestOp::LayerCreateInstance, registration_id, &req, &[]) else {
+            return Box::new(DisabledLayerInstance);
         };
         drop(scope);
         let instance_handle = if reply.reply.is_empty() {
             0
         } else {
-            match pod::decode_u64(&reply.reply) {
-                Ok(h) => h,
-                Err(err) => {
-                    tracing::error!(
-                        target: log_target::GENERAL,
-                        layer_type = %self.name,
-                        error = %err,
-                        "plugin layer create_instance returned invalid handle; disabling layer instance"
-                    );
-                    return Box::new(DisabledLayerInstance);
-                }
-            }
+            let Ok(h) = pod::decode_u64(&reply.reply) else {
+                return Box::new(DisabledLayerInstance);
+            };
+            h
         };
-        Box::new(PluginLayerInstance {
-            name: Arc::clone(&self.name),
-            instance_handle,
-            target,
-            warned_unsupported_lend: false,
-        })
+        Box::new(PluginLayerInstance { instance_handle, target })
     }
 
     fn tile_fade(&self, layer: &DynamicEvaluatedLayer) -> Duration {
@@ -263,33 +237,22 @@ impl DynamicLayerInstance for PluginLayerInstance {
             &[],
             |reply, _| EvaluationResultPod::from_bytes(reply).map_err(abi_error),
         ) else {
+            drop(scope);
             return Evaluation::NONE;
         };
         drop(scope);
         let Some(passes) = passes_from_flags(out.passes) else {
-            tracing::error!(
-                target: log_target::GENERAL,
-                layer_type = %self.name,
-                passes = out.passes,
-                "plugin layer evaluate returned unknown render pass bits"
-            );
             return Evaluation::NONE;
         };
         let opaque = passes.contains(Pass::Opaque);
         let draws = !passes.is_empty();
         let solid = match out.solid_color {
-            Some([r, g, b, a]) => match validate_color(r, g, b, a, "evaluation.solid_color") {
-                Ok(color) => Some(color),
-                Err(err) => {
-                    tracing::error!(
-                        target: log_target::GENERAL,
-                        layer_type = %self.name,
-                        error = err.message(),
-                        "plugin layer evaluate returned invalid solid_color"
-                    );
+            Some([r, g, b, a]) => {
+                let Ok(color) = validate_color(r, g, b, a, "evaluation.solid_color") else {
                     return Evaluation::NONE;
-                }
-            },
+                };
+                Some(color)
+            }
             None => None,
         };
         let repaint_at = out.repaint_after_ns.and_then(|ns| time_point?.checked_add(Duration::from_nanos(ns)));
@@ -377,8 +340,10 @@ impl DynamicLayerInstance for PluginLayerInstance {
             self.instance_handle,
             &req,
             &[],
-            |reply, _| Ok(if reply.is_empty() { 0 } else { pod::decode_u64(reply).unwrap_or(0) }),
+            |reply, _| if reply.is_empty() { Ok(0) } else { pod::decode_u64(reply).map_err(abi_error) },
         ) else {
+            drop(scope);
+            drop(host_cx);
             return None;
         };
         drop(scope);
@@ -416,27 +381,24 @@ impl DynamicLayerInstance for PluginLayerInstance {
         if matches!(self.target.as_ref(), GuestTarget::Wasm { .. }) {
             // Standalone Wasm plugins only import `mln_plugin_host.host_call`
             // and cannot resolve host `mln_web_object` WebGL2 handles.
-            self.warn_unsupported_lend();
             return;
         }
-        let Lent { raw, frame, transform, layer_depth, after_gpu } = lent;
         let mut web_objects = native::WebObjectGuard::default();
         let stage = match at {
             LendAt::BeforePasses => {
-                let Some(encoder) = native::encoder(raw, &mut web_objects) else {
-                    self.warn_unsupported_lend();
+                let Some(encoder) = native::encoder(lent.raw, &mut web_objects) else {
                     return;
                 };
                 LendStagePod::BeforePasses(encoder)
             }
             LendAt::Pass => {
-                let Some(pass) = native::pass(raw, &mut web_objects) else {
-                    self.warn_unsupported_lend();
+                let Some(pass) = native::pass(lent.raw, &mut web_objects) else {
                     return;
                 };
-                LendStagePod::Pass { pass, layer_depth: layer_depth.unwrap_or(0.0) }
+                LendStagePod::Pass { pass, layer_depth: lent.layer_depth.unwrap_or(0.0) }
             }
         };
+        let Lent { frame, transform, after_gpu, .. } = lent;
         let view = frame.view().map_view(f64::from(frame.pixel_ratio()));
         let projection_matrix = [
             transform.matrix.col(0).to_array(),
@@ -502,19 +464,6 @@ impl DynamicLayerInstance for PluginLayerInstance {
         let req = LayerHitFrameReqPod { frame_query_cx }.to_bytes();
         let _ = self.target.invoke_scoped(&scope, GuestOp::LayerHitFrame, self.instance_handle, &req, &[]);
         drop(scope);
-    }
-}
-
-impl PluginLayerInstance {
-    fn warn_unsupported_lend(&mut self) {
-        if !self.warned_unsupported_lend {
-            self.warned_unsupported_lend = true;
-            tracing::warn!(
-                target: log_target::GENERAL,
-                layer_type = %self.name,
-                "Draws::lend is not supported on the active render backend or standalone WebAssembly plugin; WebGPU raw handle lending awaits maplibre/mln-rs#263"
-            );
-        }
     }
 }
 

@@ -32,7 +32,6 @@ use crate::layer::layer_resource::{DrawResourceRef, HeldResources, LayerResource
 use crate::layer::layer_type::ErasedEvaluatedLayer;
 use crate::layer::render_layer::ErasedLayerBucket;
 use crate::layer::tile_layout::{Dependencies, Resolved};
-use crate::log_target;
 use crate::query::feature_index::{FeatureIndex, FeatureSelection, QueryLayers, QueryRegion, QueryResults};
 use crate::query::{RenderedQueryOptions, SourceQueryOptions};
 use crate::render::orchestrator::drop_on_workers;
@@ -624,7 +623,6 @@ impl GeometryContents {
         }
         // No source layers, specified, nothing to do
         let Some(source_layers) = &options.source_layers else {
-            tracing::warn!(target: log_target::GENERAL, "At least one sourceLayer required");
             return Ok(());
         };
         for source_layer in source_layers {

@@ -4,9 +4,7 @@
 use std::sync::Arc;
 
 use crate::layer::tile_layout::Dependencies;
-use crate::log_target;
 use crate::map::MapMode;
-use crate::source::TileKind;
 use crate::tile::DataTileID;
 use crate::tile_store::contents::Contents;
 use crate::tile_store::loading::Load;
@@ -191,22 +189,5 @@ impl Tile {
         self.shown
             .as_mut()
             .map_or_else(Default::default, |shown| shown.contents.layer_properties_updated(layer_properties, place))
-    }
-
-    pub(crate) fn dump_debug_logs(&self, kind: TileKind) {
-        let kind = match kind {
-            TileKind::Geometry => "Geometry",
-            TileKind::Raster => "Raster",
-            TileKind::Dem => "RasterDEM",
-        };
-        tracing::info!(
-            target: log_target::GENERAL,
-            kind,
-            id = %self.id,
-            renderable = self.is_renderable(),
-            complete = self.is_complete(),
-            loaded = self.is_settled(),
-            "tile debug state",
-        );
     }
 }

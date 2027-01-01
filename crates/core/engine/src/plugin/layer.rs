@@ -68,15 +68,7 @@ impl<P: LayerPlugin> DynamicLayerHandler for PluginLayerHandler<P> {
         let evaluated = EngineArcEvaluatedLayer { inner: Arc::clone(&values.evaluated) };
         match self.plugin.create_instance(EvaluatedLayer::from_backend(&evaluated)) {
             Ok(instance) => Box::new(PluginLayerInstance { instance }),
-            Err(err) => {
-                tracing::error!(
-                    target: crate::log_target::RENDER,
-                    layer_type = %self.name,
-                    error = %err,
-                    "plugin layer create_instance failed; disabling layer instance"
-                );
-                Box::new(DisabledLayerInstance)
-            }
+            Err(_) => Box::new(DisabledLayerInstance),
         }
     }
 
@@ -175,15 +167,7 @@ impl<I: LayerInstance> DynamicLayerInstance for PluginLayerInstance<I> {
         let mut prev = previous.and_then(|b| b.downcast::<I::TileResources>().ok());
         match self.instance.create_tile_resources(&mut api_cx, prev.as_deref_mut()) {
             Ok(Some(state)) => Some(Box::new(state)),
-            Ok(None) => None,
-            Err(err) => {
-                tracing::error!(
-                    target: crate::log_target::RENDER,
-                    error = %err,
-                    "plugin layer create_tile_resources failed"
-                );
-                None
-            }
+            Ok(None) | Err(_) => None,
         }
     }
 

@@ -17,8 +17,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use parking_lot::Mutex;
 
-use crate::log_target;
-
 /// The largest entry, header and key included, that the cache reads or
 /// writes.
 pub const MAX_ENTRY_BYTES: u64 = 64 << 20;
@@ -127,44 +125,19 @@ impl DiskCache {
     #[must_use]
     pub fn load(&self, name: &str, key: &[u8]) -> Option<Vec<u8>> {
         let path = self.directory.join(name);
-        let entry = match read_bounded(&path) {
-            Ok(entry) => entry,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
-            Err(error) => {
-                tracing::warn!(target: log_target::RENDER, path = %path.display(), %error, "unreadable cache entry");
-                return None;
-            }
-        };
-        match decode(entry, key) {
-            Ok(bytes) => Some(bytes),
-            Err(problem) => {
-                tracing::debug!(target: log_target::RENDER, path = %path.display(), problem, "cache entry skipped");
-                None
-            }
-        }
+        let Ok(entry) = read_bounded(&path) else { return None };
+        decode(entry, key).ok()
     }
 
     /// Stores `bytes` as the entry `name` under `key`, replacing what was
     /// there. Returns whether it did: it doesn't for an entry larger than
     /// [`MAX_ENTRY_BYTES`] or when the file system refuses.
+    #[expect(clippy::must_use_candidate, reason = "disk cache writes are best-effort")]
     pub fn store(&self, name: &str, key: &[u8], bytes: &[u8]) -> bool {
-        let path = self.directory.join(name);
         let Some(entry) = encode(key, bytes) else {
-            tracing::debug!(
-                target: log_target::RENDER,
-                path = %path.display(),
-                len = bytes.len(),
-                "cache entry too large to store"
-            );
             return false;
         };
-        match self.write_atomically(name, &entry) {
-            Ok(()) => true,
-            Err(error) => {
-                tracing::warn!(target: log_target::RENDER, path = %path.display(), %error, "cache entry not stored");
-                false
-            }
-        }
+        self.write_atomically(name, &entry).is_ok()
     }
 
     /// Writes `entry` to a file of this process's, then renames it over
@@ -398,7 +371,7 @@ mod tests {
                     for _ in 0..50 {
                         // A platform may refuse a rename while another is
                         // under way; a refused store leaves the entry whole.
-                        cache.store("shared.bin", b"key", bytes);
+                        let _ = cache.store("shared.bin", b"key", bytes);
                     }
                 });
             }

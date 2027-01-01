@@ -22,7 +22,6 @@ use mln_gfx::{
 };
 use parking_lot::Mutex;
 
-use crate::log_target;
 use crate::pipeline_cache::{DevicePipelineCache, Persistence};
 
 const VALIDATION_LAYER: &CStr = c"VK_LAYER_KHRONOS_validation";
@@ -159,35 +158,34 @@ impl std::fmt::Debug for QueueLease {
     }
 }
 
-/// What `MLN_VULKAN_VALIDATION` asks for.
+/// What `MLN_VULKAN_VALIDATION` asks for: `abort` turns on the Vulkan
+/// validation layer and aborts the process on the first validation error.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Validation {
     Off,
-    Log,
     Abort,
 }
 
 impl Validation {
-    /// The requested mode, and whether a missing layer is an error.
-    fn requested() -> (Validation, bool) {
+    fn requested() -> Validation {
         match std::env::var("MLN_VULKAN_VALIDATION").as_deref() {
-            Ok("0" | "off") => (Validation::Off, false),
-            Ok("abort") => (Validation::Abort, true),
-            Ok(_) => (Validation::Log, true),
-            Err(_) if cfg!(debug_assertions) => (Validation::Log, false),
-            Err(_) => (Validation::Off, false),
+            Ok("abort") => Validation::Abort,
+            _ => Validation::Off,
         }
     }
 }
 
-/// The debug messenger's callback: logs a validation message. `user_data` is
-/// not null when an error aborts the process.
+/// The debug messenger's callback: prints a validation error with a backtrace
+/// and aborts the process.
 unsafe extern "system" fn debug_utils_callback(
     severity: vk::DebugUtilsMessageSeverityFlagsEXT,
     _types: vk::DebugUtilsMessageTypeFlagsEXT,
     callback_data: *const vk::DebugUtilsMessengerCallbackDataEXT<'_>,
-    user_data: *mut c_void,
+    _user_data: *mut c_void,
 ) -> vk::Bool32 {
+    if !severity.contains(vk::DebugUtilsMessageSeverityFlagsEXT::ERROR) {
+        return vk::FALSE;
+    }
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         // SAFETY: the layer passes a valid callback data struct, whose message
         // is a NUL-terminated string or null.
@@ -197,23 +195,11 @@ unsafe extern "system" fn debug_utils_callback(
                 .and_then(|data| data.message_as_c_str())
                 .map_or_default(|message| message.to_string_lossy().into_owned())
         };
-        let is_error = severity.contains(vk::DebugUtilsMessageSeverityFlagsEXT::ERROR);
-        if is_error && !user_data.is_null() {
-            // Written to the stream itself: the test harness captures what
-            // `eprintln!` prints, and drops it when the process aborts.
-            let backtrace = std::backtrace::Backtrace::force_capture();
-            let _ = writeln!(std::io::stderr(), "Vulkan validation error: {message}\n{backtrace}");
-            std::process::abort();
-        }
-        if is_error {
-            tracing::error!(target: log_target::RENDER, detail = %message, "Vulkan validation message");
-        } else if severity.contains(vk::DebugUtilsMessageSeverityFlagsEXT::WARNING) {
-            tracing::warn!(target: log_target::RENDER, detail = %message, "Vulkan validation message");
-        } else if severity.contains(vk::DebugUtilsMessageSeverityFlagsEXT::INFO) {
-            tracing::info!(target: log_target::RENDER, detail = %message, "Vulkan validation message");
-        } else {
-            tracing::debug!(target: log_target::RENDER, detail = %message, "Vulkan validation message");
-        }
+        // Written to the stream itself: the test harness captures what
+        // `eprintln!` prints, and drops it when the process aborts.
+        let backtrace = std::backtrace::Backtrace::force_capture();
+        let _ = writeln!(std::io::stderr(), "Vulkan validation error: {message}\n{backtrace}");
+        std::process::abort();
     }));
     vk::FALSE
 }
@@ -399,22 +385,16 @@ impl LibraryInstance {
         }
         let available_extensions = extension_names(&available_extensions);
 
-        let (mut validation, validation_required) = Validation::requested();
+        let validation = Validation::requested();
         let validation_spec_version =
             available_layers.iter().find(|l| l.layer_name_as_c_str() == Ok(VALIDATION_LAYER)).map(|l| l.spec_version);
-        if validation != Validation::Off {
+        if validation == Validation::Abort {
             let has_debug_utils = available_extensions.contains(&ash::ext::debug_utils::NAME);
             if validation_spec_version.is_none() || !has_debug_utils {
-                if validation == Validation::Abort {
-                    return Err(Error::unsupported("Vulkan layers not found"));
-                }
-                if validation_required {
-                    tracing::error!(target: log_target::RENDER, "Vulkan layers not found");
-                }
-                validation = Validation::Off;
+                return Err(Error::unsupported("Vulkan layers not found"));
             }
         }
-        let mut layers: Vec<&CStr> = if validation == Validation::Off { Vec::new() } else { vec![VALIDATION_LAYER] };
+        let layers: Vec<&CStr> = if validation == Validation::Off { Vec::new() } else { vec![VALIDATION_LAYER] };
 
         let mut extensions: Vec<&'static CStr> = Vec::new();
         let portability = available_extensions.contains(&ash::khr::portability_enumeration::NAME);
@@ -455,45 +435,23 @@ impl LibraryInstance {
             // extensions are available.
             unsafe { entry.create_instance(&create_info, None) }
         };
-        let instance = match create(&layers, &extensions) {
-            Ok(instance) => instance,
-            // A layer manifest can advertise the validation layer while its
-            // shared library is unreachable; fall back when validation was only
-            // enabled by default.
-            Err(vk::Result::ERROR_LAYER_NOT_PRESENT) if validation != Validation::Off && !validation_required => {
-                tracing::warn!(
-                    target: log_target::RENDER,
-                    "Vulkan validation layer could not be loaded; continuing without validation"
-                );
-                validation = Validation::Off;
-                layers.clear();
-                extensions.retain(|name| *name != ash::ext::debug_utils::NAME);
-                create(&layers, &extensions).map_err(|e| loader_error("Failed to create a Vulkan instance", e))?
-            }
-            Err(e) => return Err(loader_error("Failed to create a Vulkan instance", e)),
-        };
+        let instance =
+            create(&layers, &extensions).map_err(|e| loader_error("Failed to create a Vulkan instance", e))?;
 
         let mut messenger = None;
-        if validation != Validation::Off {
+        if validation == Validation::Abort {
             let loader = ash::ext::debug_utils::Instance::new(&entry, &instance);
-            let abort = usize::from(validation == Validation::Abort);
             let create_info = vk::DebugUtilsMessengerCreateInfoEXT::default()
-                .message_severity(
-                    vk::DebugUtilsMessageSeverityFlagsEXT::WARNING | vk::DebugUtilsMessageSeverityFlagsEXT::ERROR,
-                )
+                .message_severity(vk::DebugUtilsMessageSeverityFlagsEXT::ERROR)
                 .message_type(
                     vk::DebugUtilsMessageTypeFlagsEXT::GENERAL
                         | vk::DebugUtilsMessageTypeFlagsEXT::VALIDATION
                         | vk::DebugUtilsMessageTypeFlagsEXT::PERFORMANCE,
                 )
-                .pfn_user_callback(Some(debug_utils_callback))
-                .user_data(abort as *mut c_void);
-            // SAFETY: the callback is a function for the life of the
-            // program, and reads its user data only as a flag.
+                .pfn_user_callback(Some(debug_utils_callback));
+            // SAFETY: the callback is a function for the life of the program.
             if let Ok(handle) = unsafe { loader.create_debug_utils_messenger(&create_info, None) } {
                 messenger = Some(handle);
-            } else {
-                tracing::error!(target: log_target::RENDER, "Failed to register Vulkan debug utils callback");
             }
         }
         let validation_spec_version = validation_spec_version.filter(|_| validation != Validation::Off);
@@ -840,8 +798,6 @@ impl Device {
             (device.get_device_queue(queue_family_index, 0), instance.get_physical_device_properties(physical_device))
         };
         let driver = driver_id(&instance, physical_device, &properties, Some(library.api_version));
-        let name = properties.device_name_as_c_str().map_or_default(CStr::to_string_lossy);
-        tracing::info!(target: log_target::RENDER, device = %name, "graphics device uses a Vulkan physical device");
         let get_instance_proc_addr = entry.static_fn().get_instance_proc_addr;
         let get_device_proc_addr = instance.fp_v1_0().get_device_proc_addr;
         let shared = Arc::new(Shared {
@@ -1013,17 +969,11 @@ impl Device {
         }
 
         let mut enabled = vk::PhysicalDeviceFeatures::default();
-        if WIDE_LINES {
-            if supported.wide_lines == vk::TRUE {
-                enabled.wide_lines = vk::TRUE;
-            } else {
-                tracing::error!(target: log_target::RENDER, "Feature not available: wideLines");
-            }
+        if WIDE_LINES && supported.wide_lines == vk::TRUE {
+            enabled.wide_lines = vk::TRUE;
         }
         if supported.sampler_anisotropy == vk::TRUE {
             enabled.sampler_anisotropy = vk::TRUE;
-        } else {
-            tracing::error!(target: log_target::RENDER, "Feature not available: samplerAnisotropy");
         }
 
         let queue_priority = [1.0f32];
@@ -1384,25 +1334,18 @@ impl Device {
     /// empty batch with a fence: the fence signals once everything submitted
     /// to the queue before it has finished. It never waits on the whole
     /// device, which would need every queue of it, nor holds the queue while
-    /// it waits. Logs `what` was going on when the wait fails.
-    pub(crate) fn wait_idle(&self, what: &str) {
+    /// it waits.
+    pub(crate) fn wait_idle(&self) {
         let device = self.shared.device();
         // SAFETY: the fence is made, waited for and destroyed here, and the
         // empty submission is valid for the queue, which is held for it.
-        let waited = unsafe {
-            device.create_fence(&vk::FenceCreateInfo::default(), None).is_ok_and(|fence| {
-                let done = self
-                    .with_queue(|queue| device.queue_submit(queue, &[], fence))
-                    .and_then(|()| {
-                        self.note_loss("waiting for its queue", device.wait_for_fences(&[fence], true, u64::MAX))
-                    })
-                    .is_ok();
+        unsafe {
+            if let Ok(fence) = device.create_fence(&vk::FenceCreateInfo::default(), None) {
+                let _ = self.with_queue(|queue| device.queue_submit(queue, &[], fence)).and_then(|()| {
+                    self.note_loss("waiting for its queue", device.wait_for_fences(&[fence], true, u64::MAX))
+                });
                 device.destroy_fence(fence, None);
-                done
-            })
-        };
-        if !waited {
-            tracing::error!(target: log_target::RENDER, action = what, "Vulkan device lost");
+            }
         }
     }
 

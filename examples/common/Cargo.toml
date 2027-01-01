@@ -63,7 +63,6 @@ mln_vector_sprites.workspace = true
 mln_wire.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-tracing.workspace = true
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 tsify.workspace = true

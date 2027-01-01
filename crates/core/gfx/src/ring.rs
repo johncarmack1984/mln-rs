@@ -17,7 +17,6 @@ use crate::frame::{ConsumerSync, FrameImage, FrameTarget, GpuSync, Handoff, Prod
 use crate::gpu::{
     Gpu, GpuError, ResourceId, TargetFormats, TextureDesc, TextureId, TextureUsage, Wait, destroy_unused,
 };
-use crate::log_target;
 use crate::renderer_backend::RendererBackend;
 use crate::size::Size;
 
@@ -155,11 +154,8 @@ pub trait RingBackend: Sized {
 
     /// Blocks until the work submitted so far is done, where the backend
     /// must before a target dropped without its tear-down, and so without
-    /// the `Gpu` to defer to, lets go of what the frames used. Logs `what`
-    /// was going on when the wait fails.
-    fn wait_for_frames(&self, what: &str) {
-        let _ = what;
-    }
+    /// the `Gpu` to defer to, lets go of what the frames used.
+    fn wait_for_frames(&self) {}
 
     /// Lets go of `wait`, which no submit takes.
     fn forget(wait: Self::Wait) {
@@ -509,9 +505,7 @@ impl<B: RingBackend> FrameTarget for BorrowedTarget<B> {
             && state.attached != Some(image.color)
             && let Some(wait) = &state.wait
         {
-            if let Err(error) = B::wait_before_using(gpu, image.color, wait) {
-                tracing::error!(target: log_target::RENDER, error = %error, "Waiting for the host's reads failed");
-            }
+            if let Err(_error) = B::wait_before_using(gpu, image.color, wait) {}
             state.attached = Some(image.color);
         }
         Some(image)
@@ -543,7 +537,6 @@ impl<B: RingBackend> FrameTarget for BorrowedTarget<B> {
             B::waited(gpu, wait);
         }
         if let Err(error) = submitted {
-            tracing::error!(target: log_target::RENDER, error = %error, "Submitting a borrowed texture's frame failed");
             return Err(Error::failed(format!("Submitting a borrowed texture's frame failed: {error}")));
         }
         let Some((produced, handed)) = self.producer_sync(gpu) else {
@@ -571,12 +564,7 @@ impl<B: RingBackend> FrameTarget for BorrowedTarget<B> {
         if let Some(handed) = self.handed.take() {
             B::release_handed(gpu, handed);
         }
-        if let Err(error) = gpu.flush(Wait::No) {
-            tracing::error!(
-                target: log_target::RENDER,
-                error = %error, "Submitting the frames before a borrowed target's deletion failed"
-            );
-        }
+        if let Err(_error) = gpu.flush(Wait::No) {}
         self.imports.tear_down(gpu);
         self.ring.tear_down(gpu);
         self.torn_down = true;
@@ -592,7 +580,7 @@ impl<B: RingBackend> Drop for BorrowedTarget<B> {
     /// submit.
     fn drop(&mut self) {
         if !self.torn_down {
-            self.ring.wait_for_frames("borrowed target deletion");
+            self.ring.wait_for_frames();
         }
         for slot in self.slots.drain(..) {
             if slot.attached.is_none()
@@ -797,9 +785,7 @@ impl<E: Exporter> ExportedTarget<E> {
         // A backend that frees images once a later submit finishes would
         // keep them until the next frame, which a released target doesn't
         // draw: a waited flush frees them now.
-        if let Err(error) = gpu.flush(Wait::UntilDone) {
-            tracing::error!(target: log_target::RENDER, error = %error, "Freeing an exported ring's images failed");
-        }
+        if let Err(_error) = gpu.flush(Wait::UntilDone) {}
     }
 
     /// The size of the images that frames draw into, or `None` once the

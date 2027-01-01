@@ -29,7 +29,6 @@ use crate::draw::store::Texture;
 use crate::draw::texture2d::texture_size;
 use crate::draw::vertex_attribute::Uniforms;
 use crate::image::ImageFrame;
-use crate::log_target;
 use crate::render::static_data::RenderStaticData;
 use crate::shaders::programs;
 use crate::shaders::ubo::VideoFramePropsUBO;
@@ -117,13 +116,10 @@ impl VideoTexture {
                 UploadStatus::Updated { rebound }
             }
             Err(error) => {
-                if let mln_gfx::gpu::GpuErrorKind::Unsupported(what) = error.kind()
+                if let mln_gfx::gpu::GpuErrorKind::Unsupported(_) = error.kind()
                     && on_gpu
-                    && let Some(first) = self.frames.try_refuse_gpu_frames()
+                    && self.frames.try_refuse_gpu_frames().is_some()
                 {
-                    if first {
-                        tracing::info!(target: log_target::RENDER, unsupported = %what, "Video frames go through memory");
-                    }
                     return UploadStatus::Pending;
                 }
                 let reason = format!("Drawing a video frame failed: {error}");

@@ -1189,38 +1189,15 @@ static void wakes_may_call_back_into_the_session(void) {
   mln_test_destroy_runtime(runtime);
 }
 
-// Set from MapLibre's logging threads, so it lives in static storage that
-// outlives any registration a failing case leaves behind.
-static atomic_bool render_warning_logged;
-
-static void record_render_warning(
-  void* user_data, uint32_t severity, uint32_t event, int64_t code,
-  mln_buffer_view message
-) {
-  (void)user_data;
-  (void)code;
-  (void)message;
-  if (severity == MLN_LOG_SEVERITY_WARNING && event == MLN_LOG_EVENT_RENDER) {
-    mln_test_flag_set(&render_warning_logged);
-  }
-}
-
 static bool driver_woken(void* context) {
   const mln_test_render_fixture* fixture = context;
   return atomic_load(&fixture->driver_wakes) != 0;
 }
 
-// Installs a log callback that flags render warnings, such as one that
-// reports quarantined graphics objects, and attaches a caller-driven session
-// to `map`, which renders one frame.
-static void attach_caller_driven_with_warnings(
+// Attaches a caller-driven session to `map` and renders one frame.
+static void attach_caller_driven(
   mln_map map, mln_test_render_fixture* fixture
 ) {
-  atomic_store(&render_warning_logged, false);
-  const mln_log_handler handler = {
-    .size = sizeof(mln_log_handler), .callback = record_render_warning
-  };
-  MLN_TEST_OK(mln_log_set_callback(&handler, NULL));
   mln_test_render_prepare_map(map);
   TEST_ASSERT_TRUE(mln_test_render_fixture_create_borrowed_ring(
     map, fixture, 2, MLN_RENDER_DRIVER_CALLER_GRAPHICS_THREAD
@@ -1236,69 +1213,46 @@ static void attach_caller_driven_with_warnings(
 static void a_released_caller_driven_session_detaches_at_its_next_service(
   void
 ) {
-  // The log callback belongs to the process, so a failed assertion still
-  // clears it.
-  if (TEST_PROTECT()) {
-    mln_runtime runtime = mln_test_create_runtime();
-    mln_map map = mln_test_create_map(runtime);
-    mln_test_render_fixture fixture = {0};
-    attach_caller_driven_with_warnings(map, &fixture);
-    // A service leaves no wake pending, so the next wake is the release's.
-    MLN_TEST_OK(mln_test_render_fixture_service(&fixture));
-    atomic_store(&fixture.driver_wakes, 0U);
+  mln_runtime runtime = mln_test_create_runtime();
+  mln_map map = mln_test_create_map(runtime);
+  mln_test_render_fixture fixture = {0};
+  attach_caller_driven(map, &fixture);
+  // A service leaves no wake pending, so the next wake is the release's.
+  MLN_TEST_OK(mln_test_render_fixture_service(&fixture));
+  atomic_store(&fixture.driver_wakes, 0U);
 
-    mln_test_completion disposed = {0};
-    MLN_TEST_OK(mln_test_map_start_release(map, &disposed));
-    TEST_ASSERT_TRUE(mln_test_await(
-      driver_woken, &fixture, mln_test_deadline_default(),
-      "the disposal's driver wake"
-    ));
-    TEST_ASSERT_FALSE_MESSAGE(
-      mln_test_completion_poll(&disposed),
-      "a caller-driven map retired before its detach was serviced"
-    );
-    MLN_TEST_OK(mln_map_service_driver_work(fixture.map, NULL));
-    MLN_TEST_OK(mln_test_completion_settle(&disposed));
-    MLN_TEST_INVALID_STATE(
-      mln_map_service_driver_work(fixture.map, NULL)
-    );
-    TEST_ASSERT_FALSE_MESSAGE(
-      atomic_load(&render_warning_logged),
-      "disposal quarantined graphics objects"
-    );
-    mln_test_render_fixture_destroy(&fixture);
-    mln_test_destroy_runtime(runtime);
-  }
-  (void)mln_log_set_callback(NULL, NULL);
+  mln_test_completion disposed = {0};
+  MLN_TEST_OK(mln_test_map_start_release(map, &disposed));
+  TEST_ASSERT_TRUE(mln_test_await(
+    driver_woken, &fixture, mln_test_deadline_default(),
+    "the disposal's driver wake"
+  ));
+  TEST_ASSERT_FALSE_MESSAGE(
+    mln_test_completion_poll(&disposed),
+    "a caller-driven map retired before its detach was serviced"
+  );
+  MLN_TEST_OK(mln_map_service_driver_work(fixture.map, NULL));
+  MLN_TEST_OK(mln_test_completion_settle(&disposed));
+  MLN_TEST_INVALID_STATE(mln_map_service_driver_work(fixture.map, NULL));
+  mln_test_render_fixture_destroy(&fixture);
+  mln_test_destroy_runtime(runtime);
 }
 
 // Disposing a caller-driven map without servicing abandons its target so the
-// runtime can tear down without waiting for service, and logs what it keeps.
+// runtime can tear down without waiting for service.
 static void a_released_caller_driven_session_is_abandoned_when_its_map_releases(
   void
 ) {
-  if (TEST_PROTECT()) {
-    mln_runtime runtime = mln_test_create_runtime();
-    mln_map map = MLN_HANDLE_NULL;
-    const mln_map_create_options map_options = mln_test_map_options();
-    MLN_TEST_OK(mln_test_map_create_status(runtime, &map_options, &map));
-    mln_test_render_fixture fixture = {0};
-    attach_caller_driven_with_warnings(map, &fixture);
-    MLN_TEST_OK(mln_handle_dispose(map, NULL));
-    MLN_TEST_INVALID_STATE(
-      mln_map_service_driver_work(fixture.map, NULL)
-    );
-#if defined(MLN_FFI_TEST_BACKEND_OPENGL)
-    // Only the driver thread may destroy these backends' objects.
-    TEST_ASSERT_TRUE_MESSAGE(
-      mln_test_wait_for_flag(&render_warning_logged),
-      "the abandon quarantined graphics objects without a warning"
-    );
-#endif
-    mln_test_render_fixture_destroy(&fixture);
-    mln_test_destroy_runtime(runtime);
-  }
-  (void)mln_log_set_callback(NULL, NULL);
+  mln_runtime runtime = mln_test_create_runtime();
+  mln_map map = MLN_HANDLE_NULL;
+  const mln_map_create_options map_options = mln_test_map_options();
+  MLN_TEST_OK(mln_test_map_create_status(runtime, &map_options, &map));
+  mln_test_render_fixture fixture = {0};
+  attach_caller_driven(map, &fixture);
+  MLN_TEST_OK(mln_handle_dispose(map, NULL));
+  MLN_TEST_INVALID_STATE(mln_map_service_driver_work(fixture.map, NULL));
+  mln_test_render_fixture_destroy(&fixture);
+  mln_test_destroy_runtime(runtime);
 }
 
 MLN_TEST_GROUP {

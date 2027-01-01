@@ -337,14 +337,7 @@ impl VsyncSource for Unsupported {
 pub(super) fn catch_callback<R>(fallback: R, body: impl FnOnce() -> R) -> R {
     match crate::exec::panic::catch(body) {
         Ok(value) => value,
-        Err(message) => {
-            tracing::error!(
-                target: crate::log_target::CRASH,
-                error = message,
-                "a panic in a frame pacer callback was caught"
-            );
-            fallback
-        }
+        Err(_message) => fallback,
     }
 }
 

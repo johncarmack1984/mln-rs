@@ -63,14 +63,6 @@ pub mod registry {
     pub use mln_style::expression::functions::RegisterError;
 }
 
-/// The `tracing` targets of this crate's events. Each names the event that
-/// `mln_c` reports it under (`mln_c::logging`).
-mod log_target {
-    pub(crate) const GENERAL: &str = "mln_runtime::general";
-    pub(crate) const CRASH: &str = "mln_runtime::crash";
-    pub(crate) const RENDER: &str = "mln_runtime::render";
-}
-
 pub use completion::Reply;
 pub use event::{EventHandler, EventMask, EventSource, EventType, RuntimeEvent, RuntimeEventKind};
 pub use map::{Applied, CameraQuery, CommandGroup, Map, MapId, MapOptions, MapSettings};

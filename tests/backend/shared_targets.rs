@@ -27,7 +27,7 @@ use mln_rs::mln_style::size::Size;
 use mln_rs::{BearingLimit, Context, ContextOptions, Map, MapOptions, MapTarget, PitchLimit, ResourceRequest};
 use parking_lot::Mutex;
 
-use crate::support::{test_device, warnings};
+use crate::support::test_device;
 
 struct Name(String);
 
@@ -163,17 +163,6 @@ impl<const DRAPES: bool> Layer for ProbeLayer<DRAPES> {
     }
 }
 
-/// Asserts that a warning names the layer `id` and says what it does,
-/// `does`.
-#[track_caller]
-fn assert_warned(id: &str, does: &str) {
-    let warnings = warnings();
-    let warned = warnings
-        .iter()
-        .any(|warning| warning.split(' ').any(|field| field == format!("layer_id={id}")) && warning.contains(does));
-    assert!(warned, "no warning that \"{id}\" {does} in {warnings:#?}");
-}
-
 const SIZE: Size = Size::new(96, 64);
 
 /// A still map of `style` at `pixel_ratio`, with the built-ins and the
@@ -196,7 +185,6 @@ impl Fixture {
 
     /// A map of `style` whose every resource is `resource`, if any.
     fn with_resources(style: &str, pixel_ratio: f32, resource: Option<Arc<Vec<u8>>>) -> Fixture {
-        warnings();
         let mut builder = RegistryBuilder::new();
         register_builtins(&mut builder).unwrap();
         builder.enable_experimental_style();
@@ -390,12 +378,12 @@ fn a_route_that_would_make_a_target_read_what_it_draws_draws_on_the_map() {
         copy("cycle-up", "a", Some("b")),
         copy("cycle-down", "b", Some("a")),
     ];
-    assert_draws_as(&render(&style(targets, &layers)), &expected);
-    assert_warned("cycle-down", "draws on the map");
+    let mut fixture = Fixture::new(&style(targets, &layers), 1.0);
+    assert_draws_as(&fixture.render(), &expected);
 
     let layers = [BACKGROUND.to_owned(), layer(FILL, Some("a"), ""), copy("cycle-self", "a", Some("a"))];
-    assert_draws_as(&render(&style(targets, &layers)), &expected);
-    assert_warned("cycle-self", "draws on the map");
+    let mut fixture = Fixture::new(&style(targets, &layers), 1.0);
+    assert_draws_as(&fixture.render(), &expected);
 }
 
 const HEATMAP: &str = r#"{"id":"heatmap","type":"heatmap","source":"shapes","filter":["==",["geometry-type"],"Point"],
@@ -420,9 +408,8 @@ fn layers_that_draw_on_the_map_alone_or_of_an_undeclared_target_draw_on_the_map(
         layer(&unknown, Some("nowhere"), ""),
         copy("copy", "t", None),
     ];
-    assert_eq!(0, distance(&render(&style(Some(r#"[{"id":"t"}]"#), &layers)), &expected));
-    assert_warned("extrusion", "draws on the map");
-    assert_warned("misrouted", "draws on the map");
+    let mut fixture = Fixture::new(&style(Some(r#"[{"id":"t"}]"#), &layers), 1.0);
+    assert_eq!(0, distance(&fixture.render(), &expected));
 }
 
 #[test]
@@ -431,8 +418,8 @@ fn a_layer_whose_blend_reads_its_backdrop_draws_on_the_map() {
     let fill = FILL.replacen(r#""id":"fill""#, r#""id":"multiplied""#, 1);
     let expected = render(&style(None, &[BACKGROUND.to_owned(), TOP.to_owned(), layer(&fill, None, paint)]));
     let layers = [BACKGROUND.to_owned(), TOP.to_owned(), layer(&fill, Some("t"), paint), copy("copy", "t", None)];
-    assert_eq!(0, distance(&render(&style(Some(r#"[{"id":"t"}]"#), &layers)), &expected));
-    assert_warned("multiplied", "draws on the map");
+    let mut fixture = Fixture::new(&style(Some(r#"[{"id":"t"}]"#), &layers), 1.0);
+    assert_eq!(0, distance(&fixture.render(), &expected));
 }
 
 #[test]
@@ -471,7 +458,6 @@ fn an_edit_adds_and_removes_a_route() {
     fixture.set("edited", "org.maplibre.mlnrs:destination-target", r#""t""#);
     fixture.map.set_style_root_property("org.maplibre.mlnrs:targets", "[]").unwrap();
     assert_eq!(0, distance(&fixture.render(), &on_map));
-    assert_warned("edited", "draws on the map");
 }
 
 #[test]
@@ -487,8 +473,8 @@ fn a_solid_background_drawn_into_a_target_leaves_the_frame_uncleared() {
 fn a_reader_of_an_undeclared_target_draws_nothing() {
     let background = render(&style(None, &on_map(&[])));
     let layers = [BACKGROUND.to_owned(), layer(FILL, Some("t"), ""), copy("lost", "elsewhere", None)];
-    assert_eq!(0, distance(&render(&style(Some(r#"[{"id":"t"}]"#), &layers)), &background));
-    assert_warned("lost", "reads nothing");
+    let mut fixture = Fixture::new(&style(Some(r#"[{"id":"t"}]"#), &layers), 1.0);
+    assert_eq!(0, distance(&fixture.render(), &background));
 }
 
 /// A style of `layers` over the shapes and a terrain of the DEM tiles'
@@ -527,8 +513,8 @@ fn a_standing_layer_whose_route_is_refused_for_a_cycle_stands_on_the_ground() {
     // The probe would draw `t` from `t`, and is the frame's only layer that
     // stands.
     let probe = layer(r#"{"id":"standing","type":"test.stand-probe","test:source":"t"}"#, Some("t"), "");
-    Fixture::over_dem(&terrain_style(&[BACKGROUND.to_owned(), probe]), 0.0).render();
-    assert_warned("standing", "draws on the map");
+    let mut fixture = Fixture::over_dem(&terrain_style(&[BACKGROUND.to_owned(), probe]), 0.0);
+    fixture.render();
     let last = seen("standing").last().copied().expect("the probe made its draws");
     assert_eq!(Seen { read: true, stands: true, ground_depth: true }, last);
 }

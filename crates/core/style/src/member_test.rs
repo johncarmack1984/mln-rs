@@ -4,15 +4,12 @@
 
 use std::sync::Arc;
 
-use tracing::Level;
-
 use crate::StyleRegistry;
 use crate::conversion::Error;
 use crate::diff::{LayerChange, LayerChanges};
 use crate::error::ErrorKind;
 use crate::member::{ErasedMember, Member};
 use crate::style::Style;
-use crate::tests::util::LogCapture;
 
 #[derive(Debug, PartialEq)]
 struct Theme(String);
@@ -59,7 +56,6 @@ fn root_member(style: &Style, name: &str) -> Option<String> {
 
 #[test]
 fn a_style_keeps_its_members_and_writes_them_back() {
-    let log = LogCapture::new();
     let style = style();
     assert_eq!(Some(&Theme("night".to_owned())), style.members().get(&THEME));
     let paper = style.layer("paper").unwrap();
@@ -69,10 +65,16 @@ fn a_style_keeps_its_members_and_writes_them_back() {
     assert_eq!(Some(r#"{"a":[1,2.5]}"#.to_owned()), root_member(&style, "other:root"));
     assert_eq!(Some("true".to_owned()), layer_member(&style, "other:layer"));
     assert_eq!(Some(r#""day""#.to_owned()), layer_member(&style, "test:theme"));
-    let warned = |message: &str| log.count(Level::WARN, "mln_style::parse_style", message);
-    assert_eq!(1, warned("no extension registered the style member member=other:root place=the style's root"));
-    assert_eq!(1, warned("no extension registered the style member member=other:layer place=a layer"));
-    assert_eq!(1, warned("no extension registered the style member member=test:theme place=a layer"));
+    let mut warnings = style.warnings().to_vec();
+    warnings.sort();
+    assert_eq!(
+        warnings,
+        [
+            r#"no extension registered the style member "other:layer" on a layer"#,
+            r#"no extension registered the style member "other:root" on the style's root"#,
+            r#"no extension registered the style member "test:theme" on a layer"#,
+        ]
+    );
 
     // A layer's JSON holds its members, and adds back as the same layer.
     let json = style.layer_json("paper").unwrap();
@@ -84,17 +86,19 @@ fn a_style_keeps_its_members_and_writes_them_back() {
 
 #[test]
 fn a_registered_member_refuses_what_it_doesnt_parse() {
-    let log = LogCapture::new();
     let json =
         r#"{"version":8,"test:theme":1,"sources":{},"layers":[{"id":"paper","type":"background","test:group":2}]}"#;
     let mut style = Style::from_json(&registry(), json).unwrap();
     assert_eq!(None, root_member(&style, "test:theme"));
     assert_eq!(None, layer_member(&style, "test:group"));
-    let warned = |message: &str| log.count(Level::WARN, "mln_style::parse_style", message);
-    assert_eq!(1, warned(r#"Style member is invalid error=member "test:theme": expected a theme's name"#));
+    let mut warnings = style.warnings().to_vec();
+    warnings.sort();
     assert_eq!(
-        1,
-        warned(r#"Layer property is invalid error=layer 'paper': member "test:group": expected a group's name"#)
+        warnings,
+        [
+            r#"layer 'paper': member "test:group": expected a group's name"#,
+            r#"member "test:theme": expected a theme's name"#,
+        ]
     );
 
     let error = style.set_root_property_json("test:theme", "1").unwrap_err();
@@ -107,7 +111,6 @@ fn a_registered_member_refuses_what_it_doesnt_parse() {
 
 #[test]
 fn the_set_calls_edit_members() {
-    let _log = LogCapture::new();
     let mut style = style();
 
     style.set_layer_property_json("paper", "test:group", r#""top""#).unwrap();

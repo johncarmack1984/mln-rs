@@ -21,7 +21,6 @@ doctest = false
 bench = []
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
-tracing.workspace = true
 mln_gfx = { workspace = true, features = ["wgsl"] }
 parking_lot.workspace = true
 pollster.workspace = true

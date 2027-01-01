@@ -37,7 +37,6 @@ use crate::draw::texture2d::{Texture2D, TextureMut};
 use crate::draw::uniform_buffer::UniformBufferArray;
 use crate::draw::vertex_attribute::Uniforms;
 use crate::draw::vertices::{VertexBuffer, VertexStore, Vertices};
-use crate::log_target;
 
 /// Monotonic epochs tracking external mutations to shared GPU resources in
 /// [`Context`] so meshes can skip redundant per-frame upload and bind-group
@@ -127,9 +126,6 @@ pub struct Context {
     /// queue, and what it destroys, kept for their storage.
     releases: Vec<Release>,
     doomed: Vec<ResourceId>,
-    /// Whether [`tear_down`](Self::tear_down) destroyed what the context
-    /// made.
-    torn_down: bool,
     /// The work that waits for the GPU, which [`Lent`](crate::draw::Lent)
     /// gives layers a handle to.
     after_gpu: AfterGpuQueue,
@@ -162,7 +158,6 @@ impl Context {
             vertices: VertexStore::default(),
             releases: Vec::new(),
             doomed: Vec::new(),
-            torn_down: false,
             after_gpu: AfterGpuQueue::new(),
         }
     }
@@ -287,7 +282,6 @@ impl Context {
         doomed.sort_unstable_by_key(destroy_order);
         for resource in doomed.drain(..) {
             if let Err(error) = gpu.destroy(resource) {
-                tracing::error!(target: log_target::RENDER, resource = ?resource, error = %error, "Destroying a GPU resource failed");
                 debug_assert!(false, "destroying {resource:?} failed: {error}");
             }
         }
@@ -643,15 +637,7 @@ impl Context {
         if let Some(error) = self.failed_shaders.get(key) {
             return Err(error.clone());
         }
-        let was_prepared = self.prepared.remove(key);
-        if gpu.prepares_shaders() && !was_prepared {
-            tracing::debug!(
-                target: log_target::RENDER,
-                program = key.program().name,
-                defines = ?key.define_values(),
-                "A draw compiles a shader that no layer prepared"
-            );
-        }
+        self.prepared.remove(key);
         let shader = gpu.create_shader(key).inspect_err(|error| {
             if refused(error) {
                 self.failed_shaders.insert(key.clone(), error.clone());
@@ -850,21 +836,6 @@ impl Context {
             queue.push(Release::Resource(sampler.into()));
         }
         self.destroy_released(gpu);
-        self.torn_down = true;
-    }
-}
-
-impl Drop for Context {
-    /// A context dropped without [`tear_down`](Context::tear_down) leaves
-    /// what it made to the `Gpu`, which frees it when it drops, and logs
-    /// that it did.
-    fn drop(&mut self) {
-        if !self.torn_down && !std::thread::panicking() {
-            tracing::warn!(
-                target: log_target::RENDER,
-                "A renderer was dropped without its tear-down; its GPU objects stay until the backend goes"
-            );
-        }
     }
 }
 

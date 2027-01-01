@@ -16,15 +16,10 @@
 //! what a layer type's buckets implement, the `Wire` trait and its derive,
 //! with its `Reader` and `Writer`.
 //!
-//! The library logs through `tracing` and installs no subscriber: install
-//! one, such as `tracing-subscriber`'s, to read its events. An event's target
-//! is `<crate>::<event>`, where the event says what logged it, as the C API's
-//! log events do: `mln_style::parse_style`, `mln_engine::database`,
-//! `mln_vulkan::render`. The offline database's errors carry their SQLite or
-//! I/O error code in a `code` field. An event is a static message plus named
-//! fields, such as `source_id` or `error`, for a subscriber to filter and
-//! format. wgpu and naga log through `log`; a
-//! subscriber reads their records with `tracing-log`'s `LogTracer`.
+//! Library crates do not log. Caller-facing failures are reported through
+//! `Result` errors, style parse warnings on [`mln_style::Style::warnings`],
+//! and typed [`mln_engine::map::MapEvent`]s (including tile errors on
+//! [`mln_engine::map::MapEvent::TileAction`]).
 //!
 //! A crate that adds a custom layer writes a [`mln_plugin::LayerPlugin`] and
 //! registers it in the [`RegistryBuilder`](mln_engine::RegistryBuilder) of the
@@ -107,8 +102,7 @@
 //!
 //! The `mlt` feature, on by default, decodes the tiles of vector sources
 //! whose `encoding` is `"mlt"`. An app whose styles have none can turn it off
-//! to leave the MLT decoder out of its binary; MLT sources then draw nothing,
-//! and the first MLT tile logs a warning.
+//! to leave the MLT decoder out of its binary; MLT sources then draw nothing.
 //! By default the decoder reads v1 layers. The optional `mlt-v2` feature
 //! also reads experimental v2 vector layers, including their vertex
 //! heights. Without it, the decoder skips v2 layers in mixed tiles.

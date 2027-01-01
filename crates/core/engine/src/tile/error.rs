@@ -7,6 +7,10 @@ pub enum TileError {
     #[cfg(feature = "mvt")]
     #[error(transparent)]
     Mvt(#[from] fast_mvt::MvtError),
+    /// An MLT tile or layer that can't be decoded.
+    #[cfg(feature = "mlt")]
+    #[error("{0}")]
+    Mlt(String),
     /// A feature's geometry that can't be decoded.
     #[error("{0}")]
     Geometry(String),

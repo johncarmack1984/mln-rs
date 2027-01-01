@@ -10,7 +10,6 @@ use crate::crs::WorldMapping;
 use crate::expression::{Dependency, Functions};
 use crate::feature::Value;
 use crate::layer::{ErasedStyleLayerType, Layer, SourceKind};
-use crate::log_target;
 use crate::member::{ErasedMember, Place};
 use crate::projection::{MapProjection, Projection};
 use crate::source::ErasedStyleSourceType;
@@ -227,6 +226,7 @@ impl StyleRegistry {
         place: Place,
         name: &str,
         value: &Convertible<'_>,
+        warnings: Option<&mut Vec<String>>,
     ) -> Result<Option<MemberValue>, Error> {
         if value.is_undefined() {
             return Ok(None);
@@ -236,11 +236,13 @@ impl StyleRegistry {
             if crate::targets::member(place, name).is_some() {
                 return Err(Error::new(format!("member \"{name}\" requires experimental style features")));
             }
-            let at = match place {
-                Place::Root => "the style's root",
-                Place::Layer => "a layer",
-            };
-            tracing::warn!(target: log_target::PARSE_STYLE, member = name, place = at, "no extension registered the style member");
+            if let Some(warnings) = warnings {
+                let at = match place {
+                    Place::Root => "the style's root",
+                    Place::Layer => "a layer",
+                };
+                warnings.push(format!("no extension registered the style member \"{name}\" on {at}"));
+            }
             return Ok(Some((json, None)));
         };
         match member.parse_with_dependencies(&Convertible::from(&json), self.functions()) {

@@ -29,7 +29,6 @@ use crate::layer::feature_transform::SourceTransforms;
 use crate::layer::layer_drawing::ChangedBuckets;
 use crate::layer::layer_type::ErasedEvaluatedLayer;
 use crate::layer::tile_layout::LayoutParams;
-use crate::log_target;
 use crate::map::MapMode;
 use crate::source::erased::UpdateParts;
 use crate::source::{Cover, MapSettings, TileKind};
@@ -705,12 +704,6 @@ impl SourceTiles {
                 && ideal_tiles.len() > 1
                 && let Some(&first) = ideal_tiles.first()
             {
-                tracing::warn!(
-                    target: log_target::GENERAL,
-                    count = ideal_tiles.len(),
-                    tile = %first,
-                    "The camera options cover several tiles, but Tile mode takes only one"
-                );
                 ideal_tiles = vec![first];
             }
         }
@@ -1359,12 +1352,6 @@ impl SourceTiles {
     pub(crate) fn reduce_memory_use(&mut self, ctx: &mut StoreContext) {
         self.pitched_cache_high_water = 0;
         self.cache_clear(ctx);
-    }
-
-    pub(crate) fn dump_debug_logs(&self) {
-        for tile in self.cover() {
-            tile.dump_debug_logs(self.info.kind);
-        }
     }
 
     /// Has the raster tiles decode to texels in memory while a plugin layer,

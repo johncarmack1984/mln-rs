@@ -86,7 +86,6 @@ testing = ["mln_engine/testing"]
 
 [dependencies]
 geo-types.workspace = true
-tracing.workspace = true
 mln_builtins.workspace = true
 mln_gfx.workspace = true
 mln_engine = { workspace = true, features = ["web-exports"] }

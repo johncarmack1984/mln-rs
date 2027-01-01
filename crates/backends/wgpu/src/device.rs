@@ -18,8 +18,6 @@ use std::sync::{Arc, OnceLock};
 use mln_gfx::Error;
 use parking_lot::Mutex;
 
-use crate::log_target;
-
 /// A WebGPU device that renderers on any thread share: the library's, or the
 /// host's. Clones share it.
 #[derive(Clone, Debug)]
@@ -119,18 +117,6 @@ fn device_descriptor(adapter: &wgpu::Adapter) -> wgpu::DeviceDescriptor<'static>
     }
 }
 
-/// The name of `backend` in a device's log record.
-pub(crate) fn backend_type_to_string(backend: wgpu::Backend) -> &'static str {
-    match backend {
-        wgpu::Backend::Noop => "Null",
-        wgpu::Backend::BrowserWebGpu => "WebGPU",
-        wgpu::Backend::Dx12 => "D3D12",
-        wgpu::Backend::Metal => "Metal",
-        wgpu::Backend::Vulkan => "Vulkan",
-        wgpu::Backend::Gl => "OpenGL",
-    }
-}
-
 impl Device {
     /// The library's device, on the adapter at `adapter_index` in
     /// [`wgpu::Instance::enumerate_adapters`] order, or on the one wgpu
@@ -177,20 +163,13 @@ impl Device {
 
         let (device, queue) = pollster::block_on(adapter.request_device(&device_descriptor(&adapter)))
             .map_err(|e| Error::failed(format!("Failed to create device: {e}")))?;
-        let info = adapter.get_info();
-        tracing::info!(
-            target: log_target::RENDER,
-            adapter = %info.name,
-            backend = backend_type_to_string(info.backend),
-            "Graphics device uses a WebGPU adapter"
-        );
         Ok(Device::library(instance, adapter, device, queue))
     }
 
     fn library(instance: wgpu::Instance, adapter: wgpu::Adapter, device: wgpu::Device, queue: wgpu::Queue) -> Device {
-        device.on_uncaptured_error(Arc::new(move |error: wgpu::Error| {
-            tracing::error!(target: log_target::RENDER, error = %error, "WebGPU uncaptured error");
-        }));
+        // wgpu's default uncaptured-error handler panics, which would violate
+        // the no-panics-in-libraries invariant; device loss is tracked below.
+        device.on_uncaptured_error(Arc::new(|_: wgpu::Error| {}));
         let lost = watch_for_loss(&device);
         Device { instance: Some(instance), adapter: Some(adapter), device, queue, surface_format: None, lost }
     }

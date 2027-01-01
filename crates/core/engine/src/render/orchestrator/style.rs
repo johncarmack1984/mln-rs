@@ -18,6 +18,7 @@ use mln_style::{
 };
 
 use super::{RenderOrchestrator, SourceContents, render_source_in};
+use crate::Registry;
 use crate::layer::feature_transform::SourceTransforms;
 use crate::layer::layer_drawing::ChangedBuckets;
 use crate::layer::render_layer::{FrameSourceTiles, LayerUpdateParameters, RenderLayer, SceneGeometry};
@@ -30,7 +31,6 @@ use crate::source::render_source::{self, RenderSource, RenderTileParameters, Til
 use crate::tile::DataTileID;
 use crate::tile_store::tile_parameters::TileParameters;
 use crate::worker::job::SourceKey;
-use crate::{Registry, log_target};
 
 /// The keys whose values differ between two global state snapshots. Values
 /// of unchanged keys are copied verbatim between snapshots, so exact
@@ -73,9 +73,6 @@ fn create_render_layer(registry: &Registry, style: &Arc<dyn ErasedLayerStyle>) -
     let name = style.type_name();
     let render_layer = registry.layer_type(name).and_then(|layer_type| layer_type.create_render_layer(style));
     debug_assert!(render_layer.is_some(), "the renderer's registry has no layer type '{name}'");
-    if render_layer.is_none() {
-        tracing::error!(target: log_target::RENDER, name, "No render layer for the layer type");
-    }
     render_layer
 }
 

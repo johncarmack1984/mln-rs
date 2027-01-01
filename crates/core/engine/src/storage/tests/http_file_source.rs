@@ -8,7 +8,6 @@ use std::sync::Arc;
 use httpmock::MockServer;
 use parking_lot::Mutex;
 
-use super::watch;
 use crate::storage::chrono::{Timestamp, now, rfc1123};
 use crate::storage::http_transport::{
     HttpTransport, RawResponse, TransferRequest, USER_AGENT, default_transport, same_origin,
@@ -360,30 +359,20 @@ fn a_hosts_accept_is_not_leaked_across_a_cross_origin_redirect() {
     style_elsewhere.assert_calls(1);
 }
 
-/// The platform's transport hands the builder the response's `Content-Type`,
-/// which it warns of on the thread the transfer ends on.
+/// The platform's transport delivers a tile even when the server sends the
+/// other vector tile `Content-Type`.
 #[test]
-fn a_tile_served_as_the_other_vector_format_warns_over_the_default_transport() {
+fn a_tile_served_as_the_other_vector_format_delivers_over_the_default_transport() {
     let server = MockServer::start();
     server.mock(|when, then| {
         when.method("GET").path("/tile.mlt");
         then.status(200).header("Content-Type", "application/x-protobuf").body("tile");
     });
     let url = server.url("/tile.mlt");
-    let (warned, warnings) = std::sync::mpsc::channel();
-    let _unwatch = watch({
-        let url = url.clone();
-        move |fields| {
-            if fields.contains("content type isn't the tileset's tile format") && fields.contains(&url) {
-                let _ = warned.send(());
-            }
-        }
-    });
 
     let res = answer_transport(&*transport(), &mlt_tile(&url));
     assert!(!res.is_error());
-    // The warning comes before the answer.
-    assert_eq!(1, warnings.try_iter().count());
+    assert_eq!(b"tile", data(&res));
 }
 
 #[test]

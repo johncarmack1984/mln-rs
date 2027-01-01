@@ -54,7 +54,7 @@ struct TestDownload {
 impl TestDownload {
     fn with<R>(&self, f: impl FnOnce(&mut OfflineDownload, &mut OfflineDatabase) -> R) -> R {
         let mut worker = self.worker.borrow_mut();
-        let DatabaseWorker { db, downloads } = &mut *worker;
+        let DatabaseWorker { db, downloads, .. } = &mut *worker;
         f(downloads.as_mut().expect("downloads").get_mut(self.id).expect("the download"), db)
     }
 

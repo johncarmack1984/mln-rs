@@ -3,7 +3,7 @@ use mln_engine::layer::{Bucket, GeometryVec, Upload};
 use mln_style::color::Color;
 use mln_style::expression::Image;
 use mln_style::feature::{GeometryCollection, GeometryCoordinate};
-use mln_style::hash::{HashMap, HashSet};
+use mln_style::hash::HashMap;
 use mln_style::layers::fill_layer_properties::FillPaintProperties;
 use mln_style::property::stage::PossiblyEvaluated;
 use mln_style::subdivision_granularity::SubdivisionGranularitySetting;
@@ -15,7 +15,6 @@ use crate::layers::fill::layer::draws_outline_quads;
 use crate::layers::fill::mesh::{FillBuffers, outline_ends};
 use crate::layers::segments::{Indexed, SegmentBase};
 use crate::layers::tessellator::Tessellator;
-use crate::log_target;
 
 mln_engine::paint_property_binders!(
     [rows]
@@ -101,8 +100,6 @@ pub(crate) struct FillBucket {
 
     #[wire(with = "sorted::map")]
     sdf_patterns: HashMap<String, bool>,
-    #[wire(with = "sorted::set")]
-    mixed_sdf_pattern_layers: HashSet<String>,
 }
 
 impl FillBucket {
@@ -134,7 +131,6 @@ impl FillBucket {
             arcs: GeometryVec::default(),
             paint_property_binders,
             sdf_patterns: HashMap::default(),
-            mixed_sdf_pattern_layers: HashSet::default(),
         }
     }
 
@@ -179,22 +175,9 @@ impl FillBucket {
     }
 
     /// Records whether the layer `layer_id` draws a pattern that is an SDF
-    /// image; a layer can't mix both.
+    /// image, keeping the first recorded mode for that layer.
     pub(crate) fn record_sdf_pattern(&mut self, layer_id: &str, sdf: bool) {
-        match self.sdf_patterns.get(layer_id) {
-            None => {
-                self.sdf_patterns.insert(layer_id.to_owned(), sdf);
-            }
-            Some(&existing) => {
-                if existing != sdf && self.mixed_sdf_pattern_layers.insert(layer_id.to_owned()) {
-                    tracing::warn!(
-                        target: log_target::STYLE,
-                        layer_id = %layer_id,
-                        "Cannot mix SDF and non-SDF fill patterns in a layer"
-                    );
-                }
-            }
-        }
+        self.sdf_patterns.entry(layer_id.to_owned()).or_insert(sdf);
     }
 
     /// Whether the layer `layer_id`'s patterns are SDF images.

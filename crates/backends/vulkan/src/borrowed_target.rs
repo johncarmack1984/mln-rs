@@ -14,8 +14,6 @@ use mln_gfx::{ConsumerSync, Error, ProducerSync, Size, SyncKind};
 
 use crate::device::Device;
 use crate::gpu::{ImportedImage, VulkanGpu};
-#[cfg(unix)]
-use crate::log_target;
 use crate::renderer_backend::RendererBackend;
 
 /// The queue family that a borrowed image goes to after each frame.
@@ -385,8 +383,7 @@ impl VulkanRing {
         // export unsignals for the next frame.
         let fd = match unsafe { loader.get_semaphore_fd(&info) } {
             Ok(fd) => fd,
-            Err(error) => {
-                tracing::error!(target: log_target::RENDER, error = %error, "Exporting a frame's sync file failed");
+            Err(_error) => {
                 return None;
             }
         };
@@ -628,8 +625,8 @@ impl RingBackend for VulkanRing {
     }
 
     /// Waits for the work submitted to the device's queue.
-    fn wait_for_frames(&self, what: &str) {
-        self.device.wait_idle(what);
+    fn wait_for_frames(&self) {
+        self.device.wait_idle();
     }
 
     fn forget(wait: ConsumerWait) {

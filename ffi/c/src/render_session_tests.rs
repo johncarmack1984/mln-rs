@@ -4,7 +4,6 @@ use std::sync::mpsc;
 use parking_lot::Condvar;
 
 use super::*;
-use crate::completion::tests::discard_warnings;
 use crate::diagnostic::tests::{diagnostic, message};
 use crate::generated::types::{
     MLN_RENDER_TARGET_KIND_OFFSCREEN, MLN_STATUS_INVALID_ARGUMENT, MLN_STATUS_INVALID_STATE, mln_completion_result,
@@ -237,30 +236,6 @@ fn an_offscreen_target_renders_reads_back_and_detaches() {
     assert_eq!(snapshot(map).unwrap().state, MLN_RENDER_STATE_DETACHED);
     release_map(map);
     assert_eq!(snapshot(map).unwrap_err(), MLN_STATUS_INVALID_STATE);
-    release(runtime);
-}
-
-#[test]
-fn a_render_command_without_a_completion_logs_its_failure_as_a_warning() {
-    let runtime = create();
-    let map = create_map(runtime, &options(1.0));
-    let host = driver_tests::attach_caller_driven(map);
-    host.service_until_attached(map);
-    let map_obj = map::resolve(map).unwrap();
-    let extent = mln_logical_extent { width: 48, height: 48, scale_factor: 1.0 };
-    // Queue a discarded resize on the caller-driven session, then abandon on
-    // this thread so the failure resolves here where `discard_warnings` listens.
-    let warnings = discard_warnings(|| {
-        // SAFETY: null completion and diagnostic.
-        assert_eq!(unsafe { map::mln_map_resize(map, extent, core::ptr::null(), NO_DIAGNOSTIC) }, MLN_STATUS_OK);
-        assert!(map_obj.map.abandon_target().is_ok());
-    });
-    assert_eq!(
-        [format!("discarded command failed status={MLN_STATUS_TARGET_LOST} error=the render session was abandoned")],
-        warnings.as_slice()
-    );
-    drop(map_obj);
-    release_map(map);
     release(runtime);
 }
 

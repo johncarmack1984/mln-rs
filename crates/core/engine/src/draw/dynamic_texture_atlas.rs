@@ -23,7 +23,6 @@ use crate::draw::context::Context;
 use crate::draw::store::Texture;
 use crate::image::image_store::{ImageDependencies, ImageMap, ImageType};
 use crate::image::{ImageFrame, ImageFrames};
-use crate::log_target;
 use crate::text::atlas::{ImagePosition, ImagePositions, RectU16};
 use crate::text::glyph::{ColorGlyphMap, Glyph, GlyphID, GlyphMap, GlyphPosition, GlyphPositions};
 
@@ -471,13 +470,6 @@ impl DynamicTextureAtlas {
                     color_drawn.push(item);
                 } else {
                     item.place(&mut positions, None);
-                    tracing::warn!(
-                        target: log_target::RENDER,
-                        glyph = id.code,
-                        width = glyph.bitmap.size().width,
-                        height = glyph.bitmap.size().height,
-                        "A color glyph is too large for the atlas and isn't drawn"
-                    );
                 }
             }
         }
@@ -508,11 +500,6 @@ impl DynamicTextureAtlas {
             for item in &alpha_drawn {
                 item.place(&mut positions, None);
             }
-            tracing::warn!(
-                target: log_target::RENDER,
-                glyphs = alpha_drawn.len(),
-                "A layout's glyphs fit no atlas page"
-            );
             (self.dummy_lease(TexturePixelType::Alpha), true)
         };
 
@@ -545,17 +532,7 @@ impl DynamicTextureAtlas {
             .chain(patterns.values().map(|pattern| (pattern, ImageType::Pattern)))
             .filter(|(image, _)| {
                 let size = padded_size(image);
-                let fits = size.width <= self.max_side && size.height <= self.max_side;
-                if !fits {
-                    tracing::warn!(
-                        target: log_target::RENDER,
-                        image = %image.id,
-                        width = image.size().width,
-                        height = image.size().height,
-                        "An image is too large for the atlas and isn't drawn"
-                    );
-                }
-                fits
+                size.width <= self.max_side && size.height <= self.max_side
             })
             .collect();
         if images.is_empty() && color_glyphs.is_empty() {
@@ -585,12 +562,6 @@ impl DynamicTextureAtlas {
             if !images.is_empty() && !color_glyphs.is_empty() {
                 return (self.pack_rgba_page(icons, patterns, &[], glyph_positions).0, true);
             }
-            tracing::warn!(
-                target: log_target::RENDER,
-                images = images.len(),
-                color_glyphs = color_glyphs.len(),
-                "A layout's images fit no atlas page"
-            );
             let lease = self.dummy_lease(TexturePixelType::Rgba);
             return (ImagePage { icons: positions.0, patterns: positions.1, lease }, true);
         };

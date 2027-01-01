@@ -105,7 +105,7 @@ fn map_event_type(event: &MapEvent) -> EventType {
         MapEvent::CameraDidChange(_) => EventType::MapCameraDidChange,
         MapEvent::CameraNotch(_) => EventType::MapCameraNotch,
         MapEvent::CameraMotionChanged(_) => EventType::MapCameraMotionChanged,
-        MapEvent::StyleLoaded => EventType::MapStyleLoaded,
+        MapEvent::StyleLoaded { .. } => EventType::MapStyleLoaded,
         MapEvent::LoadingStarted => EventType::MapLoadingStarted,
         MapEvent::LoadingFinished => EventType::MapLoadingFinished,
         MapEvent::LoadingFailed(_) => EventType::MapLoadingFailed,

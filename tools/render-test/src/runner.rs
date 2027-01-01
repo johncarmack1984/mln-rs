@@ -227,13 +227,7 @@ impl Runner {
             .map_err(|e| format!("Failed to create the map: {e}"))?;
         match catch_unwind(AssertUnwindSafe(|| drive(&mut *map, options, style))) {
             Ok(outcome) => outcome,
-            Err(panic) => {
-                if panic.downcast_ref::<TestTimedOut>().is_some() {
-                    // The map that a panic left must not end the run.
-                    let _ = catch_unwind(AssertUnwindSafe(|| map.dump_debug_logs()));
-                }
-                Err(panic_message("Rendering panicked", &*panic))
-            }
+            Err(panic) => Err(panic_message("Rendering panicked", &*panic)),
         }
     }
 

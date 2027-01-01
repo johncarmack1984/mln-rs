@@ -1,6 +1,6 @@
 use std::sync::{Arc, mpsc};
 
-use super::{answer, temp_path, watch};
+use super::{answer, temp_path};
 use crate::resources::CacheDatabaseOperation;
 use crate::storage::chrono::now;
 use crate::storage::database_file_source::DatabaseFileSource;
@@ -65,23 +65,22 @@ fn a_failed_accessed_flush_waits_for_the_next_read() {
          BEGIN SELECT RAISE(ABORT, '{marker}'); END"
     ))
     .unwrap();
-    let (failed, failures) = mpsc::channel();
-    let _unwatch = watch(move |fields| {
-        if fields.contains("flush accessed timestamps") && fields.contains(&marker) {
-            let _ = failed.send(());
-        }
-    });
-
     let source = DatabaseFileSource::new(&path);
+    let (flushed_tx, flushed_rx) = mpsc::channel();
+    source.set_accessed_flush_hook(move || {
+        let _ = flushed_tx.send(());
+    });
     assert_eq!(cached().data(), answer(&source, &resource).data());
-    failures.recv().unwrap();
+    flushed_rx.recv().unwrap();
     // Once the flush's task has ended, no retry waits for its time.
     drop(source.pause());
-    assert!(failures.try_recv().is_err(), "failed flush retried while idle");
+    assert!(flushed_rx.try_recv().is_err(), "failed flush retried while idle");
     assert!(!source.has_timed_task(), "failed flush waits to retry while idle");
 
     assert_eq!(cached().data(), answer(&source, &resource).data());
-    failures.recv().unwrap();
+    flushed_rx.recv().unwrap();
+    drop(source.pause());
+    assert!(!source.has_timed_task(), "failed flush waits to retry while idle");
 }
 
 /// Runs a maintenance operation and waits for its callback on the database

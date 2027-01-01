@@ -1,5 +1,3 @@
-use std::sync::Once;
-
 use mln_engine::draw::rows::FeatureRowVertex;
 use mln_engine::layer::binders::{
     CrossFadedPaintPropertyBinder, InterleavedVertexBuffer, InterleavedVertexData, LayerBinders, PaintPropertyBinder,
@@ -33,7 +31,6 @@ use crate::layers::segments::{Indexed, SegmentBase};
 use crate::layers::subdivision::subdivide_vertex_line;
 use crate::layers::tessellator::Tessellator;
 use crate::layers::tile_units_per_ground_meter;
-use crate::log_target;
 
 mln_engine::paint_property_binders!(
     [rows]
@@ -359,7 +356,6 @@ impl LineBucket {
         for line in lines.iter() {
             let heights = meters.as_mut().and_then(|rest| rest.split_off(..line.len()));
             if line.len() < if closed { 3 } else { 2 } {
-                warn_invalid_geometry();
                 continue;
             }
             let options = options.get_or_insert_with(|| self.line_options(feature, closed, canonical, world));
@@ -449,14 +445,6 @@ impl LineOptions {
             clip: None,
         }
     }
-}
-
-/// Warns, once, of a line too short for a line layer to draw. A line layer
-/// can't draw a source's points, such as a GeoJSON `MultiPoint`. The layer
-/// and source aren't known here.
-fn warn_invalid_geometry() {
-    static WARNED_INVALID_GEOMETRY: Once = Once::new();
-    WARNED_INVALID_GEOMETRY.call_once(|| tracing::warn!(target: log_target::GENERAL, "Invalid geometry in line layer"));
 }
 
 /// A data-driven property's largest value over the bucket's features, from

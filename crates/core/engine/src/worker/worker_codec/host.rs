@@ -16,10 +16,8 @@ use parking_lot::Mutex;
 
 use super::envelope::{self, Encoded};
 use super::worker_side::WorkerCodec;
-use crate::worker::job::{
-    DEFAULT_DATA_CACHE_BYTES, DataCache, DiscoveryMemo, JobResult, JobTimes, Reply, Run, run_job,
-};
-use crate::{Registry, log_target};
+use crate::Registry;
+use crate::worker::job::{DEFAULT_DATA_CACHE_BYTES, DataCache, DiscoveryMemo, JobResult, Reply, Run, run_job};
 
 /// Where a host's replies go, encoded: back to the map side of its
 /// instance. Their payloads (pixels, vertices, indices) can be transferred
@@ -79,7 +77,7 @@ impl TileWorkerHost {
         let send = {
             let codec = Arc::clone(&self.codec);
             let replies = Arc::clone(&self.replies);
-            move |reply: Reply, times| replies(codec.lock().encode_reply(&reply, &times))
+            move |reply: Reply| replies(codec.lock().encode_reply(&reply))
         };
         match decoded {
             Ok(job) => {
@@ -89,15 +87,14 @@ impl TileWorkerHost {
             }
             Err(error) => {
                 let result = JobResult::Failed(Error::failed(format!("a tile worker request: {error}")));
-                send(Reply { id, result }, JobTimes::default());
+                send(Reply { id, result });
             }
         }
     }
 
     /// Tells the map side that this instance can't go on: a frame it can't
     /// read leaves it out of step with the map side's tables.
-    fn lost(&self, error: &str) {
-        tracing::error!(target: log_target::GENERAL, error = %error, "Not a tile worker request");
+    fn lost(&self, _error: &str) {
         (self.replies)(Encoded::default());
     }
 }

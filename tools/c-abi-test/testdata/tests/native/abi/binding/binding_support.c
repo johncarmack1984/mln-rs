@@ -128,66 +128,17 @@ static void an_owner_token_disposes_its_owner_only_when_finalized(void) {
   mln_test_destroy_runtime(runtime);
 }
 
-typedef struct finalization_failure_probe {
-  atomic_uint errors;
-  uint32_t severity;
-  uint32_t event;
-  char message[256];
-} finalization_failure_probe;
-
-static void record_finalization_failure(
-  void* user_data, mln_log_severity severity, mln_log_event event, int64_t code,
-  mln_buffer_view message
-) {
-  (void)code;
-  finalization_failure_probe* probe = user_data;
-  // Lent text is NUL-terminated after its bytes.
-  const char* text = message.data;
-  if (strstr(text, "owner finalization failed") != NULL) {
-    probe->severity = severity;
-    probe->event = event;
-    snprintf(probe->message, sizeof(probe->message), "%s", text);
-    atomic_fetch_add(&probe->errors, 1);
-  }
-}
-
-static void a_failed_finalization_logs_one_error(void) {
-  static finalization_failure_probe probe;
-  memset(&probe, 0, sizeof(probe));
-  atomic_init(&probe.errors, 0);
+static void a_failed_finalization_does_not_crash(void) {
   // A value that the library never issued is no handle, so disposing of it
-  // fails.
+  // fails cleanly without crashing.
   const uint64_t not_a_handle = UINT64_C(0xFF00000000000001);
   void* token = mln_binding_owner_token_create(not_a_handle);
   TEST_ASSERT_NOT_NULL(token);
-
-  // Error records are synchronous under the default async mask.
-  const mln_log_handler handler = {
-    .size = sizeof(mln_log_handler),
-    .callback = record_finalization_failure,
-    .user_data = &probe,
-  };
-  MLN_TEST_OK(mln_log_set_callback(&handler, NULL));
   mln_binding_owner_finalize(token);
-  MLN_TEST_OK(mln_log_set_callback(NULL, NULL));
-
-  TEST_ASSERT_EQUAL_UINT32(1, atomic_load(&probe.errors));
-  TEST_ASSERT_EQUAL_UINT32(MLN_LOG_SEVERITY_ERROR, probe.severity);
-  TEST_ASSERT_EQUAL_UINT32(MLN_LOG_EVENT_GENERAL, probe.event);
-  char expected[64];
-  snprintf(
-    expected, sizeof(expected), "handle=%llu status=",
-    (unsigned long long)not_a_handle
-  );
-  TEST_ASSERT_NOT_NULL(strstr(probe.message, expected));
 }
 
 static void an_acquired_frame_token_discards_before_or_after_its_map(void) {
-  static finalization_failure_probe probe;
   for (int map_first = 0; map_first <= 1; map_first += 1) {
-    memset(&probe, 0, sizeof(probe));
-    atomic_init(&probe.errors, 0);
-
     mln_runtime runtime = mln_test_create_runtime();
     mln_map map =
       map_first ? create_untracked_map(runtime) : mln_test_create_map(runtime);
@@ -206,21 +157,13 @@ static void an_acquired_frame_token_discards_before_or_after_its_map(void) {
     void* frame_token = mln_binding_owner_token_create(frame);
     TEST_ASSERT_NOT_NULL(frame_token);
 
-    const mln_log_handler handler = {
-      .size = sizeof(mln_log_handler),
-      .callback = record_finalization_failure,
-      .user_data = &probe,
-    };
-    MLN_TEST_OK(mln_log_set_callback(&handler, NULL));
     if (map_first) {
       void* map_token = mln_binding_owner_token_create(fixture.map);
       TEST_ASSERT_NOT_NULL(map_token);
       mln_binding_owner_finalize(map_token);
     }
     mln_binding_owner_finalize(frame_token);
-    MLN_TEST_OK(mln_log_set_callback(NULL, NULL));
 
-    TEST_ASSERT_EQUAL_UINT32(0, atomic_load(&probe.errors));
     mln_render_frame_result result = {.size = sizeof(mln_render_frame_result)};
     MLN_TEST_INVALID_STATE(
       mln_acquired_frame_get_result(frame, &result, NULL)
@@ -245,6 +188,6 @@ static void an_acquired_frame_token_discards_before_or_after_its_map(void) {
 MLN_TEST_GROUP {
   RUN_TEST(dart_wakes_post_zero_per_wake_and_one_on_release);
   RUN_TEST(an_owner_token_disposes_its_owner_only_when_finalized);
-  RUN_TEST(a_failed_finalization_logs_one_error);
+  RUN_TEST(a_failed_finalization_does_not_crash);
   RUN_TEST(an_acquired_frame_token_discards_before_or_after_its_map);
 }

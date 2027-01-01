@@ -20,7 +20,6 @@ use crate::camera::{
     ProjectionResolver, TransformState, TransitionEnd, VerticalPerspectiveProjection, View,
 };
 use crate::geo::{EdgeInsets, ScreenCoordinate};
-use crate::log_target;
 
 pub(crate) mod anchor;
 mod animation;
@@ -53,12 +52,7 @@ fn lat_lng(lat: f64, lon: f64) -> LatLng {
 }
 
 fn frame_unproject(world: &WorldMapping, p: &Point<f64>, scale: f64, wrap_mode: WrapMode) -> Option<LatLng> {
-    world
-        .unproject(p, scale, wrap_mode)
-        .map_err(|e| {
-            tracing::error!(target: log_target::GENERAL, error = %e.message(), "An animation frame's point has no location");
-        })
-        .ok()
+    world.unproject(p, scale, wrap_mode).map_err(|_e| {}).ok()
 }
 
 /// Identifies a camera command started on [`Transform`].
@@ -324,15 +318,7 @@ impl Transform {
     /// viewport update constrains against the final frame rather than an
     /// intermediate one.
     pub(crate) fn set_frame(&mut self, padding: &EdgeInsets, keep: PaddingKeep, orientation: NorthOrientation) {
-        let valid_padding = padding.is_valid();
-        if !valid_padding {
-            tracing::warn!(
-                target: log_target::GENERAL,
-                ?padding,
-                "The viewport's padding must be finite and at least 0; keeping the padding"
-            );
-        }
-        let padding_changed = valid_padding && self.view().padding() != *padding;
+        let padding_changed = padding.is_valid() && self.view().padding() != *padding;
         let orientation_changed = self.view().north_orientation() != orientation;
         if padding_changed {
             self.reframe(keep, |state| {

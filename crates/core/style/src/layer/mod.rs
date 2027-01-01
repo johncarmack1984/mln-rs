@@ -18,7 +18,6 @@ use crate::expression::{
 };
 use crate::feature::{Value, ValueObject};
 use crate::filter::{Filter, convert_filter_reading_camera};
-use crate::log_target;
 use crate::member::Members;
 use crate::property::table::{SetPropertyError, StyleProperty};
 use crate::registry::{LayerParser, MemberValue, StyleRegistry};
@@ -302,11 +301,6 @@ impl Layer {
         } else if name == "source-layer" {
             if let Some(source_layer) = convert::<String>(value, &mut error) {
                 if self.info().source == SourceKind::None {
-                    tracing::warn!(
-                        target: log_target::GENERAL,
-                        layer_id = %self.style.base().id,
-                        "'source-layer' property cannot be set on the layer"
-                    );
                     return None;
                 }
                 self.set_source_layer(&source_layer);
@@ -316,11 +310,6 @@ impl Layer {
             && let Some(source_id) = convert::<String>(value, &mut error)
         {
             if self.info().source == SourceKind::None {
-                tracing::warn!(
-                    target: log_target::GENERAL,
-                    layer_id = %self.style.base().id,
-                    "'source' property cannot be set on the layer"
-                );
                 return None;
             }
             self.set_source_id(&source_id);
@@ -424,15 +413,15 @@ impl Layer {
 
     /// Re-evaluates the layer's visibility expression (a "visibility" layout
     /// value using "global-state"), if any, against the given global state.
-    pub fn reevaluate_visibility(&mut self, global_state: &GlobalStateMap) {
-        let Some(expression) = &self.style.base().visibility_expression else {
-            return;
-        };
-        let value = evaluate_visibility_expression(expression.as_ref(), global_state);
-        if value == self.style.base().visibility {
-            return;
+    /// Returns a warning if the expression did not evaluate to `"visible"` or
+    /// `"none"`.
+    pub fn reevaluate_visibility(&mut self, global_state: &GlobalStateMap) -> Option<&'static str> {
+        let expression = self.style.base().visibility_expression.as_ref()?;
+        let (value, warning) = evaluate_visibility_expression(expression.as_ref(), global_state);
+        if value != self.style.base().visibility {
+            self.mutate_base(&mut |base| base.visibility = value);
         }
-        self.mutate_base(&mut |base| base.visibility = value);
+        warning
     }
 
     /// The `visibility` layout value as the layer's JSON has it: the
@@ -486,19 +475,21 @@ impl Layer {
     }
 }
 
-fn evaluate_visibility_expression(expression: &Expr, global_state: &GlobalStateMap) -> VisibilityType {
+fn evaluate_visibility_expression(
+    expression: &Expr,
+    global_state: &GlobalStateMap,
+) -> (VisibilityType, Option<&'static str>) {
     let result = expression.evaluate(&EvaluationContext::default().with_global_state(Some(global_state)));
     if let Ok(result) = result
         && let Some(string) = from_expression_value::<String>(&result)
         && let Ok(visibility) = string.parse::<VisibilityType>()
     {
-        return visibility;
+        return (visibility, None);
     }
-    tracing::warn!(
-        target: log_target::PARSE_STYLE,
-        r#"visibility expression did not evaluate to "visible" or "none"; defaulting to "visible""#
-    );
-    VisibilityType::Visible
+    (
+        VisibilityType::Visible,
+        Some(r#"visibility expression did not evaluate to "visible" or "none"; defaulting to "visible""#),
+    )
 }
 
 // Prints what tells layers apart rather than every property.

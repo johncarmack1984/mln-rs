@@ -23,6 +23,7 @@ use mln_style::error::Error;
 use mln_style::hash::HashMap;
 use mln_style::layer::dynamic::UrlOrigin;
 
+use crate::Registry;
 use crate::image::provider::{Prepare, Reply};
 use crate::layer::dynamic::DynamicLayerType;
 use crate::layer::layer_resource::{
@@ -33,7 +34,6 @@ use crate::storage::{FileSource, Request, Resource, Response, ResponseBody};
 use crate::tile_store::inbox::{InboxSender, TileEvent};
 use crate::worker::job::{Job, JobId, JobResult, Run};
 use crate::worker::tile_workers::{Jobs, Lane};
-use crate::{Registry, log_target};
 
 /// The answer to a load: the file's bytes, or why it failed.
 pub(crate) type LoadResult = Result<Arc<Vec<u8>>, LoadFailure>;
@@ -584,13 +584,6 @@ impl LayerResourceStore {
     }
 
     fn fail(&mut self, resource: &LayerResource, error: &Error, retry: bool) {
-        tracing::error!(
-            target: log_target::STYLE,
-            layer_type = resource.layer_type().style_type().name(),
-            url = resource.url(),
-            error = %error,
-            "Failed to load a layer resource"
-        );
         if let Some(epoch) = self.active_still {
             resource.set_reported_still(epoch);
         }

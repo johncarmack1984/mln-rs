@@ -121,8 +121,6 @@ mod upcalls {
 
     use wasm_bindgen::prelude::*;
 
-    use crate::log_target;
-
     thread_local! {
         /// Counted so that an upcall holds the dispatcher without a
         /// JavaScript reference of its own, even when the host replaces it
@@ -158,11 +156,11 @@ mod upcalls {
             cell.set(dispatcher.clone());
             dispatcher
         }) else {
-            tracing::error!(target: log_target::GENERAL, name, "an upcall ran with no dispatcher set");
+            crate::platform_log::write_error("mln_c", &format!("an upcall ran with no dispatcher set: {name}"));
             return JsValue::UNDEFINED;
         };
         interned.with(|interned| call(&dispatcher, interned, arguments)).unwrap_or_else(|error| {
-            tracing::error!(target: log_target::GENERAL, name, ?error, "the upcall dispatcher threw");
+            crate::platform_log::write_error("mln_c", &format!("the upcall dispatcher threw in {name}: {error:?}"));
             JsValue::UNDEFINED
         })
     }

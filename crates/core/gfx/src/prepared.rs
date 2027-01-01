@@ -18,8 +18,6 @@ use std::sync::Arc;
 use parking_lot::{Condvar, Mutex};
 
 use crate::gpu::CompileJob;
-#[cfg(not(panic = "abort"))]
-use crate::log_target;
 
 /// Where a [`Prepared`]'s work stands.
 enum State<T> {
@@ -61,15 +59,8 @@ impl<T: Send + 'static> Prepared<T> {
             #[cfg(panic = "abort")]
             let next = State::Done(work());
             #[cfg(not(panic = "abort"))]
-            let next = if let Ok(value) = catch_unwind(AssertUnwindSafe(work)) {
-                State::Done(value)
-            } else {
-                tracing::error!(
-                    target: log_target::RENDER,
-                    "Work prepared for a GPU call panicked; the call does it"
-                );
-                State::Gone
-            };
+            let next =
+                if let Ok(value) = catch_unwind(AssertUnwindSafe(work)) { State::Done(value) } else { State::Gone };
             *job_slot.state.lock() = next;
             job_slot.done.notify_all();
         });

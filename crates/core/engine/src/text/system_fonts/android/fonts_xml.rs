@@ -5,7 +5,6 @@
 
 use std::path::Path;
 
-use crate::log_target;
 use crate::text::system_fonts::font_list::{Alias, Family, Font, FontList};
 use crate::text::system_fonts::source::Source;
 use crate::text::weight::Variation;
@@ -18,16 +17,8 @@ const FONT_DIRECTORY: &str = "/system/fonts";
 /// The device's font configuration, or `None` where it can't be read,
 /// which logs a warning.
 pub(crate) fn load() -> Option<FontList> {
-    let text = std::fs::read_to_string(CONFIGURATION)
-        .inspect_err(|error| {
-            tracing::warn!(target: log_target::GLYPH, path = CONFIGURATION, error = %error, "Couldn't read the system's font configuration");
-        })
-        .ok()?;
-    parse(&text, Path::new(FONT_DIRECTORY))
-        .inspect_err(|error| {
-            tracing::warn!(target: log_target::GLYPH, path = CONFIGURATION, error = %error, "Couldn't parse the system's font configuration");
-        })
-        .ok()
+    let text = std::fs::read_to_string(CONFIGURATION).ok()?;
+    parse(&text, Path::new(FONT_DIRECTORY)).ok()
 }
 
 /// The font configuration in `text`, whose font files are in

@@ -6,7 +6,7 @@ use mln_style::geo::LatLng;
 use mln_wire::json;
 use mln_wire::json::Value;
 
-use crate::app::{Base, Demo, DemoInfo, Scene, Ui, log_err};
+use crate::app::{Base, Demo, DemoInfo, Scene, Ui};
 use crate::catalog::{StyleSource, style_for};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -249,10 +249,10 @@ impl Demo for ElevatedStreets {
             self.load(cx);
         }
         if let Some(cx) = ui.switch("raised", "Elevated roads", &mut self.raised) {
-            log_err(cx.map.set_global_state_property("raised", if self.raised { "true" } else { "false" }));
+            let _ = cx.map.set_global_state_property("raised", if self.raised { "true" } else { "false" });
         }
         if let Some(cx) = ui.switch("piers", "Bridge piers", &mut self.piers) {
-            log_err(cx.map.set_global_state_property("piers", if self.piers { "true" } else { "false" }));
+            let _ = cx.map.set_global_state_property("piers", if self.piers { "true" } else { "false" });
         }
         if let Some(cx) = ui.switch("shadows", "Shadows", &mut self.shadows) {
             cx.set_root_property("light", &self.light().to_string());

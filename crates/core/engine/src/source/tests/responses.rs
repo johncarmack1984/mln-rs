@@ -26,8 +26,10 @@ fn take_errors(store: &mut TileStore) -> (Vec<(String, DataTileID, String)>, boo
     for event in store.take_events() {
         match event {
             StoreEvent::Changed => changed = true,
-            StoreEvent::Error { source, tile, error } => errors.push((source, tile, error.to_string())),
-            StoreEvent::Action { .. } => {}
+            StoreEvent::Action { source, tile, error: Some(error), .. } => {
+                errors.push((source, tile, error.to_string()));
+            }
+            StoreEvent::Error { .. } | StoreEvent::Action { .. } => {}
         }
     }
     (errors, changed)

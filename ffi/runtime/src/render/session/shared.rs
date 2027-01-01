@@ -14,7 +14,6 @@ use parking_lot::Mutex;
 use super::{DemandGuard, RenderSessionState};
 use crate::completion::Resolver;
 use crate::frame_pacer::{FramePacer, PacingController, RefreshWaiter};
-use crate::log_target;
 use crate::map::MapShared;
 use crate::render::target::{DeviceLease, Driver, Wake, run_wake};
 #[cfg(target_family = "wasm")]
@@ -698,21 +697,6 @@ impl SessionShared {
         // still needs the device.
         if !on_driver {
             self.lease.revoke();
-        }
-        if kept != 0 {
-            let reason = if keep_graphics {
-                "it was abandoned without graphics calls"
-            } else if off_thread {
-                "only the thread that services it may free them"
-            } else {
-                "only a detach frees OpenGL and WebGPU objects"
-            };
-            tracing::warn!(
-                target: log_target::RENDER,
-                count = kept,
-                reason,
-                "An abandoned render session keeps graphics objects until the process exits"
-            );
         }
         let lost = || Error::target_lost("the render session was abandoned");
         drop(wakes);

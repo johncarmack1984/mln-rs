@@ -133,8 +133,11 @@ pub enum MapEvent {
     CameraMotionChanged(CameraMotionState),
 
     /// The style loaded and the map applied its default camera, unless a
-    /// camera command came first.
-    StyleLoaded,
+    /// camera command came first. `warning_count` is the number of non-fatal
+    /// warnings collected while parsing the style document (`Style::warnings`).
+    StyleLoaded {
+        warning_count: u32,
+    },
     /// The map started loading a new style.
     LoadingStarted,
     /// The map rendered everything that the style it started loading needs.
@@ -161,11 +164,13 @@ pub enum MapEvent {
     StyleImageMissing {
         id: String,
     },
-    /// A tile of the source `source_id` went through `op`.
+    /// A tile of the source `source_id` went through `op`. `error` is
+    /// populated when `op` is [`TileOperation::Error`].
     TileAction {
         op: TileOperation,
         id: DataTileID,
         source_id: String,
+        error: Option<Error>,
     },
     /// A style source changed its description, as when its TileJSON
     /// arrives or its GeoJSON data is replaced. The map's style already

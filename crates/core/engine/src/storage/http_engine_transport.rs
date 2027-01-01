@@ -37,7 +37,6 @@ use jni::{Env, EnvUnowned, NativeMethod, jni_sig, jni_str};
 use parking_lot::{Condvar, Mutex};
 
 use crate::exec::panic;
-use crate::log_target;
 use crate::storage::http_transport::{
     HttpTransport, RawResponse, TransferRequest, build_request_headers, range_ignored, range_not_supported_error,
     same_origin,
@@ -346,17 +345,13 @@ fn cancel_local(env: &mut Env<'_>, url_request: &JObject<'_>) {
 fn shared_engine(env: &mut Env<'_>) -> Option<&'static SharedEngine> {
     let context = crate::storage::android::application_context()?;
     SHARED_ENGINE
-        .get_or_init(|| match init_shared_engine(env, context.as_obj()) {
-            Ok(engine) => engine,
-            Err(error) => {
+        .get_or_init(|| {
+            if let Ok(engine) = init_shared_engine(env, context.as_obj()) {
+                engine
+            } else {
                 if env.exception_check() {
                     env.exception_clear();
                 }
-                tracing::warn!(
-                    target: log_target::GENERAL,
-                    error = %error,
-                    "Could not initialize Android HttpEngine; falling back to HttpURLConnection"
-                );
                 None
             }
         })
@@ -371,11 +366,6 @@ fn init_shared_engine(env: &mut Env<'_>, context: &JObject<'_>) -> Result<Option
         return Ok(None);
     };
     if !holds_permission(env, context, ACCESS_NETWORK_STATE)? {
-        tracing::info!(
-            target: log_target::GENERAL,
-            permission = ACCESS_NETWORK_STATE,
-            "App lacks the permission that Android HttpEngine needs; using HttpURLConnection"
-        );
         return Ok(None);
     }
     let builder =
@@ -409,10 +399,6 @@ fn init_shared_engine(env: &mut Env<'_>, context: &JObject<'_>) -> Result<Option
         .l()?;
 
     if crate::exec::thread::spawn("HTTPFileSource timeout", watchdog_loop).is_err() {
-        tracing::warn!(
-            target: log_target::GENERAL,
-            "Could not spawn Android HttpEngine timeout thread; falling back to HttpURLConnection"
-        );
         return Ok(None);
     }
 

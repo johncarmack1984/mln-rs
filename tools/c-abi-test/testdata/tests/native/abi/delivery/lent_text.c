@@ -207,64 +207,7 @@ static void callback_events_lend_terminated_messages(void) {
   mln_test_provider_destroy(provider);
 }
 
-// What a log callback saw. It runs on whichever thread logs.
-typedef struct lent_logs {
-  atomic_int records;
-  atomic_int unterminated;
-} lent_logs;
-
-static void read_lent_log(
-  void* user_data, mln_log_severity severity, mln_log_event event, int64_t code,
-  mln_buffer_view message
-) {
-  (void)severity;
-  (void)event;
-  (void)code;
-  lent_logs* lent = user_data;
-  atomic_fetch_add(&lent->records, 1);
-  if (!mln_test_lent_text_is_terminated(message)) {
-    atomic_fetch_add(&lent->unterminated, 1);
-  }
-}
-
-static void log_callback_body(void) {
-  static lent_logs lent;
-  atomic_store(&lent.records, 0);
-  atomic_store(&lent.unterminated, 0);
-  MLN_TEST_OK(mln_log_set_async_severity_mask(0, NULL));
-  const mln_log_handler handler = {
-    .size = sizeof(handler),
-    .callback = read_lent_log,
-    .user_data = &lent,
-  };
-  MLN_TEST_OK(mln_log_set_callback(&handler, NULL));
-  mln_runtime runtime = mln_test_create_runtime();
-  mln_map map = mln_test_create_map(runtime);
-  // A command that fails without a completion logs a warning.
-  MLN_TEST_OK(
-    mln_map_remove_style_layer(map, MLN_BUFFER_LITERAL("missing"), NULL, NULL)
-  );
-  MLN_TEST_OK(mln_test_map_fence(map));
-  mln_test_destroy_map(map);
-  mln_test_destroy_runtime(runtime);
-  MLN_TEST_OK(mln_log_set_callback(NULL, NULL));
-
-  TEST_ASSERT_GREATER_THAN_INT(0, atomic_load(&lent.records));
-  TEST_ASSERT_EQUAL_INT(0, atomic_load(&lent.unterminated));
-}
-
-// The log callback and its async mask belong to the process, so the case
-// restores both.
-static void log_callbacks_lend_terminated_messages(void) {
-  if (TEST_PROTECT()) {
-    log_callback_body();
-  }
-  (void)mln_log_set_callback(NULL, NULL);
-  (void)mln_log_set_async_severity_mask(MLN_LOG_SEVERITY_FLAG_DEFAULT, NULL);
-}
-
 MLN_TEST_GROUP {
   RUN_TEST(completions_lend_terminated_text);
   RUN_TEST(callback_events_lend_terminated_messages);
-  RUN_TEST(log_callbacks_lend_terminated_messages);
 }

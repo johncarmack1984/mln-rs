@@ -9,14 +9,12 @@
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::time::Duration;
 
 use mln_style::hash::HashMap;
 
 use crate::exec::pool::TaskGroup;
-use crate::log_target;
 use crate::tile_store::inbox::{InboxSender, TileEvent};
-use crate::worker::job::{DataKey, DiscoveryMemo, JobId, JobResult, JobTimes, Reply, Run, run_job};
+use crate::worker::job::{DataKey, DiscoveryMemo, JobId, JobResult, Reply, Run, run_job};
 use crate::worker::worker_codec::{Encoded, RemoteEvent};
 
 /// One worker the jobs go to: one Web Worker, or the whole thread pool.
@@ -65,10 +63,6 @@ pub(crate) trait TileWorkers {
             ReplyBody::Encoded { .. } => Some(JobResult::Failed(mln_style::error::Error::failed("an encoded reply"))),
         }
     }
-    /// The bytes sent to the workers and received from them so far.
-    fn bytes(&self) -> (u64, u64) {
-        (0, 0)
-    }
 }
 
 /// The jobs whose discovery `PoolWorkers` keep for their resume.
@@ -103,12 +97,12 @@ impl TileWorkers for PoolWorkers {
         let memo = Arc::clone(&self.memo);
         let inbox = inbox.clone();
         self.pool.spawn(move || {
-            let done = move |Reply { id, result }, times| {
-                inbox.send(TileEvent::Reply { lane, id, body: ReplyBody::Result(Box::new(result)), times });
+            let done = move |Reply { id, result }| {
+                inbox.send(TileEvent::Reply { lane, id, body: ReplyBody::Result(Box::new(result)) });
             };
             if run.superseded.load(Ordering::Relaxed) {
                 let result = JobResult::Failed(mln_style::error::Error::failed("superseded"));
-                return done(Reply { id: run.id, result }, JobTimes::default());
+                return done(Reply { id: run.id, result });
             }
             run_job(run, None, Some(&memo), done);
         });
@@ -127,7 +121,7 @@ impl InlineWorkers {
     pub(crate) fn run(run: Run) -> Reply {
         let id = run.id;
         let (sender, reply) = std::sync::mpsc::channel();
-        run_job(run, None, None, move |reply, _| {
+        run_job(run, None, None, move |reply| {
             let _ = sender.send(reply);
         });
         reply
@@ -147,8 +141,8 @@ impl TileWorkers for InlineWorkers {
 
     fn submit(&mut self, lane: Lane, run: Run, inbox: &InboxSender) {
         let inbox = inbox.clone();
-        run_job(run, None, None, move |Reply { id, result }, times| {
-            inbox.send(TileEvent::Reply { lane, id, body: ReplyBody::Result(Box::new(result)), times });
+        run_job(run, None, None, move |Reply { id, result }| {
+            inbox.send(TileEvent::Reply { lane, id, body: ReplyBody::Result(Box::new(result)) });
         });
     }
 }
@@ -163,25 +157,13 @@ pub(crate) struct Jobs {
     workers: Box<dyn TileWorkers>,
     in_flight: HashMap<JobId, Lane>,
     hints: HashMap<DataKey, Lane>,
-    stats: JobStats,
-}
-
-/// What the jobs did, for the debug log.
-#[derive(Default)]
-struct JobStats {
-    submitted: u64,
-    received: u64,
-    needs_deps: u64,
-    needs_data: u64,
-    discover: Duration,
-    build: Duration,
 }
 
 impl Jobs {
     /// The jobs of `workers`, whose replies go to `inbox`.
     pub(crate) fn new(mut workers: Box<dyn TileWorkers>, inbox: &InboxSender) -> Self {
         workers.connect(inbox);
-        Jobs { workers, in_flight: HashMap::default(), hints: HashMap::default(), stats: JobStats::default() }
+        Jobs { workers, in_flight: HashMap::default(), hints: HashMap::default() }
     }
 
     /// Replaces the workers. The jobs in flight on the previous ones are
@@ -201,14 +183,8 @@ impl Jobs {
 
     /// Takes note of the reply to job `id`; returns whether the job was in
     /// flight on these workers.
-    pub(crate) fn replied(&mut self, id: &JobId, times: JobTimes) -> bool {
-        if self.in_flight.remove(id).is_none() {
-            return false;
-        }
-        self.stats.received += 1;
-        self.stats.discover += times.discover;
-        self.stats.build += times.build;
-        true
+    pub(crate) fn replied(&mut self, id: &JobId) -> bool {
+        self.in_flight.remove(id).is_some()
     }
 
     /// Hands the workers what a remote worker instance sent; returns the
@@ -226,18 +202,7 @@ impl Jobs {
     /// The result of a reply of `lane`; `None` if it can't be read since its
     /// worker was lost.
     pub(crate) fn decode(&mut self, lane: Lane, body: ReplyBody) -> Option<JobResult> {
-        let result = self.workers.decode(lane, body)?;
-        match result {
-            JobResult::NeedsDeps(_) => self.stats.needs_deps += 1,
-            JobResult::NeedsData => self.stats.needs_data += 1,
-            JobResult::Laid(_)
-            | JobResult::Raster(_)
-            | JobResult::Dem(_)
-            | JobResult::Sprite(_)
-            | JobResult::Resource(_)
-            | JobResult::Failed(_) => {}
-        }
-        Some(result)
+        self.workers.decode(lane, body)
     }
 
     fn in_flight(&self, lane: Lane) -> usize {
@@ -300,42 +265,7 @@ impl Jobs {
 
     /// Starts `run` on `lane`; its reply goes to `inbox`.
     pub(crate) fn submit(&mut self, lane: Lane, run: Run, inbox: &InboxSender) {
-        self.stats.submitted += 1;
         self.in_flight.insert(run.id, lane);
         self.workers.submit(lane, run, inbox);
-    }
-
-    /// Logs what the jobs did, for `dump_debug_logs`.
-    pub(crate) fn log_stats(&self) {
-        let JobStats { submitted, received, needs_deps, needs_data, discover, build } = self.stats;
-        if submitted == 0 {
-            return;
-        }
-        let (sent, got) = self.workers.bytes();
-        // Format percentages and milliseconds to 1 decimal place with integer
-        // arithmetic so release builds don't pull in float-precision formatting.
-        let share_tenths = |part: u64, whole: u64| -> (u64, u64) {
-            if whole == 0 {
-                return (0, 0);
-            }
-            let tenths = (u128::from(part) * 1000 + u128::from(whole) / 2) / u128::from(whole);
-            ((tenths / 10) as u64, (tenths % 10) as u64)
-        };
-        let layout = discover + build;
-        let (deps_w, deps_d) = share_tenths(needs_deps, received);
-        let (data_w, data_d) = share_tenths(needs_data, received);
-        let (disc_w, disc_d) = share_tenths(discover.as_micros() as u64, layout.as_micros() as u64);
-        let layout_tenths = ((layout.as_micros() + 50) / 100) as u64;
-        let mut line = format!(
-            "tile jobs: {submitted} submitted, {received} replied, {deps_w}.{deps_d}% NeedsDeps, \
-             {data_w}.{data_d}% NeedsData, discovery {disc_w}.{disc_d}% of {}.{} ms layout",
-            layout_tenths / 10,
-            layout_tenths % 10,
-        );
-        if sent > 0 || got > 0 {
-            use std::fmt::Write as _;
-            let _ = write!(line, ", {} B sent and {} B received per job", sent / submitted, got / received.max(1));
-        }
-        tracing::info!(target: log_target::TIMING, summary = line, "Tile job timing");
     }
 }

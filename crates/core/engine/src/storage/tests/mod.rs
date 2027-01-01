@@ -20,12 +20,7 @@ mod online_file_source;
 mod pmtiles_file_source;
 
 use std::path::PathBuf;
-use std::sync::{Arc, Once, mpsc};
-
-use parking_lot::Mutex;
-use tracing::{Event, Level, Subscriber};
-use tracing_subscriber::Layer;
-use tracing_subscriber::layer::{Context, SubscriberExt as _};
+use std::sync::{Arc, mpsc};
 
 use crate::storage::file_source::{FileSource, FileSourceExt};
 use crate::storage::resource::Resource;
@@ -140,52 +135,4 @@ impl Drop for TempPath {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.dir);
     }
-}
-
-/// A function that sees the rendered fields of every thread's warnings and
-/// errors.
-type Watch = Box<dyn Fn(&str) + Send>;
-
-/// The process's watches, each with the id its guard removes it by.
-static WATCHES: Mutex<Vec<(usize, Watch)>> = Mutex::new(Vec::new());
-
-/// Hands the library's warnings and errors to the process's [`watch`]es.
-struct Watcher;
-
-impl<S: Subscriber> Layer<S> for Watcher {
-    fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
-        let meta = event.metadata();
-        if !meta.target().starts_with("mln_") || *meta.level() > Level::WARN {
-            return;
-        }
-        let mut message = String::new();
-        event.record(&mut |field: &tracing::field::Field, value: &dyn std::fmt::Debug| {
-            use std::fmt::Write as _;
-            let _ = write!(message, " {}={value:?}", field.name());
-        });
-        for (_, watch) in WATCHES.lock().iter() {
-            watch(&message);
-        }
-    }
-}
-
-/// Hands the rendered fields of every thread's warnings and errors to
-/// `watch` until the guard drops, for a test of work on a thread it doesn't
-/// own. It sees the records of the tests that share its process too.
-pub(crate) fn watch(watch: impl Fn(&str) + Send + 'static) -> impl Drop {
-    struct Unwatch(usize);
-    impl Drop for Unwatch {
-        fn drop(&mut self) {
-            WATCHES.lock().retain(|(id, _)| *id != self.0);
-        }
-    }
-    static NEXT_ID: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    static INSTALL: Once = Once::new();
-    INSTALL.call_once(|| {
-        tracing::subscriber::set_global_default(tracing_subscriber::registry().with(Watcher))
-            .expect("the test binary has no other global subscriber");
-    });
-    let id = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    WATCHES.lock().push((id, Box::new(watch)));
-    Unwatch(id)
 }

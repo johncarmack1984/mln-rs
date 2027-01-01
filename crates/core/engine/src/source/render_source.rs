@@ -438,12 +438,6 @@ impl RenderSource {
         }
     }
 
-    pub(crate) fn dump_debug_logs(&self) {
-        if let Self::Image(source) = self {
-            source.dump_debug_logs();
-        }
-    }
-
     pub(crate) fn max_zoom(&self) -> Option<u8> {
         match self {
             Self::Tiles(source) => source.max_zoom,

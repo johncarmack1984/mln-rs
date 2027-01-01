@@ -106,17 +106,17 @@ fn is_experimental_sky_property(name: &str) -> bool {
 
 /// Converts the style's `sky`, whose expressions parse against `functions`.
 pub fn convert_sky(value: &Convertible<'_>, functions: &Arc<Functions>, error: &mut Error) -> Option<Sky> {
-    convert_sky_with(value, functions, true, false, error)
+    convert_sky_with(value, functions, true, None, error)
 }
 
-/// Converts the style's `sky`, enforcing `experimental_style`. When
-/// `skip_experimental` is true (style document load), disabled experimental
-/// properties warn and are skipped rather than failing the whole sky object.
+/// Converts the style's `sky`, enforcing `experimental_style`. When `warnings`
+/// is `Some` (style document load), disabled experimental properties record a
+/// warning and are skipped rather than failing the whole sky object.
 pub(crate) fn convert_sky_with(
     value: &Convertible<'_>,
     functions: &Arc<Functions>,
     experimental_style: bool,
-    skip_experimental: bool,
+    mut warnings: Option<&mut Vec<String>>,
     error: &mut Error,
 ) -> Option<Sky> {
     if !value.is_object() {
@@ -131,8 +131,8 @@ pub(crate) fn convert_sky_with(
         };
         if !experimental_style && is_experimental_sky_property(&name) {
             let message = format!("sky: enable experimental style features to use '{name}'");
-            if skip_experimental {
-                tracing::warn!(target: crate::log_target::PARSE_STYLE, error = %message, "Style sky property is invalid");
+            if let Some(warnings) = warnings.as_deref_mut() {
+                warnings.push(message);
                 continue;
             }
             error.message = message;

@@ -247,7 +247,9 @@ impl DrapedMap {
                     };
                 }
                 RendererEvent::TerrainElevation(elevation) => self.elevation = elevation,
-                RendererEvent::TileAction { op, id, source_id } => self.work.record(op, (source_id, id.unwrap_to(0))),
+                RendererEvent::TileAction { op, id, source_id, .. } => {
+                    self.work.record(op, (source_id, id.unwrap_to(0)));
+                }
                 _ => {}
             }
         }

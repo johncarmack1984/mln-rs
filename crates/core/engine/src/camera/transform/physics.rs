@@ -21,7 +21,6 @@ use crate::camera::{
     TransitionOutcome, VerticalPerspectiveProjection, View,
 };
 use crate::geo::ScreenCoordinate;
-use crate::log_target;
 use crate::map::events::{CameraChange, CameraChangeMode, CameraChangeSource, CameraParts};
 
 #[derive(Clone, Copy, Default)]
@@ -923,8 +922,7 @@ impl Transform {
             let pt = ScreenCoordinate::new(center.x - step.x, center.y - step.y);
             let unwrapped = match self.center_panning_on_plane(&pt, &center, self.view().center_altitude()) {
                 Ok(ll) => ll,
-                Err(e) => {
-                    tracing::error!(target: log_target::GENERAL, error = %e.message(), "Stopping a momentum step that has no location");
+                Err(_e) => {
                     break;
                 }
             };

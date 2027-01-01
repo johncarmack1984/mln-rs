@@ -763,14 +763,8 @@ define_class!(
         fn should_wait(&self, _loader: &AVAssetResourceLoader, request: &AVAssetResourceLoadingRequest) -> bool {
             super::callback(false, || {
                 autoreleasepool(|_| {
-                    let result = mln_engine::exec::panic::catch(|| self.serve(request)).unwrap_or_else(|message| {
-                        tracing::error!(
-                            target: crate::log_target::RENDER,
-                            error = %message,
-                            "A video player's callback panicked"
-                        );
-                        Err(format!("the video loader panicked: {message}"))
-                    });
+                    let result = mln_engine::exec::panic::catch(|| self.serve(request))
+                        .unwrap_or_else(|message| Err(format!("the video loader panicked: {message}")));
                     // SAFETY: `isCancelled` is a thread-safe read; skip
                     // completing cancelled requests so `finishLoading` never
                     // runs with unset content information.

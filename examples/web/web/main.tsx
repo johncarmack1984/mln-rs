@@ -312,6 +312,7 @@ const LOST_KEY = "mln-lost-device";
 const LOST_AGAIN_MS = 60_000;
 
 function lost(message: string) {
+  console.error(message);
   urlState.flush();
   try {
     const last = Number(sessionStorage.getItem(LOST_KEY));

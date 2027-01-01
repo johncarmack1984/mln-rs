@@ -4,9 +4,8 @@
 pub(crate) mod display;
 pub(crate) mod mvt;
 
-use std::fmt::Write as _;
 use std::path::PathBuf;
-use std::sync::{Arc, Once};
+use std::sync::Arc;
 use std::time::Duration;
 
 use mln_rs::mln_engine::RenderMode;
@@ -145,54 +144,6 @@ pub(crate) fn serve(context: &Context, answer: impl Fn(&Resource) -> Response + 
         let _ = request.respond(response);
     });
     requests
-}
-
-// MARK: - Warnings
-
-/// The warnings logged so far in the test's process, from any thread, each
-/// its message followed by ` name=value` for each of its fields; the first
-/// call makes the test binary's subscriber record them.
-pub(crate) fn warnings() -> Vec<String> {
-    static WARNINGS: Mutex<Vec<String>> = Mutex::new(Vec::new());
-    #[derive(Default)]
-    struct Line {
-        message: String,
-        fields: String,
-    }
-    impl tracing::field::Visit for Line {
-        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-            if field.name() == "message" {
-                self.message = format!("{value:?}");
-            } else {
-                let _ = write!(self.fields, " {}={value:?}", field.name());
-            }
-        }
-
-        fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-            if field.name() == "message" {
-                value.clone_into(&mut self.message);
-            } else {
-                let _ = write!(self.fields, " {}={value}", field.name());
-            }
-        }
-    }
-    struct Warnings;
-    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Warnings {
-        fn on_event(&self, event: &tracing::Event<'_>, _cx: tracing_subscriber::layer::Context<'_, S>) {
-            if *event.metadata().level() <= tracing::Level::WARN {
-                let mut line = Line::default();
-                event.record(&mut line);
-                WARNINGS.lock().push(format!("{}{}", line.message, line.fields));
-            }
-        }
-    }
-    static INSTALL: Once = Once::new();
-    INSTALL.call_once(|| {
-        use tracing_subscriber::layer::SubscriberExt;
-        tracing::subscriber::set_global_default(tracing_subscriber::registry().with(Warnings))
-            .expect("the test has no other subscriber");
-    });
-    WARNINGS.lock().clone()
 }
 
 // MARK: - Maps
@@ -347,7 +298,7 @@ impl StillMap {
             self.pump();
             for event in &self.events[start..] {
                 match event {
-                    MapEvent::StyleLoaded => return,
+                    MapEvent::StyleLoaded { .. } => return,
                     MapEvent::LoadingFailed(error) => panic!("style url {url} failed: {error}"),
                     _ => {}
                 }

@@ -25,7 +25,6 @@ bench = []
 [target.'cfg(windows)'.dependencies]
 mln_gfx = { workspace = true, features = ["hlsl"] }
 gpu-allocator = { workspace = true, features = ["d3d12"] }
-tracing.workspace = true
 parking_lot.workspace = true
 windows = { workspace = true, features = [
   "Win32_Graphics_Direct3D12",

@@ -277,6 +277,13 @@ typedef struct payload_row {
   const char* unreachable_reason;
 } payload_row;
 
+static void check_style_loaded(
+  const recorded_event* record, const scenario_context* context
+) {
+  (void)context;
+  TEST_ASSERT_EQUAL_UINT32(0, record->event.payload.style_loaded.warning_count);
+}
+
 static void check_render_frame(
   const recorded_event* record, const scenario_context* context
 ) {
@@ -457,7 +464,9 @@ static const payload_row payload_rows[] = {
   {MLN_RUNTIME_EVENT_MAP_CAMERA_MOTION_CHANGED, SCENARIO_CAMERA, MAP,
    MLN_RUNTIME_EVENT_PAYLOAD_CAMERA_MOTION,
    sizeof(mln_runtime_event_camera_motion), .check = check_camera_motion},
-  {MLN_RUNTIME_EVENT_MAP_STYLE_LOADED, SCENARIO_RENDER, MAP},
+  {MLN_RUNTIME_EVENT_MAP_STYLE_LOADED, SCENARIO_RENDER, MAP,
+   MLN_RUNTIME_EVENT_PAYLOAD_STYLE_LOADED,
+   sizeof(mln_runtime_event_style_loaded), .check = check_style_loaded},
   {MLN_RUNTIME_EVENT_MAP_LOADING_STARTED, SCENARIO_RENDER, MAP},
   {MLN_RUNTIME_EVENT_MAP_LOADING_FINISHED, SCENARIO_RENDER, MAP},
   {MLN_RUNTIME_EVENT_MAP_LOADING_FAILED, SCENARIO_STILL_IMAGE_FAILURE, MAP,
@@ -1366,6 +1375,50 @@ static void a_map_created_with_an_empty_mask_queues_nothing(void) {
   mln_test_destroy_runtime(runtime);
 }
 
+static void style_parse_warnings_are_reported_and_listed(void) {
+  mln_runtime runtime = mln_test_create_runtime();
+  mln_map map = mln_test_create_map(runtime);
+  mln_test_drain_all(runtime);
+  event_log* log = &scenario_log;
+  log_reset(log);
+
+  // Invalid layer paint triggers a parse warning collected on the style.
+  static const char warning_style_json[] =
+    "{\"version\":8,\"sources\":{},\"layers\":[{\"id\":\"bg\","
+    "\"type\":\"background\",\"paint\":{\"background-opacity\":"
+    "\"not-a-number\"}}]}";
+  MLN_TEST_AWAIT_OK(mln_map_set_style(
+    map, MLN_TEST_JSON_TEXT(MLN_BUFFER_LITERAL(warning_style_json)),
+    &completion.descriptor, NULL
+  ));
+  MLN_TEST_OK(mln_test_map_fence(map));
+  log_drain(runtime, log);
+
+  const recorded_event* loaded =
+    log_find(log, MLN_RUNTIME_EVENT_MAP_STYLE_LOADED, map);
+  TEST_ASSERT_NOT_NULL(loaded);
+  TEST_ASSERT_GREATER_THAN_UINT32(
+    0, loaded->event.payload.style_loaded.warning_count
+  );
+
+  mln_test_completion warnings_query = mln_test_completion_buffer_view();
+  MLN_TEST_OK(
+    mln_map_list_style_warnings(map, &warnings_query.descriptor, NULL)
+  );
+  char warnings_json[1024] = "";
+  bool found_warnings = false;
+  MLN_TEST_OK(mln_test_style_finish_text(
+    &warnings_query, warnings_json, sizeof(warnings_json), &found_warnings
+  ));
+  TEST_ASSERT_TRUE(found_warnings);
+  TEST_ASSERT_NOT_NULL_MESSAGE(
+    strstr(warnings_json, "value must be a number"), warnings_json
+  );
+
+  mln_test_destroy_map(map);
+  mln_test_destroy_runtime(runtime);
+}
+
 MLN_TEST_GROUP {
   RUN_TEST(every_event_type_has_one_payload_row);
   RUN_TEST(camera_events_carry_their_change_mode);
@@ -1379,4 +1432,5 @@ MLN_TEST_GROUP {
   RUN_TEST(sprites_and_glyphs_name_the_resource_they_report);
   RUN_TEST(a_failed_sprite_names_itself_to_a_failed_still_image);
   RUN_TEST(a_map_created_with_an_empty_mask_queues_nothing);
+  RUN_TEST(style_parse_warnings_are_reported_and_listed);
 }

@@ -1,11 +1,8 @@
 use std::path::PathBuf;
 
-use tracing::Level;
-
 use super::*;
 use crate::feature::Value;
 use crate::property::table::Kind;
-use crate::tests::util::LogCapture;
 
 fn fixtures_dir() -> PathBuf {
     std::path::Path::new(&std::env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("testdata/style_parser")
@@ -24,78 +21,47 @@ fn fixture_names() -> Vec<String> {
     names
 }
 
-/// The level of a fixture's severity.
-fn fixture_level(severity: &str) -> Level {
-    match severity {
-        "ERROR" => Level::ERROR,
-        "WARNING" => Level::WARN,
-        "INFO" => Level::INFO,
-        _ => panic!("unknown severity {severity}"),
-    }
-}
-
-/// The target of this crate's records of a fixture's event: `ParseStyle` is
-/// `mln_style::parse_style`.
-fn fixture_target(event: &str) -> String {
-    let mut target = String::from("mln_style::");
-    for (i, c) in event.chars().enumerate() {
-        if c.is_ascii_uppercase() && i > 0 {
-            target.push('_');
-        }
-        target.push(c.to_ascii_lowercase());
-    }
-    target
-}
-
-/// Parses the fixture `name` and checks the records it logs against its
-/// `.info.json`. Returns the failure, if any.
+/// Parses the fixture `name` and checks the warnings (or parse error) it
+/// produces against its `.info.json`. Returns the failure, if any.
 fn parse_style_fixture(name: &str) -> Result<(), String> {
     let base = fixtures_dir().join(name);
-    let log = LogCapture::new();
 
     let info_doc: mln_wire::json::Value =
         mln_wire::json::parse_str(&std::fs::read_to_string(base.with_extension("info.json")).unwrap()).unwrap();
     let style_json = std::fs::read_to_string(base.with_extension("style.json")).unwrap();
 
     let mut parser = Parser::new(&StyleRegistry::with_builtins());
-    // A map logs a style that fails to parse, and the fixtures expect that record.
-    if let Err(error) = parser.parse(&style_json) {
-        tracing::error!(target: log_target::PARSE_STYLE, error = %format_args!("Failed to parse style: {error}"), "Style is invalid");
-    }
+    let mut observed: Vec<(String, bool)> = match parser.parse(&style_json) {
+        Ok(()) => parser.warnings.into_iter().map(|warning| (warning, false)).collect(),
+        Err(error) => vec![(format!("Failed to parse style: {error}"), false)],
+    };
 
     for (property_name, value) in info_doc.as_object().unwrap() {
         if let Some(js_log) = value.get("log") {
             for js_entry in js_log.as_array().unwrap() {
                 let js_entry = js_entry.as_array().unwrap();
                 let count = js_entry[0].as_u64().unwrap() as usize;
-                let level = fixture_level(js_entry[1].as_str().unwrap());
-                let target = fixture_target(js_entry[2].as_str().unwrap());
                 let msg = js_entry[3].as_str().unwrap();
-                // The fixtures name the parser's error text, which the log carries as a field.
-                let observed = log.count(level, &target, &fixture_line(msg)) + log.count_error(level, &target, msg);
-                if count != observed {
-                    return Err(format!("{name}/{property_name}: Message: {msg}: expected {count}, got {observed}"));
+                let mut matched = 0;
+                for (warning, checked) in &mut observed {
+                    if warning == msg {
+                        *checked = true;
+                        matched += 1;
+                    }
+                }
+                if count != matched {
+                    return Err(format!(
+                        "{name}/{property_name}: Message: {msg}: expected {count}, got {matched} (observed: {observed:?})"
+                    ));
                 }
             }
         }
-        let unchecked = log.unchecked();
+        let unchecked: Vec<_> = observed.iter().filter(|(_, checked)| !checked).map(|(m, _)| m).collect();
         if !unchecked.is_empty() {
-            return Err(format!("Unchecked Log Messages ({name}/{property_name}): {unchecked:?}"));
+            return Err(format!("Unchecked Warnings ({name}/{property_name}): {unchecked:?}"));
         }
     }
     Ok(())
-}
-
-/// A fixture's message as the log renders it: the layer a text-font warning
-/// names is a field.
-fn fixture_line(msg: &str) -> String {
-    const TAIL: &str = " has an invalid value for text-font and will not render text. Output values must be contained as literals within the expression.";
-    match msg.strip_prefix("Layer '").and_then(|rest| rest.split_once('\'')) {
-        Some((layer_id, tail)) if tail == TAIL => {
-            format!("Layer{TAIL} layer_id={layer_id}")
-        }
-        _ => msg.to_owned(),
-    }
 }
 
 /// Each fixture logs the warnings and errors its `.info.json` lists, and no
@@ -219,7 +185,6 @@ fn resource_urls_include_only_registered_sprite_plugin_assets() {
 fn plugin_sprite_assets_are_validated_individually() {
     use crate::sprite::SpriteSource;
 
-    let log = LogCapture::new();
     let json = r#"{"version":8,"sprite":[
         {
             "id":"mixed",
@@ -275,7 +240,7 @@ fn plugin_sprite_assets_are_validated_individually() {
     assert_eq!(template.as_deref().map(|t| t.url.as_str()), Some("https://example.org/{name}.svg"));
     assert!(assets.is_empty());
 
-    assert!(log.messages().iter().any(|m| m.msg.contains("Invalid sprite asset")));
+    assert!(parser.warnings.iter().any(|w| w.contains("Invalid sprite asset")));
 }
 
 #[test]
@@ -523,7 +488,6 @@ fn deepest_admitted_style_parses_on_a_1_mib_stack() {
 /// refers to another with `ref` too.
 #[test]
 fn invalid_properties_are_skipped() {
-    let log = LogCapture::new();
     let mut parser = Parser::new(&StyleRegistry::with_builtins());
     parser
         .parse(
@@ -553,15 +517,15 @@ fn invalid_properties_are_skipped() {
     assert_eq!(property(1, "circle-radius"), (Kind::Constant, Value::Double(7.0)));
     assert_eq!(property(1, "circle-opacity").0, Kind::Undefined);
 
-    let mut warnings: Vec<_> = log.messages().into_iter().map(|message| message.msg).collect();
+    let mut warnings = parser.warnings;
     warnings.sort();
     assert_eq!(
         warnings,
         [
-            "Layer property is invalid error=layer 'a' doesn't support property 'circle-foo'",
-            "Layer property is invalid error=value must be a number",
-            "Layer property is invalid error=value must be a valid color",
-            "Layer property is invalid error=value must be a valid enumeration value",
+            "layer 'a' doesn't support property 'circle-foo'",
+            "value must be a number",
+            "value must be a valid color",
+            "value must be a valid enumeration value",
         ],
     );
 }

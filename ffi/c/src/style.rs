@@ -593,6 +593,23 @@ pub(crate) unsafe extern "C" fn mln_map_get_global_state(
     })
 }
 
+/// `mln_map_list_style_warnings()`.
+///
+/// # Safety
+///
+/// Each pointer is null or valid for the header's use of it.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn mln_map_list_style_warnings(
+    map: mln_map,
+    completion: *const mln_completion,
+    out_diagnostic: *mut mln_diagnostic,
+) -> mln_status {
+    export!(out_diagnostic, {
+        // SAFETY: the caller's contract.
+        unsafe { query(map, completion, ::mln_runtime::Map::style_warnings_json, |json| LentText::new(&json)) }
+    })
+}
+
 // MARK: - Sources
 
 /// `mln_map_add_style_source_json()`.

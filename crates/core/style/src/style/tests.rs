@@ -12,7 +12,7 @@ use crate::size::Size;
 use crate::source::SourceData;
 use crate::sources::geojson::{GeoJSONOptions, GeoJsonSourceType, geojson_source};
 use crate::sources::tileset::{VectorSourceType, vector_source as tileset_vector_source};
-use crate::tests::util::{LogCapture, new_layer, parse_json};
+use crate::tests::util::{new_layer, parse_json};
 use crate::tileset::{PartialTileset, Tileset};
 use crate::types::{ProjectionDefinition, VisibilityType};
 
@@ -304,8 +304,6 @@ fn an_equal_number_is_no_global_state_change() {
 
 #[test]
 fn a_visibility_expression_follows_the_global_state() {
-    let log = LogCapture::new();
-
     let mut style = stub_style();
 
     style.load_json(
@@ -326,7 +324,7 @@ fn a_visibility_expression_follows_the_global_state() {
     assert!(style.layer("background").is_some());
     // Parsing the layer happens before it has access to the style's global
     // state, but a valid expression must not emit a spurious warning.
-    assert!(log.is_empty(), "{:?}", log.messages());
+    assert!(style.warnings().is_empty(), "{:?}", style.warnings());
     // The default from the root "state" property applies.
     assert_eq!(VisibilityType::Visible, style.layer("background").unwrap().visibility());
 
@@ -345,8 +343,6 @@ fn a_visibility_expression_follows_the_global_state() {
 
 #[test]
 fn a_visibility_expression_set_later_reads_the_current_state() {
-    let log = LogCapture::new();
-
     let mut style = stub_style();
 
     style.load_json(
@@ -373,7 +369,7 @@ fn a_visibility_expression_set_later_reads_the_current_state() {
     let json = mln_wire::json!(["case", ["to-boolean", ["global-state", "showBackground"]], "none", "visible"]);
     set_layer_property(&mut style, "background", "visibility", json).unwrap();
     assert_eq!(VisibilityType::None, style.layer("background").unwrap().visibility());
-    assert!(log.is_empty(), "{:?}", log.messages());
+    assert!(style.warnings().is_empty(), "{:?}", style.warnings());
 }
 
 #[test]
@@ -537,10 +533,9 @@ fn a_terrains_exaggeration_is_finite_and_at_least_zero() {
 fn a_parsed_terrain_that_doesnt_fit_is_dropped() {
     let mut style = stub_style();
 
-    let log = LogCapture::new();
     style.load_json(&terrain_style(r#"{"source":"points"}"#));
     assert!(style.terrain().is_none());
-    assert!(log.messages().iter().any(|message| message.msg.contains("not a raster-dem source")));
+    assert!(style.warnings().iter().any(|message| message.contains("not a raster-dem source")));
 
     for terrain in [r#"{"source":"absent"}"#, r#"{"source":"dem","exaggeration":2}"#] {
         style.load_json(&terrain_style(terrain));
@@ -556,7 +551,7 @@ fn a_parsed_terrain_that_doesnt_fit_is_dropped() {
     ] {
         style.load_json(&terrain_style(terrain));
         assert!(style.terrain().is_none(), "{terrain}");
-        assert!(log.messages().iter().any(|logged| logged.msg.contains(message)), "{terrain}");
+        assert!(style.warnings().iter().any(|warning| warning.contains(message)), "{terrain}: {:?}", style.warnings());
     }
 }
 

@@ -12,7 +12,6 @@ use mln_style::bitmap::{AlphaImage, PremultipliedImage};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
 
-use crate::log_target;
 use crate::text::font_face_engine::{FontFaceEngine, FontFaceLoadOptions, FontFaceShaper, ShaperCallback};
 use crate::text::font_face_wire::{WireGlyph, WireMetrics};
 use crate::text::glyph::{FontData, Glyph, GlyphBitmap, GlyphFont, GlyphID, PaletteIndices};
@@ -194,10 +193,7 @@ fn open_loaded_face(
     });
     match opened {
         Ok(face) => face.map(|face| -> Box<dyn FontFaceShaper> { Box::new(ShaperFace { face, font }) }),
-        Err(error) => {
-            tracing::error!(target: log_target::GLYPH, error = %message(&error), "Opening a font face failed");
-            None
-        }
+        Err(_) => None,
     }
 }
 
@@ -205,10 +201,7 @@ fn open_in_shaper_module(font: GlyphFont, data: FontData, options: FontFaceLoadO
     ensure_module_ready(Box::new(move |result| {
         let shaper = match result {
             Ok(()) => open_loaded_face(font, &data, &options),
-            Err(error) => {
-                tracing::error!(target: log_target::GLYPH, error = %error, "Font faces can't be loaded");
-                None
-            }
+            Err(_) => None,
         };
         done(shaper);
     }));
@@ -265,20 +258,17 @@ struct ShaperFace {
 
 impl FontFaceShaper for ShaperFace {
     fn shape(&self, text: &[char], direction: ShapeDirection, language: Option<&str>, shaped: &mut ShapedText) {
-        match self.face.shape(&text.iter().collect::<String>(), direction.code(), language.unwrap_or_default()) {
-            Ok(glyphs) => {
-                for &record in WireGlyph::records(&glyphs) {
-                    let glyph = WireGlyph::decode(record);
-                    shaped.glyphs.push(ShapedGlyph {
-                        id: GlyphID::with_type(glyph.code, self.font),
-                        cluster: glyph.cluster,
-                        flags: glyph.flags,
-                        adjust: glyph.adjust,
-                    });
-                }
-            }
-            Err(error) => {
-                tracing::error!(target: log_target::GLYPH, error = %message(&error), "Shaping with a font face failed");
+        if let Ok(glyphs) =
+            self.face.shape(&text.iter().collect::<String>(), direction.code(), language.unwrap_or_default())
+        {
+            for &record in WireGlyph::records(&glyphs) {
+                let glyph = WireGlyph::decode(record);
+                shaped.glyphs.push(ShapedGlyph {
+                    id: GlyphID::with_type(glyph.code, self.font),
+                    cluster: glyph.cluster,
+                    flags: glyph.flags,
+                    adjust: glyph.adjust,
+                });
             }
         }
     }
@@ -286,31 +276,19 @@ impl FontFaceShaper for ShaperFace {
     fn glyph_of(&self, c: char) -> Option<GlyphID> {
         match self.face.glyph_of(c) {
             Ok(code) => Some(GlyphID::with_type(code?, self.font)),
-            Err(error) => {
-                tracing::error!(target: log_target::GLYPH, error = %message(&error), "Finding a font face's glyph failed");
-                None
-            }
+            Err(_) => None,
         }
     }
 
     fn is_color_glyph(&self, glyph: GlyphID) -> bool {
-        match self.face.is_color_glyph(glyph.code) {
-            Ok(is_color) => is_color,
-            Err(error) => {
-                tracing::error!(target: log_target::GLYPH, error = %message(&error), "Querying color glyph info failed");
-                false
-            }
-        }
+        self.face.is_color_glyph(glyph.code).unwrap_or(false)
     }
 
     fn color_glyphs(&self, ids: &[GlyphID]) -> Vec<GlyphID> {
         let codes: Vec<_> = ids.iter().map(|id| id.code).collect();
         match self.face.color_glyphs(&codes) {
             Ok(colors) => colors.into_iter().map(|code| GlyphID::with_type(code, self.font)).collect(),
-            Err(error) => {
-                tracing::error!(target: log_target::GLYPH, error = %message(&error), "Querying color glyphs failed");
-                Vec::new()
-            }
+            Err(_) => Vec::new(),
         }
     }
 
@@ -327,12 +305,8 @@ impl FontFaceShaper for ShaperFace {
             byte_lengths.push((texts.len() - start) as u32);
             directions.push(direction.code());
         }
-        let parts = match self.face.shape_batch(&texts, &byte_lengths, &directions, language.unwrap_or_default()) {
-            Ok(parts) => parts,
-            Err(error) => {
-                tracing::error!(target: log_target::GLYPH, error = %message(&error), "Batch shaping with a font face failed");
-                return vec![ShapedText::default(); runs.len()];
-            }
+        let Ok(parts) = self.face.shape_batch(&texts, &byte_lengths, &directions, language.unwrap_or_default()) else {
+            return vec![ShapedText::default(); runs.len()];
         };
         let counts = parts.get(0).unchecked_into::<js_sys::Uint32Array>().to_vec();
         let glyphs = parts.get(1).unchecked_into::<js_sys::Float32Array>().to_vec();
@@ -390,12 +364,8 @@ impl FontFaceShaper for ShaperFace {
 }
 
 fn decode_batch(ids: impl ExactSizeIterator<Item = GlyphID>, parts: Result<js_sys::Array, JsValue>) -> Vec<Glyph> {
-    let parts = match parts {
-        Ok(parts) => parts,
-        Err(error) => {
-            tracing::error!(target: log_target::GLYPH, error = %message(&error), "Batch rasterizing font face glyphs failed");
-            return ids.map(|id| Glyph { id, ..Glyph::default() }).collect();
-        }
+    let Ok(parts) = parts else {
+        return ids.map(|id| Glyph { id, ..Glyph::default() }).collect();
     };
     let metrics = parts.get(0).unchecked_into::<js_sys::Float64Array>().to_vec();
     let bitmaps = parts.get(1).unchecked_into::<js_sys::Uint8Array>().to_vec();

@@ -673,7 +673,6 @@ impl MetalGpu {
             if let Some((_, completion)) = self.in_flight.pop_front()
                 && let Some(error) = completion.take_error()
             {
-                tracing::error!(target: crate::log_target::RENDER, error = %error, "Metal command buffer failed");
                 self.pending_error.get_or_insert(error);
             }
         }

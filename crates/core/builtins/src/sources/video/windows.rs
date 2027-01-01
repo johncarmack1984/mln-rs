@@ -266,18 +266,10 @@ fn create_d3d11_device() -> Result<(ID3D11Device, ID3D11DeviceContext), String> 
 
 /// Runs a COM callback body behind a panic boundary so Rust never unwinds
 /// across Media Foundation's COM ABI.
-fn catch_com<T>(method: &'static str, work: impl FnOnce() -> windows::core::Result<T>) -> windows::core::Result<T> {
+fn catch_com<T>(_method: &'static str, work: impl FnOnce() -> windows::core::Result<T>) -> windows::core::Result<T> {
     match mln_engine::exec::panic::catch(work) {
         Ok(result) => result,
-        Err(message) => {
-            tracing::error!(
-                target: crate::log_target::RENDER,
-                method,
-                panic = %message,
-                "Media Foundation COM callback panicked"
-            );
-            Err(windows::core::Error::new(E_FAIL, message))
-        }
+        Err(message) => Err(windows::core::Error::new(E_FAIL, message)),
     }
 }
 
@@ -362,7 +354,7 @@ type EngineEvent = (u32, usize, u32);
 enum GpuFrameError {
     /// Creating a shareable texture or exporting its NT handle failed;
     /// non-shared CPU readback may still work on this device.
-    Sharing(String),
+    Sharing,
     /// Transferring the frame or waiting for GPU completion failed; do not
     /// switch permanently to blocking CPU readback.
     Fatal(String),
@@ -506,19 +498,10 @@ impl Player<'_> {
     fn set_paused(&mut self, paused: bool) {
         self.state.paused = paused;
         // SAFETY: plain calls of the live engine.
-        let result = unsafe {
+        let _ = unsafe {
             let _ = self.engine.SetAutoPlay(!paused);
             if paused { self.engine.Pause() } else { self.engine.Play() }
         };
-        if let Err(error) = result {
-            tracing::warn!(
-                target: crate::log_target::RENDER,
-                url_index = self.url,
-                paused,
-                error = %error,
-                "A video's player didn't change playback"
-            );
-        }
     }
 
     fn seek(&mut self, position: Duration) {
@@ -532,22 +515,14 @@ impl Player<'_> {
 
     fn apply_seek(&mut self, position: Duration) {
         // SAFETY: a plain call of the live engine.
-        match unsafe { self.engine.SetCurrentTime(position.as_secs_f64()) } {
-            Ok(()) => {
-                // An asynchronous seek invalidates the old frame. A seek to
-                // the current position can finish without decoding another.
-                // SAFETY: a plain query of the live engine.
-                if unsafe { self.engine.IsSeeking() }.as_bool() {
-                    self.state.frame_time = None;
-                }
-                self.state.due = true;
+        if unsafe { self.engine.SetCurrentTime(position.as_secs_f64()) }.is_ok() {
+            // An asynchronous seek invalidates the old frame. A seek to
+            // the current position can finish without decoding another.
+            // SAFETY: a plain query of the live engine.
+            if unsafe { self.engine.IsSeeking() }.as_bool() {
+                self.state.frame_time = None;
             }
-            Err(error) => tracing::warn!(
-                target: crate::log_target::RENDER,
-                url_index = self.url,
-                error = %error,
-                "A video's player didn't apply a seek"
-            ),
+            self.state.due = true;
         }
     }
 
@@ -631,18 +606,11 @@ impl Player<'_> {
         } else {
             match self.gpu_frame(size) {
                 Ok(pixels) => pixels,
-                Err(GpuFrameError::Sharing(error)) => {
+                Err(GpuFrameError::Sharing) => {
                     if self.control.is_closed() {
                         return Ok(());
                     }
-                    let pixels = self.cpu_frame(size)?;
-                    tracing::warn!(
-                        target: crate::log_target::RENDER,
-                        url_index = self.url,
-                        error = %error,
-                        "Video GPU frame sharing failed; switching to memory"
-                    );
-                    pixels
+                    self.cpu_frame(size)?
                 }
                 Err(GpuFrameError::Fatal(error)) => return Err(error),
             }
@@ -672,15 +640,14 @@ impl Player<'_> {
                 D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE,
                 D3D11_RESOURCE_MISC_SHARED | D3D11_RESOURCE_MISC_SHARED_NTHANDLE,
             )
-            .map_err(GpuFrameError::Sharing)?;
+            .map_err(|_| GpuFrameError::Sharing)?;
         // SAFETY: a plain call of the live texture; the frame owns the
         // handle from here.
         let handle = unsafe {
-            let resource: IDXGIResource1 =
-                texture.cast().map_err(|error| GpuFrameError::Sharing(format!("IDXGIResource1: {error}")))?;
+            let resource: IDXGIResource1 = texture.cast().map_err(|_| GpuFrameError::Sharing)?;
             let handle = resource
                 .CreateSharedHandle(None, (DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE).0, None)
-                .map_err(|error| GpuFrameError::Sharing(format!("sharing the frame's texture: {error}")))?;
+                .map_err(|_| GpuFrameError::Sharing)?;
             OwnedHandle::from_raw_handle(handle.0)
         };
         self.transfer(&texture, size).map_err(GpuFrameError::Fatal)?;

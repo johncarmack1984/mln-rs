@@ -92,7 +92,7 @@ fn run(
     };
     let (sender, reply) = std::sync::mpsc::channel();
     let run = Run { id, job: Job::Layout(job), superseded: Arc::default() };
-    run_job(run, None, Some(memo), move |reply, _| {
+    run_job(run, None, Some(memo), move |reply| {
         let _ = sender.send(reply.result);
     });
     reply.try_recv().expect("a reply before returning")

@@ -11,6 +11,7 @@ use mln_gfx::{FrameImage, Handoff, Rgba, Size};
 use mln_style::error::Error;
 use mln_style::time::Instant;
 
+use crate::Registry;
 use crate::camera::FrameTransform;
 use crate::draw::context::Context;
 use crate::draw::draws::{DrawGroups, DrawOrder};
@@ -30,7 +31,6 @@ use crate::render::update_parameters::{StillImageId, UpdateId, UpdateParameters}
 use crate::text::GlyphCache;
 use crate::text::local_fonts::LocalGlyphs;
 use crate::worker::worker_codec::RemoteWorkers;
-use crate::{Registry, log_target};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RenderState {
@@ -185,13 +185,7 @@ impl MsaaTarget {
                 transient,
             ) {
                 Ok(tex) => tex,
-                Err(error) => {
-                    tracing::warn!(
-                        target: log_target::RENDER,
-                        sample_count,
-                        error = %error,
-                        "Creating multisampled color target failed; falling back to single-sampled rendering"
-                    );
+                Err(_error) => {
                     return None;
                 }
             };
@@ -205,13 +199,7 @@ impl MsaaTarget {
                     transient,
                 ) {
                     Ok(tex) => Some(tex),
-                    Err(error) => {
-                        tracing::warn!(
-                            target: log_target::RENDER,
-                            sample_count,
-                            error = %error,
-                            "Creating multisampled depth-stencil target failed; falling back to single-sampled rendering"
-                        );
+                    Err(_error) => {
                         return None;
                     }
                 },
@@ -460,6 +448,7 @@ impl Renderer {
             self.orchestrator.wait_for_drops();
         }
         self.orchestrator.reset_ingest_budget();
+        report(&mut self.orchestrator, self.events.as_ref(), &mut self.pending_events);
         self.encoder.finish(
             gpu,
             &mut self.orchestrator,
@@ -569,11 +558,6 @@ impl Renderer {
         self.orchestrator.placed_symbols_data()
     }
 
-    /// Logs every render source's tiles and the image manager's state.
-    pub fn dump_debug_logs(&self) {
-        self.orchestrator.dump_debug_logs();
-    }
-
     /// Merges `state` into a feature's state.
     ///
     /// An update whose feature state for the source differs from the last
@@ -665,9 +649,7 @@ impl Renderer {
         self.encoder.context.destroy_released(gpu);
         self.orchestrator.terrain().count(&mut self.encoder.context);
         self.encoder.context.forget_failed_builds();
-        if let Err(error) = gpu.flush(mln_gfx::gpu::Wait::UntilDone) {
-            tracing::error!(target: log_target::RENDER, error = %error, "Waiting for the GPU failed");
-        }
+        if let Err(_error) = gpu.flush(mln_gfx::gpu::Wait::UntilDone) {}
         report(&mut self.orchestrator, self.events.as_ref(), &mut self.pending_events);
     }
 

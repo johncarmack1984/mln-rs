@@ -10,13 +10,12 @@
 //! draws the source, Mercator's or a registered projection's. Data tiled for
 //! another projection than the map's draws nothing until the map has tiled
 //! the source's GeoJSON again in its own, as it does when the projection
-//! changes from the source's URL or the style; data set on the source warns
-//! once that it must be set again.
+//! changes from the source's URL or the style.
 
 pub mod cluster;
 pub mod tile;
 
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 
 use mln_engine::MapMode;
 use mln_engine::exec::pool::TaskGroup;
@@ -42,11 +41,6 @@ use mln_style::tile_id::CanonicalTileID;
 use mln_style::{Edit, Source, constants};
 use parking_lot::Mutex;
 
-/// The `tracing` targets of this module's events, which name the event that
-/// `mln_c` reports them under (`mln_c::logging`).
-const PARSE_STYLE: &str = "mln_builtins::parse_style";
-pub(super) const GENERAL: &str = "mln_builtins::general";
-
 /// The engine half of the GeoJSON source type, whose style half is
 /// `mln_style`'s [`GeoJsonSourceType`].
 pub struct GeoJsonSource;
@@ -70,8 +64,8 @@ impl SourceType for GeoJsonSource {
     }
 
     /// Builds the fetched GeoJSON, or the GeoJSON the style gives, in the
-    /// world square of `world`. Data that doesn't build is logged and
-    /// describes an empty source, so that its tiles don't wait for data.
+    /// world square of `world`. Data that doesn't build describes an empty
+    /// source, so that its tiles don't wait for data.
     fn describe(
         options: &GeoJsonSourceOptions,
         world: &WorldMapping,
@@ -97,7 +91,7 @@ impl SourceType for GeoJsonSource {
     }
 
     fn supply(_source: &Source) -> Supply {
-        Supply::tiles(GeoJsonOrigin { data: None, version: 0, cuts: None, synchronous: false, warned: None })
+        Supply::tiles(GeoJsonOrigin { data: None, version: 0, cuts: None, synchronous: false })
     }
 
     /// The "supercluster" extension: a cluster feature's "children",
@@ -117,10 +111,7 @@ impl SourceType for GeoJsonSource {
 /// The features of tile `id`. A tile past the maximum zoom or the last row
 /// is logged, and empty.
 fn tile_features(index: &tile::TileIndex, id: &CanonicalTileID) -> Arc<FeatureParts> {
-    index.parts(id.z, id.x, id.y).unwrap_or_else(|e| {
-        tracing::error!(target: GENERAL, tile = %id, error = %e, "Failed to build GeoJSON tile data");
-        Arc::default()
-    })
+    index.parts(id.z, id.x, id.y).unwrap_or_else(|_e| Arc::default())
 }
 
 /// A `TileIndex`'s tiles, which it cuts as they are asked for.
@@ -369,16 +360,11 @@ pub fn create_geojson_data_in(
     create(features, collection, options, world)
 }
 
-/// The data of GeoJSON text `data`, built with `options`. Text that isn't
-/// GeoJSON, or GeoJSON that can't be built, is logged and builds nothing.
+/// The data of GeoJSON text `data`, built with `options`, or `None` when
+/// `data` isn't GeoJSON or can't be built.
 fn build_geojson(data: &[u8], options: &GeoJsonSourceOptions, world: &WorldMapping) -> Option<Arc<dyn GeoJSONData>> {
-    match mln_style::feature::geojson::parse_bytes(data) {
-        Ok(geojson) => build_logged(geojson, options, world),
-        Err(e) => {
-            tracing::error!(target: PARSE_STYLE, error = %e, "Failed to parse GeoJSON data");
-            None
-        }
-    }
+    let geojson = mln_style::feature::geojson::parse_bytes(data).ok()?;
+    create_geojson_data_in(geojson, &options.options, world).ok()
 }
 
 /// The data of `inline`, the GeoJSON a style gives, built with `options` in
@@ -388,29 +374,8 @@ fn build_inline(
     options: &GeoJsonSourceOptions,
     world: &WorldMapping,
 ) -> Option<Arc<dyn GeoJSONData>> {
-    match inline {
-        Ok(geojson) => build_logged(geojson.clone(), options, world),
-        Err(e) => {
-            tracing::error!(target: PARSE_STYLE, error = %e, "Failed to parse GeoJSON data");
-            None
-        }
-    }
-}
-
-/// The data of `geojson` built with `options` in the world square of
-/// `world`, or `None`, logged, for GeoJSON that can't be built.
-fn build_logged(
-    geojson: GeoJson,
-    options: &GeoJsonSourceOptions,
-    world: &WorldMapping,
-) -> Option<Arc<dyn GeoJSONData>> {
-    match create_geojson_data_in(geojson, &options.options, world) {
-        Ok(data) => Some(data),
-        Err(e) => {
-            tracing::error!(target: PARSE_STYLE, error = %e, "Failed to parse GeoJSON data");
-            None
-        }
-    }
+    let geojson = inline.as_ref().ok()?.clone();
+    create_geojson_data_in(geojson, &options.options, world).ok()
 }
 
 /// A GeoJSON source's tiles: the data they were made from, and whether they
@@ -425,8 +390,6 @@ struct GeoJsonOrigin {
     /// work.
     cuts: Option<TaskGroup>,
     synchronous: bool,
-    /// The data tiled for another projection that the origin warned about.
-    warned: Option<Weak<dyn GeoJSONData>>,
 }
 
 /// What a [`GeoJsonOrigin`] keeps of a tile: the version of the data its
@@ -438,33 +401,6 @@ struct TileLoad {
 }
 
 impl GeoJsonOrigin {
-    /// Whether `data`, the data of the source `id` of `options`, is tiled in
-    /// `world`, the map's, where it draws. Data tiled for another one would
-    /// draw in the wrong place; when the source has no GeoJSON to tile in the
-    /// map's, the origin warns once that the data must be set again.
-    fn draws(
-        &mut self,
-        id: &str,
-        options: &GeoJsonSourceOptions,
-        world: &WorldMapping,
-        data: &Arc<dyn GeoJSONData>,
-    ) -> bool {
-        if data.world() == world {
-            return true;
-        }
-        let warned = self.warned.as_ref().is_some_and(|warned| std::ptr::addr_eq(warned.as_ptr(), Arc::as_ptr(data)));
-        if !options.tiles_again() && !warned {
-            tracing::warn!(
-                target: GENERAL,
-                source_id = %id,
-                "GeoJSON source has data tiled for another projection and draws nothing; set its data again after \
-                 changing the projection."
-            );
-            self.warned = Some(Arc::downgrade(data));
-        }
-        false
-    }
-
     /// Loads the tile from the source's data: cut on the pool unless the
     /// source updates synchronously. With `relayout`, the tile first drops
     /// its data and style.
@@ -531,10 +467,8 @@ impl TileOrigin for GeoJsonOrigin {
             self.synchronous = synchronous;
             update.clear_tiles();
         }
-        let id = update.source().id();
         let described = source.description::<Arc<dyn GeoJSONData>>();
-        let world = &update.map().world;
-        let data = described.filter(|data| self.draws(id, &source.options, world, data));
+        let data = described.filter(|data| data.world() == &update.map().world);
         let same = match (&self.data, data) {
             (None, None) => true,
             (Some(a), Some(b)) => std::ptr::addr_eq(Arc::as_ptr(a), Arc::as_ptr(b)),

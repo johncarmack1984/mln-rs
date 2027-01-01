@@ -36,10 +36,12 @@ API.
   plugin trampolines, and platform callbacks—catches panics (`export!`,
   `catch_and_log`, `mln_engine::exec::panic::catch`, or `catch_unwind`) so Rust
   never unwinds across FFI.
-- **Structured logging:** Library crates log through `tracing` with an explicit
-  `target: log_target::...` and a static message string with structured fields
-  (`ffi/c/src/logging.rs` routes events to C hosts by target), never `log::*` or
-  standard output/error macros.
+- **No library logging:** Library crates do not depend on `tracing` or `log` and
+  never write to standard output/error. Report caller-facing failures via
+  `Result` errors, `Style::warnings()`, and typed `MapEvent`s (such as
+  `TileAction`, `SpriteError`, `GlyphsError`, `LoadingFailed`, `RenderError`,
+  and `RenderFrameFinished`); recoverable internal fallbacks and skipped
+  malformed entries are silent.
 - **Portable clocks:** Crates that build for `wasm32-unknown-unknown` read
   clocks through `mln_style::time`, not `std::time::{Instant, SystemTime}`,
   which compiles on Wasm and panics at runtime.

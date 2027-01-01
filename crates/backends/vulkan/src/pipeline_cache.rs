@@ -22,7 +22,6 @@ use mln_gfx::util_hash::HashMap;
 use parking_lot::Mutex;
 
 use self::saver::Saver;
-use crate::log_target;
 
 /// How long after a renderer's last new pipeline its pipeline cache is
 /// saved, so that a process that ends without dropping the renderer, as a
@@ -141,9 +140,7 @@ impl DevicePipelineCache {
                 // pipelines through it.
                 match unsafe { device.get_pipeline_cache_data(cache) } {
                     Ok(data) => save(&properties, data),
-                    Err(error) => {
-                        tracing::debug!(target: log_target::RENDER, %error, "the pipeline cache's data is unavailable");
-                    }
+                    Err(_error) => {}
                 }
             }),
         );
@@ -232,7 +229,6 @@ fn seed_from(properties: &vk::PhysicalDeviceProperties, disk: Option<&DiskCache>
     }
     let Some(disk) = disk else { return Vec::new() };
     let Some(data) = disk.load(&entry_name(&key), &key) else { return Vec::new() };
-    tracing::debug!(target: log_target::RENDER, len = data.len(), "pipeline cache loaded from disk");
     let persisted = Some((disk.path().to_owned(), data.len()));
     caches.insert(key, Saved { data: data.clone(), persisted });
     data

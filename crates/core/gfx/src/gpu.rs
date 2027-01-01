@@ -46,7 +46,6 @@ use crate::color_mode::{BlendFunction, Mask, Rgba};
 use crate::cull_face_mode::CullFaceMode;
 use crate::depth_mode::DepthMode;
 use crate::gfx_types::{AttributeDataType, DrawModeType};
-use crate::log_target;
 use crate::projection_variant::ProjectionVariant;
 use crate::shaders::bindings::{BufferBinding, TextureSlot};
 use crate::shaders::program::{
@@ -1575,9 +1574,7 @@ pub fn read_texels(
 /// caller that made bindings or geometry of one of them causes.
 pub fn destroy_unused(gpu: &mut (impl Gpu + ?Sized), resources: impl IntoIterator<Item = ResourceId>) {
     for resource in resources {
-        if let Err(error) = gpu.destroy(resource) {
-            tracing::error!(target: log_target::RENDER, resource = ?resource, error = %error, "Destroying a GPU resource failed");
-        }
+        if let Err(_error) = gpu.destroy(resource) {}
     }
 }
 

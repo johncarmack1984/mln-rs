@@ -27,7 +27,6 @@ use jni::{Env, EnvUnowned, NativeMethod, jni_sig, jni_str};
 use parking_lot::Mutex;
 
 use crate::exec::panic;
-use crate::log_target;
 use crate::storage::android as android_storage;
 use crate::storage::network_monitor::{MonitorCallback, PlatformMonitor};
 use crate::storage::network_status::Status;
@@ -125,17 +124,13 @@ fn bridge_class(
     parent_loader: &JObject<'_>,
 ) -> Option<&'static Global<JClass<'static>>> {
     BRIDGE_CLASS
-        .get_or_init(|| match load_bridge_class(env, context, parent_loader) {
-            Ok(class) => Some(class),
-            Err(error) => {
+        .get_or_init(|| {
+            if let Ok(class) = load_bridge_class(env, context, parent_loader) {
+                Some(class)
+            } else {
                 if env.exception_check() {
                     env.exception_clear();
                 }
-                tracing::warn!(
-                    target: log_target::GENERAL,
-                    error = %error,
-                    "Could not load Android NetworkCallback bridge class"
-                );
                 None
             }
         })
@@ -381,13 +376,8 @@ pub(super) fn start(callback: MonitorCallback) -> Option<Box<dyn PlatformMonitor
             Some(Box::new(AndroidMonitor { id, manager, bridge }))
         }
         Ok(None) => None,
-        Err(error) => {
+        Err(_) => {
             MONITORS.lock().remove(&id);
-            tracing::warn!(
-                target: log_target::GENERAL,
-                error = %error,
-                "Could not register Android default network callback (check ACCESS_NETWORK_STATE permission)"
-            );
             None
         }
     }

@@ -13,7 +13,7 @@ use crate::text::font_stack::FontStack;
 use crate::text::glyph::{FontFace, GlyphRange};
 use crate::text::glyph_store::GlyphResult;
 use crate::tile_store::layer_resources::LoadResult;
-use crate::worker::job::{JobId, JobTimes, TileKey};
+use crate::worker::job::{JobId, TileKey};
 use crate::worker::tile_workers::{Lane, ReplyBody};
 use crate::worker::worker_codec::RemoteEvent;
 
@@ -26,7 +26,7 @@ pub(crate) enum TileEvent {
     /// only while that load is the tile's latest.
     Load { tile: TileKey, load: u64, reply: Box<dyn Any + Send> },
     /// The reply to job `id`, which ran on `lane`.
-    Reply { lane: Lane, id: JobId, body: ReplyBody, times: JobTimes },
+    Reply { lane: Lane, id: JobId, body: ReplyBody },
     /// The worker of `lane` is gone, with every job it had.
     LaneLost(Lane),
     /// What a remote worker instance sent, for the store's workers to read.

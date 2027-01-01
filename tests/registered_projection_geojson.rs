@@ -1,9 +1,7 @@
 //! GeoJSON sources on a map whose style's projection changes between
 //! registered projections and Mercator. A source tiles its GeoJSON again in
 //! the new projection, from its URL or the style. It keeps no GeoJSON set on
-//! it, in any projection: data tiled for another projection draws nothing,
-//! and the source warns once that its data must be set again. Each test
-//! names its sources apart from the other tests' ([`warnings_about`]).
+//! it, in any projection: data tiled for another projection draws nothing.
 
 use std::sync::Arc;
 
@@ -19,7 +17,7 @@ use mln_rs::mln_style::geo::LatLng;
 use mln_rs::mln_style::size::Size;
 use mln_rs::{BuiltinSourcesExt as _, RenderedQueryGeometry, RenderedQueryOptions, parse_geojson};
 
-use crate::support::{StillMap, StillOptions, serve, warnings};
+use crate::support::{StillMap, StillOptions, serve};
 
 const SIDE: u32 = 256;
 
@@ -52,7 +50,6 @@ fn registry() -> Arc<Registry> {
 
 /// A still map of `style` over [`registry`], whose URLs give [`POINT`].
 fn still(style: &str) -> StillMap {
-    warnings();
     let options = StillOptions { size: Size::new(SIDE, SIDE), registry: Some(registry()), ..StillOptions::default() };
     let mut map = StillMap::new(options);
     serve(&map.context, |_| Response::ok(Arc::new(POINT.as_bytes().to_vec())));
@@ -92,22 +89,6 @@ fn points_drawn(map: &mut StillMap) -> usize {
     features.len()
 }
 
-/// The warning of the GeoJSON source `id` about data that draws nothing.
-fn draws_nothing(id: &str) -> String {
-    format!(
-        "GeoJSON source has data tiled for another projection and draws nothing; set its data again after changing \
-         the projection. source_id={id}"
-    )
-}
-
-/// The warnings so far that name one of the sources `ids`, which no other
-/// test's warnings name where tests share the process's log.
-fn warnings_about(ids: &[&str]) -> Vec<String> {
-    let names =
-        |warning: &String| ids.iter().any(|id| warning.split(' ').any(|field| field == format!("source_id={id}")));
-    warnings().into_iter().filter(names).collect()
-}
-
 /// The style in the projection of type `projection`, with a circle layer of
 /// each GeoJSON source `sources`, its id and its `data`.
 fn style(projection: &str, sources: &[(&str, &str)]) -> String {
@@ -131,12 +112,10 @@ fn geojson_tiled_for_another_projection_is_not_drawn() {
     set_projection(&mut map, "identity");
     assert_eq!(0, points_drawn(&mut map));
     assert_eq!(0, points_drawn(&mut map));
-    assert_eq!(vec![draws_nothing(id)], warnings_about(&[id]));
 
     // Data built in the projection that the source reports draws.
     set_geojson(&mut map, id, POINT);
     assert_eq!(1, points_drawn(&mut map));
-    assert_eq!(vec![draws_nothing(id)], warnings_about(&[id]));
 }
 
 /// The style's GeoJSON and a URL's are tiled again; the data set on a
@@ -152,7 +131,6 @@ fn geojson_is_tiled_again_when_the_projection_changes() {
     assert_eq!(2, points_drawn(&mut map));
     set_projection(&mut map, "mercator");
     assert_eq!(2, points_drawn(&mut map));
-    assert_eq!(vec![draws_nothing(set)], warnings_about(&[inline, set, url]));
 }
 
 /// GeoJSON from a URL that loads while the projection changes is tiled in
@@ -165,7 +143,6 @@ fn geojson_from_a_url_is_tiled_in_the_projection_set_while_it_loads() {
     // projection's change can overtake.
     set_projection(&mut map, "mercator");
     assert_eq!(1, points_drawn(&mut map));
-    assert_eq!(Vec::<String>::new(), warnings_about(&[id]));
 }
 
 /// GeoJSON set on a source isn't kept in any projection, and its data draws
@@ -186,27 +163,6 @@ fn geojson_set_on_a_source_is_kept_in_no_projection() {
     assert_eq!(1, points_drawn(&mut map));
     set_projection(&mut map, "identity");
     assert_eq!(2, points_drawn(&mut map));
-    assert_eq!(vec![draws_nothing(set), draws_nothing(set)], warnings_about(&[inline, set]));
-}
-
-/// A source whose data can't be tiled again warns once, however many times
-/// the projection changes, and draws again once its data is set again.
-#[test]
-fn geojson_that_cannot_be_tiled_again_warns_once() {
-    let (given, url) = ("given-in-mercator", "url-in-any-projection");
-    let mut map = still(&style("mercator", &[(given, EMPTY), (url, URL)]));
-    set_geojson(&mut map, given, POINT);
-    assert_eq!(2, points_drawn(&mut map));
-
-    set_projection(&mut map, "identity");
-    assert_eq!(1, points_drawn(&mut map));
-    set_projection(&mut map, "test:wide-identity");
-    assert_eq!(1, points_drawn(&mut map));
-    assert_eq!(vec![draws_nothing(given)], warnings_about(&[given, url]));
-
-    set_geojson(&mut map, given, POINT);
-    assert_eq!(2, points_drawn(&mut map));
-    assert_eq!(vec![draws_nothing(given)], warnings_about(&[given, url]));
 }
 
 /// `within` and `distance` take a feature's tile coordinates to lng/lat
@@ -227,6 +183,5 @@ fn geometry_filters_place_features_in_the_projection() {
         assert_eq!(1, points_drawn(&mut map), "{id} in the wide identity");
         set_projection(&mut map, "mercator");
         assert_eq!(1, points_drawn(&mut map), "{id} in Mercator");
-        assert_eq!(Vec::<String>::new(), warnings_about(&[id]));
     }
 }

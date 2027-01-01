@@ -975,7 +975,7 @@ fn sent<T>(result: Result<T, Error>) -> Option<T> {
 }
 
 fn log_refused(error: &Error) {
-    tracing::error!(%error, "the map refused a command");
+    web_sys::console::error_1(&JsValue::from_str(&format!("the map refused a command: {error}")));
 }
 
 /// An error named `name`, which web/map-worker.ts tells apart from the
@@ -1010,7 +1010,14 @@ impl WebMap {
             match event {
                 MapEvent::LoadingFinished => self.loaded = true,
                 MapEvent::CameraNotch(_) => self.notched = true,
-                MapEvent::StyleLoaded => self.style_loaded = true,
+                MapEvent::StyleLoaded { warning_count } => {
+                    self.style_loaded = true;
+                    if warning_count > 0 {
+                        web_sys::console::warn_1(&JsValue::from_str(&format!(
+                            "style loaded with {warning_count} parse warning(s)"
+                        )));
+                    }
+                }
                 MapEvent::CameraWillChange(change) if change.source == CameraChangeSource::Gesture => {
                     self.gesture_changes.push(change);
                 }

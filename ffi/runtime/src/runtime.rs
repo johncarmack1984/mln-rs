@@ -27,7 +27,6 @@ use parking_lot::Mutex;
 use self::burst::{BurstCounter, BurstTicket};
 use crate::completion::{Reply, Resolver};
 use crate::event::{EventHandler, RuntimeEvent};
-use crate::log_target;
 use crate::map::{Applied, Map, MapEntry, MapId, MapOptions, MapShared, Published};
 use crate::offline::Offline;
 use crate::render::{Driver, DriverWork, SessionId, SessionShared};
@@ -442,7 +441,6 @@ fn run(core: &mut CoreState, task: impl FnOnce(&mut RuntimeCore, &mut Outbox), t
 fn fail(core: &mut CoreState, message: &str) {
     let Some(state) = core.take_live() else { return };
     let error = Error::failed(format!("the runtime stopped after a panic in the library: {message}"));
-    tracing::error!(target: log_target::CRASH, error = message, "The runtime stopped after a panic in the library");
     let _ = state.failure.set(error);
     // The panic may have left the state half-changed, so its drop may panic
     // too.

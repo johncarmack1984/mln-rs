@@ -6,7 +6,7 @@ use core::ffi::c_void;
 
 use crate::error::Error;
 use crate::generated::types::{mln_diagnostic, mln_status, mln_wake};
-use crate::{handles, log_target};
+use crate::handles;
 
 /// A finalizer token: the owned handle that a host's finalizer disposes of.
 struct OwnerToken {
@@ -48,12 +48,14 @@ pub(crate) unsafe extern "C" fn mln_binding_owner_finalize(token: *mut c_void) {
     // graphics objects.
     crate::export::catch_and_log(|| disposed = crate::base::dispose(token.handle, true));
     if let Err(error) = disposed {
-        tracing::error!(
-            target: log_target::GENERAL,
-            handle = token.handle,
-            status = crate::error::error_status(&error),
-            error = error.message(),
-            "owner finalization failed"
+        crate::platform_log::write_error(
+            "mln_c",
+            &format!(
+                "owner finalization failed: handle={} status={} error={}",
+                token.handle,
+                crate::error::error_status(&error),
+                error.message()
+            ),
         );
     }
 }

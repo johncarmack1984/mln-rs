@@ -15,7 +15,6 @@ use mln_gfx::Size;
 
 use self::ffi::{Acquired, AvSource, BufferAttr, Demuxer, Format, Key, Surface};
 use super::codec_player::{self, CodecBackend, Dequeue, Mode, Yuv420Format, Yuv420Layout, copy_yuv_420};
-use crate::log_target;
 
 /// How long a rendered frame may take to reach the surface.
 const SURFACE_WAIT: Duration = Duration::from_secs(1);
@@ -221,24 +220,12 @@ impl CodecBackend for OhosBackend {
         let decoder = self.decoder()?;
         let frame = if let Some(surface) = &decoder.surface {
             decoder.codec.render_output(index)?;
-            let mut buffer = match Surface::acquire(surface, SURFACE_WAIT)? {
-                Acquired::Buffer(buffer) => buffer,
-                Acquired::TimedOut(reason) => {
-                    tracing::warn!(target: log_target::RENDER, reason, "Switching video frames to CPU path");
-                    return Ok(None);
-                }
+            let Acquired::Buffer(mut buffer) = Surface::acquire(surface, SURFACE_WAIT)? else {
+                return Ok(None);
             };
             let layout = decoder.layout;
             let (width, height) = buffer.size()?;
             if (layout.left, layout.top, layout.width, layout.height) != (0, 0, width, height) {
-                tracing::info!(
-                    target: log_target::RENDER,
-                    picture_width = layout.width,
-                    picture_height = layout.height,
-                    buffer_width = width,
-                    buffer_height = height,
-                    "Video frames go through memory: the picture is part of its buffer"
-                );
                 return Ok(None);
             }
             let native = buffer.reference_native_buffer()?;

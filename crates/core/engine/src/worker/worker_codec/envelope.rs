@@ -7,14 +7,12 @@
 // with the header's id, and the map side drops a stale reply after reading
 // only its id.
 
-use std::time::Duration;
-
 use mln_style::tile_id::CanonicalTileID;
 use mln_wire::payload::Payload;
 use mln_wire::{Context, Reader, Wire, Writer};
 
 use crate::tile::DataTileID;
-use crate::worker::job::{JobId, JobTimes, SourceKey, TileKey};
+use crate::worker::job::{JobId, SourceKey, TileKey};
 
 /// A frame as it crosses between instances: its bytes, and the byte arrays
 /// that travel beside them (`mln_wire::payload`), which a host can transfer
@@ -87,22 +85,14 @@ pub(crate) fn job_header(bytes: &[u8]) -> Option<(JobId, &[u8])> {
     Some((id, &bytes[..len]))
 }
 
-/// Appends a reply's header: the job's id and how long its stages took.
-pub(crate) fn write_reply_header(bytes: &mut Vec<u8>, id: &JobId, times: &JobTimes) {
+/// Appends a reply's header: the job's id.
+pub(crate) fn write_reply_header(bytes: &mut Vec<u8>, id: &JobId) {
     write_job_header(bytes, id);
-    let micros = |time: Duration| u32::try_from(time.as_micros()).unwrap_or(u32::MAX);
-    bytes.extend_from_slice(&micros(times.discover).to_le_bytes());
-    bytes.extend_from_slice(&micros(times.build).to_le_bytes());
 }
 
-/// Reads a reply's header: the job's id, its times, and the body after
-/// them.
-pub(crate) fn read_reply_header(bytes: &[u8]) -> Option<(JobId, JobTimes, &[u8])> {
-    let (id, rest) = read_job_id(bytes)?;
-    let (discover, rest) = rest.split_first_chunk::<4>()?;
-    let (build, rest) = rest.split_first_chunk::<4>()?;
-    let time = |micros: &[u8; 4]| Duration::from_micros(u64::from(u32::from_le_bytes(*micros)));
-    Some((id, JobTimes { discover: time(discover), build: time(build) }, rest))
+/// Reads a reply's header: the job's id and the body after it.
+pub(crate) fn read_reply_header(bytes: &[u8]) -> Option<(JobId, &[u8])> {
+    read_job_id(bytes)
 }
 
 /// Appends `value`, encoded in `context`.

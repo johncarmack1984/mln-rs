@@ -561,9 +561,8 @@ impl Shared {
                 }
                 // The running workers take the tasks; without any, they
                 // wait for a later task to start one.
-                Err(error) => {
+                Err(_error) => {
                     self.ring.lock().started -= 1;
-                    tracing::error!(target: crate::log_target::GENERAL, error = %error, "Can't start a pool worker");
                 }
             }
         }

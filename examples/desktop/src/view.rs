@@ -568,8 +568,14 @@ impl View {
                 MapEvent::CameraNotch(_) => {
                     let _ = self.proxy.send_event(UserEvent::Notch);
                 }
-                MapEvent::StyleLoaded => {
+                MapEvent::StyleLoaded { warning_count } => {
                     self.style_loaded = true;
+                    if warning_count > 0 {
+                        tracing::warn!(warnings = warning_count, "Style loaded with parse warnings");
+                        for warning in self.gestures.camera().style().warnings() {
+                            tracing::warn!(%warning, "Style parse warning");
+                        }
+                    }
                     let effects = self.app.finish_style(self.gestures.camera_mut(), self.projection.spec_type());
                     self.handle_requests(effects);
                     self.refresh_style_info(true);

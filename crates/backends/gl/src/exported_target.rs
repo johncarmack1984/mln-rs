@@ -29,8 +29,6 @@ use crate::borrowed_target::leave_host_depth;
 use crate::device::Device;
 use crate::frame_image::{COLOR, DEPTH_STENCIL};
 use crate::gpu::GlGpu;
-#[cfg(target_os = "android")]
-use crate::log_target;
 use crate::renderer_backend::RendererBackend;
 use crate::state::State;
 use crate::types::{FramebufferID, Gl, TextureID};
@@ -135,7 +133,6 @@ mod egl_backend {
     use super::hardware_buffer as platform;
     use super::{PlatformBlit, PlatformExporter, PlatformGeneration, PlatformMemory, delete_texture};
     use crate::device::Device;
-    use crate::log_target;
     use crate::state::State;
     use crate::types::{Gl, TextureID};
 
@@ -210,21 +207,11 @@ mod egl_backend {
         pub(crate) fn probe(device: &Device) -> Option<Exporter> {
             let exporter = Self::load(device)?;
             let layout = exporter.source.probe_layout()?;
-            match exporter.source.allocate(&exporter.images, Size::new(1, 1), &layout) {
-                Ok((_memory, image)) => {
-                    exporter.images.destroy(image);
-                    Some(exporter)
-                }
-                Err(error) => {
-                    tracing::info!(
-                        target: log_target::GRAPHICS_BACKEND,
-                        kind = ?platform::KIND,
-                        error = %error.message(),
-                        "The EGL display imports no memory of this kind"
-                    );
-                    None
-                }
-            }
+            let Ok((_memory, image)) = exporter.source.allocate(&exporter.images, Size::new(1, 1), &layout) else {
+                return None;
+            };
+            exporter.images.destroy(image);
+            Some(exporter)
         }
 
         fn load(device: &Device) -> Option<Exporter> {
@@ -745,9 +732,8 @@ impl RingBackend for ExportedGlRing {
             #[cfg(target_os = "android")]
             if let Some(wait) = wait
                 && let Some(fences) = self.exporter.fences()
-                && let Err(error) = fences.wait(&wait.0)
+                && fences.wait(&wait.0).is_err()
             {
-                tracing::error!(target: log_target::RENDER, error = %error.message(), "Waiting for the host's sync file failed");
                 return false;
             }
             #[cfg(not(target_os = "android"))]
@@ -766,13 +752,10 @@ impl RingBackend for ExportedGlRing {
         if self.producer == SyncKind::SyncFd {
             let fences = self.exporter.fences()?;
             let mut current = gpu.enter();
-            return match fences.signal(current.context_mut().gl()) {
-                Ok(file) => Some((ProducerSync::sync_fd(SharedFd::new(file)), None)),
-                Err(error) => {
-                    tracing::error!(target: log_target::RENDER, error = %error.message(), "Handing an exported frame over failed");
-                    None
-                }
-            };
+            return fences
+                .signal(current.context_mut().gl())
+                .ok()
+                .map(|file| (ProducerSync::sync_fd(SharedFd::new(file)), None));
         }
         #[cfg(not(target_os = "android"))]
         let _ = gpu;

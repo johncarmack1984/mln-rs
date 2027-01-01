@@ -26,7 +26,6 @@ use mln_gfx::{Error, FramePixels, Size};
 
 use crate::device::Device;
 use crate::gpu::{ImportedImage, VulkanGpu};
-use crate::log_target;
 use crate::renderer_backend::SurfaceProvider;
 use crate::surface_target::{Overlay, OverlayTarget};
 
@@ -233,11 +232,6 @@ impl SurfaceResource {
 
         // Every surface has FIFO.
         if state.present_mode != vk::PresentModeKHR::FIFO && !present_modes.contains(&state.present_mode) {
-            tracing::error!(
-                target: log_target::RENDER,
-                present_mode = state.present_mode.as_raw(),
-                "Requested present mode is not available"
-            );
             state.present_mode = vk::PresentModeKHR::FIFO;
         }
 
@@ -312,8 +306,7 @@ impl SurfaceResource {
     fn init(&mut self, gpu: &mut VulkanGpu) -> bool {
         match Self::init_swapchain(&self.device, &mut self.state).and_then(|images| self.init_images(gpu, &images)) {
             Ok(()) => true,
-            Err(error) => {
-                tracing::error!(target: log_target::RENDER, error = %error, "Setting up the swapchain failed");
+            Err(_error) => {
                 self.destroy_images(Some(gpu));
                 false
             }
@@ -455,7 +448,7 @@ impl SurfaceResource {
         if self.state.surface == vk::SurfaceKHR::null() && !recreate_surface {
             return true;
         }
-        self.device.wait_idle("swapchain recreation");
+        self.device.wait_idle();
         self.destroy_images(Some(gpu));
 
         if recreate_surface {
@@ -465,8 +458,7 @@ impl SurfaceResource {
             };
             match provider.create_surface(self.device.shared.entry(), self.device.shared.instance()) {
                 Ok(surface) => self.state.surface = surface,
-                Err(error) => {
-                    tracing::error!(target: log_target::RENDER, error = %error.message(), "Making the window surface failed");
+                Err(_error) => {
                     return false;
                 }
             }
@@ -569,11 +561,9 @@ impl SurfaceResource {
         let acquired = match self.acquire(gpu) {
             Ok(Some(acquired)) => acquired,
             Ok(None) => {
-                tracing::debug!(target: log_target::RENDER, "No swapchain image was free in time");
                 return None;
             }
-            Err(error) => {
-                tracing::error!(target: log_target::RENDER, error = %error, "Acquiring a swapchain image failed");
+            Err(_error) => {
                 return None;
             }
         };
@@ -581,9 +571,7 @@ impl SurfaceResource {
         let image = self.frame_image(gpu, acquired)?;
         let semaphore = self.state.acquire_semaphores.get(acquired.slot)?.0;
         let stages = vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT;
-        if let Err(error) = gpu.wait_before_using(image.color, semaphore, None, stages) {
-            tracing::error!(target: log_target::RENDER, error = %error, "Waiting for the acquired image failed");
-        }
+        if let Err(_error) = gpu.wait_before_using(image.color, semaphore, None, stages) {}
         Some(image)
     }
 
@@ -666,7 +654,6 @@ impl SurfaceResource {
         let ((render_pass, framebuffer, extent), command_buffer) = match begun {
             Ok(begun) => begun,
             Err(error) => {
-                tracing::error!(target: log_target::RENDER, error = %error, "Beginning the overlay failed");
                 return Err(Error::failed(format!("Beginning the overlay failed: {error}")));
             }
         };
@@ -710,29 +697,19 @@ impl SurfaceResource {
             Ok(cb) => (cb, Ok(())),
             Err(error) => (None, Err(error)),
         };
-        if std::mem::take(&mut self.read_requested) {
-            if readable {
-                if let Some(command_buffer) = overlay_cb.take() {
-                    gpu.take_waits_into_next_submit(texture);
-                    if let Err(error) = gpu.submit_recording(command_buffer) {
-                        tracing::error!(target: log_target::RENDER, error = %error, "Submitting the overlay failed");
-                        overlay = Err(Error::failed(format!("Submitting the overlay failed: {error}")));
-                    }
+        if std::mem::take(&mut self.read_requested) && readable {
+            if let Some(command_buffer) = overlay_cb.take() {
+                gpu.take_waits_into_next_submit(texture);
+                if let Err(error) = gpu.submit_recording(command_buffer) {
+                    overlay = Err(Error::failed(format!("Submitting the overlay failed: {error}")));
                 }
-                let extent = self.extent();
-                let size = Size::new(extent.width, extent.height);
-                match gpu.read_texture(texture, TextureRegion::whole(size)) {
-                    Ok(readback) => {
-                        if let Some((previous, _)) = self.readback.replace((readback, size)) {
-                            destroy_unused(gpu, [ResourceId::Readback(previous)]);
-                        }
-                    }
-                    Err(error) => {
-                        tracing::error!(target: log_target::RENDER, error = %error, "Reading the frame back failed");
-                    }
-                }
-            } else {
-                tracing::warn!(target: log_target::RENDER, "The surface's images can't be read");
+            }
+            let extent = self.extent();
+            let size = Size::new(extent.width, extent.height);
+            if let Ok(readback) = gpu.read_texture(texture, TextureRegion::whole(size))
+                && let Some((previous, _)) = self.readback.replace((readback, size))
+            {
+                destroy_unused(gpu, [ResourceId::Readback(previous)]);
             }
         }
         gpu.take_waits_into_next_submit(texture);
@@ -748,7 +725,6 @@ impl SurfaceResource {
         if let Err(error) = submitted {
             // The image can't be presented without the semaphore: a new
             // swapchain takes it back.
-            tracing::error!(target: log_target::RENDER, error = %error, "Submitting the frame failed");
             self.request_surface_update(false);
             return Err(overlay
                 .err()
@@ -781,10 +757,7 @@ impl SurfaceResource {
                 self.request_surface_update(false);
                 Ok(Handoff::Dropped)
             }
-            Err(error) => {
-                tracing::error!(target: log_target::RENDER, error = %error, "Presenting the frame failed");
-                Err(Error::failed(format!("Presenting the frame failed: {error}")))
-            }
+            Err(error) => Err(Error::failed(format!("Presenting the frame failed: {error}"))),
         };
         overlay.and(handoff)
     }
@@ -794,8 +767,7 @@ impl SurfaceResource {
         let (readback, size) = self.readback.take()?;
         let data = match gpu.take_readback(readback, Wait::UntilDone) {
             Ok(data) => data?,
-            Err(error) => {
-                tracing::error!(target: log_target::RENDER, error = %error, "Reading the frame back failed");
+            Err(_error) => {
                 return None;
             }
         };
@@ -812,7 +784,7 @@ impl SurfaceResource {
     /// Destroys the overlay's objects and the resource's textures in `gpu`,
     /// and the swapchain and the surface, after the device's work.
     pub(crate) fn tear_down(&mut self, gpu: &mut VulkanGpu) {
-        self.device.wait_idle("surface deletion");
+        self.device.wait_idle();
         if let Some(mut overlay) = self.overlay.take() {
             overlay.destroy(gpu);
         }
@@ -829,7 +801,7 @@ impl Drop for SurfaceResource {
         if self.torn_down {
             return;
         }
-        self.device.wait_idle("surface deletion");
+        self.device.wait_idle();
         self.destroy_images(None);
         self.destroy_surface();
     }

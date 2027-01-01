@@ -53,7 +53,7 @@ use crate::video::VideoPlayer;
 use crate::video::videos::Videos;
 use crate::{
     Registry, RendererEvent, RendererEvents, RenderingStats, StillImageId, UpdateId, UpdateParameters, UpdateReader,
-    UpdateSlot, log_target,
+    UpdateSlot,
 };
 
 /// How many times the terrain may move the camera while a still image
@@ -583,7 +583,8 @@ impl Map {
                         let camera = style_camera(&self.style);
                         self.jump_to(&camera);
                     }
-                    self.emit(MapEvent::StyleLoaded);
+                    let warning_count = u32::try_from(self.style.warnings().len()).unwrap_or(u32::MAX);
+                    self.emit(MapEvent::StyleLoaded { warning_count });
                 }
                 LoadEvent::Failed(error) => self.emit(MapEvent::LoadingFailed(error)),
                 LoadEvent::ResourceError(error) => self.on_resource_error(error),
@@ -598,11 +599,14 @@ impl Map {
                     self.on_update();
                     self.emit(MapEvent::SpriteError(sprite, error));
                 }
-                LoadEvent::SourceDescribed { load, result: Err(error) } => {
-                    tracing::error!(target: log_target::STYLE, source_id = %load.id, error = %error, "Failed to load a source");
-                    self.on_resource_error(error);
-                }
-                LoadEvent::SourceDescribed { load, result: Ok(description) } => {
+                LoadEvent::SourceDescribed { load, result } => {
+                    let description = match result {
+                        Err(error) => {
+                            self.on_resource_error(error);
+                            continue;
+                        }
+                        Ok(description) => description,
+                    };
                     let previous = self.style.source(&load.id).cloned();
                     let edit = Edit::SetSourceDescription {
                         id: load.id.to_string(),
@@ -744,7 +748,9 @@ impl Map {
             RendererEvent::GlyphsError { font_stack, range, error } => {
                 self.emit(MapEvent::GlyphsError { font_stack, range, error });
             }
-            RendererEvent::TileAction { op, id, source_id } => self.emit(MapEvent::TileAction { op, id, source_id }),
+            RendererEvent::TileAction { op, id, source_id, error } => {
+                self.emit(MapEvent::TileAction { op, id, source_id, error });
+            }
         }
     }
 
@@ -917,14 +923,8 @@ impl Map {
     /// Gives the transform the style's current projection, which constrains
     /// the target of an animation it starts, and what it draws in. The style
     /// reports each change to its projection, and the map calls this then. A
-    /// name that the registry lacks draws Mercator, with a warning.
+    /// name that the registry lacks draws Mercator.
     fn share_projection_with_transform(&mut self) {
-        if let Some(name) = self.style.projection().plain_name()
-            && name != "globe"
-            && self.style.registry().projection(name).is_none()
-        {
-            tracing::warn!(target: log_target::GENERAL, name, "The style's projection isn't registered: the map draws in Mercator");
-        }
         let style_projection = Arc::clone(self.style.projection());
         let registry = Arc::clone(self.style.registry());
         let tile_mode = self.mode == MapMode::Tile;
@@ -1282,7 +1282,6 @@ impl Map {
     /// warning.
     pub fn remove_source(&mut self, id: &str) -> Option<Source> {
         if self.style.layers().any(|layer| layer.source_id() == id) {
-            tracing::warn!(target: log_target::GENERAL, source_id = %id, "Source is in use, cannot remove");
             return None;
         }
         let source = self.style.source(id)?.clone();
@@ -2268,12 +2267,6 @@ impl Map {
         }
         if self.transform.follow_terrain() && still && grounded {
             self.ground_moves += 1;
-            if self.ground_moves == MAX_GROUND_MOVES_PER_STILL {
-                tracing::warn!(
-                    target: log_target::RENDER,
-                    "The camera didn't settle on the terrain: the still image shows it where it last moved"
-                );
-            }
         }
     }
 
@@ -2358,29 +2351,6 @@ impl Map {
 
     fn is_fully_loaded(&self) -> bool {
         self.style_loaded() && self.renderer_fully_loaded
-    }
-
-    /// Logs the style's sources and their state.
-    ///
-    /// The dump is text for people to read, a fixed sequence of lines that the
-    /// C API's hosts and tests read as records, so each line carries its
-    /// values in its message rather than in fields.
-    pub fn dump_debug_logs(&self) {
-        let rule = "-".repeat(80);
-        tracing::info!(target: log_target::GENERAL, "{rule}");
-        tracing::info!(target: log_target::GENERAL, "styleURL: {}", self.loader.url().unwrap_or_default());
-        for source in self.style.sources().iter() {
-            tracing::info!(target: log_target::GENERAL, "Source::id: {}", source.id());
-            tracing::info!(
-                target: log_target::GENERAL,
-                "Source::loaded: {}",
-                i32::from(self.loader.source_loaded(source.id()))
-            );
-        }
-        tracing::info!(target: log_target::GENERAL, "{rule}");
-        if let Some(attached) = self.attached.as_ref() {
-            attached.session.dump_debug_logs();
-        }
     }
 }
 

@@ -19,9 +19,9 @@ use parking_lot::Mutex;
 use crate::egl::{Egl, library};
 use crate::frame_image::{FrameImports, default_framebuffer};
 use crate::gpu::GlGpu;
+use crate::overlay;
 pub use crate::overlay::{Overlay, OverlayTarget};
 use crate::renderer_backend::{PlatformContext, RendererBackend};
-use crate::{log_target, overlay};
 
 /// The window to present to, as its windowing system names it.
 #[derive(Clone, Copy)]
@@ -96,7 +96,7 @@ fn set_ohos_buffer_geometry(window: *mut c_void, size: Size) {
     const SET_BUFFER_GEOMETRY: c_int = 0;
     let dimension = |pixels: u32| c_int::try_from(pixels.max(1)).unwrap_or(c_int::MAX);
     // SAFETY: the live window, and the operation's two `int32_t` arguments.
-    let status = unsafe {
+    let _ = unsafe {
         OH_NativeWindow_NativeWindowHandleOpt(
             window,
             SET_BUFFER_GEOMETRY,
@@ -104,9 +104,6 @@ fn set_ohos_buffer_geometry(window: *mut c_void, size: Size) {
             dimension(size.height),
         )
     };
-    if status != 0 {
-        tracing::error!(target: log_target::GRAPHICS_BACKEND, error = %status, "Setting the window's buffer geometry failed");
-    }
 }
 
 /// An EGL display that the library initialized for windows of a native
@@ -187,9 +184,7 @@ impl Drop for DisplayUse {
         shared[index].users -= 1;
         if shared[index].users == 0 {
             shared.remove(index);
-            if let Err(e) = self.egl.terminate(self.display) {
-                tracing::error!(target: log_target::GRAPHICS_BACKEND, error = %e, "eglTerminate() failed");
-            }
+            let _ = self.egl.terminate(self.display);
         }
     }
 }
@@ -381,16 +376,12 @@ impl EglWindow {
         };
         // SAFETY: the native window is the live one of `_window`, or the
         // `wl_egl_window` made of it.
-        match unsafe { self.egl.create_window_surface(self.display, self.config, native_window, None) } {
-            Ok(surface) => {
-                self.surface = Some(surface);
-                Some(surface)
-            }
-            Err(e) => {
-                tracing::error!(target: log_target::GRAPHICS_BACKEND, error = %e, "Could not create a window surface");
-                None
-            }
-        }
+        let Ok(surface) = (unsafe { self.egl.create_window_surface(self.display, self.config, native_window, None) })
+        else {
+            return None;
+        };
+        self.surface = Some(surface);
+        Some(surface)
     }
 
     /// Makes the context current: on the window's surface while the window
@@ -441,10 +432,7 @@ impl EglWindow {
         let Some(surface) = self.surface else { return Ok(false) };
         match self.egl.swap_buffers(self.display, surface) {
             Ok(()) => Ok(true),
-            Err(e) => {
-                tracing::error!(target: log_target::GRAPHICS_BACKEND, error = %e, "eglSwapBuffers() failed");
-                Err(Error::failed(format!("eglSwapBuffers() failed: {e}")))
-            }
+            Err(e) => Err(Error::failed(format!("eglSwapBuffers() failed: {e}"))),
         }
     }
 
@@ -464,10 +452,7 @@ impl EglWindow {
     /// `current`.
     fn release_surface(&mut self, current: bool) {
         self.context_state = ContextState::Idle;
-        let left = if current { self.make_current() } else { self.clear_current() };
-        if let Err(e) = left {
-            tracing::error!(target: log_target::GRAPHICS_BACKEND, error = %e, "Leaving the window's surface failed");
-        }
+        let _ = if current { self.make_current() } else { self.clear_current() };
         if let Some(surface) = self.surface.take() {
             let _ = self.egl.destroy_surface(self.display, surface);
         }
@@ -498,15 +483,11 @@ struct WindowContext(EglWindow);
 
 impl PlatformContext for WindowContext {
     fn make_current(&mut self) {
-        if let Err(e) = self.0.make_current() {
-            tracing::error!(target: log_target::GRAPHICS_BACKEND, error = %e, "Switching OpenGL context failed");
-        }
+        let _ = self.0.make_current();
     }
 
     fn done_current(&mut self) {
-        if let Err(e) = self.0.clear_current() {
-            tracing::error!(target: log_target::GRAPHICS_BACKEND, error = %e, "Removing OpenGL context failed");
-        }
+        let _ = self.0.clear_current();
     }
 
     fn window(&mut self) -> Option<&mut EglWindow> {
@@ -625,9 +606,7 @@ impl FrameTarget for SurfaceTarget {
                 // The context is current without a surface: make it current
                 // on the window's.
                 window.context_state = ContextState::PresentingOnSurface;
-                if let Err(e) = window.make_current() {
-                    tracing::error!(target: log_target::GRAPHICS_BACKEND, error = %e, "Switching OpenGL context failed");
-                }
+                let _ = window.make_current();
             }
             window.context_state.is_on_surface()
         };
@@ -647,7 +626,6 @@ impl FrameTarget for SurfaceTarget {
         };
         if let Err(error) = gpu.flush(Wait::No) {
             self.image.release(gpu);
-            tracing::error!(target: log_target::RENDER, error = %error, "Submitting a window's frame failed");
             return Err(Error::failed(format!("Submitting a window's frame failed: {error}")));
         }
         let mut current = gpu.enter();
@@ -655,13 +633,10 @@ impl FrameTarget for SurfaceTarget {
         if let Some(overlay) = self.overlay.as_mut() {
             overlay::draw(overlay, gpu.context_mut(), self.size);
         }
-        if std::mem::take(&mut self.readback_requested) {
-            match read_texels(gpu, image.color, TextureRegion::whole(image.size)) {
-                Ok(texels) => self.readback = Some(FramePixels { size: image.size, data: texels }),
-                Err(error) => {
-                    tracing::error!(target: log_target::RENDER, error = %error, "Reading a window's frame back failed");
-                }
-            }
+        if std::mem::take(&mut self.readback_requested)
+            && let Ok(texels) = read_texels(gpu, image.color, TextureRegion::whole(image.size))
+        {
+            self.readback = Some(FramePixels { size: image.size, data: texels });
         }
         self.image.release(gpu);
         let Some(window) = gpu.context_mut().platform().window() else {

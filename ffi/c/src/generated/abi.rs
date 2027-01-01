@@ -142,10 +142,6 @@ const _: () = assert!(core::mem::offset_of!(mln_library_capabilities, size) == 0
 unsafe impl crate::abi::Versioned for mln_library_capabilities {
     const NAME: &'static str = "mln_library_capabilities";
 }
-const _: () = assert!(core::mem::offset_of!(mln_log_handler, size) == 0);
-unsafe impl crate::abi::Versioned for mln_log_handler {
-    const NAME: &'static str = "mln_log_handler";
-}
 const _: () = assert!(core::mem::offset_of!(mln_map_create_options, size) == 0);
 unsafe impl crate::abi::Versioned for mln_map_create_options {
     const NAME: &'static str = "mln_map_create_options";
@@ -394,9 +390,6 @@ pub const KNOWN_GPU_SYNC_KIND_FLAGS: mln_gpu_sync_kind_flags = MLN_GPU_SYNC_KIND
 pub const KNOWN_GPU_TEXTURE_OPTION_FIELDS: mln_gpu_texture_option_fields = MLN_GPU_TEXTURE_OPTION_EXPORT;
 pub const KNOWN_IMAGE_SOURCE_OPTION_FIELDS: mln_image_source_option_fields = MLN_IMAGE_SOURCE_OPTION_COORDINATES
     | MLN_IMAGE_SOURCE_OPTION_URL | MLN_IMAGE_SOURCE_OPTION_IMAGE;
-pub const KNOWN_LOG_SEVERITY_FLAGS: mln_log_severity_flags = MLN_LOG_SEVERITY_FLAG_INFO
-    | MLN_LOG_SEVERITY_FLAG_WARNING | MLN_LOG_SEVERITY_FLAG_ERROR
-    | MLN_LOG_SEVERITY_FLAG_DEFAULT | MLN_LOG_SEVERITY_FLAG_ALL;
 pub const KNOWN_MAP_CREATE_OPTION_FIELDS: mln_map_create_option_fields = MLN_MAP_CREATE_OPTION_EVENT_MASK
     | MLN_MAP_CREATE_OPTION_TILE_CACHE_ENABLED
     | MLN_MAP_CREATE_OPTION_SYSTEM_FONTS_ENABLED

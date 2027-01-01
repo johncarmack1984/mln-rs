@@ -23,7 +23,6 @@ use crate::draw::texture2d::texture_size;
 use crate::draw::vertices::VertexBuffer;
 use crate::image::ImageFrame;
 use crate::layer::layer_drawing::MadeFrom;
-use crate::log_target;
 use crate::render::tile::{RenderTile, TileContent};
 use crate::source::render_source::{RenderSourceBase, RenderTileParameters, UploadStatus};
 use crate::source::video_texture::VideoTexture;
@@ -866,14 +865,5 @@ impl RenderImageSource {
     pub(crate) fn tile_contents<'a>(&'a self, contents: &mut Vec<Option<TileContent<'a>>>) {
         let tile = self.tile.as_deref().map(TileContent::Image);
         contents.extend(self.render_tiles.iter().map(|_| tile));
-    }
-
-    pub(crate) fn dump_debug_logs(&self) {
-        tracing::info!(
-            target: log_target::GENERAL,
-            source_id = self.base.style_source.id(),
-            loaded = self.loaded(),
-            "image source debug state",
-        );
     }
 }

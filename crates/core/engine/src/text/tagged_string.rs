@@ -7,7 +7,6 @@ use mln_style::color::Color;
 use mln_style::i18n;
 use mln_style::types::VerticalAlign;
 
-use crate::log_target;
 use crate::text::font_stack::FontStack;
 use crate::text::glyph::{DEFAULT_COLOR_SCALE, GlyphFont, PaletteIndices};
 use crate::text::shaper::{ShapeDirection, ShapedText};
@@ -283,7 +282,6 @@ impl TaggedString {
     /// warning and drops any more.
     pub fn add_image_section(&mut self, image_id: &str, vertical_align: VerticalAlign) {
         let Some(next) = self.next_image_char() else {
-            tracing::warn!(target: log_target::STYLE, "Exceeded maximum number of images in a label.");
             return;
         };
         self.styled_text.text.push(next);

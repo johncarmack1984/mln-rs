@@ -251,14 +251,9 @@ rstest = { version = "0.29.1", default-features = false }
 slotmap = { version = "1.1.1" }
 # Derives the libraries' `Display` and `std::error::Error` impls.
 thiserror = "2.0.24"
-# The library's log events; mln_c forwards them to the C API's log callback.
+# The desktop example's and CLI tools' own diagnostic output.
 tracing = { version = "0.1.45", default-features = false, features = ["std"] }
-# mln_c and the web example: wgpu's and naga's `log` records as events.
-tracing-log = { version = "0.2.0", default-features = false, features = [
-  "log-tracer",
-  "std",
-] }
-# The examples' and tools' stderr subscriber, and the tests' log catchers.
+# The desktop example's and CLI tools' stderr subscriber.
 tracing-subscriber = { version = "0.3.24", default-features = false, features = [
   "fmt",
   "registry",
@@ -726,8 +721,6 @@ parking_lot.workspace = true
 rstest.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
-tracing.workspace = true
-tracing-subscriber.workspace = true
 
 [lints]
 workspace = true

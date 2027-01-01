@@ -16,7 +16,6 @@ use mln_wire::payload::Payload;
 
 use crate::layer::layer_drawing::ChangedBuckets;
 use crate::layer::tile_layout::{Dependencies, LayoutParams};
-use crate::log_target;
 use crate::render::orchestrator::drop_on_workers;
 use crate::source::erased::ErasedOrigin;
 use crate::storage::Data;
@@ -280,7 +279,6 @@ impl<'a> TileMut<'a> {
 
     fn fail_load(&mut self, error: Error, retrying: bool) {
         self.tile.load.status = LoadStatus::Failed { retrying };
-        self.action(TileOperation::Error);
         self.store.error(&self.source.id, self.tile.id, error);
     }
 
@@ -290,7 +288,6 @@ impl<'a> TileMut<'a> {
         if self.tile.load.status != LoadStatus::Loading {
             self.tile.load.status = LoadStatus::Failed { retrying: false };
         }
-        self.action(TileOperation::Error);
         self.store.error(&self.source.id, self.tile.id, error);
         self.was_active = self.tile.pipeline.is_active();
         self.with_origin(|origin, state, tile| origin.failed(state, tile));
@@ -792,11 +789,6 @@ impl<'a> TileMut<'a> {
             }
             JobResult::NeedsDeps(_) => {
                 layout.work = LayoutWork::Idle;
-                tracing::error!(
-                    target: log_target::GENERAL,
-                    tile = %self.tile.id,
-                    "A tile asked again for the dependencies it was given"
-                );
                 self.fail_work(Error::failed("a layout asked again for the dependencies it was given"));
             }
             JobResult::Failed(error) => {

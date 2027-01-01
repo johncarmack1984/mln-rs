@@ -22,7 +22,7 @@ use crate::sprite::Sprite;
 use crate::style::edit::Edit;
 use crate::style::parse::Parser;
 use crate::terrain::Terrain;
-use crate::{image, log_target, sort};
+use crate::{image, sort};
 
 pub mod diff;
 pub(crate) mod edit;
@@ -139,6 +139,8 @@ pub struct Style {
     glyph_url: Arc<str>,
     /// The document's `font-faces`, if it has them.
     font_faces: Option<Arc<FontFaces>>,
+    /// Non-fatal warnings collected while parsing the style document.
+    warnings: Option<Arc<[String]>>,
 }
 
 // The map and a renderer on another thread share versions.
@@ -182,6 +184,7 @@ impl Style {
             sprites: Arc::from([]),
             glyph_url: Arc::from(""),
             font_faces: None,
+            warnings: None,
         }
     }
 
@@ -220,12 +223,13 @@ impl Style {
         style.global_state_defaults = Arc::new(std::mem::take(&mut parser.global_state_defaults));
         style.global_state = Arc::clone(&style.global_state_defaults);
 
+        let mut warnings = std::mem::take(&mut parser.warnings);
         let mut sources = SourceList::default();
         for source in std::mem::take(&mut parser.sources) {
             // A parsed style cannot contain duplicate source ids (they are
             // object keys).
             if sources.get(source.id()).is_some() {
-                tracing::error!(target: log_target::PARSE_STYLE, source_id = %source.id(), "Source already exists");
+                warnings.push(format!("source '{}' already exists", source.id()));
                 continue;
             }
             sources.set(source);
@@ -234,15 +238,17 @@ impl Style {
 
         // The parser drops duplicate layer ids, so the layers go in at once
         // without `AddLayer`'s lookup. A layer incompatible with its source
-        // is logged and skipped.
+        // records a warning and is skipped.
         let global_state = Arc::clone(&style.global_state);
         let mut layers = LayerList::default();
         layers.extend(std::mem::take(&mut parser.layers).into_iter().filter_map(|mut layer| {
             if let Err(error) = check_layer_source(&style.sources, &layer) {
-                tracing::error!(target: log_target::PARSE_STYLE, %error, "Layer is invalid");
+                warnings.push(error.into_message());
                 return None;
             }
-            layer.reevaluate_visibility(&global_state);
+            if let Some(warning) = layer.reevaluate_visibility(&global_state) {
+                warnings.push(warning.to_owned());
+            }
             Some(layer)
         }));
         style.layers = Arc::new(layers);
@@ -265,7 +271,7 @@ impl Style {
             .filter(|terrain| match check_terrain(&style.sources, terrain) {
                 Ok(()) => true,
                 Err(error) => {
-                    tracing::error!(target: log_target::PARSE_STYLE, %error, "Terrain is invalid");
+                    warnings.push(error.into_message());
                     false
                 }
             })
@@ -277,7 +283,14 @@ impl Style {
         style.sprites = Arc::from(std::mem::take(&mut parser.sprites));
         style.glyph_url = Arc::from(parser.glyph_url.as_str());
         style.font_faces = parser.font_faces.take();
+        style.warnings = (!warnings.is_empty()).then(|| Arc::from(warnings));
         style
+    }
+
+    /// Non-fatal warnings collected while parsing the style document.
+    #[must_use]
+    pub fn warnings(&self) -> &[String] {
+        self.warnings.as_deref().unwrap_or(&[])
     }
 
     #[must_use]
@@ -509,7 +522,7 @@ impl Style {
             Edit::SetMember { name, value } => {
                 let value = self
                     .registry
-                    .member_value(Place::Root, &name, &Convertible::from(&value))
+                    .member_value(Place::Root, &name, &Convertible::from(&value), None)
                     .map_err(|error| Error::invalid_argument(error.message))?;
                 if self.members.json(&name) != value.as_ref().map(|(json, _)| json) {
                     Arc::make_mut(&mut self.members).set(&name, value);
@@ -535,7 +548,6 @@ impl Style {
             }
             Edit::RemoveImage(id) => {
                 let Some(index) = self.images.iter().position(|image| image.id == id) else {
-                    tracing::warn!(target: log_target::GENERAL, image_id = %id, "Image is not present in style, cannot remove");
                     return Ok(());
                 };
                 Arc::make_mut(&mut self.images).remove(index);
@@ -716,7 +728,7 @@ fn set_layer_property(registry: &StyleRegistry, layer: &mut Layer, name: &str, v
             return set.map_err(invalid);
         }
         let value = registry
-            .member_value(Place::Layer, name, &Convertible::from(value))
+            .member_value(Place::Layer, name, &Convertible::from(value), None)
             .map_err(|error| Error::invalid_argument(format!("layer \"{id}\": {}", error.message)))?;
         layer.set_member(name, value);
         return Ok(());

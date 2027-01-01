@@ -2452,8 +2452,6 @@ dependencies = [
  "rstest",
  "serde_json",
  "tempfile",
- "tracing",
- "tracing-subscriber",
 ]
 
 [[package]]
@@ -2563,8 +2561,6 @@ dependencies = [
  "rstest",
  "smallvec",
  "thiserror 2.0.24",
- "tracing",
- "tracing-subscriber",
  "wasm-bindgen",
  "web-sys",
  "windows",
@@ -2598,8 +2594,6 @@ dependencies = [
  "parking_lot",
  "raw-window-handle",
  "thiserror 2.0.24",
- "tracing",
- "tracing-log",
  "wasm-bindgen",
  "web-sys",
  "windows",
@@ -2670,7 +2664,6 @@ dependencies = [
  "mln-rs-gfx",
  "parking_lot",
  "tempfile",
- "tracing",
  "windows",
 ]
 
@@ -2777,8 +2770,6 @@ dependencies = [
  "sys-locale",
  "tempfile",
  "thiserror 2.0.24",
- "tracing",
- "tracing-subscriber",
  "unicode-bidi",
  "unicode-bidi-mirroring",
  "unicode-linebreak",
@@ -2822,7 +2813,6 @@ dependencies = [
  "parking_lot",
  "serde",
  "serde_json",
- "tracing",
  "tsify",
  "wasm-bindgen",
 ]
@@ -2860,7 +2850,6 @@ dependencies = [
  "slotmap",
  "tempfile",
  "thiserror 2.0.24",
- "tracing",
  "web-sys",
 ]
 
@@ -2882,7 +2871,6 @@ dependencies = [
  "parking_lot",
  "raw-window-handle",
  "tempfile",
- "tracing",
  "wasm-bindgen",
  "web-sys",
  "windows",
@@ -2938,9 +2926,6 @@ dependencies = [
  "mln-rs-render-test",
  "mln-rs-style",
  "mln-rs-wire",
- "parking_lot",
- "tracing",
- "tracing-subscriber",
 ]
 
 [[package]]
@@ -2976,7 +2961,6 @@ dependencies = [
  "objc2-quartz-core 0.3.2",
  "parking_lot",
  "raw-window-metal",
- "tracing",
 ]
 
 [[package]]
@@ -3132,7 +3116,6 @@ dependencies = [
  "ohos-window-sys",
  "parking_lot",
  "pollster",
- "tracing",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "wgpu",
@@ -3200,8 +3183,6 @@ dependencies = [
  "rstest",
  "smallvec",
  "thiserror 2.0.24",
- "tracing",
- "tracing-subscriber",
  "trybuild",
  "unicode-properties",
  "wasm-bindgen",
@@ -3258,7 +3239,6 @@ dependencies = [
  "parking_lot",
  "spirv",
  "tempfile",
- "tracing",
  "windows",
 ]
 
@@ -3276,8 +3256,6 @@ dependencies = [
  "mln-rs-webgpu",
  "serde",
  "serde_json",
- "tracing",
- "tracing-log",
  "tsify",
  "wasm-bindgen",
  "wasm-bindgen-futures",
@@ -3300,7 +3278,6 @@ version = "0.0.28"
 dependencies = [
  "js-sys",
  "mln-rs-gfx",
- "tracing",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
@@ -3316,7 +3293,6 @@ dependencies = [
  "mln-rs-style",
  "parking_lot",
  "pollster",
- "tracing",
  "wgpu",
 ]
 

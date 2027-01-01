@@ -12,11 +12,6 @@
 //! generic over each backend's part, in [`ring`]. What each program reads, and
 //! the text it compiles from, is in `shaders::program`; the renderer
 //! declares the programs.
-//!
-//! gfx and the backends log through `tracing`, as the rest of the library
-//! does, under targets that name the event: `<crate>::render` for
-//! devices, frames and presenting, and `<crate>::graphics_backend` for the
-//! calls of a graphics API's platform layer, such as EGL's or WGL's.
 
 #![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #![cfg_attr(not(test), warn(clippy::unreachable, clippy::print_stdout, clippy::print_stderr))]
@@ -54,11 +49,6 @@ pub mod window;
 
 pub use backend::PowerPreference;
 pub use color_mode::{ColorMode, Rgba};
-/// The `tracing` targets of this crate's events (see the crate docs).
-mod log_target {
-    pub(crate) const RENDER: &str = "mln_gfx::render";
-}
-
 pub use cull_face_mode::CullFaceMode;
 pub use depth_mode::DepthMode;
 pub use draw_mode::DrawMode;

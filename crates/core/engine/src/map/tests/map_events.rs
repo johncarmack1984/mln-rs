@@ -88,7 +88,7 @@ fn a_style_load_applies_in_the_call_that_loads_it() {
 
     let events = map.drain_events();
     let loading = events.iter().position(|event| matches!(event, MapEvent::LoadingStarted));
-    let loaded = events.iter().position(|event| matches!(event, MapEvent::StyleLoaded));
+    let loaded = events.iter().position(|event| matches!(event, MapEvent::StyleLoaded { .. }));
     assert!(loading.is_some() && loading < loaded, "{events:?}");
 
     // Only the first style moves the camera.

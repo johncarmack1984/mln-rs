@@ -13,8 +13,6 @@ use std::time::{Duration, Instant};
 
 use parking_lot::{Condvar, Mutex, MutexGuard};
 
-use crate::log_target;
-
 /// A save, which may run on the saver's thread.
 pub(crate) type Job = Arc<dyn Fn() + Send + Sync>;
 
@@ -56,10 +54,7 @@ impl Saver {
             .spawn(move || run(&thread_shared))
         {
             Ok(_) => Some(Saver { shared }),
-            Err(error) => {
-                tracing::warn!(target: log_target::RENDER, %error, "no thread to save pipeline caches on");
-                None
-            }
+            Err(_error) => None,
         }
     }
 
@@ -130,13 +125,10 @@ fn run(shared: &Shared) {
     }
 }
 
-/// Runs `job` without the lock. A job that panics is logged, and the saver
+/// Runs `job` without the lock. A job that panics is caught, and the saver
 /// goes on.
 fn run_job(state: &mut MutexGuard<'_, State>, job: &Job) {
-    let finished = MutexGuard::unlocked(state, || std::panic::catch_unwind(AssertUnwindSafe(|| job())));
-    if finished.is_err() {
-        tracing::error!(target: log_target::RENDER, "saving a pipeline cache panicked");
-    }
+    let _ = MutexGuard::unlocked(state, || std::panic::catch_unwind(AssertUnwindSafe(|| job())));
 }
 
 #[cfg(test)]

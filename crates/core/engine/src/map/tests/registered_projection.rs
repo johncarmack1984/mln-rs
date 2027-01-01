@@ -14,7 +14,6 @@ use crate::exec::queue::Queue;
 use crate::geo::{ScreenCoordinate, world_size};
 use crate::map::{Map, MapOptions};
 use crate::storage::stub_file_source::{ResponseType, StubFileSource};
-use crate::tests::log_capture::LogCapture;
 use crate::tests::{crs, registry_builder};
 
 /// A map of `size` pixels square whose registry has the built-in projections
@@ -131,10 +130,9 @@ fn a_style_draws_in_the_registered_projection_it_names() {
 }
 
 /// A style that names a projection the registry doesn't have draws in
-/// Mercator, and the map warns once.
+/// Mercator.
 #[test]
-fn an_unregistered_projection_draws_mercator_with_a_warning() {
-    let log = LogCapture::new();
+fn an_unregistered_projection_draws_mercator() {
     let run_loop = Queue::<()>::new();
     let mut map = map(512, Vec::new(), &run_loop);
     map.load_style_json(&style("test:unknown", [10.0, 60.0], 3.0));
@@ -142,14 +140,6 @@ fn an_unregistered_projection_draws_mercator_with_a_warning() {
     let view = map.transform_state().view();
     assert!(view.world().wraps());
     assert_abs_diff_eq!(60.0, view.center(WrapMode::Unwrapped).latitude(), epsilon = 1e-9);
-    assert_eq!(
-        1,
-        log.count(
-            tracing::Level::WARN,
-            "mln_engine::general",
-            "The style's projection isn't registered: the map draws in Mercator name=test:unknown"
-        )
-    );
 }
 
 /// The map finds a projection in its own registry, and the projection keeps

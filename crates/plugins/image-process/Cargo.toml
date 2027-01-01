@@ -32,10 +32,7 @@ approx.workspace = true
 mln_builtins = { workspace = true, default-features = true }
 mln_engine = { workspace = true, features = ["testing"] }
 mln_style.workspace = true
-parking_lot.workspace = true
 render_test.workspace = true
-tracing.workspace = true
-tracing-subscriber.workspace = true
 
 [lints]
 workspace = true

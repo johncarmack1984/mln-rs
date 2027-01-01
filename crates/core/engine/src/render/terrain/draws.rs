@@ -25,7 +25,6 @@ use crate::draw::store::IndexBuffer;
 use crate::draw::vertex_attribute::{SharedAttribute, Uniforms, VertexAttributeArray};
 use crate::draw::vertices::VertexBuffer;
 use crate::layer::layer_drawing::TileMap;
-use crate::log_target;
 use crate::render::light::GroundLight;
 use crate::render::paint_parameters::PaintParameters;
 use crate::render::shadow::{FrameShadow, SHADOWS_DEFINE};
@@ -495,10 +494,7 @@ impl TerrainDraws {
             }
             check = context.shader(gpu, &active).map(|_| ());
         }
-        if let Err(error) = check {
-            if !self.failed {
-                tracing::warn!(target: log_target::RENDER, error = %error, "Terrain draws nothing on this backend");
-            }
+        if check.is_err() {
             self.failed = true;
             return None;
         }

@@ -22,9 +22,9 @@ use parking_lot::Mutex;
 use wasm_bindgen::prelude::*;
 
 use super::{frames, tile_worker};
+use crate::Registry;
 use crate::worker::job::JobId;
 use crate::worker::worker_codec::{Encoded, RemoteWorkers, ReplySink, WorkerInstances, read_job_id, read_reply_header};
-use crate::{Registry, log_target};
 
 /// A standalone WebAssembly plugin to instantiate in each tile worker Web
 /// Worker connected by a runtime.
@@ -159,10 +159,9 @@ fn get_u32(object: &JsValue, key: &str) -> Option<u32> {
     tile_worker::js_u32(&value)
 }
 
-/// What a map's sessions deliver replies and fatal reports to.
+/// What a map's sessions deliver replies and lost-worker reports to.
 struct Handlers {
     sink: ReplySink,
-    on_fatal: Box<dyn Fn(usize, JsValue)>,
 }
 
 impl Handlers {
@@ -241,11 +240,6 @@ impl WorkerHandle {
                 return;
             };
             let Some(replies) = frames::read(&batch, true) else {
-                tracing::error!(
-                    target: log_target::GENERAL,
-                    instance = session.instance,
-                    "A tile worker sent a malformed batch of replies"
-                );
                 session.lose();
                 return;
             };
@@ -265,12 +259,11 @@ impl WorkerHandle {
             }
             return;
         }
-        if let Some(message) = get_prop(data, "setupError") {
+        if get_prop(data, "setupError").is_some() {
             if let Some(session_id) = get_u32(data, "session") {
                 let session = self.sessions.lock().get(&session_id).and_then(Weak::upgrade);
                 if let Some(session) = session {
                     session.allow_respawn.set(false);
-                    (session.handlers.on_fatal)(session.instance, message);
                     session.lose();
                 }
             }
@@ -287,10 +280,8 @@ impl WorkerHandle {
                         Some(tile) => format!("tile {tile}: {error_text}"),
                         None => error_text.clone(),
                     };
-                    (session.handlers.on_fatal)(session.instance, JsValue::from_str(&detail));
                     session.lose_on_job(job_id, detail);
                 } else {
-                    (session.handlers.on_fatal)(session.instance, message.clone());
                     session.lose();
                 }
             }
@@ -434,7 +425,6 @@ struct SessionInstances {
     group: Rc<WorkerGroup>,
     registry_steps: Option<Rc<[WebWorkerRegistryStep]>>,
     handlers: Rc<Handlers>,
-    on_respawn_error: Box<dyn Fn(usize, String)>,
 }
 
 impl WorkerInstances for SessionInstances {
@@ -449,8 +439,7 @@ impl WorkerInstances for SessionInstances {
             return;
         };
         let message = js_sys::Array::of2(&JsValue::from(session.id), &frame);
-        if let Err(error) = frames::post_worker(&session.worker.worker, &message, &transfer) {
-            tracing::error!(target: log_target::GENERAL, instance, error = ?error, "Posting to a tile worker failed");
+        if frames::post_worker(&session.worker.worker, &message, &transfer).is_err() {
             // Its jobs, which it never gets, go to another.
             session.lose();
         }
@@ -467,25 +456,17 @@ impl WorkerInstances for SessionInstances {
         // Mark the initiating session as handling loss so `replace_if_current`
         // only notifies sibling maps sharing the retired worker.
         current.lost.set(true);
-        let worker = match self.group.replace_if_current(instance, &current.worker) {
-            Ok(worker) => worker,
-            Err(error) => {
-                (self.on_respawn_error)(instance, error);
-                return false;
-            }
+        let Ok(worker) = self.group.replace_if_current(instance, &current.worker) else {
+            return false;
         };
-        let next = match Session::open(
+        let Ok(next) = Session::open(
             instance,
             &worker,
             self.registry_steps.as_deref(),
             self.group.data_cache_bytes,
             &self.handlers,
-        ) {
-            Ok(session) => session,
-            Err(error) => {
-                (self.on_respawn_error)(instance, error);
-                return false;
-            }
+        ) else {
+            return false;
         };
         if let Some(slot) = self.sessions.get_mut(instance) {
             slot.disconnect();
@@ -640,22 +621,9 @@ pub fn ensure_workers(timeout_ms: Option<u32>) -> js_sys::Promise {
                     && let Some(worker) = weak_worker.upgrade()
                     && group.is_current(instance, &worker)
                     && worker.has_live_sessions()
+                    && group.replace_if_current(instance, &worker).is_err()
                 {
-                    tracing::warn!(
-                        target: log_target::GENERAL,
-                        instance,
-                        timeout_ms,
-                        "A tile worker did not answer a liveness ping; restarting it"
-                    );
-                    if let Err(error) = group.replace_if_current(instance, &worker) {
-                        tracing::error!(
-                            target: log_target::GENERAL,
-                            instance,
-                            error = %error,
-                            "No tile worker took a lost one's place"
-                        );
-                        worker.lose_all();
-                    }
+                    worker.lose_all();
                 }
                 Ok(JsValue::UNDEFINED)
             }))
@@ -786,8 +754,6 @@ fn registry_steps_array(steps: &[WebWorkerRegistryStep]) -> js_sys::Array {
 pub(super) fn connect_workers(
     registry: Arc<Registry>,
     registry_steps: Option<Rc<[WebWorkerRegistryStep]>>,
-    on_fatal: impl Fn(usize, JsValue) + 'static,
-    on_respawn_error: impl Fn(usize, String) + 'static,
 ) -> Result<RemoteWorkers, String> {
     let (existing, count, spawn, data_cache_bytes) = with_pool(|pool| {
         (pool.workers.as_ref().and_then(Weak::upgrade), pool.count, pool.spawn.clone(), pool.data_cache_bytes)
@@ -824,7 +790,7 @@ pub(super) fn connect_workers(
     }
     watch_visibility();
     Ok(RemoteWorkers::new(registry, move |sink| {
-        let handlers = Rc::new(Handlers { sink, on_fatal: Box::new(on_fatal) });
+        let handlers = Rc::new(Handlers { sink });
         let sessions = opened
             .into_iter()
             .enumerate()
@@ -841,12 +807,6 @@ pub(super) fn connect_workers(
                 session
             })
             .collect();
-        Box::new(SessionInstances {
-            sessions,
-            group,
-            registry_steps,
-            handlers,
-            on_respawn_error: Box::new(on_respawn_error),
-        })
+        Box::new(SessionInstances { sessions, group, registry_steps, handlers })
     }))
 }

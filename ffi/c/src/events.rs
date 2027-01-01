@@ -26,17 +26,18 @@ use crate::generated::types::{
     MLN_RUNTIME_EVENT_PAYLOAD_NONE, MLN_RUNTIME_EVENT_PAYLOAD_OFFLINE_REGION_RESPONSE_ERROR,
     MLN_RUNTIME_EVENT_PAYLOAD_OFFLINE_REGION_STATUS, MLN_RUNTIME_EVENT_PAYLOAD_RENDER_FRAME,
     MLN_RUNTIME_EVENT_PAYLOAD_SOURCE_CHANGED, MLN_RUNTIME_EVENT_PAYLOAD_SPRITE, MLN_RUNTIME_EVENT_PAYLOAD_STYLE_IMAGE,
-    MLN_RUNTIME_EVENT_PAYLOAD_TILE_ACTION, MLN_RUNTIME_EVENT_SOURCE_MAP, MLN_RUNTIME_EVENT_SOURCE_RUNTIME,
-    MLN_TILE_OPERATION_CANCELLED, MLN_TILE_OPERATION_END_PARSE, MLN_TILE_OPERATION_ERROR,
-    MLN_TILE_OPERATION_LOAD_FROM_CACHE, MLN_TILE_OPERATION_LOAD_FROM_NETWORK, MLN_TILE_OPERATION_REQUESTED_FROM_CACHE,
-    MLN_TILE_OPERATION_REQUESTED_FROM_NETWORK, MLN_TILE_OPERATION_START_PARSE, mln_buffer_view, mln_camera_change_mode,
-    mln_camera_change_source, mln_event_batch_view, mln_offline_region_status, mln_rendering_stats,
-    mln_resource_error_reason, mln_runtime_event, mln_runtime_event_camera_change, mln_runtime_event_camera_motion,
-    mln_runtime_event_camera_notch, mln_runtime_event_glyphs, mln_runtime_event_loading_failed,
-    mln_runtime_event_offline_region_response_error, mln_runtime_event_offline_region_status,
-    mln_runtime_event_payload, mln_runtime_event_payload_type, mln_runtime_event_render_frame,
-    mln_runtime_event_source_changed, mln_runtime_event_sprite, mln_runtime_event_style_image,
-    mln_runtime_event_tile_action, mln_tile_id, mln_tile_operation,
+    MLN_RUNTIME_EVENT_PAYLOAD_STYLE_LOADED, MLN_RUNTIME_EVENT_PAYLOAD_TILE_ACTION, MLN_RUNTIME_EVENT_SOURCE_MAP,
+    MLN_RUNTIME_EVENT_SOURCE_RUNTIME, MLN_TILE_OPERATION_CANCELLED, MLN_TILE_OPERATION_END_PARSE,
+    MLN_TILE_OPERATION_ERROR, MLN_TILE_OPERATION_LOAD_FROM_CACHE, MLN_TILE_OPERATION_LOAD_FROM_NETWORK,
+    MLN_TILE_OPERATION_REQUESTED_FROM_CACHE, MLN_TILE_OPERATION_REQUESTED_FROM_NETWORK, MLN_TILE_OPERATION_START_PARSE,
+    mln_buffer_view, mln_camera_change_mode, mln_camera_change_source, mln_event_batch_view, mln_offline_region_status,
+    mln_rendering_stats, mln_resource_error_reason, mln_runtime_event, mln_runtime_event_camera_change,
+    mln_runtime_event_camera_motion, mln_runtime_event_camera_notch, mln_runtime_event_glyphs,
+    mln_runtime_event_loading_failed, mln_runtime_event_offline_region_response_error,
+    mln_runtime_event_offline_region_status, mln_runtime_event_payload, mln_runtime_event_payload_type,
+    mln_runtime_event_render_frame, mln_runtime_event_source_changed, mln_runtime_event_sprite,
+    mln_runtime_event_style_image, mln_runtime_event_style_loaded, mln_runtime_event_tile_action, mln_tile_id,
+    mln_tile_operation,
 };
 
 /// Events as C structs, with the text they lend. The structs point into
@@ -209,7 +210,7 @@ fn map_payload<'a>(
             payload.style_image = mln_runtime_event_style_image { image_id: builder.text(id) };
             (MLN_RUNTIME_EVENT_PAYLOAD_STYLE_IMAGE, None)
         }
-        MapEvent::TileAction { op, id, source_id } => {
+        MapEvent::TileAction { op, id, source_id, error } => {
             payload.tile_action = mln_runtime_event_tile_action {
                 source_id: builder.text(source_id),
                 operation: tile_operation(*op),
@@ -220,7 +221,7 @@ fn map_payload<'a>(
                     canonical_y: id.canonical.y,
                 },
             };
-            (MLN_RUNTIME_EVENT_PAYLOAD_TILE_ACTION, None)
+            (MLN_RUNTIME_EVENT_PAYLOAD_TILE_ACTION, error.as_ref().map(mln_style::error::Error::message))
         }
         MapEvent::SourceChanged { source_id } => {
             payload.source_changed = mln_runtime_event_source_changed { source_id: builder.text(source_id) };
@@ -242,8 +243,11 @@ fn map_payload<'a>(
             payload.sprite = self::sprite(sprite.as_ref(), builder);
             (MLN_RUNTIME_EVENT_PAYLOAD_SPRITE, Some(error.message()))
         }
-        MapEvent::StyleLoaded
-        | MapEvent::LoadingStarted
+        MapEvent::StyleLoaded { warning_count } => {
+            payload.style_loaded = mln_runtime_event_style_loaded { warning_count: *warning_count };
+            (MLN_RUNTIME_EVENT_PAYLOAD_STYLE_LOADED, None)
+        }
+        MapEvent::LoadingStarted
         | MapEvent::LoadingFinished
         | MapEvent::Idle
         | MapEvent::RenderFrameStarted
@@ -398,6 +402,7 @@ mod tests {
                     op: TileOperation::EndParse,
                     id: DataTileID::try_new(4, CanonicalTileID::new(3, 1, 2)).unwrap(),
                     source_id: "tiles".into(),
+                    error: None,
                 }),
             ),
             event(
@@ -532,6 +537,40 @@ mod tests {
             assert_eq!((frame.mode, frame.needs_repaint), (MLN_RENDER_MODE_FULL, true));
             assert_eq!((frame.stats.frame_count, frame.stats.total_draw_call_count), (3_000_000_000, 5_000_000_000));
             assert_eq!(frame.stats.encoding_time_ms, 500.0);
+        });
+    }
+
+    #[test]
+    fn style_loaded_and_tile_error_carry_their_payloads() {
+        use crate::generated::types::MLN_RUNTIME_EVENT_MAP_STYLE_LOADED;
+
+        let events = [
+            event(
+                EventSource::Map { id: MapId(1), generation: 4 },
+                RuntimeEventKind::Map(MapEvent::StyleLoaded { warning_count: 3 }),
+            ),
+            event(
+                EventSource::Map { id: MapId(1), generation: 4 },
+                RuntimeEventKind::Map(MapEvent::TileAction {
+                    op: TileOperation::Error,
+                    id: DataTileID::try_new(1, CanonicalTileID::new(1, 0, 0)).unwrap(),
+                    source_id: "src".into(),
+                    error: Some(mln_style::error::Error::failed("tile decode failed")),
+                }),
+            ),
+        ];
+        EventBatch::new(&events, 99, |id| 10 + id.0).lend(|view| {
+            // SAFETY: the batch's two events.
+            let events = unsafe { core::slice::from_raw_parts(view.events, view.event_count) };
+            let [loaded, tile_err] = events else { unreachable!() };
+
+            assert_eq!(loaded.type_, MLN_RUNTIME_EVENT_MAP_STYLE_LOADED);
+            assert_eq!(loaded.payload_type, MLN_RUNTIME_EVENT_PAYLOAD_STYLE_LOADED);
+            // SAFETY: active union variant.
+            assert_eq!(unsafe { loaded.payload.style_loaded }.warning_count, 3);
+
+            assert_eq!(tile_err.type_, MLN_RUNTIME_EVENT_MAP_TILE_ACTION);
+            assert_eq!(text(tile_err.message), ("tile decode failed".to_owned(), true));
         });
     }
 }

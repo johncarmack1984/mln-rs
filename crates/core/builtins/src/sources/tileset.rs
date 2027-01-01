@@ -118,7 +118,10 @@ fn describe<K: TilesetKind>(options: &TilesetSourceOptions, data: Option<Data>, 
         None => Err("unexpectedly empty TileJSON".to_owned()),
         Some(data) => options.tileset_with_tilejson(&data, K::INFO.layer_kind),
     };
-    respond(tileset.map(Some).map_err(Error::failed));
+    respond(match tileset {
+        Ok(tileset) => Ok(Some(tileset)),
+        Err(error) => Err(Error::failed(error)),
+    });
 }
 
 fn offline<K: TilesetTilesKind>(source: &SourceData<TilesetSourceType<K>>) -> OfflineResources {
@@ -180,8 +183,9 @@ enum VectorTileEncoding {
 
 impl VectorTileEncoding {
     /// `data`, whose features take their ids from the properties that
-    /// `promote_id` names. `None` when the codec feature is disabled.
-    fn decode(self, data: Data, promote_id: Option<&Arc<PromoteId>>) -> Option<TileData> {
+    /// `promote_id` names. Returns an unsupported error when the codec feature
+    /// is disabled.
+    fn decode(self, data: Data, promote_id: Option<&Arc<PromoteId>>) -> Result<TileData, Error> {
         let promote_id = promote_id.cloned();
         match self {
             VectorTileEncoding::Mvt => TileData::from_mvt(data, promote_id),
@@ -639,8 +643,11 @@ impl TilesetData {
         let (payload, held) = match res.data().cloned() {
             Some(data) => match tiles {
                 Tiles::Vector => match self.decode(cx.id(), url, data, network.then(|| Fetched::of(res))) {
-                    Some((data, held)) => (Some(TilePayload::Geometry(data)), held),
-                    None => (None, None),
+                    Ok((data, held)) => (Some(TilePayload::Geometry(data)), held),
+                    Err(error) => {
+                        cx.fail(error);
+                        return None;
+                    }
                 },
                 Tiles::Raster | Tiles::Dem => (Some(TilePayload::Image(data)), None),
             },
@@ -660,20 +667,20 @@ impl TilesetData {
         url: &str,
         data: Data,
         fetched: Option<Fetched>,
-    ) -> Option<(TileData, Option<Arc<Ancestor>>)> {
+    ) -> Result<(TileData, Option<Arc<Ancestor>>), Error> {
         let loaded = loaded_tile(&self.tileset, id);
         let (encoding, promote_id) = (self.encoding, self.promote_id.as_ref());
         let decode = |data| encoding.decode(data, promote_id);
         match Cut::of(&id.canonical, self.tileset.zoom_range.max) {
             Some(cut) => {
                 let ancestor = self.ancestors.get(loaded, url, data, decode, fetched)?;
-                Some((TileData::Cut(Arc::new(CutData::new(ancestor, cut))), None))
+                Ok((TileData::Cut(Arc::new(CutData::new(ancestor, cut))), None))
             }
             None if loaded.z == self.tileset.zoom_range.max => {
                 let ancestor = self.ancestors.get(loaded, url, data, decode, fetched)?;
-                Some((ancestor.data().clone(), Some(ancestor)))
+                Ok((ancestor.data().clone(), Some(ancestor)))
             }
-            None => Some((decode(data)?, None)),
+            None => Ok((decode(data)?, None)),
         }
     }
 
@@ -736,16 +743,16 @@ impl Ancestors {
         id: CanonicalTileID,
         url: &str,
         data: Data,
-        decode: impl FnOnce(Data) -> Option<TileData>,
+        decode: impl FnOnce(Data) -> Result<TileData, Error>,
         fetched: Option<Fetched>,
-    ) -> Option<Arc<Ancestor>> {
+    ) -> Result<Arc<Ancestor>, Error> {
         self.0.retain(|_, held| held.ancestor.strong_count() > 0);
         let ancestor = match self.0.get(&id).and_then(|held| held.ancestor.upgrade()) {
             Some(ancestor) if ancestor.data().encoded_bytes() == Some(data.as_slice()) => ancestor,
             _ => Arc::new(Ancestor::new(decode(data)?)),
         };
         self.0.insert(id, Held { ancestor: Arc::downgrade(&ancestor), url: url.to_owned(), fetched });
-        Some(ancestor)
+        Ok(ancestor)
     }
 
     /// Ancestor `id`, if it is held, its data came from `url`, and its data

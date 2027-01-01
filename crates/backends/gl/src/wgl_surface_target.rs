@@ -22,7 +22,7 @@ use crate::frame_image::{FrameImports, default_framebuffer};
 use crate::gpu::GlGpu;
 use crate::overlay::{self, Overlay};
 use crate::renderer_backend::{PlatformContext, RendererBackend};
-use crate::{log_target, wgl};
+use crate::wgl;
 
 /// The window's context, current on the window's device context, which the
 /// backend's platform context owns.
@@ -77,15 +77,11 @@ struct WindowContext(WglWindow);
 
 impl PlatformContext for WindowContext {
     fn make_current(&mut self) {
-        if let Err(e) = self.0.make_current() {
-            tracing::error!(target: log_target::GRAPHICS_BACKEND, error = %e, "Switching OpenGL context failed");
-        }
+        let _ = self.0.make_current();
     }
 
     fn done_current(&mut self) {
-        if let Err(e) = wgl::make_current(std::ptr::null_mut(), std::ptr::null_mut()) {
-            tracing::error!(target: log_target::GRAPHICS_BACKEND, error = %e, "Removing OpenGL context failed");
-        }
+        let _ = wgl::make_current(std::ptr::null_mut(), std::ptr::null_mut());
     }
 }
 
@@ -192,7 +188,6 @@ impl FrameTarget for SurfaceTarget {
         };
         if let Err(error) = gpu.flush(Wait::No) {
             self.image.release(gpu);
-            tracing::error!(target: log_target::RENDER, error = %error, "Submitting a window's frame failed");
             return Err(Error::failed(format!("Submitting a window's frame failed: {error}")));
         }
         let mut current = gpu.enter();
@@ -202,7 +197,6 @@ impl FrameTarget for SurfaceTarget {
         }
         self.image.release(gpu);
         if let Err(e) = wgl::swap_buffers(self.dc) {
-            tracing::error!(target: log_target::GRAPHICS_BACKEND, error = %e, "Swapping the WGL buffers failed");
             return Err(Error::failed(format!("Swapping the WGL buffers failed: {e}")));
         }
         Ok(Handoff::Presented)

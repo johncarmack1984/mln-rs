@@ -424,11 +424,6 @@ pub fn sanitize_headers(headers: HttpHeaders) -> HttpHeaders {
     let mut sanitized: HttpHeaders = Vec::with_capacity(headers.len());
     for (name, value) in headers {
         if is_managed_http_header(&name) {
-            tracing::warn!(
-                target: crate::log_target::HTTP_REQUEST,
-                name = %name,
-                "A resource transform can't set a managed header"
-            );
             continue;
         }
         match sanitized.iter_mut().find(|(existing, _)| existing.eq_ignore_ascii_case(&name)) {

@@ -1,5 +1,4 @@
 // The GPU and command queue that Metal renderers share.
-
 use std::ffi::c_void;
 use std::sync::{Arc, OnceLock};
 
@@ -8,7 +7,7 @@ use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_metal::{MTLCommandQueue, MTLCreateSystemDefaultDevice, MTLDevice};
 
-use crate::{Id, log_target};
+use crate::Id;
 
 /// A Metal device and the command queue that renderers on any thread
 /// submit to: the library's, or the host's. Clones share them.
@@ -84,7 +83,6 @@ impl Device {
     /// The library's device on `device`, with a command queue of its own.
     fn library(device: Id<dyn MTLDevice>) -> Result<Device, Error> {
         let queue = device.newCommandQueue().ok_or_else(|| Error::failed("Failed to create a Metal command queue"))?;
-        tracing::info!(target: log_target::RENDER, device = %device.name(), "graphics device uses a Metal device");
         Ok(Device { device, queue, host_queue: false, export_kinds: Arc::default(), lost: Arc::default() })
     }
 

@@ -43,7 +43,6 @@ use windows::core::{GUID, HRESULT, IUnknown, Interface};
 use crate::custom_layer::CustomLayerPass;
 use crate::device::Device;
 use crate::gpu::D3d12Gpu;
-use crate::log_target;
 use crate::renderer_backend::RendererBackend;
 
 /// The swap chain's buffers: one that the display shows, one that waits to
@@ -411,7 +410,6 @@ impl SurfaceTarget {
             lent.and(ended)
         });
         if let Err(error) = drawn {
-            tracing::error!(target: log_target::RENDER, error = %error, "Drawing the overlay failed");
             return Err(Error::failed(format!("Drawing the overlay failed: {error}")));
         }
         Ok(())
@@ -462,8 +460,7 @@ impl FrameTarget for SurfaceTarget {
         {
             return None;
         }
-        if let Err(error) = self.buffers(gpu) {
-            tracing::error!(target: log_target::RENDER, error = %error.message(), "Making the swap chain's buffers failed");
+        if self.buffers(gpu).is_err() {
             return None;
         }
         if !self.wait_turn() {
@@ -491,7 +488,6 @@ impl FrameTarget for SurfaceTarget {
         };
         let overlay = self.draw_overlay(gpu, image.color, image.size);
         if let Err(error) = gpu.flush(Wait::No) {
-            tracing::error!(target: log_target::RENDER, error = %error, "Submitting the frame failed");
             return Err(overlay
                 .err()
                 .unwrap_or_else(|| Error::failed(format!("Submitting the frame failed: {error}"))));
@@ -508,7 +504,6 @@ impl FrameTarget for SurfaceTarget {
                     .device
                     .removed_reason()
                     .unwrap_or_else(|| windows::core::Error::from_hresult(result).to_string());
-                tracing::error!(target: log_target::RENDER, error = %reason, "Presenting failed");
                 Err(Error::failed(format!("Presenting failed: {reason}")))
             }
         };

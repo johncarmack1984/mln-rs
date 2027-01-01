@@ -50,11 +50,11 @@ lacks '^(mln-rs-webgpu|mln-rs-wgpu|wgpu) ' -p mln-rs-web --no-default-features -
 # release builds); `mln-rs-c` below still forbids `png` outright.
 lacks '^(image-webp|harfrust|skrifa|ab_glyph_rasterizer|wuff) ' -p mln-rs-web --edges normal
 lacks '^icu_' -p mln-rs-web --edges normal
-lacks '^tracing-subscriber ' -p mln-rs-web --edges normal
+lacks '^(tracing|tracing-core|tracing-log|tracing-subscriber) ' -p mln-rs-web --edges normal
 for backend in webgpu gl; do
     for features in "$backend" "$backend,mvt,pmtiles,spatial-expressions,locale,mlt,layers,video,plugins"; do
         cargo clippy --target wasm32-unknown-unknown -p mln-rs-c --no-default-features --features "$features"
-        lacks '^(rusqlite|icu_|i_overlay|png|image-webp|harfrust|skrifa|ab_glyph_rasterizer|wuff) ' -p mln-rs-c --no-default-features --features "$features" --edges normal
+        lacks '^(rusqlite|icu_|i_overlay|png|image-webp|harfrust|skrifa|ab_glyph_rasterizer|wuff|tracing|tracing-core|tracing-log) ' -p mln-rs-c --no-default-features --features "$features" --edges normal
         lacks '^cc ' -p mln-rs-c --no-default-features --features "$features" --edges normal,build
     done
 done

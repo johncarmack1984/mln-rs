@@ -83,7 +83,7 @@ For the prebuilt `c-web` `.wasm` package:
 - Name a function `mln_<owner>_<verb>[_<noun>]`, where the owner is the type of
   its first parameter: `mln_map_get_style_layer_json` takes an `mln_map`. A
   function without a handle parameter starts with its subsystem instead:
-  `mln_log_set_callback`.
+  `mln_network_set_mode`.
 - Use `get_` for a function that reads one value, `list_` for one that reads all
   of them, and `is_` for a predicate.
 - Name a bitmask enum `mln_<x>_flag`, and the type that holds a set of its bits
@@ -293,17 +293,17 @@ library queues each call, and the callback runs when the caller dispatches the
 queue, on a thread the caller chooses.
 
 ```c
-typedef struct mln_log_handler {
+typedef struct mln_runtime_event_handler {
   uint32_t size;
-  mln_log_callback callback;
+  mln_runtime_event_callback callback;
   void* user_data;
   mln_user_data_release release_user_data;
   mln_delivery_queue queue;
-  mln_log_severity_flags platform_severities;
-} mln_log_handler;
+} mln_runtime_event_handler;
 
-mln_status mln_log_set_callback(
-  const mln_log_handler* handler, mln_diagnostic* out_diagnostic
+mln_status mln_runtime_set_event_handler(
+  mln_runtime runtime, const mln_runtime_event_handler* handler,
+  const mln_completion* completion, mln_diagnostic* out_diagnostic
 );
 ```
 

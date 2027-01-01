@@ -19,6 +19,7 @@ use mln_style::time::Instant;
 use mln_style::{Source, Style};
 
 pub(crate) use self::draws::{MapPasses, PassCutoffs, step_opaque_cutoff};
+use crate::Registry;
 use crate::camera::View;
 use crate::draw::context::Context;
 use crate::draw::projection::TileProjections;
@@ -50,7 +51,6 @@ use crate::tile_store::store::{StoreEvent, TileStore};
 use crate::worker::job::SourceKey;
 use crate::worker::tile_workers::PoolWorkers;
 use crate::worker::worker_codec::RemoteWorkers;
-use crate::{Registry, log_target};
 
 /// The jobs in flight per thread of the pool.
 const JOBS_PER_THREAD: usize = 2;
@@ -769,14 +769,7 @@ impl RenderOrchestrator {
         for event in self.tile_store.take_events() {
             match event {
                 StoreEvent::Changed => self.events.push(RendererEvent::Invalidate),
-                StoreEvent::Error { source, tile, error } => {
-                    tracing::error!(
-                        target: log_target::STYLE,
-                        tile = %tile,
-                        source_id = %source,
-                        error = %error,
-                        "Failed to load a tile"
-                    );
+                StoreEvent::Error { error } => {
                     self.events.push(RendererEvent::ResourceError(error));
                     // A failed tile is done loading, and its parents or
                     // children may stand in for it, as when it changes: a
@@ -786,8 +779,8 @@ impl RenderOrchestrator {
                     // again.
                     self.events.push(RendererEvent::Invalidate);
                 }
-                StoreEvent::Action { op, tile, source } => {
-                    self.events.push(RendererEvent::TileAction { op, id: tile, source_id: source });
+                StoreEvent::Action { op, tile, source, error } => {
+                    self.events.push(RendererEvent::TileAction { op, id: tile, source_id: source, error });
                 }
             }
         }
@@ -831,13 +824,6 @@ impl RenderOrchestrator {
     #[cfg(test)]
     pub(crate) fn layer_evaluated(&self, id: &str) -> Option<&Arc<dyn ErasedEvaluatedLayer>> {
         self.layers.iter().find(|layer| layer.id() == id).map(|layer| &layer.base().evaluated_properties)
-    }
-
-    pub(crate) fn dump_debug_logs(&self) {
-        for source in self.render_sources.iter().flatten() {
-            source.dump_debug_logs();
-        }
-        self.tile_store.dump_debug_logs();
     }
 
     pub(crate) fn set_feature_state(

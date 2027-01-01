@@ -139,7 +139,6 @@ glam.workspace = true
 hashlink.workspace = true
 httpdate.workspace = true
 harfrust = { workspace = true, optional = true }
-tracing.workspace = true
 mln_gfx.workspace = true
 mln_plugin.workspace = true
 mln_style = { package = "mln-rs-style", path = "../style", version = "=0.0.28", default-features = false }
@@ -312,7 +311,6 @@ httpmock.workspace = true
 proptest.workspace = true
 rstest.workspace = true
 tempfile.workspace = true
-tracing-subscriber.workspace = true
 
 # mlt-core's encoder needs fsst-rs, which doesn't build for 32-bit x86.
 # TODO: a plain dev-dependency again, without the tests' `target_arch = "x86"`

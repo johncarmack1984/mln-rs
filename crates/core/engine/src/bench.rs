@@ -44,7 +44,7 @@ use crate::tile::{DataTileID, OverscaledTileID, TileData, UnwrappedTileID};
 use crate::tile_store::contents::LayoutResult;
 use crate::tile_store::store::TileStore;
 use crate::worker::job::{
-    DataInput, DataKey, Job, JobId, JobResult, JobTimes, LayoutJob, Reply, Run, SourceKey, SourceStyle, TileKey,
+    DataInput, DataKey, Job, JobId, JobResult, LayoutJob, Reply, Run, SourceKey, SourceStyle, TileKey,
 };
 use crate::worker::tile_workers::InlineWorkers;
 use crate::worker::worker_codec::{MapCodec, WorkerCodec, read_job_id, read_reply_header};
@@ -429,8 +429,8 @@ impl Codec {
     /// Sends `reply` back: the worker encodes it, its arrays as payloads,
     /// and the map side decodes it.
     pub fn reply(&mut self, reply: &WorkerReply) -> Result<LaidOut, Error> {
-        let encoded = self.worker.encode_reply(&reply.0, &JobTimes::default());
-        let (_, _, body) =
+        let encoded = self.worker.encode_reply(&reply.0);
+        let (_, body) =
             read_reply_header(&encoded.bytes).ok_or_else(|| Error::failed("a reply frame without its header"))?;
         match self.map.decode_result(body, encoded.payloads) {
             JobResult::Laid(output) => {
@@ -496,11 +496,13 @@ mod region_worker {
             definition: &OfflineRegionDefinition,
             observer: Box<dyn OfflineRegionObserver>,
         ) -> Result<(), DatabaseError> {
-            let DatabaseWorker { db, downloads } = &mut self.worker;
-            let downloads =
-                downloads.as_mut().ok_or_else(|| DatabaseError::Failed("Offline downloads unavailable.".to_owned()))?;
-            let region = db.create_region(definition, &OfflineRegionMetadata::new())?;
-            let download = downloads.download(db, region.id)?;
+            let downloads = self
+                .worker
+                .downloads
+                .as_mut()
+                .ok_or_else(|| DatabaseError::Failed("Offline downloads unavailable.".to_owned()))?;
+            let region = self.worker.db.create_region(definition, &OfflineRegionMetadata::new())?;
+            let download = downloads.download(&mut self.worker.db, region.id)?;
             download.set_observer(Some(observer));
             download.set_state(OfflineRegionDownloadState::Active);
             Ok(())

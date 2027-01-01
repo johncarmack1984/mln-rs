@@ -15,7 +15,6 @@ use crate::expression::{EvaluationContext, Expr, Node};
 use crate::feature::geojson::GeoJson;
 use crate::feature::{Feature, GeometryCoordinates, GeometryTileFeature, Value as FeatureValue};
 use crate::geometry::{FeatureType, Point};
-use crate::log_target;
 use crate::sources::geojson::features_to_world;
 use crate::tile_id::CanonicalTileID;
 
@@ -384,10 +383,6 @@ impl Within {
         if geometry_type == FeatureType::Point || geometry_type == FeatureType::LineString {
             return feature_within_polygons(feature, canonical, params.world(), &self.geometries);
         }
-        tracing::warn!(
-            target: log_target::GENERAL,
-            "within expression currently only support Point/LineString geometry type."
-        );
 
         false
     }

@@ -552,7 +552,7 @@ impl RenderOrchestrator {
         if routes {
             for &index in &frame.layers {
                 let layer = &mut *self.layers[index as usize];
-                let route = self.shared.route(&self.routing, index as usize, layer);
+                let route = crate::render::shared_targets::SharedTargets::route(&self.routing, index as usize, layer);
                 layer.set_route(route);
             }
         }

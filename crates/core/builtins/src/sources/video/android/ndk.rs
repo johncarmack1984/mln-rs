@@ -623,7 +623,6 @@ impl Image {
         // SAFETY: borrowed buffer is live for this call.
         unsafe { (self.ndk.window.buffer_describe)(buffer.as_ptr(), &raw mut desc) };
         if crop != (0, 0, desc.width, desc.height) || (img_w, img_h) != (desc.width, desc.height) {
-            tracing::info!(target: crate::log_target::RENDER, ?crop, buffer_width = desc.width, buffer_height = desc.height, "Video frame crop differs from hardware buffer bounds; switching to CPU path");
             return Ok(None);
         }
         // SAFETY: acquires one owned reference to the live buffer.

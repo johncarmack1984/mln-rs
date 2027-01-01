@@ -82,7 +82,7 @@ impl<T> Resolver<T> {
     }
 
     fn deliver(&mut self, result: Result<T, Error>) {
-        let outcome = match std::mem::replace(&mut self.target, Target::Resolved) {
+        let _ = match std::mem::replace(&mut self.target, Target::Resolved) {
             Target::Callback(callback) => mln_engine::exec::panic::catch(move || callback(result)),
             Target::Discard(on_failure) => {
                 if let Err(error) = result {
@@ -93,9 +93,6 @@ impl<T> Resolver<T> {
             }
             Target::Resolved => Ok(()),
         };
-        if let Err(panic) = outcome {
-            tracing::error!(target: crate::log_target::GENERAL, error = %panic, "reply callback panicked");
-        }
     }
 }
 

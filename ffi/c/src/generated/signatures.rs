@@ -124,14 +124,6 @@ const _: unsafe extern "C" fn(
     *mut mln_diagnostic,
 ) -> mln_status = crate::base::mln_library_get_capabilities;
 const _: unsafe extern "C" fn(
-    mln_log_severity_flags,
-    *mut mln_diagnostic,
-) -> mln_status = crate::logging::mln_log_set_async_severity_mask;
-const _: unsafe extern "C" fn(
-    *const mln_log_handler,
-    *mut mln_diagnostic,
-) -> mln_status = crate::logging::mln_log_set_callback;
-const _: unsafe extern "C" fn(
     mln_map,
     bool,
     *mut mln_render_abandon_result,
@@ -379,6 +371,11 @@ const _: unsafe extern "C" fn(
     *const mln_completion,
     *mut mln_diagnostic,
 ) -> mln_status = crate::style::mln_map_list_style_sources;
+const _: unsafe extern "C" fn(
+    mln_map,
+    *const mln_completion,
+    *mut mln_diagnostic,
+) -> mln_status = crate::style::mln_map_list_style_warnings;
 const _: unsafe extern "C" fn(
     mln_map,
     mln_buffer_view,

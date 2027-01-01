@@ -36,7 +36,7 @@ use crate::tests::{OneTile, layer, png, style, tile_store};
 use crate::tile::{DataTileID, TileData};
 use crate::tile_store::contents::Contents;
 use crate::tile_store::inbox::{Inbox, InboxSender, TileEvent};
-use crate::worker::job::{DataInput, Job, JobId, JobResult, JobTimes, LayoutJob, Reply, Run};
+use crate::worker::job::{DataInput, Job, JobId, JobResult, LayoutJob, Reply, Run};
 use crate::worker::tile_workers::{InlineWorkers, Lane, PoolWorkers, ReplyBody, TileWorkers};
 use crate::worker::worker_codec::{Encoded, RemoteWorkers, ReplySink, TileWorkerHost, WorkerInstances};
 
@@ -61,12 +61,7 @@ impl Manual {
 
     pub(super) fn reply(&self, Reply { id, result }: Reply) {
         let inbox = self.0.borrow().inbox.clone().expect("a job submitted");
-        inbox.send(TileEvent::Reply {
-            lane: Lane(0),
-            id,
-            body: ReplyBody::Result(Box::new(result)),
-            times: JobTimes::default(),
-        });
+        inbox.send(TileEvent::Reply { lane: Lane(0), id, body: ReplyBody::Result(Box::new(result)) });
     }
 
     /// Runs the oldest job in flight; returns its id.

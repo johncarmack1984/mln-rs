@@ -13,7 +13,6 @@ use mln_style::size::Size;
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{OffscreenCanvas, OffscreenCanvasRenderingContext2d};
 
-use crate::log_target;
 use crate::text::constants::ONE_EM;
 use crate::text::font_stack::FontStack;
 use crate::text::glyph::{Glyph, GlyphID, GlyphMetrics, GlyphPaint};
@@ -75,10 +74,7 @@ pub(crate) fn with_shared_canvas<R>(f: impl FnOnce(&mut SharedCanvas) -> R) -> O
         if matches!(state, CanvasState::Unmade) {
             *state = match SharedCanvas::new() {
                 Ok(canvas) => CanvasState::Made(canvas),
-                Err(error) => {
-                    tracing::warn!(target: log_target::GLYPH, error = ?error, "Unable to create a canvas for glyphs");
-                    CanvasState::Failed
-                }
+                Err(_) => CanvasState::Failed,
             };
         }
         let CanvasState::Made(canvas) = state else {
@@ -205,16 +201,8 @@ impl SharedCanvas {
             // Use `Reflect::set` rather than a generated setter so browsers
             // without `CanvasTextDrawingStyles.lang` (such as WebKit 26.5)
             // degrade gracefully without panicking.
-            match Reflect::set(&self.context, &JsValue::from_str("lang"), &JsValue::from_str(lang)) {
-                Ok(_) => lang.clone_into(&mut self.lang),
-                Err(error) => {
-                    tracing::warn!(
-                        target: log_target::GLYPH,
-                        lang,
-                        error = ?error,
-                        "Unable to set canvas language for local glyphs",
-                    );
-                }
+            if Reflect::set(&self.context, &JsValue::from_str("lang"), &JsValue::from_str(lang)).is_ok() {
+                lang.clone_into(&mut self.lang);
             }
         }
     }
@@ -228,9 +216,7 @@ impl SharedCanvas {
         let mut base = 0;
         while base < glyph_ids.len() {
             let chunk = &glyph_ids[base..(base + BATCH_CAPACITY).min(glyph_ids.len())];
-            if let Err(error) = self.draw_chunk(chunk, &mut results[base..base + chunk.len()]) {
-                tracing::warn!(target: log_target::GLYPH, error = ?error, "Unable to draw a batch of local glyphs");
-            }
+            let _ = self.draw_chunk(chunk, &mut results[base..base + chunk.len()]);
             base += chunk.len();
         }
         results
@@ -263,12 +249,8 @@ impl SharedCanvas {
             let x0 = f64::from(col as u32 * BITMAP_SIZE);
             let y0 = f64::from(row as u32 * BITMAP_SIZE);
             let text = ch.encode_utf8(&mut utf8_buf);
-            let measured = match context.measure_text(text) {
-                Ok(m) => m,
-                Err(error) => {
-                    tracing::warn!(target: log_target::GLYPH, glyph = glyph_id.code, error = ?error, "Unable to measure a glyph");
-                    continue;
-                }
+            let Ok(measured) = context.measure_text(text) else {
+                continue;
             };
             let glyph_top = measured.actual_bounding_box_ascent().ceil().max(0.0);
             let glyph_bottom = measured.actual_bounding_box_descent().ceil().max(0.0);
@@ -285,8 +267,7 @@ impl SharedCanvas {
             if needs_clip {
                 context.restore();
             }
-            if let Err(error) = draw_result {
-                tracing::warn!(target: log_target::GLYPH, glyph = glyph_id.code, error = ?error, "Unable to draw a glyph");
+            if draw_result.is_err() {
                 continue;
             }
             let metrics = GlyphMetrics {

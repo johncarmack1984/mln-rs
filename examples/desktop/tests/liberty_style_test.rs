@@ -49,7 +49,7 @@ fn load_style_url(map: &mut Map, url: &str) {
     wait_until(map, |_, events| {
         for event in events {
             match event {
-                MapEvent::StyleLoaded => return Some(()),
+                MapEvent::StyleLoaded { .. } => return Some(()),
                 MapEvent::LoadingFailed(error) => panic!("failed to load style {url}: {error}"),
                 _ => {}
             }

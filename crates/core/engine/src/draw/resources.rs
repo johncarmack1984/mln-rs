@@ -26,7 +26,6 @@ use crate::draw::target::Target;
 use crate::draw::texture2d::Texture2D;
 use crate::draw::vertex_attribute::Uniforms;
 use crate::draw::vertices::VertexBuffer;
-use crate::log_target;
 use crate::tile_store::raster::RasterImage;
 
 /// The renderer's GPU resources, as a layer's hooks make and read them: the
@@ -288,7 +287,6 @@ impl Device {
     /// Logs `message`, why something of the frame being encoded failed on
     /// the GPU, and keeps it as the frame's failure unless one came first.
     pub(crate) fn fail(&mut self, message: String) {
-        tracing::error!(target: log_target::RENDER, error = message, "A GPU operation of the frame failed");
         self.failure.get_or_insert(message);
     }
 

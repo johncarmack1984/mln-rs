@@ -24,7 +24,6 @@ use std::time::Duration;
 use crate::conversion::{Convertible, Error};
 use crate::expression::Functions;
 use crate::layer::SourceKind;
-use crate::{constants, log_target};
 
 mod convert;
 mod list;
@@ -89,19 +88,6 @@ pub trait StyleSourceType: Sized + Send + Sync + 'static {
 
 /// A JSON object, as [`Source::serialize`] writes one.
 pub type JsonObject = mln_wire::json::Object;
-
-fn warn_if_overscale_factor_caps_prefetch_delta(overscale: Option<u8>, prefetch: Option<u8>) {
-    let prefetch_delta = std::cmp::max(constants::DEFAULT_PREFETCH_ZOOM_DELTA, prefetch.unwrap_or(0));
-    if let Some(overscale) = overscale
-        && overscale < prefetch_delta
-    {
-        tracing::warn!(
-            target: log_target::STYLE,
-            delta = i32::from(overscale),
-            "Parent tile overscale factor caps the prefetch delta"
-        );
-    }
-}
 
 /// The members every source has, which tune how its tiles load.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -397,11 +383,9 @@ impl Source {
         self.with_erased_data(self.data.with_description(description))
     }
 
-    /// This source with `common` in place of its common members. Logs a
-    /// warning when its overscale factor caps its prefetch delta.
+    /// This source with `common` in place of its common members.
     #[must_use]
     pub fn with_common(&self, common: SourceCommon) -> Self {
-        warn_if_overscale_factor_caps_prefetch_delta(common.max_overscale_factor, common.prefetch_zoom_delta);
         Source { id: Arc::clone(&self.id), instance: self.instance, common, data: Arc::clone(&self.data) }
     }
 
@@ -519,43 +503,9 @@ pub fn style_source_entry<T: StyleSourceType>() -> Arc<dyn ErasedStyleSourceType
 
 #[cfg(test)]
 mod tests {
-    use tracing::Level;
-
     use super::*;
     use crate::registry::StyleRegistry;
     use crate::style::Style;
-    use crate::tests::util::LogCapture;
-
-    struct Plain;
-
-    impl StyleSourceType for Plain {
-        const INFO: SourceTypeInfo = SourceTypeInfo::borrowed("test:plain", SourceKind::Raster, false);
-        type Options = ();
-    }
-
-    #[test]
-    fn an_overscale_factor_below_the_prefetch_delta_is_logged() {
-        let cases = [
-            (None, None, false),
-            (Some(3), None, true),
-            (Some(constants::DEFAULT_PREFETCH_ZOOM_DELTA), None, false),
-            (Some(3), Some(2), true),
-            (Some(5), Some(6), true),
-            (Some(6), Some(6), false),
-        ];
-        for (max_overscale_factor, prefetch_zoom_delta, warns) in cases {
-            let log = LogCapture::new();
-            let common = SourceCommon { prefetch_zoom_delta, max_overscale_factor, ..SourceCommon::default() };
-            let _ = Source::new("source", SourceData::<Plain>::new(())).with_common(common);
-            let warning = format!(
-                "Parent tile overscale factor caps the prefetch delta delta={}",
-                max_overscale_factor.unwrap_or_default()
-            );
-            let case = (max_overscale_factor, prefetch_zoom_delta);
-            assert_eq!(usize::from(warns), log.count(Level::WARN, log_target::STYLE, &warning), "{case:?}");
-            assert!(log.unchecked().is_empty(), "{case:?}: {:?}", log.unchecked());
-        }
-    }
 
     #[test]
     fn custom_style_source_rejects_empty_name_and_parses_json() {

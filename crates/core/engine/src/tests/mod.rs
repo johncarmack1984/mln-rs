@@ -1,7 +1,6 @@
 // Coordinate reference systems for the tests of registered projections.
 pub(crate) mod crs;
 // The log records a test catches.
-pub(crate) mod log_capture;
 // GeoJSON in a registered projection.
 mod geojson_crs_test;
 // Malformed vector tiles become tile errors, not panics.

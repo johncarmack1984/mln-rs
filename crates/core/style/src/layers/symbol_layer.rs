@@ -13,7 +13,6 @@ use crate::expression::value::from_expression_value;
 use crate::expression::{Expr, Formatted, Functions, Type};
 use crate::layer::{FontStack, LayerStyle, LayerTypeInfo, PropertyScope, SourceKind, StyleLayerType};
 use crate::layers::symbol_layer_properties::{SymbolLayoutProperties, SymbolPaintProperties};
-use crate::log_target;
 use crate::property::evaluated::Evaluated;
 use crate::property::expression::PropertyExpression;
 use crate::property::map::PropertyMapValue;
@@ -91,16 +90,25 @@ impl StyleLayerType for Symbol {
                     if let Some(value) = value {
                         font_stack.insert(value);
                     } else {
-                        tracing::warn!(
-                            target: log_target::PARSE_STYLE,
-                            layer_id = %style.id,
-                            "Layer has an invalid value for text-font and will not render text. Output \
-                             values must be contained as literals within the expression."
-                        );
                         break;
                     }
                 }
             }
+        }
+    }
+
+    fn validate(style: &LayerStyle<Self>, warnings: &mut Vec<String>) {
+        if style.layout.text_field.is_undefined() {
+            return;
+        }
+        if let PropertyValue::Expression(function) = &style.layout.text_font
+            && function.possible_outputs().into_iter().any(|value| value.is_none())
+        {
+            warnings.push(format!(
+                "Layer '{}' has an invalid value for text-font and will not render text. \
+                 Output values must be contained as literals within the expression.",
+                style.id
+            ));
         }
     }
 }

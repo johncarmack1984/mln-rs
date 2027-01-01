@@ -131,7 +131,7 @@ fn headless_map_style_camera_projection_feature_state_and_target_not_ready() {
     assert_eq!(map.style().layers().count(), 1);
     assert_eq!(map.style_url(), None);
     let events = map.drain_events();
-    assert!(events.iter().any(|e| matches!(e, MapEvent::StyleLoaded)));
+    assert!(events.iter().any(|e| matches!(e, MapEvent::StyleLoaded { .. })));
 
     // Style edits: add/remove layer, set property, source + feature state, image, root/global-state.
     map.add_style_source_json("pts", r#"{"type": "geojson", "data": {"type": "FeatureCollection", "features": []}}"#)

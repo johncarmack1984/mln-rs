@@ -7,7 +7,6 @@ use std::any::Any;
 use std::ops::{Deref, DerefMut, RangeInclusive};
 #[cfg(not(target_family = "wasm"))]
 use std::sync::Arc;
-use std::sync::Once;
 
 #[cfg(not(target_family = "wasm"))]
 use glow::HasContext;
@@ -48,7 +47,6 @@ use crate::custom_layer::{CustomLayerEncoder, CustomLayerPass, lend_context};
 use crate::enums::{self, AttributeFormat};
 #[cfg(target_arch = "wasm32")]
 use crate::glow;
-use crate::log_target;
 use crate::renderer_backend::GlContext;
 use crate::shaders::declarations::{self, Stage, default_flat_uniform};
 use crate::shaders::precision;
@@ -700,14 +698,6 @@ struct OpenPass {
     /// framebuffers, and GL objects if the backend made them, go when it
     /// ends: deleting an attachment of the bound framebuffer detaches it.
     destroyed: Vec<(TextureId, Option<OwnedGlObject>)>,
-}
-
-/// Logs `renderer`, the GPU that a `GlGpu` renders on, once per process. A
-/// `GlGpu` logs it at its first pass or flush: the first time it draws or
-/// waits on the GPU.
-fn log_gpu_identifier(renderer: &str) {
-    static LOGGED: Once = Once::new();
-    LOGGED.call_once(|| tracing::info!(target: log_target::GENERAL, renderer, "GPU identified"));
 }
 
 /// Whether `renderer` names an Adreno 3xx GPU, either directly
@@ -1389,13 +1379,6 @@ impl GlGpu {
             if shared {
                 state.unbind_samplers(gl);
             }
-            if cfg!(debug_assertions) {
-                // SAFETY: no preconditions.
-                let error = unsafe { gl.get_error() };
-                if error != glow::NO_ERROR {
-                    tracing::error!(target: log_target::GRAPHICS_BACKEND, error = %format_args!("{error:#x}"), "OpenGL error in this frame");
-                }
-            }
             #[cfg(target_family = "wasm")]
             gl.flush_cmds();
         });
@@ -1634,9 +1617,7 @@ impl GlGpu {
         // `build_error` attributes only this build's errors. Skip the
         // synchronous `glGetError` round-trip in release builds.
         if cfg!(debug_assertions) {
-            for error in take_errors(self.context.gl()) {
-                tracing::error!(target: log_target::GRAPHICS_BACKEND, error = %format_args!("{error:#x}"), "OpenGL error before a shader build");
-            }
+            for _error in take_errors(self.context.gl()) {}
         }
         let build = self.start_build(key, highp_fragment)?;
         let object = self.linked(key, build).map_err(|message| build_error(self.context.gl(), message))?;
@@ -2344,13 +2325,7 @@ impl Gpu for GlGpu {
         let object = if sample_count > 1 {
             let name = self.current(|gpu| {
                 let gl = gpu.context.gl();
-                for error in take_errors(gl) {
-                    tracing::error!(
-                        target: log_target::GRAPHICS_BACKEND,
-                        error = %format_args!("{error:#x}"),
-                        "OpenGL error before creating a multisampled renderbuffer"
-                    );
-                }
+                for _error in take_errors(gl) {}
                 // SAFETY: the context is current, `internal_format` is a sized
                 // renderbuffer format, and `sample_count` was validated against `Caps::sample_counts`.
                 unsafe {
@@ -2955,7 +2930,6 @@ impl Gpu for GlGpu {
     }
 
     fn begin_pass(&mut self, desc: &PassDesc<'_>) -> Result<(), GpuError> {
-        log_gpu_identifier(&self.renderer);
         if self.pass.is_some() {
             return Err(open_pass("a pass"));
         }
@@ -3208,7 +3182,6 @@ impl Gpu for GlGpu {
     /// Has GL run the commands so far, which with `wait` blocks until it
     /// has.
     fn flush(&mut self, wait: Wait) -> Result<(), GpuError> {
-        log_gpu_identifier(&self.renderer);
         if self.pass.is_some() {
             return Err(open_pass("a flush"));
         }
@@ -3295,9 +3268,7 @@ impl Gpu for GlGpu {
             // read leaves the zeros `read_pixels` starts with, which look like
             // a blank frame. Errors recorded before the read belong to other
             // calls: they're logged, so that what follows is the read's.
-            for error in take_errors(gl) {
-                tracing::error!(target: log_target::GRAPHICS_BACKEND, error = %format_args!("{error:#x}"), "OpenGL error before a readback");
-            }
+            for _error in take_errors(gl) {}
             let rgba = read_pixels((gl, state, bytes), height, region);
             if let Some(error) = take_errors(gl).next() {
                 return Err(GpuError::invalid(format!("reading the texture back failed (GL error {error:#x})")));
@@ -3486,9 +3457,7 @@ pub(crate) fn video_texture(
     state: &mut State,
     bind: impl FnOnce(&mut State, TextureID),
 ) -> Result<TextureID, GpuError> {
-    for error in take_errors(gl) {
-        tracing::error!(target: log_target::GRAPHICS_BACKEND, error = %format_args!("{error:#x}"), "OpenGL error before importing a video frame");
-    }
+    take_errors(gl).for_each(drop);
     // SAFETY: the context is current, and the texture is owned here until success.
     let texture = unsafe { gl.create_texture() }
         .map_err(|message| texture_error(take_errors(gl)).unwrap_or_else(|| GpuError::invalid(message)))?;

@@ -12,7 +12,6 @@ use crate::camera::view::{Pose, ViewParams, max_mercator_horizon_angle};
 use crate::camera::view_converter::lat_lng_for_pixel;
 use crate::camera::{CameraOptions, Elevation, MercatorZoom, VerticalPerspectiveProjection, View};
 use crate::geo::{EdgeInsets, ScreenCoordinate};
-use crate::log_target;
 
 /// How far past a line across the view, in pixels, a sample may draw.
 /// Rounding puts a sample that lies on the line a hair to either side of it,
@@ -500,10 +499,6 @@ fn fit(
         // map's floor is the same at every latitude.
         state.domain().zoom(0.0, false).clamp_resting(f64::min(scale.log2(), max_zoom))
     } else {
-        tracing::error!(
-            target: log_target::GENERAL,
-            "Unable to calculate a zoom level that fits the area; keeping the zoom"
-        );
         base.zoom()
     };
     Ok(CameraOptions { center: Some(center), zoom: Some(zoom), ..Default::default() })

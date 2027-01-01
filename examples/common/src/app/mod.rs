@@ -163,76 +163,73 @@ impl Scene<'_> {
     }
 
     fn add_source_json(&mut self, id: &str, json: &str) {
-        log_err(self.map.add_style_source_json(id, json));
+        let _ = self.map.add_style_source_json(id, json);
     }
 
     fn remove_source(&mut self, id: &str) {
-        log_err(self.map.remove_style_source(id));
+        let _ = self.map.remove_style_source(id);
     }
 
     fn add_layer_json(&mut self, json: &str, before: Option<&str>) {
-        log_err(self.map.add_style_layer_json(json, before));
+        let _ = self.map.add_style_layer_json(json, before);
     }
 
     fn add_layer_json_before_first(&mut self, json: &str, candidates: &[&'static str]) {
-        log_err(self.map.edit_loaded_style(|style| {
+        let _ = self.map.edit_loaded_style(|style| {
             let before = candidates.iter().copied().find(|id| style.layer(id).is_some());
             style.add_layer_json(json, before)
-        }));
+        });
     }
 
     fn add_layer_json_before_labels(&mut self, json: &str, candidates: &[&'static str]) {
-        log_err(self.map.edit_loaded_style(|style| {
+        let _ = self.map.edit_loaded_style(|style| {
             let before =
                 candidates.iter().copied().find(|id| style.layer(id).is_some()).map(str::to_owned).or_else(|| {
                     style.layers().find(|layer| layer.info().name() == "symbol").map(|layer| layer.id().to_owned())
                 });
             style.add_layer_json(json, before.as_deref())
-        }));
+        });
     }
 
     fn remove_layer(&mut self, id: &str) {
-        log_err(self.map.remove_style_layer(id));
+        let _ = self.map.remove_style_layer(id);
     }
 
     fn set_layer_property(&mut self, layer_id: &str, property: &str, value_json: &str) {
-        log_err(self.map.set_style_layer_property(layer_id, property, value_json));
+        let _ = self.map.set_style_layer_property(layer_id, property, value_json);
     }
 
     fn edit_style(&mut self, edit: impl FnOnce(&mut mln_style::Style) -> Result<(), Error>) {
-        log_err(self.map.edit_loaded_style(edit));
+        let _ = self.map.edit_loaded_style(edit);
     }
 
     fn set_root_property(&mut self, property: &str, value_json: &str) {
-        log_err(self.map.set_style_root_property(property, value_json));
+        let _ = self.map.set_style_root_property(property, value_json);
     }
 
     fn set_style_image(&mut self, image: StyleImage) {
-        log_err(self.map.set_style_image(image));
+        let _ = self.map.set_style_image(image);
     }
 
     fn remove_style_image(&mut self, id: &str) {
-        log_err(self.map.remove_style_image(id));
+        let _ = self.map.remove_style_image(id);
     }
 
     fn video_play(&mut self, source_id: &str) {
-        match self.map.video_player(source_id) {
-            Ok(player) => player.play(),
-            Err(err) => log_err(Err(err)),
+        if let Ok(player) = self.map.video_player(source_id) {
+            player.play();
         }
     }
 
     fn video_pause(&mut self, source_id: &str) {
-        match self.map.video_player(source_id) {
-            Ok(player) => player.pause(),
-            Err(err) => log_err(Err(err)),
+        if let Ok(player) = self.map.video_player(source_id) {
+            player.pause();
         }
     }
 
     fn video_seek(&mut self, source_id: &str, position: std::time::Duration) {
-        match self.map.video_player(source_id) {
-            Ok(player) => player.seek(position),
-            Err(err) => log_err(Err(err)),
+        if let Ok(player) = self.map.video_player(source_id) {
+            player.seek(position);
         }
     }
 
@@ -254,12 +251,6 @@ impl Scene<'_> {
 
     fn bearing_for_heading_at(&self, lat_lng: &mln_style::geo::LatLng, heading_deg: f64) -> Option<f64> {
         self.map.view_converter().bearing_for_heading_at(lat_lng, heading_deg)
-    }
-}
-
-pub(super) fn log_err(result: Result<(), Error>) {
-    if let Err(err) = result {
-        tracing::debug!(target: "mln_example::app", error = %err.message(), "map command rejected");
     }
 }
 
@@ -574,9 +565,8 @@ impl App {
                 StyleSource::Json(json) => map.set_style_json(json),
             },
         };
-        if let Err(error) = result {
+        if result.is_err() {
             self.style_failed();
-            tracing::error!(target: "mln_example::app", %error, "Failed to load style");
         }
     }
 
@@ -598,10 +588,10 @@ impl App {
         if !self.active_owns_style()
             && let Some(terrain) = &self.style.terrain
         {
-            log_err(crate::style::add_terrain(map, terrain));
+            let _ = crate::style::add_terrain(map, terrain);
         }
         if projection.is_some() {
-            log_err(crate::style::set_projection(map, projection));
+            let _ = crate::style::set_projection(map, projection);
         }
         self.on_style_loaded(map)
     }

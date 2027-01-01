@@ -17,11 +17,11 @@ use objc2_io_surface::{
 };
 use objc2_metal::{MTLDevice, MTLPixelFormat, MTLStorageMode, MTLTexture, MTLTextureUsage};
 
+use crate::Id;
 use crate::borrowed_target::{BorrowedTextures, MetalRing};
 use crate::device::Device;
 use crate::gpu::texture_descriptor;
 use crate::renderer_backend::RendererBackend;
-use crate::{Id, log_target};
 
 /// `kCVPixelFormatType_32BGRA`, the four characters 'BGRA', which Metal
 /// renders as `MTLPixelFormatBGRA8Unorm`.
@@ -40,10 +40,7 @@ pub fn export_kinds(device: &Device) -> ExportKinds {
 pub(crate) fn probe(device: &Device) -> ExportKinds {
     match surface_texture(device.device(), Size::new(1, 1)) {
         Ok(_) => ExportKinds::of(&[ExportKind::IoSurface]),
-        Err(error) => {
-            tracing::info!(target: log_target::RENDER, error = %error.message(), "The Metal device renders into no IOSurface");
-            ExportKinds::NONE
-        }
+        Err(_error) => ExportKinds::NONE,
     }
 }
 

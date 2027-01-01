@@ -36,7 +36,6 @@ use crate::draw::resources::{GpuTexture, Resources};
 use crate::draw::store::Texture;
 use crate::draw::target::Target;
 use crate::layer::render_layer::RenderLayer;
-use crate::log_target;
 use crate::render::layer_composite::LayerComposite;
 use crate::render::paint_parameters::OpenPass;
 
@@ -128,87 +127,6 @@ impl Routing {
 /// would the frame's.
 const DEPTH_STENCIL: TextureFormat = TextureFormat::Depth24PlusStencil8;
 
-/// Why a layer draws otherwise than its routes say.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Warning {
-    Undeclared,
-    Unroutable,
-    Backdrop,
-    Cycle,
-    UndeclaredRead,
-}
-
-impl Warning {
-    fn log(self, id: &str, name: &str) {
-        match self {
-            Warning::Undeclared => tracing::warn!(
-                target: log_target::RENDER,
-                layer_id = id,
-                shared_target = name,
-                "Layer draws on the map: its shared target isn't declared"
-            ),
-            Warning::Unroutable => tracing::warn!(
-                target: log_target::RENDER,
-                layer_id = id,
-                "Layer draws on the map: its type draws on the map alone"
-            ),
-            Warning::Backdrop => tracing::warn!(
-                target: log_target::RENDER,
-                layer_id = id,
-                "Layer draws on the map: its blend reads what is behind it, which needs the map"
-            ),
-            Warning::Cycle => tracing::warn!(
-                target: log_target::RENDER,
-                layer_id = id,
-                shared_target = name,
-                "Layer draws on the map: drawing into its shared target would make it read what it draws"
-            ),
-            Warning::UndeclaredRead => tracing::warn!(
-                target: log_target::RENDER,
-                layer_id = id,
-                shared_target = name,
-                "Layer reads nothing: its shared target isn't declared"
-            ),
-        }
-    }
-}
-
-/// The warnings of the layers that draw otherwise than their routes say: a
-/// layer's warning logs once while it draws so in consecutive frames.
-#[derive(Default)]
-pub(crate) struct Warnings {
-    /// What the last frame warned of.
-    last: Vec<(Box<str>, Warning)>,
-    /// What this frame warned of so far.
-    this: Vec<(Box<str>, Warning)>,
-}
-
-impl Warnings {
-    /// Warns that the layer `id` draws otherwise, for `warning` about the
-    /// target `name`, unless the last frame or this one did. Returns whether
-    /// it logged.
-    fn warn(&mut self, id: &str, warning: Warning, name: &str) -> bool {
-        let of = |held: &(Box<str>, Warning)| *held.0 == *id && held.1 == warning;
-        if self.this.iter().any(of) {
-            return false;
-        }
-        if let Some(index) = self.last.iter().position(of) {
-            let held = self.last.swap_remove(index);
-            self.this.push(held);
-            return false;
-        }
-        self.this.push((Box::from(id), warning));
-        warning.log(id, name);
-        true
-    }
-
-    /// Ends a frame's warnings.
-    fn end_frame(&mut self) {
-        std::mem::swap(&mut self.last, &mut self.this);
-        self.this.clear();
-    }
-}
-
 /// What the frame draws before its passes, in this order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Run {
@@ -248,7 +166,6 @@ pub struct SharedTargets {
     /// Depth and stencil attachments cached by target pixel size, pruned each
     /// frame to active target sizes so mixed-scale targets don't thrash.
     depth_stencils: Vec<(Size, GpuTexture)>,
-    warnings: Warnings,
     /// Whether the frame has targets or routes; without, the frame orders
     /// nothing.
     active: bool,
@@ -271,7 +188,6 @@ impl SharedTargets {
     /// `size` and `pixel_ratio`. A target of a name and channel type that the
     /// last frame had keeps its texture.
     pub(crate) fn begin_frame(&mut self, res: &mut Resources<'_>, routing: &Routing, size: Size, pixel_ratio: f32) {
-        self.warnings.end_frame();
         self.layers.clear();
         self.reads.clear();
         self.chains.clear();
@@ -350,20 +266,11 @@ impl SharedTargets {
     /// The target the frame's layer at `index`, `layer`, draws into, as
     /// `routing` routes it, if the route stands: a route of a type that
     /// doesn't route, of a layer whose blend reads its backdrop or into a
-    /// target the routing doesn't declare draws on the map, with a warning.
-    pub(crate) fn route(&mut self, routing: &Routing, index: usize, layer: &dyn RenderLayer) -> Option<usize> {
+    /// target the routing doesn't declare draws on the map.
+    pub(crate) fn route(routing: &Routing, index: usize, layer: &dyn RenderLayer) -> Option<usize> {
         let route = routing.route(index)?;
-        let refused = match route {
-            Err(name) => Some((Warning::Undeclared, &**name)),
-            Ok(_) if !layer.routes() => Some((Warning::Unroutable, "")),
-            Ok(_) if layer.reads_backdrop() => Some((Warning::Backdrop, "")),
-            Ok(_) => None,
-        };
-        if let Some((warning, name)) = refused {
-            self.warnings.warn(layer.id(), warning, name);
-            return None;
-        }
-        route.as_ref().ok().copied()
+        let target = route.as_ref().ok().copied()?;
+        (layer.routes() && !layer.reads_backdrop()).then_some(target)
     }
 
     /// Begins the frame's draws of its layer at `index`, which draws into
@@ -374,17 +281,14 @@ impl SharedTargets {
     }
 
     /// Ends the frame's draws of the layer that [`begin_layer`](Self::begin_layer)
-    /// began, `id`, and returns whether its route stands: one that would make
-    /// its target read what it draws is refused, with a warning, and the
-    /// layer draws on the map.
-    pub(crate) fn end_layer(&mut self, id: &str) -> bool {
+    /// began, and returns whether its route stands: one that would make
+    /// its target read what it draws is refused and the layer draws on the map.
+    pub(crate) fn end_layer(&mut self, _id: &str) -> bool {
         let Some(read) = self.reading.take() else { return true };
         let place = self.layers.len() - 1;
         self.reads.extend(read.iter().map(|&target| (target, place)));
         let Some(to) = self.layers[place].route else { return true };
         if read.contains(&to) || self.reaches(to, &read) {
-            let name = Arc::clone(&self.targets[to].name);
-            self.warnings.warn(id, Warning::Cycle, &name);
             self.layers[place].route = None;
             return false;
         }
@@ -409,15 +313,11 @@ impl SharedTargets {
         false
     }
 
-    /// The texture of the target `name`, which the layer `id` reads in the
+    /// The texture of the target `name`, which the layer reads in the
     /// map's frame: for the layer whose draws the frame makes, which orders
-    /// the target's pass before them. `None`, with a warning, for a name the
-    /// frame has no target of.
-    pub(crate) fn read(&mut self, id: &str, name: &str) -> Option<Texture> {
-        let Some(index) = self.index(name) else {
-            self.warnings.warn(id, Warning::UndeclaredRead, name);
-            return None;
-        };
+    /// the target's pass before them. `None` for a name the frame has no target of.
+    pub(crate) fn read(&mut self, _id: &str, name: &str) -> Option<Texture> {
+        let index = self.index(name)?;
         if let Some(read) = &mut self.reading
             && !read.contains(&index)
         {
@@ -608,22 +508,6 @@ mod tests {
         assert!(layer(&mut targets, 1, &["elsewhere"], None));
         targets.finish_frame();
         assert_eq!(targets.order(), []);
-    }
-
-    #[test]
-    fn a_layer_warns_once_while_consecutive_frames_draw_it_otherwise() {
-        let mut warnings = Warnings::default();
-        assert!(warnings.warn("a", Warning::Undeclared, "t"));
-        assert!(!warnings.warn("a", Warning::Undeclared, "t"));
-        assert!(warnings.warn("a", Warning::Cycle, "t"), "another warning of the layer");
-        for _ in 0..3 {
-            warnings.end_frame();
-            assert!(!warnings.warn("a", Warning::Undeclared, "t"));
-        }
-        // A frame that draws the layer as routed ends the streak.
-        warnings.end_frame();
-        warnings.end_frame();
-        assert!(warnings.warn("a", Warning::Undeclared, "t"));
     }
 
     #[test]

@@ -53,8 +53,6 @@ mln_style.workspace = true
 mln_webgpu = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
-tracing.workspace = true
-tracing-log.workspace = true
 tsify.workspace = true
 wasm-bindgen.workspace = true
 wasm-bindgen-futures.workspace = true

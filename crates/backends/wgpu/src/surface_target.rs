@@ -9,7 +9,6 @@ use mln_gfx::{Error, FramePixels, Size};
 
 use crate::device::Device;
 use crate::gpu::{WebGpu, from_wgpu_format};
-use crate::log_target;
 use crate::renderer_backend::RendererBackend;
 use crate::shaders::shader_program::validated;
 
@@ -296,7 +295,6 @@ impl State {
     /// Starts reading `texture`, the surface's, back.
     fn read_back(&mut self, gpu: &mut WebGpu, texture: &wgpu::Texture) {
         if !self.usage.contains(wgpu::TextureUsages::COPY_SRC) {
-            tracing::warn!(target: log_target::RENDER, "WebGPU: the surface does not support readback (no COPY_SRC)");
             return;
         }
         let size = Size::new(texture.width(), texture.height());
@@ -309,9 +307,7 @@ impl State {
                     destroy_unused(gpu, [ResourceId::Readback(stale)]);
                 }
             }
-            Err(error) => {
-                tracing::error!(target: log_target::RENDER, error = %error, "WebGPU: reading the frame back failed");
-            }
+            Err(_error) => {}
         }
     }
 
@@ -327,8 +323,8 @@ impl State {
                 self.pending_readback = Some((readback, size));
                 return;
             }
-            Err(error) => {
-                return tracing::error!(target: log_target::RENDER, error = %error, "WebGPU: reading the frame back failed");
+            Err(_error) => {
+                return;
             }
         };
         if matches!(self.format, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb) {
@@ -399,7 +395,6 @@ impl State {
             destroy_unused(gpu, [ResourceId::Texture(color)]);
         }
         if let Err(error) = flushed {
-            tracing::error!(target: log_target::RENDER, error = %error, "Submitting the frame failed");
             return Err(Error::failed(format!("Submitting the frame failed: {error}")));
         }
         if let Some(overlay) = self.overlay.as_mut() {
@@ -416,10 +411,8 @@ impl State {
             self.read_back(gpu, &current.texture);
             self.finish_readback(gpu, Wait::UntilDone);
         }
-        validated(self.device.device(), || self.device.queue().present(current)).map_err(|error| {
-            tracing::error!(target: log_target::RENDER, error = %error, "Presenting the frame failed");
-            Error::failed(format!("Presenting the frame failed: {error}"))
-        })?;
+        validated(self.device.device(), || self.device.queue().present(current))
+            .map_err(|error| Error::failed(format!("Presenting the frame failed: {error}")))?;
         if let Some(reason) = self.device.lost() {
             return Err(Error::failed(reason.to_owned()));
         }

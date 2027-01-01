@@ -66,7 +66,6 @@ use mln_style::hash::{HashMap, RandomState};
 use mln_style::{i18n, sort};
 
 use crate::exec::pool::TaskGroup;
-use crate::log_target;
 use crate::render::events::RendererEvent;
 use crate::storage::{FileSource, Request, Resource, Response, ResponseBody};
 use crate::text::font_face_engine::{FontFaceEngine, FontFaceLoadOptions, FontFaceShaper};
@@ -1628,7 +1627,6 @@ impl GlyphStore {
             let url = self.face(range.font).map_or_default(|face| face.url.as_str());
             if url.is_empty() {
                 // The request of an empty URL fails, as the glyphs do.
-                tracing::error!(target: log_target::STYLE, font_face = range.font.id(), "A font face has no URL");
             }
             Resource::font_face(url)
         };
@@ -1733,18 +1731,6 @@ impl GlyphStore {
             );
             self.failures += 1;
             self.set_range(font_stack, range, RangeState::Failed { at: self.failures });
-            let range_name = if range.font == GlyphFont::FontPBF {
-                format!("{}-{}", range.first, range.second)
-            } else {
-                format!("{} (font file)", range.font.id())
-            };
-            tracing::error!(
-                target: log_target::STYLE,
-                range = range_name,
-                font_stack = crate::text::font_stack::font_stack_to_string(font_stack),
-                error = %error,
-                "Failed to load a glyph range"
-            );
             self.events.push(RendererEvent::GlyphsError {
                 font_stack: font_stack.clone(),
                 range,

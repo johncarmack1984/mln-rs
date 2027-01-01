@@ -74,17 +74,6 @@ mod wgl;
 #[cfg(windows)]
 pub mod wgl_surface_target;
 
-/// The `tracing` targets of this crate's events (`mln_gfx`'s crate docs).
-mod log_target {
-    pub(crate) const GENERAL: &str = "mln_gl::general";
-    #[cfg_attr(
-        any(target_family = "wasm", all(target_vendor = "apple", not(target_os = "macos"))),
-        expect(dead_code, reason = "these targets log no native EGL/WGL device creation")
-    )]
-    pub(crate) const RENDER: &str = "mln_gl::render";
-    pub(crate) const GRAPHICS_BACKEND: &str = "mln_gl::graphics_backend";
-}
-
 #[cfg(not(target_arch = "wasm32"))]
 pub use borrowed_target::{BorrowedTarget, BorrowedTextures, GlRing, HostSurface, HostSurfaceTarget};
 #[cfg(target_arch = "wasm32")]

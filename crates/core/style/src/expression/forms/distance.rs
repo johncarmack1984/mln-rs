@@ -16,7 +16,6 @@ use crate::expression::{EvalResult, EvaluationContext, EvaluationError, Expr, No
 use crate::feature::geojson::GeoJson;
 use crate::feature::{GeometryTileFeature, Value as FeatureValue, convert_geometry};
 use crate::geometry::{FeatureType, Point, to_feature_type};
-use crate::log_target;
 use crate::tile_id::CanonicalTileID;
 
 // The algorithms work on `geometry`'s points, in the shapes below: a polygon
@@ -103,11 +102,7 @@ fn range_size(range: &IndexRange) -> usize {
 }
 
 fn is_range_safe(range: &IndexRange, threshold: usize) -> bool {
-    let ret = range.1 >= range.0 && range.1 < threshold;
-    if !ret {
-        tracing::error!(target: log_target::STYLE, "Index is out of range");
-    }
-    ret
+    range.1 >= range.0 && range.1 < threshold
 }
 
 fn split_range(range: &IndexRange, is_line: bool) -> (Option<IndexRange>, Option<IndexRange>) {
@@ -152,33 +147,15 @@ fn polygon_bbox(polygon: &Polygon<f64>) -> BBox<f64> {
 }
 
 fn is_multi_point_valid(points: &MultiPoint<f64>) -> bool {
-    if points.is_empty() {
-        tracing::error!(target: log_target::STYLE, "Invalid MultiPoint with empty geometry points");
-        return false;
-    }
-    true
+    !points.is_empty()
 }
 
 fn is_line_string_valid(line: &LineString<f64>) -> bool {
-    if line.len() < 2 {
-        tracing::error!(target: log_target::STYLE, "Invalid LineString with fewer than 2 geometry points");
-        return false;
-    }
-    true
+    line.len() >= 2
 }
 
 fn is_polygon_valid(polygon: &Polygon<f64>) -> bool {
-    if polygon.is_empty() {
-        tracing::error!(target: log_target::STYLE, "Invalid Polygon with empty rings");
-        return false;
-    }
-    for ring in polygon {
-        if ring.len() < 3 {
-            tracing::error!(target: log_target::STYLE, "Invalid Polygon with ring having fewer than 3 geometry points");
-            return false;
-        }
-    }
-    true
+    !polygon.is_empty() && polygon.iter().all(|ring| ring.len() >= 3)
 }
 
 /// The distance between two bounding boxes: the ruler's distance from
@@ -437,7 +414,6 @@ fn points_to_polygon_distance(
         // brute-force directly
         if range_size(&range) <= MIN_LINE_POINTS_SIZE {
             if !is_range_safe(&range, points.len()) {
-                tracing::error!(target: log_target::STYLE, "Index is out of range");
                 return None;
             }
             for p in &points[range.0..=range.1] {
@@ -615,7 +591,6 @@ fn points_to_line_distance(
         // brute-force directly
         if range_size(&range_a) <= MIN_POINTS_SIZE && range_size(&range_b) <= MIN_LINE_POINTS_SIZE {
             if !is_range_safe(&range_a, points.len()) || !is_range_safe(&range_b, line.len()) {
-                tracing::error!(target: log_target::STYLE, "Index is out of range");
                 return None;
             }
             let sub_line: LineString<f64> = line[range_b.0..=range_b.1].to_vec();

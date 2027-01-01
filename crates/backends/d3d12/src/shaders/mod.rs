@@ -85,13 +85,7 @@ impl ShaderCompiler {
                 })
             }))
             .is_err()
-            {
-                tracing::error!(
-                    target: crate::log_target::RENDER,
-                    program = key.program().name,
-                    "A prepared D3D12 shader compile panicked; create_shader compiles it"
-                );
-            }
+            {}
         }))
     }
 

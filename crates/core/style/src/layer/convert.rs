@@ -1,6 +1,5 @@
 use super::{Convertible, Error};
 use crate::layer::{Layer, PropertyScope, SourceKind};
-use crate::log_target;
 use crate::member::{Place, is_extension_member};
 use crate::registry::StyleRegistry;
 
@@ -16,13 +15,21 @@ fn set_object_member(layer: &mut Layer, value: &Convertible<'_>, member: &str, e
 
 /// What converting a layer does with a layout or paint property that it can't
 /// set: the layer doesn't take the property, or the value doesn't fit it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum InvalidProperty {
+pub(crate) enum InvalidProperty<'a> {
     /// The conversion fails with the property's error.
     Fail,
-    /// The conversion warns with the property's error and leaves the property
-    /// unset, as a style load does.
-    Skip,
+    /// The conversion records a warning with the property's error and leaves
+    /// the property unset, as a style load does.
+    Skip(&'a mut Vec<String>),
+}
+
+impl InvalidProperty<'_> {
+    fn warnings(&mut self) -> Option<&mut Vec<String>> {
+        match self {
+            InvalidProperty::Fail => None,
+            InvalidProperty::Skip(warnings) => Some(warnings),
+        }
+    }
 }
 
 /// Sets each member of the object `properties` (the layer's `layout` or
@@ -31,14 +38,14 @@ fn set_properties(
     layer: &mut Layer,
     properties: &Convertible<'_>,
     scope: PropertyScope,
-    invalid: InvalidProperty,
+    invalid: &mut InvalidProperty<'_>,
 ) -> Option<Error> {
     properties.each_member(|name, value| {
         let error = layer.set_property(name, value, Some(scope))?;
         match invalid {
             InvalidProperty::Fail => Some(error),
-            InvalidProperty::Skip => {
-                tracing::warn!(target: log_target::PARSE_STYLE, error = %error.message, "Layer property is invalid");
+            InvalidProperty::Skip(warnings) => {
+                warnings.push(error.message);
                 None
             }
         }
@@ -48,7 +55,7 @@ fn set_properties(
 pub(crate) fn set_paint_properties(
     layer: &mut Layer,
     value: &Convertible<'_>,
-    invalid: InvalidProperty,
+    invalid: &mut InvalidProperty<'_>,
 ) -> Option<Error> {
     let paint_value = value.object_member("paint")?;
     if !paint_value.is_object() {
@@ -62,14 +69,14 @@ pub(crate) fn set_paint_properties(
 /// Fails on the first error, including a layout or paint property that the
 /// layer can't set.
 pub fn convert_layer(registry: &StyleRegistry, value: &Convertible<'_>, error: &mut Error) -> Option<Layer> {
-    convert_layer_with(registry, value, error, InvalidProperty::Fail)
+    convert_layer_with(registry, value, error, &mut InvalidProperty::Fail)
 }
 
 pub(crate) fn convert_layer_with(
     registry: &StyleRegistry,
     value: &Convertible<'_>,
     error: &mut Error,
-    invalid: InvalidProperty,
+    invalid: &mut InvalidProperty<'_>,
 ) -> Option<Layer> {
     if !value.is_object() {
         error.message = "layer must be an object".to_owned();
@@ -141,13 +148,13 @@ fn set_members(
     registry: &StyleRegistry,
     layer: &mut Layer,
     value: &Convertible<'_>,
-    invalid: InvalidProperty,
+    invalid: &mut InvalidProperty<'_>,
 ) -> Option<Error> {
     value.each_member(|name, member| {
         if !is_extension_member(name) {
             return None;
         }
-        match registry.member_value(Place::Layer, name, member) {
+        match registry.member_value(Place::Layer, name, member, invalid.warnings()) {
             Ok(value) => {
                 layer.set_member(name, value);
                 None
@@ -156,8 +163,8 @@ fn set_members(
                 let error = Error::new(format!("layer '{}': {}", layer.id(), error.message));
                 match invalid {
                     InvalidProperty::Fail => Some(error),
-                    InvalidProperty::Skip => {
-                        tracing::warn!(target: log_target::PARSE_STYLE, error = %error.message, "Layer property is invalid");
+                    InvalidProperty::Skip(warnings) => {
+                        warnings.push(error.message);
                         None
                     }
                 }

@@ -133,17 +133,18 @@ fn contains_string(value: &Convertible<'_>, needle: &str) -> bool {
 
 /// Converts the style's `light`, whose expressions parse against `functions`.
 pub fn convert_light(value: &Convertible<'_>, functions: &Arc<Functions>, error: &mut Error) -> Option<Light> {
-    convert_light_with(value, functions, true, false, error)
+    convert_light_with(value, functions, true, None, error)
 }
 
 /// Converts the style's `light`, enforcing `experimental_style`. When
-/// `skip_experimental` is true (style document load), disabled experimental
-/// properties warn and are skipped rather than failing the whole light object.
+/// `warnings` is `Some` (style document load), disabled experimental
+/// properties record a warning and are skipped rather than failing the whole
+/// light object.
 pub(crate) fn convert_light_with(
     value: &Convertible<'_>,
     functions: &Arc<Functions>,
     experimental_style: bool,
-    skip_experimental: bool,
+    mut warnings: Option<&mut Vec<String>>,
     error: &mut Error,
 ) -> Option<Light> {
     if !value.is_object() {
@@ -158,8 +159,8 @@ pub(crate) fn convert_light_with(
         };
         if !experimental_style && is_experimental_light_property(&name) {
             let message = format!("light: enable experimental style features to use '{name}'");
-            if skip_experimental {
-                tracing::warn!(target: crate::log_target::PARSE_STYLE, error = %message, "Style light property is invalid");
+            if let Some(warnings) = warnings.as_deref_mut() {
+                warnings.push(message);
                 continue;
             }
             error.message = message;
@@ -168,8 +169,8 @@ pub(crate) fn convert_light_with(
         if !experimental_style && name == "anchor" && contains_string(&member, EXPERIMENTAL_LIGHT_ANCHOR_PLANET) {
             let message =
                 format!("light: enable experimental style features to use anchor '{EXPERIMENTAL_LIGHT_ANCHOR_PLANET}'");
-            if skip_experimental {
-                tracing::warn!(target: crate::log_target::PARSE_STYLE, error = %message, "Style light property is invalid");
+            if let Some(warnings) = warnings.as_deref_mut() {
+                warnings.push(message);
                 continue;
             }
             error.message = message;

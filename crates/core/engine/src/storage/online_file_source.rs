@@ -43,7 +43,6 @@ use mln_style::time::Instant;
 use parking_lot::Mutex;
 
 use crate::exec::queue::{Queue, TimedTask};
-use crate::log_target;
 use crate::storage::cache_policy;
 use crate::storage::chrono::{Timestamp, now};
 use crate::storage::constants::{ASSET_PROTOCOL, DEFAULT_MAXIMUM_CONCURRENT_REQUESTS, FILE_PROTOCOL};
@@ -51,7 +50,7 @@ use crate::storage::constants::{ASSET_PROTOCOL, DEFAULT_MAXIMUM_CONCURRENT_REQUE
 use crate::storage::fetch_transport::FetchTransport;
 use crate::storage::file_source::FileSource;
 use crate::storage::http_timeout::{error_retry_timeout, until};
-use crate::storage::http_transport::{self, TransferRequest, sanitize_url};
+use crate::storage::http_transport::{self, TransferRequest};
 #[cfg(not(target_family = "wasm"))]
 use crate::storage::http_transport::{HttpTransport, USER_AGENT, default_transport};
 use crate::storage::network_status::{NetworkStatus, Status, Subscription};
@@ -539,13 +538,6 @@ impl OnlineCore {
     fn completed(&mut self, id: u64, response: Response) {
         let Some(req) = self.requests.get_mut(&id) else { return };
         if let Some(error) = response.error_ref() {
-            if error.reason == Reason::NotFound {
-                tracing::error!(
-                    target: log_target::GENERAL,
-                    url = %sanitize_url(&req.resource.url),
-                    "The resource wasn't found"
-                );
-            }
             let count = req.failure.map_or(NonZeroU32::MIN, |failure| failure.count.saturating_add(1));
             req.failure = Some(Failure { count, reason: error.reason, retry_after: error.retry_after });
         } else {
@@ -648,9 +640,8 @@ impl OnlineFileSource {
         let thread = crate::exec::thread::spawn("OnlineFileSource", move || queue.run_until_closed(core));
         match thread {
             Ok(thread) => *source.thread.get_mut() = Some(thread),
-            Err(error) => {
+            Err(_error) => {
                 source.queue.close();
-                tracing::error!(target: log_target::GENERAL, error = %error, "The online file source's thread didn't start");
             }
         }
         source

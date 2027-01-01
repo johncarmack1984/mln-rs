@@ -14,10 +14,9 @@ use windows::Win32::Graphics::Direct3D12::{
     D3D_SHADER_MODEL_6_0, D3D12_COMMAND_LIST_TYPE_DIRECT, D3D12_COMMAND_QUEUE_DESC, D3D12_DRED_ENABLEMENT_FORCED_ON,
     D3D12_FEATURE_DATA_SHADER_MODEL, D3D12_FEATURE_SHADER_MODEL, D3D12_MESSAGE_CALLBACK_FLAG_NONE,
     D3D12_MESSAGE_CATEGORY, D3D12_MESSAGE_ID, D3D12_MESSAGE_SEVERITY, D3D12_MESSAGE_SEVERITY_CORRUPTION,
-    D3D12_MESSAGE_SEVERITY_ERROR, D3D12_MESSAGE_SEVERITY_WARNING, D3D12CreateDevice, D3D12GetDebugInterface,
-    ID3D12CommandQueue, ID3D12Debug, ID3D12Debug1, ID3D12Device, ID3D12DeviceRemovedExtendedData,
-    ID3D12DeviceRemovedExtendedDataSettings, ID3D12InfoQueue, ID3D12InfoQueue1, ID3D12PipelineState,
-    ID3D12RootSignature,
+    D3D12_MESSAGE_SEVERITY_ERROR, D3D12CreateDevice, D3D12GetDebugInterface, ID3D12CommandQueue, ID3D12Debug,
+    ID3D12Debug1, ID3D12Device, ID3D12DeviceRemovedExtendedData, ID3D12DeviceRemovedExtendedDataSettings,
+    ID3D12InfoQueue, ID3D12InfoQueue1, ID3D12PipelineState, ID3D12RootSignature,
 };
 use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory2, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_CREATE_FACTORY_DEBUG, DXGI_CREATE_FACTORY_FLAGS,
@@ -26,25 +25,23 @@ use windows::Win32::Graphics::Dxgi::{
 };
 use windows::core::{Interface, PCSTR};
 
+use crate::root_signature;
 use crate::shaders::ShaderCompiler;
-use crate::{log_target, root_signature};
 
-/// What `MLN_D3D12_VALIDATION` asks for: D3D12's debug layer with
-/// GPU-based validation and DRED, whose messages go to the log, and with
-/// `abort` the end of the process at the first error.
+/// What `MLN_D3D12_VALIDATION` asks for: `abort` enables D3D12's debug layer
+/// with GPU-based validation and DRED, prints the first error to stderr, and
+/// aborts the process.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Validation {
     Off,
-    Log,
     Abort,
 }
 
 impl Validation {
     fn from_env() -> Validation {
         match std::env::var("MLN_D3D12_VALIDATION").as_deref() {
-            Err(_) | Ok("0" | "off") => Validation::Off,
             Ok("abort") => Validation::Abort,
-            Ok(_) => Validation::Log,
+            _ => Validation::Off,
         }
     }
 }
@@ -153,7 +150,6 @@ impl Device {
                         dred.SetPageFaultEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
                     }
                 } else {
-                    tracing::error!(target: log_target::RENDER, "D3D12's debug layer isn't installed");
                     validation = Validation::Off;
                 }
             }
@@ -197,8 +193,8 @@ impl Device {
                 found.ok_or(error)?
             }
         };
-        if validation != Validation::Off {
-            log_messages(&device, validation == Validation::Abort);
+        if validation == Validation::Abort {
+            abort_on_validation_error(&device);
         }
         let queue_desc = D3D12_COMMAND_QUEUE_DESC { Type: D3D12_COMMAND_LIST_TYPE_DIRECT, ..Default::default() };
         // SAFETY: plain calls.
@@ -248,7 +244,6 @@ impl Device {
         let name_len = desc.Description.iter().position(|&c| c == 0).unwrap_or(desc.Description.len());
         let name = String::from_utf16_lossy(&desc.Description[..name_len]);
         let software = desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0;
-        tracing::info!(target: log_target::RENDER, adapter = %name, "graphics device uses a D3D12 adapter");
         let root_signature = root_signature::create(&device).map_err(|error| Error::failed(error.to_string()))?;
         Ok(Device {
             shared: Arc::new(Shared {
@@ -382,49 +377,49 @@ impl Device {
     }
 }
 
-/// Sends the debug layer's messages to the log, and with `abort` ends the
-/// process at the first error. Without `ID3D12InfoQueue1`, they go to the
-/// debugger's output, and `abort` breaks there.
-fn log_messages(device: &ID3D12Device, abort: bool) {
+/// Aborts the process on the first D3D12 debug-layer error or corruption,
+/// writing the message to stderr. Without `ID3D12InfoQueue1`, breaks in the
+/// debugger via `ID3D12InfoQueue`.
+fn abort_on_validation_error(device: &ID3D12Device) {
     unsafe extern "system" fn message(
         _: D3D12_MESSAGE_CATEGORY,
         severity: D3D12_MESSAGE_SEVERITY,
         _: D3D12_MESSAGE_ID,
         description: PCSTR,
-        abort: *mut c_void,
+        _: *mut c_void,
     ) {
+        if !matches!(severity, D3D12_MESSAGE_SEVERITY_CORRUPTION | D3D12_MESSAGE_SEVERITY_ERROR) {
+            return;
+        }
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            // SAFETY: the debug layer passes a string, valid during the call.
-            let text = unsafe { description.to_string() }.unwrap_or_default();
-            let error = matches!(severity, D3D12_MESSAGE_SEVERITY_CORRUPTION | D3D12_MESSAGE_SEVERITY_ERROR);
-            match severity {
-                D3D12_MESSAGE_SEVERITY_CORRUPTION | D3D12_MESSAGE_SEVERITY_ERROR => {
-                    tracing::error!(target: log_target::RENDER, detail = %text, "D3D12 debug layer message");
-                }
-                D3D12_MESSAGE_SEVERITY_WARNING => {
-                    tracing::warn!(target: log_target::RENDER, detail = %text, "D3D12 debug layer message");
-                }
-                _ => tracing::info!(target: log_target::RENDER, detail = %text, "D3D12 debug layer message"),
-            }
-            if error && !abort.is_null() {
-                std::process::abort();
-            }
+            use std::io::Write as _;
+            // SAFETY: the debug layer passes a valid NUL-terminated string or null.
+            let text = unsafe {
+                (!description.is_null())
+                    .then(|| std::ffi::CStr::from_ptr(description.0.cast()))
+                    .map_or_default(|s| s.to_string_lossy().into_owned())
+            };
+            let _ = writeln!(std::io::stderr(), "D3D12 validation error: {text}");
+            std::process::abort();
         }));
     }
-    let context = if abort { std::ptr::NonNull::<c_void>::dangling().as_ptr() } else { std::ptr::null_mut() };
-    // SAFETY: the callback takes the arguments the debug layer passes, and
-    // reads `context` only for whether it is null.
+    // SAFETY: the callback takes the arguments the debug layer passes.
     unsafe {
         if let Ok(queue) = device.cast::<ID3D12InfoQueue1>() {
             let mut cookie = 0;
             if queue
-                .RegisterMessageCallback(Some(message), D3D12_MESSAGE_CALLBACK_FLAG_NONE, context, &raw mut cookie)
+                .RegisterMessageCallback(
+                    Some(message),
+                    D3D12_MESSAGE_CALLBACK_FLAG_NONE,
+                    std::ptr::null_mut(),
+                    &raw mut cookie,
+                )
                 .is_ok()
             {
                 return;
             }
         }
-        if abort && let Ok(queue) = device.cast::<ID3D12InfoQueue>() {
+        if let Ok(queue) = device.cast::<ID3D12InfoQueue>() {
             let _ = queue.SetBreakOnSeverity(D3D12_MESSAGE_SEVERITY_ERROR, true);
             let _ = queue.SetBreakOnSeverity(D3D12_MESSAGE_SEVERITY_CORRUPTION, true);
         }

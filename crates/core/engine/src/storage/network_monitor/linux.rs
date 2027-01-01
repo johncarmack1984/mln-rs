@@ -14,7 +14,6 @@ use std::ptr::{null_mut, read_unaligned};
 use std::thread::JoinHandle;
 
 use crate::exec::thread;
-use crate::log_target;
 use crate::storage::network_monitor::{MonitorCallback, PlatformMonitor};
 use crate::storage::network_status::Status;
 
@@ -50,17 +49,13 @@ pub(super) fn start(callback: MonitorCallback) -> Option<Box<dyn PlatformMonitor
     let wake_fd_raw = wake_fd.as_raw_fd();
     // The worker probes the initial state, so that starting the monitor
     // doesn't wait for the routing table.
-    let worker = match thread::spawn("NetworkMonitor", move || {
+    let Ok(worker) = thread::spawn("NetworkMonitor", move || {
         if let Some(online) = has_default_route() {
             callback(if online { Status::Online } else { Status::Offline }, false);
         }
         run_loop(&event_sock, wake_fd_raw, &callback);
-    }) {
-        Ok(handle) => handle,
-        Err(error) => {
-            tracing::warn!(target: log_target::GENERAL, error = %error, "Could not spawn Linux network monitor thread");
-            return None;
-        }
+    }) else {
+        return None;
     };
 
     Some(Box::new(LinuxMonitor { wake_fd, worker: Some(worker) }))
@@ -72,8 +67,6 @@ fn open_multicast_socket() -> Option<OwnedFd> {
         libc::socket(libc::AF_NETLINK, libc::SOCK_RAW | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC, libc::NETLINK_ROUTE)
     };
     if fd < 0 {
-        let error = io::Error::last_os_error();
-        tracing::warn!(target: log_target::GENERAL, error = %error, "Could not open rtnetlink socket");
         return None;
     }
     // SAFETY: `fd` is a newly created valid file descriptor.
@@ -97,8 +90,6 @@ fn open_multicast_socket() -> Option<OwnedFd> {
         )
     };
     if rc < 0 {
-        let error = io::Error::last_os_error();
-        tracing::warn!(target: log_target::GENERAL, error = %error, "Could not bind rtnetlink multicast groups");
         return None;
     }
     Some(sock)
@@ -108,8 +99,6 @@ fn open_eventfd() -> Option<OwnedFd> {
     // SAFETY: creating a non-blocking close-on-exec eventfd.
     let fd = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
     if fd < 0 {
-        let error = io::Error::last_os_error();
-        tracing::warn!(target: log_target::GENERAL, error = %error, "Could not create network monitor eventfd");
         return None;
     }
     // SAFETY: `fd` is a newly created valid file descriptor.

@@ -9,7 +9,6 @@ use crate::gpu::{
     Gpu, GpuError, TargetFormats, TextureDesc, TextureFormat, TextureId, TextureRegion, TextureUsage, Wait,
     destroy_unused, read_texels,
 };
-use crate::log_target;
 use crate::size::Size;
 
 /// The format of an offscreen frame's color, which
@@ -91,8 +90,7 @@ impl<G: Gpu + ?Sized> FrameTarget for OffscreenTarget<G> {
             Some(image) => image,
             None => match Self::make_image(gpu, size) {
                 Ok(image) => *self.image.insert(image),
-                Err(error) => {
-                    tracing::error!(target: log_target::RENDER, error = %error, "Making an offscreen frame's textures failed");
+                Err(_error) => {
                     return None;
                 }
             },

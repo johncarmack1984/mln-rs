@@ -7,7 +7,6 @@ use super::Map;
 use crate::camera::{CameraDelta, CameraUpdate};
 use crate::geo::ScreenCoordinate;
 use crate::gestures::GestureCamera;
-use crate::log_target;
 
 impl GestureCamera for Map {
     fn zoom_headroom(&self) -> (f64, f64) {
@@ -19,9 +18,7 @@ impl GestureCamera for Map {
     }
 
     fn apply_camera_delta(&mut self, delta: &CameraDelta) {
-        if let Err(error) = self.apply_camera_delta(delta) {
-            tracing::warn!(target: log_target::GENERAL, error = %error, "A gesture's camera delta failed");
-        }
+        if let Err(_error) = self.apply_camera_delta(delta) {}
     }
 
     fn update_camera(&mut self, update: &CameraUpdate) {

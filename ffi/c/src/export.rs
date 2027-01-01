@@ -2,7 +2,9 @@
 //! turns a `Result` into an `mln_status` and a diagnostic, and the scopes in
 //! which a thread may not call back into the library.
 
+#[cfg(any(backend_vulkan, test))]
 use core::cell::Cell;
+#[cfg(any(backend_vulkan, test))]
 use core::marker::PhantomData;
 
 use crate::diagnostic;
@@ -17,15 +19,13 @@ use crate::generated::types::{MLN_STATUS_OK, mln_diagnostic, mln_status};
 /// })
 /// ```
 ///
-/// It installs the library's `log` logger first, if it isn't yet. It fails
-/// with `MLN_STATUS_INVALID_ARGUMENT` when a pointer that `non_null(...)`
-/// lists is null, with `MLN_STATUS_INVALID_STATE`, without running the body,
-/// inside a [`ForbidReentry`] scope, and as [`catch`] does when the body
-/// panics. Then it writes the error's message to `out_diagnostic`, or clears
-/// it on success, and returns the status.
+/// It fails with `MLN_STATUS_INVALID_ARGUMENT` when a pointer that
+/// `non_null(...)` lists is null, with `MLN_STATUS_INVALID_STATE`, without
+/// running the body, inside a [`ForbidReentry`] scope, and as [`catch`] does
+/// when the body panics. Then it writes the error's message to
+/// `out_diagnostic`, or clears it on success, and returns the status.
 macro_rules! export {
     ($diagnostic:ident, $(non_null($($pointer:ident),+ $(,)?),)? $body:block) => {{
-        $crate::logging::install_logger();
         // The closure gives the body a scope for `?` and `return`.
         let result = $crate::export::refusal().map_or_else(
             || {
@@ -74,17 +74,17 @@ fn panicked(message: &str) -> Error {
 }
 
 /// Runs the `body` of an entry point that returns nothing, such as a
-/// release, and survives a panic in it, which the panic hook reports, instead
-/// of unwinding into the caller.
+/// release, and survives a panic in it instead of unwinding into the caller.
 pub(crate) fn catch_and_log(body: impl FnOnce()) {
-    crate::logging::install_logger();
     #[cfg(panic = "abort")]
     {
         body();
     }
     #[cfg(not(panic = "abort"))]
     {
-        let _ = mln_engine::exec::panic::catch(body);
+        if let Err(message) = mln_engine::exec::panic::catch(body) {
+            crate::platform_log::write_error("mln_c", &format!("a panic in the library stopped the call: {message}"));
+        }
     }
 }
 
@@ -109,6 +109,7 @@ pub(crate) unsafe fn finish(out_diagnostic: *mut mln_diagnostic, result: Result<
     }
 }
 
+#[cfg(any(backend_vulkan, test))]
 thread_local! {
     static REFUSAL: Cell<Option<&'static str>> = const { Cell::new(None) };
 }
@@ -117,18 +118,21 @@ thread_local! {
 /// because the thread holds something that the call could need again, such as
 /// a lock that isn't reentrant. Until it ends, every [`export!`] entry point on
 /// this thread fails with `MLN_STATUS_INVALID_STATE` and its diagnostic.
+#[cfg(any(backend_vulkan, test))]
 pub(crate) struct ForbidReentry {
     previous: Option<&'static str>,
     // The scope belongs to the thread that entered it.
     _thread: PhantomData<*const ()>,
 }
 
+#[cfg(any(backend_vulkan, test))]
 impl ForbidReentry {
     pub(crate) fn enter(diagnostic: &'static str) -> Self {
         Self { previous: REFUSAL.replace(Some(diagnostic)), _thread: PhantomData }
     }
 }
 
+#[cfg(any(backend_vulkan, test))]
 impl Drop for ForbidReentry {
     fn drop(&mut self) {
         REFUSAL.set(self.previous);
@@ -136,8 +140,16 @@ impl Drop for ForbidReentry {
 }
 
 /// The failure of a call inside a [`ForbidReentry`] scope, if any.
+#[cfg_attr(not(any(backend_vulkan, test)), inline)]
 pub(crate) fn refusal() -> Option<Error> {
-    REFUSAL.get().map(Error::invalid_state)
+    #[cfg(any(backend_vulkan, test))]
+    {
+        REFUSAL.get().map(Error::invalid_state)
+    }
+    #[cfg(not(any(backend_vulkan, test)))]
+    {
+        None
+    }
 }
 
 #[cfg(test)]

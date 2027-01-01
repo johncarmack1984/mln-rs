@@ -12,6 +12,7 @@ use mln_style::time::Instant;
 
 #[cfg(feature = "bench")]
 use crate::Renderer;
+use crate::RendererEvent;
 #[cfg(feature = "bench")]
 use crate::RenderingStats;
 use crate::camera::LogicalExtent;
@@ -29,7 +30,6 @@ use crate::target::{
 };
 use crate::text::local_fonts::LocalGlyphs;
 use crate::tile::feature::Feature;
-use crate::{RendererEvent, log_target};
 
 fn next_ring_id() -> u64 {
     static NEXT_RING_ID: AtomicU64 = AtomicU64::new(1);
@@ -456,7 +456,6 @@ impl Map {
                     return Ok(FrameResult::unrendered(origin, FrameDisposition::TargetNotReady, generation));
                 }
                 Err(FrameBlock::DeviceLost(error)) => {
-                    tracing::error!(target: log_target::RENDER, error = %error.message(), "The render target's device was lost");
                     // The lost device no longer holds any of the target's graphics objects.
                     if let Some(attached) = self.attached.take() {
                         attached.session.abandon(false);

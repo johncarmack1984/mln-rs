@@ -14,7 +14,6 @@ use crate::draw::store::{Texture, TextureKey, WeakShared};
 use crate::draw::texture2d::texture_size;
 use crate::image::ImageFrame;
 use crate::image::image_store::ImageStore;
-use crate::log_target;
 
 pub(super) struct Sample {
     texture: WeakShared<TextureKey>,
@@ -81,9 +80,7 @@ impl Context {
             if let Some(frame) = images.frames.get(name) {
                 match sample.refresh(self, gpu, &texture, frame) {
                     Ok(changed) => updated |= changed,
-                    Err(error) => {
-                        tracing::warn!(target: log_target::RENDER, name, ?error, "Failed to refresh style texture");
-                    }
+                    Err(_error) => {}
                 }
             }
             true
@@ -134,8 +131,7 @@ impl Context {
             (StyleImageSource::Dynamic(_), None) => self.clear_rgba_texture(gpu, &handle, size),
             (StyleImageSource::Pixels(pixels), _) => self.upload_texture_data(gpu, &handle, &pixels.data, size),
         };
-        if let Err(error) = populate {
-            tracing::warn!(target: log_target::RENDER, name, ?error, "Failed to populate style texture");
+        if let Err(_error) = populate {
             return None;
         }
         self.style_textures.insert(name.to_owned(), sample);

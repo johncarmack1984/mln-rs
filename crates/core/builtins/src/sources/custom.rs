@@ -205,10 +205,12 @@ pub fn deliver(
             });
             return Ok(());
         }
-        (SourceKind::Geometry, Response::Mvt(bytes)) => TileData::from_mvt(Arc::new(bytes.to_vec()), None)
-            .map_or(TileReply::Empty, |data| TileReply::Data(TilePayload::Geometry(data))),
-        (SourceKind::Geometry, Response::Mlt(bytes)) => TileData::from_mlt(Arc::new(bytes.to_vec()), None)
-            .map_or(TileReply::Empty, |data| TileReply::Data(TilePayload::Geometry(data))),
+        (SourceKind::Geometry, Response::Mvt(bytes)) => {
+            TileReply::Data(TilePayload::Geometry(TileData::from_mvt(Arc::new(bytes.to_vec()), None)?))
+        }
+        (SourceKind::Geometry, Response::Mlt(bytes)) => {
+            TileReply::Data(TilePayload::Geometry(TileData::from_mlt(Arc::new(bytes.to_vec()), None)?))
+        }
         (_, Response::Image([])) => return Err(Error::invalid_argument("image bytes must not be empty")),
         (SourceKind::Raster | SourceKind::RasterDem, Response::Image(bytes)) => {
             TileReply::Data(TilePayload::Image(Arc::new(bytes.to_vec())))

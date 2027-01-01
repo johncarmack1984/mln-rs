@@ -16,10 +16,8 @@ use crate::buffer::{LentText, Strided};
 use crate::callback::{self, CallbackData, UserData};
 use crate::delivery::Queue;
 use crate::error::Error;
-use crate::generated::types::{
-    MLN_STATUS_CANCELLED, MLN_STATUS_OK, mln_buffer_view, mln_completion, mln_completion_result,
-};
-use crate::{abi, log_target, process_exit};
+use crate::generated::types::{MLN_STATUS_OK, mln_buffer_view, mln_completion, mln_completion_result};
+use crate::{abi, process_exit};
 
 /// The generations that a map command's completion reports.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -240,40 +238,16 @@ pub(crate) fn reply<T: Send + 'static, V: CompletionValue>(
 ) -> mln_runtime::Reply<T> {
     mln_runtime::Reply::callback(move |result| {
         let (result, generations) = finish(result);
-        complete_or_log(pending.map(PendingCompletion::accept), result, generations);
+        if let Some(pending) = pending {
+            pending.accept().complete(result, generations);
+        }
     })
 }
 
 /// Zero-allocation runtime [`Reply`](mln_runtime::Reply) for fire-and-forget
-/// commands: ignores success and logs non-cancellation failures.
+/// commands whose caller passed no completion.
 pub(crate) fn discard_reply<T>() -> mln_runtime::Reply<T> {
-    mln_runtime::Reply::discard(|error| log_discarded(&error))
-}
-
-/// Delivers a command's result to `sink`. Without a sink, a failure that
-/// isn't a cancellation is logged as one warning, so it isn't lost.
-pub(crate) fn complete_or_log<V: CompletionValue>(
-    sink: Option<Completion>,
-    result: Result<V, Error>,
-    generations: Generations,
-) {
-    match sink {
-        Some(sink) => sink.complete(result, generations),
-        None => {
-            if let Err(error) = result {
-                log_discarded(&error);
-            }
-        }
-    }
-}
-
-/// Logs the failure of a command whose caller passed no completion as one
-/// warning, so it isn't lost. A cancellation isn't logged.
-pub(crate) fn log_discarded(error: &Error) {
-    let status = crate::error::error_status(error);
-    if status != MLN_STATUS_CANCELLED {
-        tracing::warn!(target: log_target::GENERAL, status, error = error.message(), "discarded command failed");
-    }
+    mln_runtime::Reply::ignore()
 }
 
 impl Drop for Completion {
@@ -292,9 +266,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::delivery::mln_delivery_queue_dispatch;
     use crate::delivery::tests::{Log, queue, queue_with_abandon};
-    use crate::generated::types::{
-        MLN_LOG_EVENT_GENERAL, MLN_LOG_SEVERITY_WARNING, MLN_STATUS_INVALID_STATE, MLN_STATUS_NOT_FOUND, mln_status,
-    };
+    use crate::generated::types::{MLN_STATUS_CANCELLED, MLN_STATUS_INVALID_STATE, MLN_STATUS_NOT_FOUND, mln_status};
 
     /// What a completion callback saw.
     #[derive(Debug, PartialEq)]
@@ -408,38 +380,6 @@ pub(crate) mod tests {
         drop(pending(&descriptor(user_data, 0)).accept());
         assert_eq!(log.take(), "1c1r");
         assert_eq!(seen(user_data)[0].status, MLN_STATUS_CANCELLED);
-    }
-
-    /// The general warnings that `body` logs on this thread with "discarded
-    /// command failed".
-    pub(crate) fn discard_warnings(body: impl FnOnce()) -> Vec<String> {
-        use crate::logging::tests::{LogState, Probe, handler, set, set_async};
-        let _state = LogState::take();
-        assert_eq!(set_async(0), MLN_STATUS_OK);
-        let probe = Probe::new("discarded command failed");
-        assert_eq!(set(&handler(&probe)), MLN_STATUS_OK);
-        body();
-        let here = std::thread::current().id();
-        let records = probe.records().into_iter().filter(|seen| seen.thread == here);
-        records
-            .filter(|seen| (seen.severity, seen.event) == (MLN_LOG_SEVERITY_WARNING, MLN_LOG_EVENT_GENERAL))
-            .map(|seen| seen.message)
-            .collect()
-    }
-
-    #[test]
-    fn a_command_without_a_completion_logs_its_failure_as_a_warning() {
-        let warnings = discard_warnings(|| {
-            complete_or_log(None, Ok(()), Generations::default());
-            let failed = Error::new(ErrorKind::InvalidState, "map has no open command group");
-            complete_or_log::<()>(None, Err(failed), Generations::default());
-            let cancelled = Error::new(ErrorKind::Cancelled, "the map was released");
-            complete_or_log::<()>(None, Err(cancelled), Generations::default());
-        });
-        assert_eq!(
-            [format!("discarded command failed status={MLN_STATUS_INVALID_STATE} error=map has no open command group")],
-            warnings.as_slice()
-        );
     }
 
     #[test]

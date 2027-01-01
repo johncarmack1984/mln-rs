@@ -27,7 +27,6 @@ use windows_sys::Win32::NetworkManagement::Ndis::IfOperStatusUp;
 use windows_sys::Win32::Networking::WinSock::AF_UNSPEC;
 
 use crate::exec::{panic, thread};
-use crate::log_target;
 use crate::storage::network_monitor::{MonitorCallback, PlatformMonitor};
 use crate::storage::network_status::Status;
 
@@ -65,16 +64,14 @@ unsafe extern "system" fn on_route_change(
     _row: *const MIB_IPFORWARD_ROW2,
     _notification_type: MIB_NOTIFICATION_TYPE,
 ) {
-    if let Err(message) = panic::catch(|| {
+    let _ = panic::catch(|| {
         if !caller_context.is_null() {
             // SAFETY: `caller_context` is an `Arc<WakeState>` kept alive until
             // `CancelMibChangeNotify2` returns in `run_worker`.
             let state = unsafe { &*caller_context.cast::<WakeState>() };
             state.mark_dirty();
         }
-    }) {
-        tracing::error!(target: log_target::GENERAL, error = %message, "Windows route monitor callback panicked");
-    }
+    });
 }
 
 unsafe extern "system" fn on_interface_change(
@@ -82,16 +79,14 @@ unsafe extern "system" fn on_interface_change(
     _row: *const MIB_IPINTERFACE_ROW,
     _notification_type: MIB_NOTIFICATION_TYPE,
 ) {
-    if let Err(message) = panic::catch(|| {
+    let _ = panic::catch(|| {
         if !caller_context.is_null() {
             // SAFETY: `caller_context` is an `Arc<WakeState>` kept alive until
             // `CancelMibChangeNotify2` returns in `run_worker`.
             let state = unsafe { &*caller_context.cast::<WakeState>() };
             state.mark_dirty();
         }
-    }) {
-        tracing::error!(target: log_target::GENERAL, error = %message, "Windows interface monitor callback panicked");
-    }
+    });
 }
 
 /// The worker that registers for IP Helper notifications, reports what they
@@ -120,13 +115,8 @@ impl Drop for WindowsMonitor {
 pub(super) fn start(callback: MonitorCallback) -> Option<Box<dyn PlatformMonitor>> {
     let wake = Arc::new(WakeState::new());
     let worker_wake = Arc::clone(&wake);
-    match thread::spawn("NetworkMonitor", move || run_worker(&worker_wake, &callback)) {
-        Ok(worker) => Some(Box::new(WindowsMonitor { wake, worker: Some(worker) })),
-        Err(error) => {
-            tracing::warn!(target: log_target::GENERAL, error = %error, "Could not spawn Windows network monitor thread");
-            None
-        }
-    }
+    let worker = thread::spawn("NetworkMonitor", move || run_worker(&worker_wake, &callback)).ok()?;
+    Some(Box::new(WindowsMonitor { wake, worker: Some(worker) }))
 }
 
 /// Registers for route and interface changes, reports the initial state, and
@@ -143,7 +133,6 @@ fn run_worker(wake: &Arc<WakeState>, callback: &MonitorCallback) {
     if route_err != NO_ERROR {
         // SAFETY: `NotifyRouteChange2` failed, so reclaim `callback_ctx`.
         unsafe { drop(Arc::from_raw(callback_ctx)) };
-        tracing::warn!(target: log_target::GENERAL, error = route_err, "NotifyRouteChange2 failed");
         return;
     }
 
@@ -158,7 +147,6 @@ fn run_worker(wake: &Arc<WakeState>, callback: &MonitorCallback) {
             let _ = CancelMibChangeNotify2(route_handle);
             drop(Arc::from_raw(callback_ctx));
         }
-        tracing::warn!(target: log_target::GENERAL, error = iface_err, "NotifyIpInterfaceChange failed");
         return;
     }
 

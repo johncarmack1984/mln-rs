@@ -274,6 +274,10 @@ pub trait StyleLayerType: Sized + Send + Sync + 'static {
 
     fn populate_font_stack(_style: &LayerStyle<Self>, _out: &mut VecSet<FontStack>) {}
 
+    /// Collects non-fatal style parse warnings for `style`, without
+    /// constructing derived collections.
+    fn validate(_style: &LayerStyle<Self>, _warnings: &mut Vec<String>) {}
+
     /// Whether a section of a formatted value of `style` overrides the
     /// `overridable` paint properties.
     fn has_section_overrides(_style: &LayerStyle<Self>) -> bool {
@@ -542,6 +546,9 @@ pub trait ErasedLayerStyle: Any + Send + Sync {
 
     fn populate_font_stack(&self, out: &mut VecSet<FontStack>);
 
+    /// Collects non-fatal style parse warnings for this layer.
+    fn validate(&self, _warnings: &mut Vec<String>) {}
+
     /// Adds the URLs of the files that the layer's resource properties name
     /// to `out`, those the style alone names: its constants and the literal
     /// outputs of its expressions. An offline pack downloads them; the URLs
@@ -639,6 +646,10 @@ impl<T: StyleLayerType> ErasedLayerStyle for LayerStyle<T> {
 
     fn populate_font_stack(&self, out: &mut VecSet<FontStack>) {
         T::populate_font_stack(self, out);
+    }
+
+    fn validate(&self, warnings: &mut Vec<String>) {
+        T::validate(self, warnings);
     }
 
     fn content_elevation(&self) -> Option<&PropertyValue<f32>> {

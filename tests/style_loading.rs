@@ -142,7 +142,7 @@ fn create_and_load_url(context: &Context, url: &str) -> (mln_rs::Map, Arc<(Mutex
     map.set_style_url(url);
     loop {
         map.process_events();
-        if map.drain_events().iter().any(|event| matches!(event, MapEvent::StyleLoaded)) {
+        if map.drain_events().iter().any(|event| matches!(event, MapEvent::StyleLoaded { .. })) {
             return (map, woken);
         }
         let mut flag = woken.0.lock();
@@ -217,7 +217,7 @@ fn a_revalidated_style_replaces_an_expired_one_that_nothing_edited() {
         if edit == "nothing" {
             loop {
                 map.process_events();
-                if map.drain_events().iter().any(|event| matches!(event, MapEvent::StyleLoaded)) {
+                if map.drain_events().iter().any(|event| matches!(event, MapEvent::StyleLoaded { .. })) {
                     break;
                 }
                 let mut flag = woken.0.lock();

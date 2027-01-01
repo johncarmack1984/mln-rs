@@ -1,4 +1,3 @@
-use std::fmt::{self, Write as _};
 use std::sync::Arc;
 
 use mln_engine::draw::Resources;
@@ -19,9 +18,6 @@ use mln_style::property::evaluated::Evaluated;
 use mln_style::property::stage::PossiblyEvaluated;
 use mln_style::subdivision_granularity::SubdivisionGranularitySetting;
 use mln_style::tile_id::CanonicalTileID;
-use parking_lot::Mutex;
-use tracing_subscriber::layer::{Context, SubscriberExt as _};
-use tracing_subscriber::{Layer, Registry};
 
 use super::FillBucket;
 use crate::layers::tessellator::Tessellator;
@@ -168,51 +164,16 @@ fn a_fill_bucket_keeps_the_paint_data_that_feature_state_rewrites() {
     });
 }
 
-/// Collects the warnings logged while it is the default subscriber, each as
-/// its message and then its fields.
-#[derive(Clone, Default)]
-struct Warnings(Arc<Mutex<Vec<String>>>);
-
-impl<S: tracing::Subscriber> Layer<S> for Warnings {
-    fn on_event(&self, event: &tracing::Event<'_>, _cx: Context<'_, S>) {
-        struct Line(String, String);
-        impl tracing::field::Visit for Line {
-            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn fmt::Debug) {
-                if field.name() == "message" {
-                    let _ = write!(self.0, "{value:?}");
-                } else {
-                    let _ = write!(self.1, " {}={value:?}", field.name());
-                }
-            }
-        }
-        if *event.metadata().level() == tracing::Level::WARN {
-            let mut line = Line(String::new(), String::new());
-            event.record(&mut line);
-            self.0.lock().push(format!("{}{}", line.0, line.1));
-        }
-    }
-}
-
 #[test]
-fn a_bucket_warns_once_for_each_layer_that_mixes_sdf_and_rgba_patterns() {
-    let warnings = Warnings::default();
-    tracing::subscriber::with_default(Registry::default().with(warnings.clone()), || {
-        let mut first =
-            FillBucket::new(LayerBinders::default(), SubdivisionGranularitySetting::none(), false, true, 0.0);
-        first.record_sdf_pattern("sdf", true);
-        first.record_sdf_pattern("rgba", false);
-        assert!(first.is_sdf_pattern("sdf"));
-        assert!(!first.is_sdf_pattern("rgba"));
-        assert!(!first.is_sdf_pattern("missing"));
+fn a_bucket_keeps_the_first_sdf_pattern_mode_per_layer() {
+    let mut bucket = FillBucket::new(LayerBinders::default(), SubdivisionGranularitySetting::none(), false, true, 0.0);
+    bucket.record_sdf_pattern("sdf", true);
+    bucket.record_sdf_pattern("rgba", false);
+    assert!(bucket.is_sdf_pattern("sdf"));
+    assert!(!bucket.is_sdf_pattern("rgba"));
+    assert!(!bucket.is_sdf_pattern("missing"));
 
-        first.record_sdf_pattern("mixed", true);
-        first.record_sdf_pattern("mixed", false);
-        first.record_sdf_pattern("mixed", false);
-        let mut second =
-            FillBucket::new(LayerBinders::default(), SubdivisionGranularitySetting::none(), false, true, 0.0);
-        second.record_sdf_pattern("mixed", true);
-        second.record_sdf_pattern("mixed", false);
-    });
-    let mixed = "Cannot mix SDF and non-SDF fill patterns in a layer layer_id=mixed";
-    assert_eq!(*warnings.0.lock(), [mixed, mixed]);
+    bucket.record_sdf_pattern("mixed", true);
+    bucket.record_sdf_pattern("mixed", false);
+    assert!(bucket.is_sdf_pattern("mixed"));
 }

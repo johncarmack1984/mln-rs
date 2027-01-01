@@ -26,8 +26,6 @@ use windows::Win32::System::LibraryLoader::{
 };
 use windows::core::{GUID, HRESULT, Interface, PCWSTR, s, w};
 
-use crate::log_target;
-
 #[derive(Clone, Copy)]
 pub(super) enum EntryPoint<'a> {
     Program,
@@ -226,9 +224,7 @@ fn append_version(key: &mut Vec<u8>, object: Option<&impl Interface>) {
     key.push(1);
     let (mut major, mut minor) = (0, 0);
     // SAFETY: the pointers are to live integers.
-    if unsafe { info.GetVersion(&raw mut major, &raw mut minor) }.is_err() {
-        tracing::debug!(target: log_target::RENDER, "DXC reports no version");
-    }
+    let _ = unsafe { info.GetVersion(&raw mut major, &raw mut minor) };
     key.extend_from_slice(&major.to_le_bytes());
     key.extend_from_slice(&minor.to_le_bytes());
     let Ok(info) = info.cast::<IDxcVersionInfo2>() else { return };

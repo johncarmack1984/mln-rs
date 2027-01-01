@@ -46,7 +46,6 @@ dsl = []
 cheap-ruler = { workspace = true, optional = true }
 foldhash.workspace = true
 geo-types.workspace = true
-tracing.workspace = true
 mln_style_derive.workspace = true
 mln_wire = { workspace = true, features = ["geo-types"] }
 smallvec.workspace = true
@@ -103,7 +102,6 @@ unicode-properties.workspace = true
 approx.workspace = true
 parking_lot.workspace = true
 rstest.workspace = true
-tracing-subscriber.workspace = true
 trybuild.workspace = true
 
 [lints]

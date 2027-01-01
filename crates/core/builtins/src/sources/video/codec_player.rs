@@ -28,11 +28,11 @@ pub(super) fn open_decoder<T>(
     rotation: i32,
     open: impl Fn(Mode) -> Result<T, String>,
 ) -> Result<T, String> {
-    if prefer_gpu && rotation == 0 {
-        match open(Mode::Gpu) {
-            Ok(decoder) => return Ok(decoder),
-            Err(error) => tracing::info!(target: crate::log_target::RENDER, %error, "Video frames go through memory"),
-        }
+    if prefer_gpu
+        && rotation == 0
+        && let Ok(decoder) = open(Mode::Gpu)
+    {
+        return Ok(decoder);
     }
     open(Mode::Cpu)
 }

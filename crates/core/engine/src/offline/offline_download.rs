@@ -798,11 +798,6 @@ impl OfflineDownload {
 
                 // Skip the resource, so that the region completes without it.
                 if self.status.required_resource_count == 0 {
-                    tracing::warn!(
-                        target: crate::log_target::DATABASE,
-                        url = %resource.url,
-                        "offline required resource count underflow on a failed resource"
-                    );
                 } else {
                     self.status.required_resource_count -= 1;
                     if resource.kind == Kind::Tile {

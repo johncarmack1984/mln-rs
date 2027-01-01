@@ -20,16 +20,15 @@
 use std::sync::{Arc, mpsc};
 
 use mln_style::hash::HashSet;
-use mln_wire::payload::Payload;
 
 use super::TileWorkerHost;
 use super::envelope::{self, Encoded};
 use super::map_side::MapCodec;
+use crate::Registry;
 use crate::exec::thread::Joined;
 use crate::tile_store::inbox::{InboxSender, TileEvent};
-use crate::worker::job::{JobId, JobResult, JobTimes, Run};
+use crate::worker::job::{JobId, JobResult, Run};
 use crate::worker::tile_workers::{Lane, ReplyBody, TileWorkers};
-use crate::{Registry, log_target};
 
 /// The jobs a lane takes at once.
 const JOBS_PER_LANE: usize = 2;
@@ -127,8 +126,6 @@ pub struct RemoteWorkers {
     instances: Option<Box<dyn WorkerInstances>>,
     /// Each instance's jobs; none until the instances start.
     lanes: Vec<RemoteLane>,
-    /// The bytes sent and received for jobs.
-    bytes: (u64, u64),
 }
 
 /// One instance's jobs.
@@ -165,28 +162,25 @@ impl RemoteWorkers {
             start: Some(Box::new(instances)),
             instances: None,
             lanes: Vec::new(),
-            bytes: (0, 0),
         }
     }
 
     /// The event of `reply`, a reply to job `id`, whose body starts at
     /// `body` of its bytes.
-    fn job_reply(&mut self, lane: Lane, id: JobId, times: JobTimes, reply: Encoded, body: usize) -> Option<TileEvent> {
+    fn job_reply(&mut self, lane: Lane, id: JobId, reply: Encoded, body: usize) -> Option<TileEvent> {
         // A reply of an instance lost since isn't in flight any more.
         let remote = self.lanes.get_mut(lane.0)?;
         if !remote.in_flight.remove(&id) {
             return None;
         }
-        self.bytes.1 += encoded_len(&reply) as u64;
         let body = ReplyBody::Encoded { reply, body, instance: remote.instance };
-        Some(TileEvent::Reply { lane, id, body, times })
+        Some(TileEvent::Reply { lane, id, body })
     }
 
     /// Gives up on the instance of `lane`: its jobs, the replies not yet
     /// read, and its shared tables, on both sides.
     fn lose(&mut self, lane: Lane) -> Option<TileEvent> {
         let remote = self.lanes.get_mut(lane.0)?;
-        tracing::error!(target: log_target::GENERAL, lane = lane.0, "A tile worker was lost");
         let live = self.instances.as_mut().is_some_and(|instances| instances.replace(lane.0));
         *remote = RemoteLane::new(&self.registry, remote.instance + 1, live);
         Some(TileEvent::LaneLost(lane))
@@ -201,7 +195,6 @@ impl TileWorkers for RemoteWorkers {
         let instances = start(ReplySink { inbox: inbox.clone(), origin: self.origin.clone() });
         let count = instances.count();
         if count == 0 {
-            tracing::error!(target: log_target::GENERAL, "RemoteWorkers started with zero worker instances");
             return;
         }
         self.lanes = (0..count).map(|_| RemoteLane::new(&self.registry, 0, true)).collect();
@@ -227,13 +220,12 @@ impl TileWorkers for RemoteWorkers {
         match remote.codec.encode_run(&run) {
             Ok(request) => {
                 remote.in_flight.insert(run.id);
-                self.bytes.0 += encoded_len(&request) as u64;
                 instances.post(lane.0, request);
             }
             // As a worker reports a job it can't decode.
             Err(error) => {
                 let body = ReplyBody::Result(Box::new(JobResult::Failed(mln_style::error::Error::failed(error))));
-                inbox.send(TileEvent::Reply { lane, id: run.id, body, times: JobTimes::default() });
+                inbox.send(TileEvent::Reply { lane, id: run.id, body });
             }
         }
     }
@@ -252,14 +244,14 @@ impl TileWorkers for RemoteWorkers {
                     return None;
                 }
                 let body = ReplyBody::Result(Box::new(JobResult::Failed(mln_style::error::Error::failed(error))));
-                return Some(TileEvent::Reply { lane, id, body, times: JobTimes::default() });
+                return Some(TileEvent::Reply { lane, id, body });
             }
             RemotePayload::Lost => return self.lose(lane),
         };
         match envelope::read_reply_header(&reply.bytes) {
-            Some((id, times, body)) => {
+            Some((id, body)) => {
                 let body = reply.bytes.len() - body.len();
-                self.job_reply(lane, id, times, reply, body)
+                self.job_reply(lane, id, reply, body)
             }
             None => self.lose(lane),
         }
@@ -275,15 +267,6 @@ impl TileWorkers for RemoteWorkers {
             }
         }
     }
-
-    fn bytes(&self) -> (u64, u64) {
-        self.bytes
-    }
-}
-
-/// The bytes of a frame and its payloads.
-fn encoded_len(encoded: &Encoded) -> usize {
-    encoded.bytes.len() + encoded.payloads.iter().map(Payload::len).sum::<usize>()
 }
 
 /// Worker instances on threads of this process: a `TileWorkerHost` on each
@@ -332,10 +315,7 @@ impl ThreadWorkerInstances {
         });
         match thread {
             Ok(thread) => Some(WorkerThread { requests, _thread: Joined::new(thread) }),
-            Err(error) => {
-                tracing::error!(target: log_target::GENERAL, instance, error = %error, "A tile worker's thread didn't start");
-                None
-            }
+            Err(_error) => None,
         }
     }
 }

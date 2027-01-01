@@ -19,7 +19,6 @@ use std::sync::OnceLock;
 use libloading::Library;
 use mln_style::hash::HashMap;
 
-use crate::log_target;
 use crate::text::system_fonts::font_list::{Alias, Family, Font, FontList, SystemFont};
 use crate::text::system_fonts::sfnt;
 use crate::text::system_fonts::source::{self, FaceNames, Source};
@@ -309,11 +308,6 @@ impl NativeDrawing {
                 // SAFETY: the configuration the library gave, destroyed once.
                 unsafe { (self.destroy_config_info)(info) };
             }
-            tracing::warn!(
-                target: log_target::GLYPH,
-                code = error,
-                "Couldn't read OpenHarmony's system font configuration"
-            );
             return None;
         }
         // SAFETY: the library's configuration, whose lists and strings live

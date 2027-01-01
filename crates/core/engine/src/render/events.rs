@@ -139,11 +139,13 @@ pub enum RendererEvent {
         error: Error,
     },
     /// A tile of the source `source_id` went through `op`: a request, a
-    /// response, the start or end of its parse, an error or a cancel.
+    /// response, the start or end of its parse, an error or a cancel. `error`
+    /// is populated when `op` is [`TileOperation::Error`].
     TileAction {
         op: TileOperation,
         id: DataTileID,
         source_id: String,
+        error: Option<Error>,
     },
 }
 

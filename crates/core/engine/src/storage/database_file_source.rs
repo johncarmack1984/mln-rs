@@ -14,7 +14,6 @@ use std::time::Duration;
 use parking_lot::Mutex;
 
 use crate::exec::queue::Queue;
-use crate::log_target;
 use crate::offline::offline_download::Downloads;
 use crate::resources::CacheDatabaseOperation;
 use crate::storage::cache_policy;
@@ -42,6 +41,8 @@ pub(crate) type DatabaseQueue = Queue<DatabaseWorker>;
 pub(crate) struct DatabaseWorker {
     pub(crate) db: OfflineDatabase,
     pub(crate) downloads: Option<Downloads>,
+    #[cfg(test)]
+    on_accessed_flush: Option<Box<dyn Fn() + Send>>,
 }
 
 /// Configuration enabling offline region downloads on a [`DatabaseWorker`].
@@ -71,11 +72,20 @@ impl DatabaseWorker {
                 flush.post_after(ACCESSED_FLUSH_DELAY, move |worker| {
                     due.store(false, Ordering::Relaxed);
                     worker.db.flush_accessed();
+                    #[cfg(test)]
+                    if let Some(hook) = &worker.on_accessed_flush {
+                        hook();
+                    }
                 });
             }
         }));
         let downloads = offline.map(|config| Downloads::new(config.network, queue.clone(), config.registry));
-        DatabaseWorker { db, downloads }
+        DatabaseWorker {
+            db,
+            downloads,
+            #[cfg(test)]
+            on_accessed_flush: None,
+        }
     }
 
     /// Answers a request with the stored copy, whatever its freshness: its
@@ -163,9 +173,6 @@ impl DatabaseFileSource {
         let thread = crate::exec::thread::spawn("DatabaseFileSource", move || {
             own.run_until_closed(|| DatabaseWorker::new(&own, &cache_path, read_only, offline));
         })
-        .inspect_err(
-            |error| tracing::error!(target: log_target::DATABASE, error = %error, "The database's thread didn't start"),
-        )
         .ok();
         if thread.is_none() {
             queue.close();
@@ -188,6 +195,14 @@ impl DatabaseFileSource {
     #[cfg(test)]
     pub(crate) fn pause(&self) -> crate::storage::tests::Paused {
         crate::storage::tests::pause(|hold| self.invoke(move |_| hold()))
+    }
+
+    /// Registers a test hook invoked after each timed `accessed` flush runs.
+    #[cfg(test)]
+    pub(crate) fn set_accessed_flush_hook(&self, hook: impl Fn() + Send + 'static) {
+        self.invoke(move |worker| {
+            worker.on_accessed_flush = Some(Box::new(hook));
+        });
     }
 
     /// Whether a task waits on the database thread for its time to come,

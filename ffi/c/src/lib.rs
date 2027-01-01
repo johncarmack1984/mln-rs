@@ -58,10 +58,10 @@ mod geo;
 mod gesture;
 mod gpu_device;
 mod handles;
-mod logging;
 mod map;
 mod offline;
 mod parse_thread;
+mod platform_log;
 #[cfg(feature = "plugins")]
 mod plugin_host;
 mod plugin_source;
@@ -107,12 +107,6 @@ impl ExtractedRegistry {
 #[must_use]
 pub fn extract_registry(handle: u64) -> Option<ExtractedRegistry> {
     registry::resolve(handle).ok().map(ExtractedRegistry)
-}
-
-/// The `tracing` targets of this crate's events. Each names the event that
-/// `mln_c` reports it under (`mln_c::logging`).
-mod log_target {
-    pub(crate) const GENERAL: &str = "mln_c::general";
 }
 
 #[rustfmt::skip]

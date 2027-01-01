@@ -15,7 +15,6 @@ use mln_gfx::{
 use crate::device::SurfaceSwap;
 use crate::frame_image::{COLOR, DEPTH_STENCIL, FrameImports, default_framebuffer};
 use crate::gpu::GlGpu;
-use crate::log_target;
 use crate::renderer_backend::RendererBackend;
 
 /// A ring of the host's `GL_TEXTURE_2D` textures, in the share group of the
@@ -199,10 +198,7 @@ impl RingBackend for GlRing {
         }
         match gpu.fence_sync() {
             Ok(fence) => Some((ProducerSync::opengl_fence(fence.0 as usize as u64), Some(fence))),
-            Err(error) => {
-                tracing::error!(target: log_target::GRAPHICS_BACKEND, error = %error, "Making a ring's fence failed");
-                None
-            }
+            Err(_error) => None,
         }
     }
 

@@ -418,7 +418,7 @@ fn flush_map(core: &mut RuntimeCore, id: MapId, created: Option<Resolver<Applied
     let from_json = entry.pending_style.as_ref().is_some_and(|pending| pending.from_json);
     for event in &events {
         match event {
-            MapEvent::StyleLoaded => style_outcome = Some(Ok(())),
+            MapEvent::StyleLoaded { .. } => style_outcome = Some(Ok(())),
             MapEvent::LoadingFailed(StyleLoadError::Parse(message)) if from_json => {
                 style_outcome = Some(Err(Error::invalid_argument(message.clone())));
             }

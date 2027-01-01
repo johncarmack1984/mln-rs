@@ -27,11 +27,11 @@ use std::sync::Arc;
 
 pub use tile_workers::{WebWorkerPlugin, WebWorkerRegistryPlan, WebWorkerRegistryStep};
 
+use crate::Registry;
 use crate::exec::queue::Queue;
 use crate::storage::OnlineFileSource;
 use crate::storage::network_status::NetworkStatus;
 use crate::worker::worker_codec::RemoteWorkers;
-use crate::{Registry, log_target};
 
 /// Logs a panic's message to the console, and leaves it in the global
 /// `mlnPanic`, for the JavaScript that runs the instance: wasm32-unknown-unknown
@@ -92,27 +92,8 @@ pub fn tile_workers(registry: &Arc<Registry>, plugins: &tile_workers::WebPlugins
         tile_workers::StoredWebRegistryPlan::DefaultBuiltins => None,
         tile_workers::StoredWebRegistryPlan::ReplaySteps(steps) => Some(steps),
         tile_workers::StoredWebRegistryPlan::LocalOnly => {
-            tracing::info!(
-                target: log_target::GENERAL,
-                "The registry contains in-process plugins that stock tile workers cannot replay; laying out tiles on this thread"
-            );
             return None;
         }
     };
-    let fatal = |instance: usize, message: wasm_bindgen::JsValue| {
-        let message = message.as_string().unwrap_or_else(|| format!("{message:?}"));
-        tracing::error!(target: log_target::GENERAL, instance, error = message, "A tile worker failed");
-    };
-    let on_respawn_error = |instance: usize, error: String| {
-        tracing::error!(target: log_target::GENERAL, instance, error = %error, "No tile worker took a lost one's place");
-    };
-    tile_workers::connect_workers(Arc::clone(registry), steps, fatal, on_respawn_error)
-        .inspect_err(|error| {
-            tracing::warn!(
-                target: log_target::GENERAL,
-                error = %error,
-                "The tile workers didn't start, so tiles load on this thread"
-            );
-        })
-        .ok()
+    tile_workers::connect_workers(Arc::clone(registry), steps).ok()
 }

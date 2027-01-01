@@ -26,7 +26,6 @@ use windows::core::Interface as _;
 use crate::borrowed_target::{BorrowedTextures, D3d12Ring, share};
 use crate::device::Device;
 use crate::gpu::D3d12Gpu;
-use crate::log_target;
 use crate::renderer_backend::RendererBackend;
 
 /// The format of the ring's textures, which D3D11 and Vulkan open as well.
@@ -48,12 +47,10 @@ pub fn export_kinds(device: &Device) -> ExportKinds {
 
 /// The kinds that `device` exports, found by sharing a texture.
 pub(crate) fn probe(device: &ID3D12Device) -> ExportKinds {
-    match SharedTexture::new(device, Size::new(1, 1)) {
-        Ok(_) => ExportKinds::of(&[ExportKind::DxgiSharedHandle]),
-        Err(error) => {
-            tracing::info!(target: log_target::RENDER, error = %error.message(), "The D3D12 device shares no textures");
-            ExportKinds::NONE
-        }
+    if SharedTexture::new(device, Size::new(1, 1)).is_ok() {
+        ExportKinds::of(&[ExportKind::DxgiSharedHandle])
+    } else {
+        ExportKinds::NONE
     }
 }
 

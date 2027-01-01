@@ -38,7 +38,6 @@ use parking_lot::Mutex;
 
 use self::ffi::{Api, MiniRef, Object};
 use self::frames::Converted;
-use crate::log_target;
 
 /// The bytes a read asks for when GStreamer asks for any.
 const DEFAULT_READ: usize = 64 * 1024;
@@ -580,10 +579,7 @@ impl Pipeline {
                 self.last = key;
                 Ok(())
             }
-            Converted::Unshareable(why) => {
-                tracing::info!(target: log_target::RENDER, reason = %why, "Video frames go through memory");
-                Err(Drove::NeedsMemory(self.position()))
-            }
+            Converted::Unshareable => Err(Drove::NeedsMemory(self.position())),
         }
     }
 
@@ -762,8 +758,8 @@ unsafe extern "C" fn pad_added(_element: *mut c_void, pad: *mut c_void, data: *m
             if sink_pad.is_null() {
                 return;
             }
-            if (api.pad_is_linked)(sink_pad) == 0 && (api.pad_link)(pad, sink_pad) != ffi::PAD_LINK_OK {
-                tracing::warn!(target: log_target::RENDER, "GStreamer's video decoder didn't link");
+            if (api.pad_is_linked)(sink_pad) == 0 {
+                let _ = (api.pad_link)(pad, sink_pad);
             }
             (api.object_unref)(sink_pad);
         }

@@ -186,7 +186,7 @@ fn timeline_sync(semaphore: vk::Semaphore, value: u64) -> mln_gfx::ConsumerSync 
 
 impl Drop for Owned {
     fn drop(&mut self) {
-        self.device.wait_idle("the test's images");
+        self.device.wait_idle();
         let device = self.device.shared.device();
         // SAFETY: the device is idle, and nothing uses the objects any more.
         unsafe {

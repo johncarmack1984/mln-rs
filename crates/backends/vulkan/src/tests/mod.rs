@@ -7,8 +7,6 @@ mod surface_test;
 // mln_builtins::conformance's checks through `VulkanGpu`, and its shaders
 // and synchronization.
 mod gpu_test;
-// A library device logs the GPU it is on.
-mod log_test;
 // A borrowed ring's checks of its images, and what its construction leaves
 // behind when it fails.
 mod borrowed_target_test;

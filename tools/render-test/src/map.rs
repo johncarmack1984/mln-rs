@@ -347,7 +347,7 @@ impl EngineMap {
             }
             for event in self.map.drain_events() {
                 match event {
-                    MapEvent::StyleLoaded => return Ok(()),
+                    MapEvent::StyleLoaded { .. } => return Ok(()),
                     MapEvent::LoadingFailed(error) => return Err(error.message().to_owned()),
                     _ => {}
                 }
@@ -705,9 +705,5 @@ impl TestMap for EngineMap {
             (min, Some(max)) => RenderedQueryGeometry::Box { min, max },
         };
         self.map.query_rendered_features(&geometry, &options).map_err(map_error)
-    }
-
-    fn dump_debug_logs(&mut self) {
-        self.map.dump_debug_logs();
     }
 }

@@ -18,7 +18,6 @@ use crate::draw::{Group, Resources, Target};
 use crate::image::image_store::ImageDependencies;
 use crate::image::provider::Recipe;
 use crate::layer::render_layer::RenderLayer;
-use crate::log_target;
 use crate::plugin::host::{SpriteRenderer, SpriteResult};
 use crate::render::events::Repaint;
 use crate::render::paint_parameters::PaintParameters;
@@ -228,8 +227,7 @@ impl RenderOrchestrator {
             let Some(recipe) = self.tile_store.images().recipe(&id) else { continue };
             let producer = self.sprites.entries.entry(id.clone()).or_insert_with(|| Producer::new(&image));
             let mut changed = producer.due(time);
-            if changed && let Err(error) = producer.render(gpu, parameters, recipe, time) {
-                tracing::warn!(target:log_target::RENDER,%id,%error,"Sprite render failed");
+            if changed && producer.render(gpu, parameters, recipe, time).is_err() {
                 producer.next = Repaint::Idle;
                 changed = false;
                 if producer.picture.is_none() {

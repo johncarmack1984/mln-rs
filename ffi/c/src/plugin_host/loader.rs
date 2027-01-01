@@ -101,7 +101,6 @@ unsafe extern "C" fn native_host_call(
     out_reply: *const raw::ReplyWriter,
     out_diagnostic: *mut raw::Diagnostic,
 ) -> raw::Status {
-    crate::logging::install_logger();
     let outcome = crate::export::catch(|| -> Result<HostReply, Error> {
         let req_bytes = if request.size == 0 {
             &[]

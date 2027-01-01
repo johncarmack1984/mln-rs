@@ -1,5 +1,4 @@
 use std::rc::Rc;
-use std::sync::Once;
 
 use mln_engine::draw::ground::{FrameGround, GroundHeights, height_binding, point_bounds};
 use mln_engine::draw::projection::{SCENE_DEPTH_SETBACK, TileMatrix, TileTransform, tile_projection_ubo_with_depth};
@@ -49,7 +48,6 @@ use crate::layers::pattern_layout::{LineLayoutSpec, PatternLayout};
 use crate::layers::segments::SegmentBase;
 use crate::layers::shader_tile_clip;
 use crate::layers::tile_coverage::{TileClip, tile_clips};
-use crate::log_target;
 
 /// The slots of the programs' textures that the draws bind.
 const ROW_TEXTURE: TextureSlot = programs::LINE.texture_slot("feature_rows");
@@ -297,20 +295,6 @@ fn step_ramp_width(max_clip_length: f64, overscaling: u32, max_texture_size: u32
     let pixels = max_clip_length / f64::from(EXTENT) * TILE_SIZE_D * f64::from(overscaling);
     let texels = (2.0 * pixels).ceil().clamp(1.0, f64::from(max_texture_size)) as u32;
     texels.next_power_of_two().max(BLENDED_RAMP_WIDTH).min(max_texture_size)
-}
-
-/// Warns, once, of a tile with more clipped lines than a texture has rows,
-/// whose gradient lines don't draw.
-fn warn_too_many_clips(rows: usize, max_texture_size: u32) {
-    static WARNED_TOO_MANY_CLIPS: Once = Once::new();
-    WARNED_TOO_MANY_CLIPS.call_once(|| {
-        tracing::warn!(
-            target: log_target::GENERAL,
-            rows,
-            max_texture_size,
-            "Too many clipped lines in a tile for a line-gradient, which doesn't draw them"
-        );
-    });
 }
 
 /// Whether `color_value` is a `step` expression, whose colors change at its
@@ -1011,7 +995,6 @@ impl RenderLineLayer {
         }
         let max_texture_size = res.caps().max_texture_size;
         if bucket.clips.len() > max_texture_size as usize {
-            warn_too_many_clips(bucket.clips.len(), max_texture_size);
             return None;
         }
         let color_value = values.transitioning.line_gradient.value();

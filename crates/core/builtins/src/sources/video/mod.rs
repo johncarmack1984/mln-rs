@@ -74,10 +74,7 @@ fn video_of(source: &Source) -> Option<SourceImage> {
 /// code.
 #[cfg(all(unix, not(target_family = "wasm")))]
 pub(crate) fn callback<R>(fallback: R, work: impl FnOnce() -> R) -> R {
-    mln_engine::exec::panic::catch(work).unwrap_or_else(|message| {
-        tracing::error!(target: crate::log_target::RENDER, error = %message, "A video player's callback panicked");
-        fallback
-    })
+    mln_engine::exec::panic::catch(work).unwrap_or(fallback)
 }
 
 /// The default players for video sources: `AVFoundation` on Apple platforms,

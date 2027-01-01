@@ -134,20 +134,8 @@ static const mln_completion probe_discarding_completion = {
   .callback = probe_discard,
 };
 
-static inline void probe_consume_log(
-  void* user_data, uint32_t severity, uint32_t event, int64_t code,
-  mln_buffer_view message
-) {
-  (void)user_data;
-  (void)severity;
-  (void)event;
-  (void)code;
-  (void)message;
-}
-
 // A style whose GeoJSON source keeps the tile workers busy. Its glyph and
-// sprite requests reach the resource provider, which fails them, and the
-// failures reach the log callback.
+// sprite requests reach the resource provider, which fails them.
 static const char probe_style_json[] =
   "{\"version\":8,"
   "\"glyphs\":\"custom://glyphs/{fontstack}/{range}.pbf\","
@@ -212,21 +200,9 @@ static inline void probe_provide(
   (void)mln_resource_request_complete(handle, &response, NULL);
 }
 
-// Writes the probe's data and installs the process-global log callback,
-// delivering every severity on MapLibre's logging thread.
+// Writes the probe's data.
 static inline void probe_start(void) {
   probe_write_points();
-  const mln_log_handler handler = {
-    .size = sizeof(mln_log_handler),
-    .callback = probe_consume_log,
-  };
-  probe_require(
-    mln_log_set_callback(&handler, NULL), "installing the log callback"
-  );
-  probe_require(
-    mln_log_set_async_severity_mask(MLN_LOG_SEVERITY_FLAG_ALL, NULL),
-    "making every log severity asynchronous"
-  );
 }
 
 static inline mln_runtime probe_create_runtime(void) {

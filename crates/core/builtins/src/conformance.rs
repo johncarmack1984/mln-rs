@@ -30,15 +30,12 @@
 //! verifies hardware comparison sampling of a `Depth16Unorm` depth map.
 //!
 //! [`checks`] lists the checks that take a backend alone, and
-//! [`assert_checks_pass`] runs them with a backend's own. [`logs`] catches
-//! what a backend logs.
+//! [`assert_checks_pass`] runs them with a backend's own.
 
 mod cases;
 #[rustfmt::skip]
 mod glsl;
 mod hlsl;
-#[cfg(not(target_family = "wasm"))]
-pub mod logs;
 #[rustfmt::skip]
 mod msl;
 pub mod programs;

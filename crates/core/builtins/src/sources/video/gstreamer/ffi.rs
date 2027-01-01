@@ -40,7 +40,6 @@ pub(super) const APP_STREAM_TYPE_RANDOM_ACCESS: c_int = 2;
 pub(super) const FLOW_OK: c_int = 0;
 pub(super) const FLOW_NOT_NEGOTIATED: c_int = -4;
 pub(super) const FLOW_ERROR: c_int = -5;
-pub(super) const PAD_LINK_OK: c_int = 0;
 pub(super) const MAP_READ: c_int = 1;
 pub(super) const MAP_WRITE: c_int = 2;
 

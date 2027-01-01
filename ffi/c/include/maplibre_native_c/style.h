@@ -42,6 +42,17 @@ MLN_API mln_status mln_map_get_global_state(
   mln_map map, const mln_completion* completion, mln_diagnostic* out_diagnostic
 ) MLN_NOEXCEPT;
 
+/**
+ * Lists the non-fatal warnings collected while parsing the map's currently
+ * loaded style, as a JSON array of strings. A delayed query reads whichever
+ * style is loaded when the query runs, which may replace an earlier style
+ * whose style-loaded event reported a different warning count.
+ */
+MLN_BINDING("execution=query;result=mln_buffer_view;encoding=json")
+MLN_API mln_status mln_map_list_style_warnings(
+  mln_map map, const mln_completion* completion, mln_diagnostic* out_diagnostic
+) MLN_NOEXCEPT;
+
 /** A range of image pixels, from `from` to `to`, that stretches to fit text. */
 typedef struct mln_image_stretch {
   float from;

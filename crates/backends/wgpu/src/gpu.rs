@@ -708,10 +708,6 @@ impl WebGpu {
                         Ok(Err(error)) => Err(error),
                         Err(_) => {
                             bundles.disable();
-                            tracing::warn!(
-                                target: crate::log_target::RENDER,
-                                "WebGPU render bundle recording panicked; disabling bundle caching for this instance"
-                            );
                             encode_direct_draws(open, pending_draws, index_table, pipelines, bindings, geometries)
                         }
                     }

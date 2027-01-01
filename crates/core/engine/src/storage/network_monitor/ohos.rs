@@ -16,7 +16,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use parking_lot::Mutex;
 
 use crate::exec::panic;
-use crate::log_target;
 use crate::storage::network_monitor::{MonitorCallback, PlatformMonitor};
 use crate::storage::network_status::Status;
 
@@ -62,7 +61,7 @@ static SHARED: Mutex<SharedState> =
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
 unsafe extern "C" fn on_network_available(net_handle: *mut NetConnNetHandle) {
-    if let Err(message) = panic::catch(|| {
+    let _ = panic::catch(|| {
         // SAFETY: `net_handle` is a borrowed pointer from NetConnection if non-null.
         let net_id = if net_handle.is_null() { None } else { Some(unsafe { (*net_handle).net_id }) };
         let (listeners, changed) = {
@@ -76,13 +75,11 @@ unsafe extern "C" fn on_network_available(net_handle: *mut NetConnNetHandle) {
             *has_async = true;
             (listener.callback)(Status::Online, changed);
         }
-    }) {
-        tracing::error!(target: log_target::GENERAL, error = %message, "OHOS onNetworkAvailable callback panicked");
-    }
+    });
 }
 
 unsafe extern "C" fn on_net_lost(net_handle: *mut NetConnNetHandle) {
-    if let Err(message) = panic::catch(|| {
+    let _ = panic::catch(|| {
         // SAFETY: `net_handle` is a borrowed pointer from NetConnection if non-null.
         let lost_id = if net_handle.is_null() { None } else { Some(unsafe { (*net_handle).net_id }) };
         let listeners = {
@@ -100,9 +97,7 @@ unsafe extern "C" fn on_net_lost(net_handle: *mut NetConnNetHandle) {
             *has_async = true;
             (listener.callback)(Status::Offline, true);
         }
-    }) {
-        tracing::error!(target: log_target::GENERAL, error = %message, "OHOS onNetLost callback panicked");
-    }
+    });
 }
 
 unsafe extern "C" fn noop_capabilities(_net: *mut NetConnNetHandle, _caps: *mut c_void) {}
@@ -156,11 +151,6 @@ pub(super) fn start(callback: MonitorCallback) -> Option<Box<dyn PlatformMonitor
         // blocking callbacks.
         let rc = unsafe { OH_NetConn_RegisterDefaultNetConnCallback(&raw mut cb, &raw mut callback_id) };
         if rc != NETCONN_SUCCESS {
-            tracing::warn!(
-                target: log_target::GENERAL,
-                code = rc,
-                "OH_NetConn_RegisterDefaultNetConnCallback failed"
-            );
             return None;
         }
         SHARED.lock().callback_id = Some(callback_id);

@@ -34,7 +34,6 @@ use mln_gfx::{DmaBufPlane, SharedFd};
 use crate::borrowed_target::{BorrowedDepth, BorrowedImage, BorrowedImages, ImageOwner, VulkanRing};
 use crate::device::{Device, depth_vk_format};
 use crate::gpu::VulkanGpu;
-use crate::log_target;
 use crate::renderer_backend::RendererBackend;
 
 const DMA_BUF_USAGE: vk::ImageUsageFlags = vk::ImageUsageFlags::from_raw(
@@ -240,9 +239,7 @@ pub(crate) fn probe(device: &Device) -> ExportKinds {
     {
         match ExportedMemory::new(device, extent, &Layout::OpaqueFd) {
             Ok(_) => kinds = kinds.with(ExportKind::OpaqueFd),
-            Err(error) => {
-                tracing::info!(target: log_target::RENDER, error = %error, "The Vulkan device exports no opaque memory");
-            }
+            Err(_error) => {}
         }
     }
     let modifiers = |fourcc| {
@@ -253,33 +250,22 @@ pub(crate) fn probe(device: &Device) -> ExportKinds {
     };
     if device.features().dma_buf
         && let Some(choice) = dma_buf_choice(device, &modifiers(DRM_FORMAT_ABGR8888))
+        && ExportedMemory::new(device, extent, &dma_buf_layout(device, choice)).is_ok()
     {
-        match ExportedMemory::new(device, extent, &dma_buf_layout(device, choice)) {
-            Ok(_) => kinds = kinds.with(ExportKind::DmaBuf),
-            Err(error) => {
-                tracing::info!(target: log_target::RENDER, error = %error, "The Vulkan device exports no dmabufs");
-            }
-        }
+        kinds = kinds.with(ExportKind::DmaBuf);
     }
     #[cfg(target_os = "android")]
-    if imports_hardware_buffers(device) {
-        match ExportedMemory::new(device, extent, &Layout::AndroidHardwareBuffer { usage: 0 }) {
-            Ok(_) => kinds = kinds.with(ExportKind::AndroidHardwareBuffer),
-            Err(error) => {
-                tracing::info!(target: log_target::RENDER, error = %error, "The Vulkan device exports no hardware buffers");
-            }
-        }
+    if imports_hardware_buffers(device)
+        && ExportedMemory::new(device, extent, &Layout::AndroidHardwareBuffer { usage: 0 }).is_ok()
+    {
+        kinds = kinds.with(ExportKind::AndroidHardwareBuffer);
     }
     let d3d11 = vk::ExternalMemoryHandleTypeFlags::D3D11_TEXTURE;
     if device.features().external_memory_win32
         && shares(device, DXGI_FORMAT, DXGI_USAGE, d3d11, None, vk::ExternalMemoryFeatureFlags::IMPORTABLE)
+        && ExportedMemory::new(device, extent, &Layout::Dxgi).is_ok()
     {
-        match ExportedMemory::new(device, extent, &Layout::Dxgi) {
-            Ok(_) => kinds = kinds.with(ExportKind::DxgiSharedHandle),
-            Err(error) => {
-                tracing::info!(target: log_target::RENDER, error = %error, "The Vulkan device shares no D3D11 textures");
-            }
-        }
+        kinds = kinds.with(ExportKind::DxgiSharedHandle);
     }
     kinds
 }
@@ -296,10 +282,7 @@ pub(crate) fn probe_depth(device: &Device) -> ExportKinds {
     };
     match DepthMemory::new(device, vk::Extent2D { width: 1, height: 1 }, format, true) {
         Ok(_) => ExportKinds::of(&[ExportKind::OpaqueFd]),
-        Err(error) => {
-            tracing::info!(target: log_target::RENDER, error = %error, "The Vulkan device exports no opaque depth memory");
-            ExportKinds::NONE
-        }
+        Err(_error) => ExportKinds::NONE,
     }
 }
 

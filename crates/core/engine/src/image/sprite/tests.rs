@@ -1,10 +1,8 @@
 use mln_style::bitmap::PremultipliedImage;
 use mln_style::image::{ImageContent, StyleImage, TextFit};
-use tracing::Level;
 
 use crate::image::decode_image;
 use crate::image::sprite::sprite_parser::{SpriteImageSpec, create_style_image, parse_sprite};
-use crate::tests::log_capture::LogCapture;
 
 fn read_file(name: &str) -> Vec<u8> {
     let path = std::path::Path::new(&std::env::var_os("CARGO_MANIFEST_DIR").unwrap())
@@ -22,16 +20,15 @@ fn emerald() -> PremultipliedImage {
     read_image("emerald.png")
 }
 
-fn create(image: &PremultipliedImage, x: i32, y: i32, width: i32, height: i32, ratio: f64) -> Option<StyleImage> {
+fn create(
+    image: &PremultipliedImage,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    ratio: f64,
+) -> Result<StyleImage, mln_style::error::Error> {
     create_style_image("test", image, SpriteImageSpec { x, y, width, height, ratio, ..Default::default() })
-}
-
-fn sprite_error(log: &LogCapture, msg: &str) -> usize {
-    log.count(Level::ERROR, crate::log_target::SPRITE, msg)
-}
-
-fn sprite_warning(log: &LogCapture, msg: &str) -> usize {
-    log.count(Level::WARN, crate::log_target::SPRITE, msg)
 }
 
 /// A sprite of one image, `interstate_1`, 40x42 at 100,44, with `extra`
@@ -43,7 +40,6 @@ fn interstate(extra: &str) -> Vec<u8> {
 
 #[test]
 fn an_image_outside_its_sheet_or_of_invalid_metrics_is_an_error() {
-    let log = LogCapture::new();
     let sheet = emerald();
     // (x, y, width, height, ratio)
     let cases: [(i32, i32, i32, i32, f64); 13] = [
@@ -63,10 +59,7 @@ fn an_image_outside_its_sheet_or_of_invalid_metrics_is_an_error() {
     ];
     for (x, y, w, h, ratio) in cases {
         let metrics = format!("width={w} height={h} x={x} y={y} image_width=200 image_height=299 ratio={ratio}");
-        assert!(create(&sheet, x, y, w, h, ratio).is_none(), "{metrics}");
-        let error = format!("Can't create an image with invalid metrics {metrics}");
-        assert_eq!(1, sprite_error(&log, &error), "{metrics}");
-        assert_eq!(0, log.unchecked_count(), "{metrics}");
+        assert!(create(&sheet, x, y, w, h, ratio).is_err(), "{metrics}");
     }
 
     let stretch = create_style_image(
@@ -74,9 +67,7 @@ fn an_image_outside_its_sheet_or_of_invalid_metrics_is_an_error() {
         &sheet,
         SpriteImageSpec { width: 16, height: 16, ratio: 1.0, stretch_x: vec![(-1.0, 3.0)], ..Default::default() },
     );
-    assert!(stretch.is_none());
-    let error = "Can't create an image with invalid metadata error=stretchX is out of bounds or overlapping";
-    assert_eq!(1, sprite_error(&log, error));
+    assert!(stretch.is_err());
 
     let content = Some(ImageContent { left: 14.0, top: 14.0, right: 12.0, bottom: 10.0 });
     let content = create_style_image(
@@ -84,9 +75,7 @@ fn an_image_outside_its_sheet_or_of_invalid_metrics_is_an_error() {
         &sheet,
         SpriteImageSpec { width: 16, height: 16, ratio: 1.0, content, ..Default::default() },
     );
-    assert!(content.is_none());
-    assert_eq!(1, sprite_error(&log, "Can't create an image with invalid metadata error=content area is invalid"));
-    assert_eq!(0, log.unchecked_count());
+    assert!(content.is_err());
 }
 
 #[test]
@@ -147,50 +136,33 @@ fn invalid_json_fails_to_parse() {
 }
 
 #[test]
-fn a_member_of_the_wrong_kind_is_left_out_with_a_warning() {
+fn a_member_of_the_wrong_kind_is_left_out() {
     let sheet = emerald();
 
     let cases = [
-        (r#""width": 32.5"#, "value of 'width' must be an integer between 0 and 65535"),
-        (r#""x": "1""#, "value of 'x' must be an integer between 0 and 65535"),
-        (r#""y": 1e3"#, "value of 'y' must be an integer between 0 and 65535"),
-        (r#""height": 18446744073709551616"#, "value of 'height' must be an integer between 0 and 65535"),
-        (r#""pixelRatio": "2""#, "value of 'pixelRatio' must be a number"),
-        (r#""pixelRatio": null"#, "value of 'pixelRatio' must be a number"),
-        (r#""sdf": 1"#, "value of 'sdf' must be a boolean"),
-        (r#""stretchX": {}"#, "value of 'stretchX' must be an array"),
-        (r#""stretchX": [[[]]]"#, "members of 'stretchX' must be an array of two numbers"),
-        (r#""stretchX": [[4, false]]"#, "members of 'stretchX' must be an array of two numbers"),
-        (r#""stretchY": [[1, 2, 3]]"#, "members of 'stretchY' must be an array of two numbers"),
-        (r#""stretchY": "[[1, 2]]""#, "value of 'stretchY' must be an array"),
-        (r#""content": []"#, "value of 'content' must be an array of four numbers"),
-        (r#""content": [4, 4, 4, true]"#, "value of 'content' must be an array of four numbers"),
-        (r#""content": [1, 2, 3, 4, 5]"#, "value of 'content' must be an array of four numbers"),
-        (r#""content": {"left": 1}"#, "value of 'content' must be an array of four numbers"),
-        (r#""textFitWidth": null"#, "value of 'textFitWidth' must be a string"),
-        (r#""textFitHeight": 0"#, "value of 'textFitHeight' must be a string"),
-        (r#""textFitWidth": "invalid""#, "value of 'textFitWidth' is an invalid value 'invalid'"),
+        (r#""width": 32.5"#, false),
+        (r#""x": "1""#, true),
+        (r#""y": 1e3"#, true),
+        (r#""height": 18446744073709551616"#, false),
+        (r#""pixelRatio": "2""#, true),
+        (r#""pixelRatio": null"#, true),
+        (r#""sdf": 1"#, true),
+        (r#""stretchX": {}"#, true),
+        (r#""stretchX": [[[]]]"#, true),
+        (r#""stretchX": [[4, false]]"#, true),
+        (r#""stretchY": [[1, 2, 3]]"#, true),
+        (r#""stretchY": "[[1, 2]]""#, true),
+        (r#""content": []"#, true),
+        (r#""content": [4, 4, 4, true]"#, true),
+        (r#""content": [1, 2, 3, 4, 5]"#, true),
+        (r#""content": {"left": 1}"#, true),
+        (r#""textFitWidth": null"#, true),
+        (r#""textFitHeight": 0"#, true),
+        (r#""textFitWidth": "invalid""#, true),
     ];
-    for (member, message) in cases {
-        let log = LogCapture::new();
-        parse_sprite("default", &sheet, &interstate(member)).unwrap();
-        let message = format!("Invalid sprite image name=interstate_1 error={message}");
-        assert_eq!(1, sprite_warning(&log, &message), "{member}");
-        // A width or height of the wrong kind is 0, which the metrics reject.
-        let rejected = if member.contains("width") {
-            Some("width=0 height=42 x=100 y=44")
-        } else if member.contains("height") {
-            Some("width=40 height=0 x=100 y=44")
-        } else {
-            None
-        };
-        if let Some(metrics) = rejected {
-            let error = format!(
-                "Can't create an image with invalid metrics {metrics} image_width=200 image_height=299 ratio=1"
-            );
-            assert_eq!(1, sprite_error(&log, &error), "{member}");
-        }
-        assert_eq!(0, log.unchecked_count(), "{member}");
+    for (member, kept) in cases {
+        let images = parse_sprite("default", &sheet, &interstate(member)).unwrap();
+        assert_eq!(images.len(), usize::from(kept), "{member}");
     }
 }
 
@@ -198,62 +170,36 @@ fn a_member_of_the_wrong_kind_is_left_out_with_a_warning() {
 /// reject.
 #[test]
 fn an_entry_without_valid_metrics_is_left_out() {
-    let width = "Invalid sprite image name=image error=value of 'width' must be an integer between 0 and 65535";
-    // (entry, images, the warning, the metrics an error rejects)
     let cases = [
-        (r#"{ "width": 32, "height": 32 }"#, 1, None, None),
-        ("{}", 0, None, Some("width=0 height=0 x=0 y=0")),
-        (r#"{ "width": 65536, "height": 32 }"#, 0, Some(width), Some("width=0 height=32 x=0 y=0")),
-        (r#"{ "width": -1, "height": 32 }"#, 0, Some(width), Some("width=0 height=32 x=0 y=0")),
+        (r#"{ "width": 32, "height": 32 }"#, 1),
+        ("{}", 0),
+        (r#"{ "width": 65536, "height": 32 }"#, 0),
+        (r#"{ "width": -1, "height": 32 }"#, 0),
     ];
-    for (entry, count, warning, rejected) in cases {
-        let log = LogCapture::new();
+    for (entry, count) in cases {
         let images = parse_sprite("default", &emerald(), format!(r#"{{ "image": {entry} }}"#).as_bytes()).unwrap();
         assert_eq!(images.len(), count, "{entry}");
-        if let Some(warning) = warning {
-            assert_eq!(1, sprite_warning(&log, warning), "{entry}");
-        }
-        if let Some(metrics) = rejected {
-            let error = format!(
-                "Can't create an image with invalid metrics {metrics} image_width=200 image_height=299 ratio=1"
-            );
-            assert_eq!(1, sprite_error(&log, &error), "{entry}");
-        }
-        assert_eq!(0, log.unchecked_count(), "{entry}");
     }
 
-    let log = LogCapture::new();
     let images = parse_sprite("default", &emerald(), br#"{ "image": { "width": 32, "height": 32, "pixelRatio": 0 } }"#);
     assert!(images.unwrap().is_empty());
-    let error = "Can't create an image with invalid metrics width=32 height=32 x=0 y=0 image_width=200 image_height=299 ratio=0";
-    assert_eq!(1, sprite_error(&log, error));
 }
 
 #[test]
 fn a_lenient_entry_keeps_its_valid_members() {
-    let log = LogCapture::new();
     let json = interstate(r#""sdf": "yes", "stretchX": [[2, 4], [6], [8.5, 10]], "content": [1, 2, 3, 4.25]"#);
     let images = parse_sprite("default", &emerald(), &json).unwrap();
     let image = &images[0];
     assert!(!image.sdf);
     assert_eq!(image.stretch_x, [(2.0, 4.0), (8.5, 10.0)]);
     assert_eq!(image.content, Some(ImageContent { left: 1.0, top: 2.0, right: 3.0, bottom: 4.25 }));
-    assert_eq!(
-        1,
-        sprite_warning(&log, "Invalid sprite image name=interstate_1 error=value of 'sdf' must be a boolean")
-    );
-    let stretch = "Invalid sprite image name=interstate_1 error=members of 'stretchX' must be an array of two numbers";
-    assert_eq!(1, sprite_warning(&log, stretch));
-    assert_eq!(0, log.unchecked_count());
 }
 
 #[test]
 fn entries_that_arent_objects_are_skipped() {
-    let log = LogCapture::new();
     let json = br#"{ "a": 1, "b": [], "c": null, "image": { "width": 16, "height": 16 } }"#;
     let images = parse_sprite("default", &emerald(), json).unwrap();
     assert_eq!(images.iter().map(|image| image.id.as_str()).collect::<Vec<_>>(), ["image"]);
-    assert_eq!(0, log.unchecked_count());
 }
 
 #[test]

@@ -334,13 +334,10 @@ impl Demo for Starfield {
             let image = decode_image(bytes).and_then(|bitmap| {
                 StyleImage::new(id.to_owned(), bitmap, 1.0, false, Vec::new(), Vec::new(), None, None, None)
             });
-            match image {
-                Ok(mut image) => {
-                    // Switching back from the band or zero opacity needs the image again.
-                    image.keep_unused = true;
-                    cx.set_style_image(image);
-                }
-                Err(err) => crate::app::log_err(Err(err)),
+            if let Ok(mut image) = image {
+                // Switching back from the band or zero opacity needs the image again.
+                image.keep_unused = true;
+                cx.set_style_image(image);
             }
         }
     }

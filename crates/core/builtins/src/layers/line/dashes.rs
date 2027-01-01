@@ -10,8 +10,6 @@ use mln_gfx::types::{TextureFilterType, TextureWrapType};
 use mln_style::bitmap::AlphaImage;
 use mln_style::size::Size;
 
-use crate::log_target;
-
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct LinePatternPos {
     pub(crate) width: f32,
@@ -357,7 +355,6 @@ impl DashAtlas {
         let y_offset = self.next_row;
         let end = y_offset + rows;
         if end > MAX_DASH_ATLAS_HEIGHT {
-            tracing::warn!(target: log_target::RENDER, "line-dasharray: too many dash patterns in one tile");
             return SOLID_DASH;
         }
         if end > self.image.size.height {

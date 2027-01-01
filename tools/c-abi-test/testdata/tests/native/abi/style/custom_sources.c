@@ -663,30 +663,38 @@ static void sources_that_share_a_callback_answer_their_own_tiles(void) {
   mln_test_destroy_runtime(runtime);
 }
 
-// Set from MapLibre's threads, so it lives in static storage that outlives any
-// registration a failing case leaves behind.
-static atomic_bool tile_error_logged;
-static char tile_error_fragment[64];
+typedef struct tile_error_probe {
+  mln_runtime runtime;
+  const char* source_id;
+  bool seen;
+} tile_error_probe;
 
-static void record_tile_error(
-  void* user_data, uint32_t severity, uint32_t event, int64_t code,
-  mln_buffer_view message_view
+static void check_tile_error_event(
+  const mln_runtime_event* event, void* context
 ) {
-  const char* message = message_view.data;
-  (void)user_data;
-  (void)event;
-  (void)code;
+  tile_error_probe* probe = context;
   if (
-    severity == MLN_LOG_SEVERITY_ERROR &&
-    strstr(message, tile_error_fragment) != NULL
+    event->type == MLN_RUNTIME_EVENT_MAP_TILE_ACTION &&
+    event->payload_type == MLN_RUNTIME_EVENT_PAYLOAD_TILE_ACTION &&
+    event->payload.tile_action.operation == MLN_TILE_OPERATION_ERROR &&
+    event->payload.tile_action.source_id.size == strlen(probe->source_id) &&
+    memcmp(
+      event->payload.tile_action.source_id.data, probe->source_id,
+      event->payload.tile_action.source_id.size
+    ) == 0 &&
+    event->message.size > 0 &&
+    strstr(event->message.data, "provider failed") != NULL
   ) {
-    mln_test_flag_set(&tile_error_logged);
+    probe->seen = true;
   }
 }
 
 static bool tile_error_reported(void* context) {
-  (void)context;
-  return atomic_load(&tile_error_logged);
+  tile_error_probe* probe = context;
+  MLN_TEST_OK(
+    mln_test_dispatch_events(probe->runtime, check_tile_error_event, probe)
+  );
+  return probe->seen;
 }
 
 static void fail_and_recover_tile(const delivery_kind* kind) {
@@ -710,9 +718,14 @@ static void fail_and_recover_tile(const delivery_kind* kind) {
   MLN_TEST_OK_MESSAGE(
     mln_tile_request_deliver(req1, &err_response, NULL), kind->name
   );
+  tile_error_probe error_probe = {
+    .runtime = runtime,
+    .source_id = kind->source_id,
+    .seen = false,
+  };
   TEST_ASSERT_TRUE_MESSAGE(
     mln_test_style_render_until(
-      &fixture, tile_error_reported, NULL, "the tile's error"
+      &fixture, tile_error_reported, &error_probe, "the tile's error"
     ),
     kind->name
   );
@@ -755,20 +768,7 @@ static void fail_and_recover_tile(const delivery_kind* kind) {
 
 static void a_failed_tile_is_reported_and_invalidation_refetches_it(void) {
   FOR_EACH_KIND(kind) {
-    atomic_store(&tile_error_logged, false);
-    snprintf(
-      tile_error_fragment, sizeof(tile_error_fragment),
-      "source_id=%s error=provider failed", kind->source_id
-    );
-    const mln_log_handler handler = {
-      .size = sizeof(mln_log_handler),
-      .callback = record_tile_error,
-    };
-    MLN_TEST_OK(mln_log_set_callback(&handler, NULL));
-    if (TEST_PROTECT()) {
-      fail_and_recover_tile(kind);
-    }
-    (void)mln_log_set_callback(NULL, NULL);
+    fail_and_recover_tile(kind);
   }
 }
 

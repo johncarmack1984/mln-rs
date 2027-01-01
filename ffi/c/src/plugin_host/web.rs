@@ -12,7 +12,6 @@ mod inner {
     use wasm_bindgen::prelude::*;
 
     use crate::error::Error;
-    use crate::log_target;
     use crate::plugin_host::{CommitAction, GuestReply, HandleOwner, active_wasm_instance, dispatch, status_to_error};
 
     static NEXT_INSTANCE_ID: AtomicU32 = AtomicU32::new(1);
@@ -129,11 +128,9 @@ mod inner {
         let args = js_sys::Array::new();
         args.push(&JsValue::from(instance_id));
         if let Err(err) = call_method(&bridge, "dropInstance", &args) {
-            tracing::warn!(
-                target: log_target::GENERAL,
-                instance_id,
-                error = err.message(),
-                "plugin bridge dropInstance failed"
+            crate::platform_log::write_error(
+                "mln_c",
+                &format!("plugin bridge dropInstance({instance_id}) failed: {}", err.message()),
             );
         }
     }
@@ -221,7 +218,6 @@ mod inner {
     /// writer. The bridge commits or abandons each call that returns, in the
     /// order the calls return.
     pub(crate) fn handle_plugin_host_call(opcode: u32, handle: u64, req: &[u8], payload: &[u8]) -> JsValue {
-        crate::logging::install_logger();
         let outcome = crate::export::catch(|| {
             let guard = active_wasm_instance().ok_or_else(|| {
                 Error::invalid_state("WebAssembly plugin host call outside an active WebAssembly plugin call")

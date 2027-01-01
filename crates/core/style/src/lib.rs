@@ -116,13 +116,5 @@ pub mod __private {
     pub use mln_wire;
 }
 
-/// The `tracing` targets of this crate's events. Each names the event that
-/// `mln_c` reports it under (`mln_c::logging`).
-mod log_target {
-    pub(crate) const GENERAL: &str = "mln_style::general";
-    pub(crate) const PARSE_STYLE: &str = "mln_style::parse_style";
-    pub(crate) const STYLE: &str = "mln_style::style";
-}
-
 #[cfg(test)]
 mod tests;

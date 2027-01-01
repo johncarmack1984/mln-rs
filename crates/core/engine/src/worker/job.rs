@@ -11,7 +11,6 @@
 
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
 
 use mln_style::collections::VecSet;
 use mln_style::crs::WorldMapping;
@@ -20,7 +19,6 @@ use mln_style::expression::GlobalStateMap;
 use mln_style::hash::HashMap;
 use mln_style::tile_id::CanonicalTileID;
 use mln_style::tileset::RasterEncoding;
-use mln_style::time::Instant;
 use mln_wire::payload::{self, Payload, shared_bytes};
 use mln_wire::shared;
 use parking_lot::Mutex;
@@ -327,13 +325,6 @@ pub(crate) struct LayoutOutput {
     pub(crate) deps: Dependencies,
 }
 
-/// How long a job spent in each stage of its layout.
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct JobTimes {
-    pub(crate) discover: Duration,
-    pub(crate) build: Duration,
-}
-
 /// Runs `run` and calls `done` with its reply exactly once: before
 /// returning, or later on this thread for an image the platform's decoder
 /// answers later (the browser's). If the job panics, `done` gets `Failed`
@@ -344,27 +335,27 @@ pub(crate) fn run_job(
     run: Run,
     cache: Option<&mut DataCache>,
     memo: Option<&DiscoveryMemo>,
-    done: impl FnOnce(Reply, JobTimes) + 'static,
+    done: impl FnOnce(Reply) + 'static,
 ) {
     let Run { id, job, .. } = run;
     let guard = ReplyGuard { id, done: Some(done) };
     match job {
         Job::Layout(job) => {
-            let (result, times) = layout(id, job, cache, memo);
-            guard.finish(result, times);
+            let result = layout(id, job, cache, memo);
+            guard.finish(result);
         }
         // The guard goes with the decode, which replies when it answers.
         Job::Raster { data, pixels } => decoder::decode_raster(&data, pixels, move |image| {
             let result = image.map_or_else(JobResult::Failed, JobResult::Raster);
-            guard.finish(result, JobTimes::default());
+            guard.finish(result);
         }),
         Job::Dem { data, encoding } => decoder::decode_payload(&data, move |image| {
             let dem = image.and_then(|image| DEMData::new(&image, encoding).map_err(Error::failed));
-            guard.finish(dem.map_or_else(JobResult::Failed, JobResult::Dem), JobTimes::default());
+            guard.finish(dem.map_or_else(JobResult::Failed, JobResult::Dem));
         }),
         Job::Sprite(input) => {
             let result = input.run().map_or_else(JobResult::Failed, JobResult::Sprite);
-            guard.finish(result, JobTimes::default());
+            guard.finish(result);
         }
         Job::Resource { layer_type, kind, url, bytes } => {
             decode_resource_job(&layer_type, kind, &url, &bytes, guard);
@@ -372,14 +363,14 @@ pub(crate) fn run_job(
     }
 }
 
-fn decode_resource_job<F: FnOnce(Reply, JobTimes) + 'static>(
+fn decode_resource_job<F: FnOnce(Reply) + 'static>(
     layer_type: &DynamicLayerType,
     kind: u32,
     url: &str,
     bytes: &[u8],
     guard: ReplyGuard<F>,
 ) {
-    struct PendingImagesState<F: FnOnce(Reply, JobTimes)> {
+    struct PendingImagesState<F: FnOnce(Reply)> {
         remaining: usize,
         decoded: Option<DecodedResource>,
         images: Vec<Option<DecodedImage>>,
@@ -391,12 +382,12 @@ fn decode_resource_job<F: FnOnce(Reply, JobTimes) + 'static>(
     let decoded = panic::catch(|| layer_type.handler().decode_resource(kind, url, bytes, &mut out))
         .unwrap_or_else(|message| Err(Error::failed(format!("decode_resource panicked: {message}"))));
     if let Err(error) = decoded {
-        guard.finish(JobResult::Failed(error), JobTimes::default());
+        guard.finish(JobResult::Failed(error));
         return;
     }
     let (decoded, pending_images) = out.into_parts();
     if pending_images.is_empty() {
-        guard.finish(JobResult::Resource(decoded), JobTimes::default());
+        guard.finish(JobResult::Resource(decoded));
         return;
     }
 
@@ -442,7 +433,7 @@ fn decode_resource_job<F: FnOnce(Reply, JobTimes) + 'static>(
                 }
             };
             if let Some((guard, outcome)) = finished {
-                guard.finish(outcome, JobTimes::default());
+                guard.finish(outcome);
             }
         });
     }
@@ -450,36 +441,30 @@ fn decode_resource_job<F: FnOnce(Reply, JobTimes) + 'static>(
 
 /// Replies `Failed` if it drops before `finish`: a job that panics still
 /// replies, so the transport's count of jobs in flight stays right.
-struct ReplyGuard<F: FnOnce(Reply, JobTimes)> {
+struct ReplyGuard<F: FnOnce(Reply)> {
     id: JobId,
     done: Option<F>,
 }
 
-impl<F: FnOnce(Reply, JobTimes)> ReplyGuard<F> {
-    fn finish(mut self, result: JobResult, times: JobTimes) {
+impl<F: FnOnce(Reply)> ReplyGuard<F> {
+    fn finish(mut self, result: JobResult) {
         if let Some(done) = self.done.take() {
-            done(Reply { id: self.id, result }, times);
+            done(Reply { id: self.id, result });
         }
     }
 }
 
-impl<F: FnOnce(Reply, JobTimes)> Drop for ReplyGuard<F> {
+impl<F: FnOnce(Reply)> Drop for ReplyGuard<F> {
     fn drop(&mut self) {
         if let Some(done) = self.done.take() {
             let result = JobResult::Failed(Error::failed("the tile's job panicked"));
-            done(Reply { id: self.id, result }, JobTimes::default());
+            done(Reply { id: self.id, result });
         }
     }
 }
 
-fn layout(
-    id: JobId,
-    job: LayoutJob,
-    mut cache: Option<&mut DataCache>,
-    memo: Option<&DiscoveryMemo>,
-) -> (JobResult, JobTimes) {
+fn layout(id: JobId, job: LayoutJob, mut cache: Option<&mut DataCache>, memo: Option<&DiscoveryMemo>) -> JobResult {
     let LayoutJob { style, available_images, data, aux_tiles, params, resolved } = job;
-    let mut times = JobTimes::default();
     let resolve_data = |input: DataInput, cache: &mut Option<&mut DataCache>| -> Option<Option<TileData>> {
         match (input, cache.as_deref_mut()) {
             (DataInput::Full { key, data }, Some(cache)) => {
@@ -493,18 +478,18 @@ fn layout(
         }
     };
     let Some(data) = resolve_data(data, &mut cache) else {
-        return (JobResult::NeedsData, times);
+        return JobResult::NeedsData;
     };
     let mut resolved_aux: Vec<(SourceKey, Option<TileData>)> = Vec::with_capacity(aux_tiles.len());
     for aux in aux_tiles {
         let Some(aux_data) = resolve_data(aux.data, &mut cache) else {
-            return (JobResult::NeedsData, times);
+            return JobResult::NeedsData;
         };
         resolved_aux.push((aux.source, aux_data));
     }
 
     let Some(tile_key) = id.tile() else {
-        return (JobResult::Failed(Error::failed("layout job without a tile id")), times);
+        return JobResult::Failed(Error::failed("layout job without a tile id"));
     };
     let tile_id = tile_key.id.unwrap_to(0);
     let input = LayoutInput {
@@ -527,28 +512,22 @@ fn layout(
     let (discovered, mut deps) = if let Some(memoized) = memoized {
         memoized
     } else {
-        let start = Instant::now();
-        let discovered = discover(&input);
-        times.discover = start.elapsed();
-        match discovered {
+        match discover(&input) {
             Ok(mut discovered) => {
                 let deps = std::mem::take(&mut discovered.dependencies);
                 (discovered, deps)
             }
-            Err(error) => return (JobResult::Failed(error), times),
+            Err(error) => return JobResult::Failed(error),
         }
     };
     if !deps.satisfied_by(&resolved) {
         if let Some(memo) = memo {
             memo.keep(id, Memoized { style, available_images, discovered, deps: deps.clone() });
         }
-        return (JobResult::NeedsDeps(deps), times);
+        return JobResult::NeedsDeps(deps);
     }
 
-    let start = Instant::now();
-    let built = build(discovered, &input, &resolved);
-    times.build = start.elapsed();
-    let result = match built {
+    match build(discovered, &input, &resolved) {
         Ok(built) => {
             let mut missing_build_image = false;
             for (name, kind) in built.image_dependencies {
@@ -580,8 +559,7 @@ fn layout(
             }
         }
         Err(error) => JobResult::Failed(error),
-    };
-    (result, times)
+    }
 }
 
 /// What a job that answered `NeedsDeps` discovered, kept for its resume: a

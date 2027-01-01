@@ -458,6 +458,7 @@ pub const MLN_RUNTIME_EVENT_PAYLOAD_GLYPHS: mln_runtime_event_payload_type = 9;
 pub const MLN_RUNTIME_EVENT_PAYLOAD_SPRITE: mln_runtime_event_payload_type = 10;
 pub const MLN_RUNTIME_EVENT_PAYLOAD_CAMERA_NOTCH: mln_runtime_event_payload_type = 11;
 pub const MLN_RUNTIME_EVENT_PAYLOAD_CAMERA_MOTION: mln_runtime_event_payload_type = 12;
+pub const MLN_RUNTIME_EVENT_PAYLOAD_STYLE_LOADED: mln_runtime_event_payload_type = 13;
 /// The member of mln_runtime_event_payload that an event carries.
 pub type mln_runtime_event_payload_type = u32;
 pub const MLN_CAMERA_CHANGE_MODE_IMMEDIATE: mln_camera_change_mode = 0;
@@ -712,7 +713,10 @@ pub struct mln_tile_id {
     pub canonical_x: u32,
     pub canonical_y: u32,
 }
-/// The details of MLN_RUNTIME_EVENT_MAP_TILE_ACTION.
+/** The details of MLN_RUNTIME_EVENT_MAP_TILE_ACTION.
+
+ When `operation` is MLN_TILE_OPERATION_ERROR, `mln_runtime_event.message`
+ holds the error's text.*/
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct mln_runtime_event_tile_action {
@@ -757,6 +761,14 @@ pub struct mln_runtime_event_offline_region_response_error {
     pub region_id: mln_offline_region_id,
     pub reason: mln_resource_error_reason,
 }
+/// The details of MLN_RUNTIME_EVENT_MAP_STYLE_LOADED.
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_runtime_event_style_loaded {
+    /** The number of non-fatal warnings collected while parsing the style.
+ When non-zero, read them with mln_map_list_style_warnings().*/
+    pub warning_count: u32,
+}
 /// The details of an event, in the member that its `payload_type` names.
 #[repr(C)]
 #[derive(Copy, Clone)]
@@ -773,6 +785,7 @@ pub union mln_runtime_event_payload {
     pub sprite: mln_runtime_event_sprite,
     pub camera_notch: mln_runtime_event_camera_notch,
     pub camera_motion: mln_runtime_event_camera_motion,
+    pub style_loaded: mln_runtime_event_style_loaded,
 }
 /// An event that a runtime or one of its maps raised.
 #[repr(C)]
@@ -786,7 +799,7 @@ pub struct mln_runtime_event {
  includes what the event reports. Zero for a runtime event.*/
     pub generation: u64,
     pub payload_type: mln_runtime_event_payload_type,
-    /// The error's text for an event that reports a failure, or empty.
+    /// The error or diagnostic text for an event that carries one, or empty.
     pub message: mln_buffer_view,
     pub payload: mln_runtime_event_payload,
 }
@@ -3794,7 +3807,7 @@ pub struct mln_delivery_queue_options {
  Lifetimes:
  Runs once after the last use, possibly after disposal returns. Keep
  the function callable until then. A registration can retain its data
- indefinitely. For example, a process-wide log handler keeps its data
+ indefinitely. For example, a runtime event handler keeps its data
  until you clear or replace it.*/
     pub release_abandoned_user_data: mln_user_data_release,
 }
@@ -4865,75 +4878,6 @@ pub struct mln_gpu_device_native_context {
     pub size: u32,
     pub kind: mln_gpu_device_kind,
     pub data: mln_gpu_device_native_context_data,
-}
-pub const MLN_LOG_SEVERITY_INFO: mln_log_severity = 1;
-pub const MLN_LOG_SEVERITY_WARNING: mln_log_severity = 2;
-pub const MLN_LOG_SEVERITY_ERROR: mln_log_severity = 3;
-/// The severity of a log message.
-pub type mln_log_severity = u32;
-pub const MLN_LOG_SEVERITY_FLAG_INFO: mln_log_severity_flag = 2;
-pub const MLN_LOG_SEVERITY_FLAG_WARNING: mln_log_severity_flag = 4;
-pub const MLN_LOG_SEVERITY_FLAG_ERROR: mln_log_severity_flag = 8;
-/** The severities logged on a background thread until
- mln_log_set_async_severity_mask() changes them.*/
-pub const MLN_LOG_SEVERITY_FLAG_DEFAULT: mln_log_severity_flag = 6;
-/** The severities logged on a background thread until
- mln_log_set_async_severity_mask() changes them.*/
-pub const MLN_LOG_SEVERITY_FLAG_ALL: mln_log_severity_flag = 14;
-/// A log severity, as a bit in a set.
-pub type mln_log_severity_flag = u32;
-/// A set of mln_log_severity_flag bits.
-pub type mln_log_severity_flags = u32;
-pub const MLN_LOG_EVENT_GENERAL: mln_log_event = 0;
-pub const MLN_LOG_EVENT_SETUP: mln_log_event = 1;
-pub const MLN_LOG_EVENT_PARSE_STYLE: mln_log_event = 3;
-pub const MLN_LOG_EVENT_PARSE_TILE: mln_log_event = 4;
-pub const MLN_LOG_EVENT_RENDER: mln_log_event = 5;
-pub const MLN_LOG_EVENT_STYLE: mln_log_event = 6;
-pub const MLN_LOG_EVENT_DATABASE: mln_log_event = 7;
-pub const MLN_LOG_EVENT_HTTP_REQUEST: mln_log_event = 8;
-pub const MLN_LOG_EVENT_SPRITE: mln_log_event = 9;
-pub const MLN_LOG_EVENT_IMAGE: mln_log_event = 10;
-pub const MLN_LOG_EVENT_GRAPHICS_BACKEND: mln_log_event = 11;
-pub const MLN_LOG_EVENT_CRASH: mln_log_event = 14;
-pub const MLN_LOG_EVENT_GLYPH: mln_log_event = 15;
-pub const MLN_LOG_EVENT_TIMING: mln_log_event = 16;
-/// The part of the library that logged a message.
-pub type mln_log_event = u32;
-/** Receives a log message.
-
- Threads:
- Runs on the thread that logged the message, or on a background thread for the
- severities that mln_log_set_async_severity_mask() selects. The callback can't
- call the library. A MLN_LOG_EVENT_CRASH message, a panic in the library,
- which a release build ends the process right after, runs on the thread that
- panicked whatever the mask, but a handler's queue may not run it before the
- process ends.
-
- Lifetimes:
- `message` stays valid until the callback returns.*/
-pub type mln_log_callback = ::core::option::Option<
-    unsafe extern "C" fn(
-        user_data: *mut ::core::ffi::c_void,
-        severity: mln_log_severity,
-        event: mln_log_event,
-        code: i64,
-        message: mln_buffer_view,
-    ),
->;
-/// A log callback, for mln_log_set_callback().
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct mln_log_handler {
-    pub size: u32,
-    pub callback: mln_log_callback,
-    pub user_data: *mut ::core::ffi::c_void,
-    pub release_user_data: mln_user_data_release,
-    pub queue: mln_delivery_queue,
-    /** The severities that also go to the platform's log, as they do without a
- callback. 0 sends none. A message of these severities goes to the
- platform's log even when the handler's queue can't accept it.*/
-    pub platform_severities: mln_log_severity_flags,
 }
 /** Opaque host dispatch table passed to a plugin's entry point.
 

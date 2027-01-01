@@ -23,9 +23,9 @@ use parking_lot::Mutex;
 use wasm_bindgen::prelude::*;
 
 use super::{frames, pump};
+use crate::Registry;
 use crate::worker::job::JobId;
 use crate::worker::worker_codec::{Encoded, TileWorkerHost, job_header};
-use crate::{Registry, log_target};
 
 /// The tile workers of one map session.
 struct Session {
@@ -225,8 +225,7 @@ impl Session {
         let transfer = js_sys::Array::new();
         let batch: js_sys::Array = replies.into_iter().map(|reply| frames::write(reply, &transfer)).collect();
         let message = js_sys::Array::of2(&JsValue::from(self.id), &batch);
-        if let Err(error) = frames::post_worker_global(&scope, &message, &transfer) {
-            tracing::error!(target: log_target::GENERAL, error = ?error, "Posting tile worker replies failed");
+        if frames::post_worker_global(&scope, &message, &transfer).is_err() {
             // The replies' jobs are lost: the map side gives them to another
             // instance once it reads that this one is.
             let lost = js_sys::Array::of2(&JsValue::from(self.id), &js_sys::Array::of1(&frames::lost()));

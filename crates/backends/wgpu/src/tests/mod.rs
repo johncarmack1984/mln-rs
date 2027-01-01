@@ -6,7 +6,6 @@ mod gpu_test;
 mod shared_device_test;
 mod wgsl_compile_test;
 // A library device logs the adapter it is on.
-mod log_test;
 
 /// Whether `MLN_RENDER_BACKEND` asks for WebGPU.
 pub(crate) fn webgpu_requested() -> bool {

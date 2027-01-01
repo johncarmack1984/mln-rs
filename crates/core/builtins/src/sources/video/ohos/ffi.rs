@@ -533,7 +533,7 @@ pub(super) struct Surface {
 /// Outcome of [`Surface::acquire`].
 pub(super) enum Acquired {
     Buffer(SurfaceBuffer),
-    TimedOut(&'static str),
+    TimedOut,
 }
 
 impl Surface {
@@ -599,19 +599,15 @@ impl Surface {
                             }
                             return Ok(Acquired::Buffer(acquired));
                         }
-                        Ok(false) => {
+                        Ok(false) | Err(_) => {
                             // Dropping `acquired` hands the unsignaled fence back to OpenHarmony.
-                            return Ok(Acquired::TimedOut("a decoded frame's writes didn't finish"));
-                        }
-                        Err(reason) => {
-                            // Dropping `acquired` hands the unsignaled fence back to OpenHarmony.
-                            return Ok(Acquired::TimedOut(reason));
+                            return Ok(Acquired::TimedOut);
                         }
                     }
                 }
                 NATIVE_NO_BUFFER => {
                     if !surface.signal.wait_until(deadline) {
-                        return Ok(Acquired::TimedOut("a decoded video frame didn't reach the surface"));
+                        return Ok(Acquired::TimedOut);
                     }
                 }
                 status => return Err(format!("acquiring a frame failed: {status}")),

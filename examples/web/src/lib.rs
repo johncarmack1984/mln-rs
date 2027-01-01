@@ -35,10 +35,6 @@ mod gpu_check;
 mod map;
 
 pub use map::{WebMap, set_preloads};
-use tracing::field::{Field, Visit};
-use tracing::span::{Attributes, Id, Record as SpanRecord};
-use tracing::{Event, Level, Metadata, Subscriber};
-use tracing_log::NormalizeEvent as _;
 use wasm_bindgen::prelude::*;
 
 /// Runs when an instance starts, in each Web Worker, before any map
@@ -47,9 +43,6 @@ use wasm_bindgen::prelude::*;
 fn start() {
     // The Web Worker's script reads a panic's message from `mlnPanic`.
     mln_engine::web::set_panic_hook();
-    if tracing::subscriber::set_global_default(ConsoleLog).is_ok() {
-        let _ = tracing_log::LogTracer::init_with_filter(tracing_log::log::LevelFilter::Info);
-    }
 }
 
 /// Shared `OpeningHoursClock` for tile workers running inside this Web Worker
@@ -80,90 +73,6 @@ pub fn set_opening_hours_clock(unix_seconds: f64) {
 #[wasm_bindgen]
 pub fn panic_for_check(message: &str) {
     panic!("{message}");
-}
-
-/// The library's events, and wgpu's `log` records, go to the console. A
-/// hand-written subscriber keeps tracing-subscriber out of the Wasm.
-struct ConsoleLog;
-
-impl Subscriber for ConsoleLog {
-    fn enabled(&self, metadata: &Metadata<'_>) -> bool {
-        *metadata.level() <= Level::INFO
-    }
-
-    fn event(&self, event: &Event<'_>) {
-        // A `log` record's metadata names `log` as its target.
-        let normalized = event.normalized_metadata();
-        let metadata = normalized.as_ref().unwrap_or_else(|| event.metadata());
-        let mut message = Message(String::new());
-        event.record(&mut message);
-        let line = JsValue::from_str(&format!("[{}] {}", metadata.target(), message.0));
-        match *metadata.level() {
-            Level::ERROR => web_sys::console::error_1(&line),
-            Level::WARN => web_sys::console::warn_1(&line),
-            _ => web_sys::console::log_1(&line),
-        }
-    }
-
-    fn new_span(&self, _: &Attributes<'_>) -> Id {
-        Id::from_u64(1)
-    }
-
-    fn record(&self, _: &Id, _: &SpanRecord<'_>) {}
-
-    fn record_follows_from(&self, _: &Id, _: &Id) {}
-
-    fn enter(&self, _: &Id) {}
-
-    fn exit(&self, _: &Id) {}
-}
-
-/// An event's message followed by each other field as ` name=value`. The
-/// fields `tracing-log` adds to a `log` record, named `log.`, are its
-/// metadata, and are left out.
-struct Message(String);
-
-impl Message {
-    fn field(&mut self, field: &Field, value: impl std::fmt::Display) {
-        use std::fmt::Write as _;
-        if field.name() != "message" && !field.name().starts_with("log.") {
-            let _ = write!(self.0, " {}={value}", field.name());
-        }
-    }
-}
-
-impl Visit for Message {
-    fn record_i64(&mut self, field: &Field, value: i64) {
-        self.field(field, value);
-    }
-
-    fn record_u64(&mut self, field: &Field, value: u64) {
-        self.field(field, value);
-    }
-
-    fn record_f64(&mut self, field: &Field, value: f64) {
-        self.field(field, value);
-    }
-
-    fn record_bool(&mut self, field: &Field, value: bool) {
-        self.field(field, value);
-    }
-
-    fn record_str(&mut self, field: &Field, value: &str) {
-        if field.name() == "message" {
-            self.0.insert_str(0, value);
-        } else {
-            self.field(field, value);
-        }
-    }
-
-    fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
-        if field.name() == "message" {
-            self.0.insert_str(0, &format!("{value:?}"));
-        } else {
-            self.field(field, format_args!("{value:?}"));
-        }
-    }
 }
 
 fn js_error(message: impl std::fmt::Display) -> JsValue {

@@ -4,7 +4,6 @@ use rusqlite::{Row, params};
 
 use super::resources::{CACHING_COLUMNS, DatabaseSizeChangeStats, read_caching};
 use super::{Begin, DatabaseError, DbResult, OfflineDatabase, Stored, Table, exec};
-use crate::log_target;
 use crate::storage::chrono::{Timestamp, now};
 use crate::storage::merge_sideloaded::MERGE_SIDELOADED_DATABASE_SQL;
 use crate::storage::offline::{
@@ -23,7 +22,7 @@ impl OfflineDatabase {
             "id IN (SELECT resource_id FROM region_resources WHERE region_id = ?1)",
             params![region_id],
         );
-        self.report(result, "invalidate region")
+        self.report(result)
     }
 
     /// The regions that `sql` selects: their id, definition and description. A region whose
@@ -47,8 +46,7 @@ impl OfflineDatabase {
         for (id, definition, metadata) in rows {
             let definition = match decode_offline_region_definition(&definition) {
                 Ok(definition) => definition,
-                Err(e) if skip_malformed => {
-                    tracing::error!(target: log_target::GENERAL, error = %e.message(), "Skipping a malformed offline region");
+                Err(_e) if skip_malformed => {
                     continue;
                 }
                 Err(e) => return Err(e.into()),
@@ -61,14 +59,14 @@ impl OfflineDatabase {
     /// Every region whose definition can be read.
     pub(crate) fn list_regions(&mut self) -> DbResult<OfflineRegions> {
         let result = self.read_regions("SELECT id, definition, description FROM regions", [], true);
-        self.report(result, "list regions")
+        self.report(result)
     }
 
     /// The region `region_id`, or `None` when the database has none.
     pub(crate) fn region(&mut self, region_id: i64) -> DbResult<Option<OfflineRegion>> {
         let sql = "SELECT id, definition, description FROM regions WHERE id = ?1";
         let result = self.read_regions(sql, params![region_id], false).map(|regions| regions.into_iter().next());
-        self.report(result, "get region")
+        self.report(result)
     }
 
     /// Creates a region without resources.
@@ -89,7 +87,7 @@ impl OfflineDatabase {
                 metadata: metadata.clone(),
             })
         })();
-        self.report(result, "create region")
+        self.report(result)
     }
 
     /// How long the region's stored resources stay usable.
@@ -117,26 +115,13 @@ impl OfflineDatabase {
             }
             Ok(expiry)
         })();
-        self.report(result, "get region expiry")
+        self.report(result)
     }
 
     pub(crate) fn merge_database(&mut self, side_database_path: &str) -> Result<OfflineRegions, DatabaseError> {
         self.check_flags()?;
 
-        match self.execute("ATTACH DATABASE ?1 AS side", params![side_database_path]) {
-            Ok(_) => {}
-            Err(e @ DatabaseError::Sqlite { code, .. }) => {
-                tracing::error!(
-                    target: log_target::DATABASE,
-                    code = i64::from(code & 0xff),
-                    path = side_database_path,
-                    error = %e,
-                    "Can't attach the database to merge"
-                );
-                return Err(e);
-            }
-            Err(e) => return Err(e),
-        }
+        self.execute("ATTACH DATABASE ?1 AS side", params![side_database_path])?;
 
         let result = (|| -> DbResult<OfflineRegions> {
             // A sideloaded database has the main database's version, 6.
@@ -165,7 +150,6 @@ impl OfflineDatabase {
         match result {
             Err(e) => {
                 exec(self.db()?, "DETACH DATABASE side")?;
-                tracing::error!(target: log_target::DATABASE, error = %e, "Merging the database failed");
                 Err(e)
             }
             result => result,
@@ -193,7 +177,7 @@ impl OfflineDatabase {
 
             Ok(metadata.clone())
         })();
-        self.report(result, "update region metadata")
+        self.report(result)
     }
 
     pub(crate) fn delete_region(&mut self, region: &OfflineRegion) -> DbResult<()> {
@@ -217,20 +201,20 @@ impl OfflineDatabase {
             self.update_ambient_cache_size(&stats)?;
             Ok(())
         })();
-        self.report(result, "delete region")
+        self.report(result)
     }
 
     /// The stored copy of `resource`, with its stored size, whether or not
     /// the ambient cache is enabled.
     pub(crate) fn region_resource(&mut self, resource: &Resource) -> Option<(Response, u64)> {
         let result = self.get_internal(resource);
-        self.report(result, "read region resource").ok().flatten()
+        self.report(result).ok().flatten()
     }
 
     /// The stored size and caching rules of a saved response, including one with no body.
     pub(crate) fn check_region_resource(&mut self, resource: &Resource) -> Option<(u64, Caching)> {
         let result = self.has_internal(resource);
-        self.report(result, "query region resource").ok().flatten()
+        self.report(result).ok().flatten()
     }
 
     #[cfg(test)]
@@ -246,7 +230,7 @@ impl OfflineDatabase {
             })
         })();
         result.unwrap_or_else(|e| {
-            self.handle_error(&e, "write region resource");
+            self.handle_error(&e);
             0
         })
     }
@@ -291,7 +275,7 @@ impl OfflineDatabase {
             Ok(())
         })();
         if let Err(e) = result {
-            self.handle_error(&e, "write region resources");
+            self.handle_error(&e);
         }
     }
 
@@ -376,7 +360,7 @@ impl OfflineDatabase {
             })
         })();
         if let Err(e) = result {
-            self.handle_error(&e, "mark resources as used");
+            self.handle_error(&e);
         }
     }
 
@@ -392,7 +376,7 @@ impl OfflineDatabase {
 
             Ok(decode_offline_region_definition(&definition)?)
         })();
-        self.report(result, "load region")
+        self.report(result)
     }
 
     /// The number and size of the resources that the region holds, tiles
@@ -421,7 +405,7 @@ impl OfflineDatabase {
             }
             Ok(status)
         })();
-        self.report(result, "get region status")
+        self.report(result)
     }
 }
 

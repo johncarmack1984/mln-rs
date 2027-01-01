@@ -204,8 +204,8 @@ fn parse_args() -> Result<Args, String> {
 }
 
 fn main() {
-    // The library's and this program's events, and other crates' warnings and
-    // errors. Fails only if the process has a subscriber already.
+    // This program's events, and other crates' warnings and errors. Fails only
+    // if the process has a subscriber already.
     let filter = tracing_subscriber::filter::filter_fn(|metadata| {
         let floor = if metadata.target().starts_with("mln_") { Level::INFO } else { Level::WARN };
         *metadata.level() <= floor

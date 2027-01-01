@@ -14,7 +14,6 @@ use skrifa::raw::tables::name::Name;
 use skrifa::raw::types::NameId;
 use skrifa::raw::{FontData as RawData, FontRead};
 
-use crate::log_target;
 use crate::text::glyph::FontData;
 use crate::text::system_fonts::sfnt::{self, Table};
 use crate::text::weight::Variation;
@@ -179,15 +178,11 @@ impl Files {
 /// from: a CJK font is tens of megabytes, and a map's labels use a few
 /// thousand of its glyphs.
 fn map(path: &Path) -> Option<Mmap> {
-    let file = File::open(path)
-        .inspect_err(|error| tracing::warn!(target: log_target::GLYPH, path = %path.display(), error = %error, "Couldn't open a font file"))
-        .ok()?;
+    let file = File::open(path).inspect_err(|_error| {}).ok()?;
     // SAFETY: the mapping is read-only, and system font files aren't changed
     // in place: an update replaces a font by renaming a new file over it,
     // which leaves the mapped file as it was.
-    unsafe { Mmap::map(&file) }
-        .inspect_err(|error| tracing::warn!(target: log_target::GLYPH, path = %path.display(), error = %error, "Couldn't map a font file"))
-        .ok()
+    unsafe { Mmap::map(&file) }.inspect_err(|_error| {}).ok()
 }
 
 #[cfg(test)]

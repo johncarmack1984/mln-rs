@@ -66,39 +66,6 @@ pub mod __private {
     pub use mln_wire;
 }
 
-/// The `tracing` targets of this crate's events. Each names the event that
-/// `mln_c` reports it under (`mln_c::logging`).
-mod log_target {
-    pub(crate) const GENERAL: &str = "mln_engine::general";
-    #[cfg_attr(
-        not(any(
-            test,
-            target_os = "macos",
-            target_os = "ios",
-            target_os = "tvos",
-            target_os = "android",
-            target_env = "ohos"
-        )),
-        expect(dead_code, reason = "only platform frame pacer callbacks log crashes")
-    )]
-    pub(crate) const CRASH: &str = "mln_engine::crash";
-    #[cfg_attr(not(has_cache_database), expect(dead_code, reason = "only the database logs"))]
-    pub(crate) const DATABASE: &str = "mln_engine::database";
-    pub(crate) const HTTP_REQUEST: &str = "mln_engine::http_request";
-    pub(crate) const PARSE_TILE: &str = "mln_engine::parse_tile";
-    pub(crate) const SPRITE: &str = "mln_engine::sprite";
-    pub(crate) const SETUP: &str = "mln_engine::setup";
-    pub(crate) const PARSE_STYLE: &str = "mln_engine::parse_style";
-    pub(crate) const RENDER: &str = "mln_engine::render";
-    pub(crate) const STYLE: &str = "mln_engine::style";
-    #[cfg_attr(
-        not(any(feature = "system-fonts", target_family = "wasm")),
-        expect(dead_code, reason = "only system fonts and browser glyph loading log under this target")
-    )]
-    pub(crate) const GLYPH: &str = "mln_engine::glyph";
-    pub(crate) const TIMING: &str = "mln_engine::timing";
-}
-
 // The tests' copy of mln_builtins' source types names this crate as its
 // dependents do.
 #[cfg(test)]

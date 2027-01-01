@@ -49,7 +49,7 @@ use crate::tile_store::loading::Load;
 use crate::tile_store::pipeline::{LayoutWork, LoadedGeometry, Pipeline, ResolvedAuxTile, Resume, Waiting};
 use crate::tile_store::source_tiles::{Slot, SourceTiles};
 use crate::tile_store::tile::{Tile, TileLoadOrder, TileOperation};
-use crate::worker::job::{DataKey, JobId, JobResult, JobTimes, SourceKey, SourceStyle, TileKey};
+use crate::worker::job::{DataKey, JobId, JobResult, SourceKey, SourceStyle, TileKey};
 use crate::worker::tile_workers::{Jobs, Lane, ReplyBody, TileWorkers};
 
 const CONTINUOUS_INGEST_BUDGET: Duration = Duration::from_millis(2);
@@ -59,7 +59,6 @@ struct PendingReply {
     lane: Lane,
     id: JobId,
     body: ReplyBody,
-    times: JobTimes,
 }
 
 #[derive(Default)]
@@ -104,14 +103,13 @@ pub(crate) enum StoreEvent {
     /// A tile changed: the renderer needs a frame to show it.
     Changed,
     Error {
-        source: String,
-        tile: DataTileID,
         error: Error,
     },
     Action {
         op: TileOperation,
         tile: DataTileID,
         source: String,
+        error: Option<Error>,
     },
 }
 
@@ -141,11 +139,17 @@ impl StoreContext {
     }
 
     pub(crate) fn error(&mut self, source: &str, tile: DataTileID, error: Error) {
-        self.events.push(StoreEvent::Error { source: source.to_owned(), tile, error });
+        self.events.push(StoreEvent::Action {
+            op: TileOperation::Error,
+            tile,
+            source: source.to_owned(),
+            error: Some(error.clone()),
+        });
+        self.events.push(StoreEvent::Error { error });
     }
 
     pub(crate) fn action(&mut self, source: &str, tile: DataTileID, op: TileOperation) {
-        self.events.push(StoreEvent::Action { op, tile, source: source.to_owned() });
+        self.events.push(StoreEvent::Action { op, tile, source: source.to_owned(), error: None });
     }
 
     /// Takes what the glyph, image and layer resource stores reported,
@@ -579,13 +583,13 @@ impl TileStore {
 
     fn drop_pending_replies(&mut self) {
         for reply in self.pending_replies.drain(..) {
-            let _ = self.ctx.jobs.replied(&reply.id, reply.times);
+            let _ = self.ctx.jobs.replied(&reply.id);
             drop_on_workers(&self.ctx.pool, reply.body);
         }
     }
 
     fn apply_tile_reply(&mut self, reply: PendingReply, account_budget: bool) {
-        if !self.ctx.jobs.replied(&reply.id, reply.times) {
+        if !self.ctx.jobs.replied(&reply.id) {
             drop_on_workers(&self.ctx.pool, reply.body);
             return;
         }
@@ -681,15 +685,15 @@ impl TileStore {
                     source.update(&tile.id, &mut self.ctx, |tile| tile.receive(reply));
                 }
             }
-            TileEvent::Reply { lane, id: id @ JobId::Tile { .. }, body, times } => {
+            TileEvent::Reply { lane, id: id @ JobId::Tile { .. }, body } => {
                 if matches!(&body, ReplyBody::Result(result) if matches!(**result, JobResult::Failed(_))) {
-                    self.apply_tile_reply(PendingReply { lane, id, body, times }, false);
+                    self.apply_tile_reply(PendingReply { lane, id, body }, false);
                 } else {
-                    self.pending_replies.push(PendingReply { lane, id, body, times });
+                    self.pending_replies.push(PendingReply { lane, id, body });
                 }
             }
-            TileEvent::Reply { lane, id: id @ JobId::Resource(job_id), body, times } => {
-                if !self.ctx.jobs.replied(&id, times) {
+            TileEvent::Reply { lane, id: id @ JobId::Resource(job_id), body } => {
+                if !self.ctx.jobs.replied(&id) {
                     drop_on_workers(&self.ctx.pool, body);
                     return;
                 }
@@ -1062,14 +1066,6 @@ impl TileStore {
             source.reduce_memory_use(&mut self.ctx);
         }
         self.ctx.glyphs.reduce_memory_use();
-    }
-
-    pub(crate) fn dump_debug_logs(&self) {
-        for source in self.sources.values() {
-            source.dump_debug_logs();
-        }
-        self.ctx.images.dump_debug_logs();
-        self.ctx.jobs.log_stats();
     }
 
     #[cfg(test)]

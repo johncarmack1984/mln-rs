@@ -23,7 +23,6 @@ pub(crate) use self::init::{cancel_preparing, prepare};
 use super::session::{RedrawAction, RenderSessionState, SessionShared, WorkId};
 use super::target::{Driver, Wake, run_wake};
 use crate::completion::Resolver;
-use crate::log_target;
 use crate::map::Published as MapPublished;
 use crate::runtime::Outbox;
 
@@ -187,11 +186,6 @@ impl Worker {
         let built = needs_renderer.then(|| match mln_engine::exec::panic::catch(|| init.build(&events)) {
             Ok(result) => result,
             Err(message) => {
-                tracing::error!(
-                    target: log_target::CRASH,
-                    error = message,
-                    "The render session stopped after a panic in the library"
-                );
                 Err(Error::failed(format!("the render session stopped after a panic in the library: {message}")))
             }
         });
@@ -392,11 +386,9 @@ impl Worker {
 
     // MARK: - Failure and lifecycle
 
-    /// Logs device loss and fails the attached session.
+    /// Fails the attached session on device loss.
     pub(super) fn log_and_fail_device_lost(&mut self, error: &Error, turn: &mut Outbox) {
-        if self.fail(error.clone(), turn) {
-            tracing::error!(target: log_target::RENDER, error = %error.message(), "The render session's device was lost");
-        }
+        let _ = self.fail(error.clone(), turn);
     }
 
     /// Fails the attached session with `error`, ending the demands on their
@@ -448,7 +440,6 @@ impl Worker {
     fn fail_after_panic(&mut self, message: &str, turn: &mut Outbox) {
         self.yielding = false;
         let error = Error::failed(format!("the render session stopped after a panic in the library: {message}"));
-        tracing::error!(target: log_target::CRASH, error = message, "The render session stopped after a panic in the library");
         let attach = {
             let mut state = self.shared.state.lock();
             if matches!(state.lifecycle, RenderSessionState::Attaching | RenderSessionState::Attached) {

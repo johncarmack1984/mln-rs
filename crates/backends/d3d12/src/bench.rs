@@ -18,7 +18,6 @@ use windows::Win32::Graphics::Direct3D12::{
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC;
 
-use crate::log_target;
 use crate::memory::NO_RANGE;
 
 /// The passes one submission times at most; a pass past them goes untimed.
@@ -85,9 +84,7 @@ impl Timer {
         }
         if std::env::var("MLN_D3D12_STABLE_POWER").as_deref() == Ok("1") {
             // SAFETY: a plain call.
-            if let Err(error) = unsafe { device.SetStablePowerState(true) } {
-                tracing::error!(target: log_target::RENDER, error = %error, "D3D12 can't hold the GPU's clocks steady");
-            }
+            let _ = unsafe { device.SetStablePowerState(true) };
         }
         // SAFETY: a plain query.
         let frequency = unsafe { queue.GetTimestampFrequency() }.ok()?;

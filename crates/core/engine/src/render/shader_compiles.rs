@@ -56,13 +56,7 @@ const MAX_HELPERS: usize = 2;
 /// Runs `job`, catching and logging any panic so its draw falls back to
 /// compiling inline.
 fn run_job(job: CompileJob) {
-    if let Err(message) = crate::exec::panic::catch(job) {
-        tracing::error!(
-            target: crate::log_target::RENDER,
-            %message,
-            "A prepared compile job panicked; its draw compiles inline"
-        );
-    }
+    if let Err(_message) = crate::exec::panic::catch(job) {}
 }
 
 /// Runs `jobs` and returns once they're done: compiles that a frame needs

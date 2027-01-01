@@ -27,8 +27,6 @@ use windows::Win32::Graphics::Direct3D12::{
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC};
 
-use crate::log_target;
-
 /// The range of a mapping that the CPU reads none of.
 pub(crate) static NO_RANGE: D3D12_RANGE = D3D12_RANGE { Begin: 0, End: 0 };
 
@@ -132,7 +130,6 @@ impl BufferMemory {
         let in_bounds = !self.mapped.is_null() && len <= self.size as usize;
         debug_assert!(in_bounds, "a zero past upload memory");
         if !in_bounds {
-            tracing::error!(target: log_target::RENDER, len, size = self.size, "upload memory zero out of bounds");
             return;
         }
         // SAFETY: `self.mapped` covers `len` writable bytes and the caller
@@ -151,13 +148,6 @@ impl BufferMemory {
             !self.mapped.is_null() && at.checked_add(data.len()).is_some_and(|end| end <= self.size as usize);
         debug_assert!(in_bounds, "a write past upload memory");
         if !in_bounds {
-            tracing::error!(
-                target: log_target::RENDER,
-                at,
-                len = data.len(),
-                size = self.size,
-                "upload memory write out of bounds"
-            );
             return;
         }
         // SAFETY: the bytes are inside the mapping, which lives as long as
@@ -266,9 +256,7 @@ impl Memory {
         match map(resource.resource(), location) {
             Ok(mapped) => Ok((resource, mapped)),
             Err(error) => {
-                if let Err(free) = self.allocator.free_resource(resource) {
-                    tracing::error!(target: log_target::RENDER, error = %free, "freeing GPU memory failed");
-                }
+                let _ = self.allocator.free_resource(resource);
                 Err(error)
             }
         }
@@ -371,9 +359,7 @@ impl Memory {
         match owner {
             Owner::Slab { location, size, page, offset } => self.slabs[location].free[size].push((page, offset)),
             Owner::Resource(resource) => {
-                if let Err(error) = self.allocator.free_resource(resource) {
-                    tracing::error!(target: log_target::RENDER, error = %error, "freeing GPU memory failed");
-                }
+                let _ = self.allocator.free_resource(resource);
             }
         }
     }

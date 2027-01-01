@@ -14,7 +14,6 @@ use std::ptr::{null, null_mut, read_unaligned};
 use std::thread::JoinHandle;
 
 use crate::exec::thread;
-use crate::log_target;
 use crate::storage::network_monitor::{MonitorCallback, PlatformMonitor};
 use crate::storage::network_status::Status;
 
@@ -48,17 +47,13 @@ pub(super) fn start(callback: MonitorCallback) -> Option<Box<dyn PlatformMonitor
 
     // The worker probes the initial state, so that starting the monitor
     // doesn't wait for the routing table.
-    let worker = match thread::spawn("NetworkMonitor", move || {
+    let Ok(worker) = thread::spawn("NetworkMonitor", move || {
         if let Some(online) = has_default_route() {
             callback(if online { Status::Online } else { Status::Offline }, false);
         }
         run_loop(&route_sock, &wake_read, &callback);
-    }) {
-        Ok(handle) => handle,
-        Err(error) => {
-            tracing::warn!(target: log_target::GENERAL, error = %error, "Could not spawn FreeBSD network monitor thread");
-            return None;
-        }
+    }) else {
+        return None;
     };
 
     Some(Box::new(FreeBsdMonitor { wake_write, worker: Some(worker) }))
@@ -70,8 +65,6 @@ fn open_route_socket() -> Option<OwnedFd> {
         libc::socket(libc::PF_ROUTE, libc::SOCK_RAW | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC, libc::AF_UNSPEC)
     };
     if fd < 0 {
-        let error = io::Error::last_os_error();
-        tracing::warn!(target: log_target::GENERAL, error = %error, "Could not open PF_ROUTE socket");
         return None;
     }
     // SAFETY: `fd` is a valid newly opened socket.
@@ -95,8 +88,6 @@ fn open_self_pipe() -> Option<(OwnedFd, OwnedFd)> {
     let mut fds: [libc::c_int; 2] = [0, 0];
     // SAFETY: `fds` is a valid 2-element array.
     if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_NONBLOCK | libc::O_CLOEXEC) } != 0 {
-        let error = io::Error::last_os_error();
-        tracing::warn!(target: log_target::GENERAL, error = %error, "Could not create network monitor pipe");
         return None;
     }
     // SAFETY: both descriptors were returned by `pipe2`.

@@ -10,7 +10,7 @@ use mln_wire::shared::Role;
 use super::envelope::{self, Encoded};
 use super::fields::Tables;
 use crate::Registry;
-use crate::worker::job::{Job, JobResult, JobTimes, Reply};
+use crate::worker::job::{Job, JobResult, Reply};
 
 /// A worker instance's side of its jobs.
 pub(crate) struct WorkerCodec {
@@ -33,11 +33,11 @@ impl WorkerCodec {
         envelope::decode(job, (Payloads::from(payloads), &mut self.tables, &*self.registry))
     }
 
-    /// Encodes `reply`, with how long its stages took, its arrays as
-    /// payloads. A result that can't cross becomes `Failed`.
-    pub(crate) fn encode_reply(&mut self, reply: &Reply, times: &JobTimes) -> Encoded {
+    /// Encodes `reply`, its arrays as payloads. A result that can't cross
+    /// becomes `Failed`.
+    pub(crate) fn encode_reply(&mut self, reply: &Reply) -> Encoded {
         let mut head = Vec::new();
-        envelope::write_reply_header(&mut head, &reply.id, times);
+        envelope::write_reply_header(&mut head, &reply.id);
         let tables = &mut self.tables;
         let mut encode = |result: &JobResult| {
             let mut bytes = head.clone();

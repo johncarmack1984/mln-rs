@@ -12,7 +12,6 @@ use block2::RcBlock;
 use parking_lot::{Condvar, Mutex};
 
 use crate::exec::panic;
-use crate::log_target;
 use crate::storage::network_monitor::{MonitorCallback, PlatformMonitor};
 use crate::storage::network_status::Status;
 
@@ -107,22 +106,18 @@ impl Drop for AppleMonitor {
 
 pub(super) fn start(callback: MonitorCallback) -> Option<Box<dyn PlatformMonitor>> {
     // SAFETY: creates a monitor covering all interface types.
-    let Some(monitor) = NonNull::new(unsafe { nw_path_monitor_create() }) else {
-        tracing::warn!(target: log_target::GENERAL, "Could not create nw_path_monitor");
-        return None;
-    };
+    let monitor = NonNull::new(unsafe { nw_path_monitor_create() })?;
     // SAFETY: `QUEUE_LABEL` is NUL-terminated; null attr selects a serial queue.
     let Some(queue) = NonNull::new(unsafe { dispatch_queue_create(QUEUE_LABEL.as_ptr().cast(), null()) }) else {
         // SAFETY: `monitor` was just created and not started.
         unsafe { nw_release(monitor.as_ptr()) };
-        tracing::warn!(target: log_target::GENERAL, "Could not create network monitor dispatch queue");
         return None;
     };
 
     let cancel_signal = Arc::new(CancelSignal::new());
     let seen_initial = Arc::new(AtomicBool::new(false));
     let update_block = RcBlock::new(move |path: *mut c_void| {
-        if let Err(message) = panic::catch(|| {
+        if let Err(_message) = panic::catch(|| {
             if path.is_null() {
                 return;
             }
@@ -131,18 +126,14 @@ pub(super) fn start(callback: MonitorCallback) -> Option<Box<dyn PlatformMonitor
             let status = if raw_status == NW_PATH_STATUS_UNSATISFIED { Status::Offline } else { Status::Online };
             let path_changed = seen_initial.swap(true, Ordering::AcqRel);
             callback(status, path_changed);
-        }) {
-            tracing::error!(target: log_target::GENERAL, error = %message, "Network monitor callback panicked");
-        }
+        }) {}
     });
 
     let signal_for_cancel = Arc::clone(&cancel_signal);
     let cancel_block = RcBlock::new(move || {
-        if let Err(message) = panic::catch(|| {
+        if let Err(_message) = panic::catch(|| {
             signal_for_cancel.signal();
-        }) {
-            tracing::error!(target: log_target::GENERAL, error = %message, "Network monitor cancel callback panicked");
-        }
+        }) {}
     });
 
     // SAFETY: `monitor` and `queue` are valid; `RcBlock::as_ptr` returns valid

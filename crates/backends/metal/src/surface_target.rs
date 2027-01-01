@@ -20,9 +20,9 @@ use objc2_core_foundation::CGSize;
 use objc2_metal::{MTLCommandBuffer, MTLDevice, MTLPixelFormat, MTLTexture};
 use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer, CATransaction};
 
+use crate::Id;
 use crate::gpu::MetalGpu;
 use crate::renderer_backend::RendererBackend;
-use crate::{Id, log_target};
 
 /// The format of the layer's drawables.
 const COLOR_FORMAT: MTLPixelFormat = MTLPixelFormat::BGRA8Unorm;
@@ -232,8 +232,7 @@ impl SurfaceTarget {
             let drawable = self.layer.nextDrawable()?;
             let color = match gpu.import_texture(&drawable.texture(), COLOR) {
                 Ok(color) => color,
-                Err(error) => {
-                    tracing::error!(target: log_target::RENDER, error = %error, "Importing the layer's drawable failed");
+                Err(_error) => {
                     return None;
                 }
             };
@@ -259,8 +258,7 @@ impl SurfaceTarget {
                 };
                 match gpu.create_texture(&desc) {
                     Ok(depth_stencil) => self.depth_stencil.insert((size, depth_stencil)).1,
-                    Err(error) => {
-                        tracing::error!(target: log_target::RENDER, error = %error, "Making the depth and stencil texture failed");
+                    Err(_error) => {
                         return None;
                     }
                 }
@@ -292,7 +290,6 @@ impl SurfaceTarget {
                 overlay(&OverlayTarget { device, command_buffer, texture: &texture, size });
             });
             if let Err(error) = encoded {
-                tracing::error!(target: log_target::RENDER, error = %error, "Encoding the overlay failed");
                 overlay_error = Some(Error::failed(format!("Encoding the overlay failed: {error}")));
             }
         }
@@ -304,9 +301,7 @@ impl SurfaceTarget {
             self.readback_requested = false;
             match gpu.read_texture(color, TextureRegion::whole(size)) {
                 Ok(id) => readback = Some(id),
-                Err(error) => {
-                    tracing::error!(target: log_target::RENDER, error = %error, "Reading the frame back failed");
-                }
+                Err(_error) => {}
             }
             self.layer.setFramebufferOnly(true);
         }
@@ -319,7 +314,6 @@ impl SurfaceTarget {
             if let Some(id) = readback {
                 destroy_unused(gpu, [ResourceId::Readback(id)]);
             }
-            tracing::error!(target: log_target::RENDER, error = %error, "Presenting the frame failed");
             return Err(overlay_error.unwrap_or_else(|| Error::failed(format!("Presenting the frame failed: {error}"))));
         }
 
@@ -333,7 +327,6 @@ impl SurfaceTarget {
                 }
                 Ok(None) => {}
                 Err(error) => {
-                    tracing::error!(target: log_target::RENDER, error = %error, "Reading the frame back failed");
                     return Err(overlay_error
                         .unwrap_or_else(|| Error::failed(format!("Reading the frame back failed: {error}"))));
                 }

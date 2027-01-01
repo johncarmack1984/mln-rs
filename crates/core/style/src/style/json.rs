@@ -180,14 +180,8 @@ impl Style {
                 let light = if value.is_null() {
                     Light::default()
                 } else {
-                    convert_light_with(
-                        &convertible,
-                        &functions,
-                        self.registry().experimental_style(),
-                        false,
-                        &mut error,
-                    )
-                    .ok_or_else(|| conversion_error(&context, &error))?
+                    convert_light_with(&convertible, &functions, self.registry().experimental_style(), None, &mut error)
+                        .ok_or_else(|| conversion_error(&context, &error))?
                 };
                 self.apply(Edit::SetLight(Box::new(light)))?;
             }
@@ -200,7 +194,7 @@ impl Style {
                             &convertible,
                             &functions,
                             self.registry().experimental_style(),
-                            false,
+                            None,
                             &mut error,
                         )
                         .ok_or_else(|| conversion_error(&context, &error))?,

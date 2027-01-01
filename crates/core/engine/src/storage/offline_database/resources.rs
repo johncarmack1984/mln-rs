@@ -5,7 +5,6 @@ use std::sync::Arc;
 use rusqlite::{Row, params};
 
 use super::{AMBIENT_CACHE_SIZE_SQL, Begin, DatabaseError, DbResult, MAX_PENDING_ACCESSED, OfflineDatabase, Stored};
-use crate::log_target;
 use crate::storage::chrono::{Timestamp, now};
 use crate::storage::compression::{compress, decompress};
 use crate::storage::resource::Resource;
@@ -105,7 +104,7 @@ impl OfflineDatabase {
             }
             Err(e) => {
                 self.accessed_flush_failed = true;
-                self.handle_error(&e, "flush accessed timestamps");
+                self.handle_error(&e);
                 false
             }
         }
@@ -157,7 +156,7 @@ impl OfflineDatabase {
     /// The stored copy of `resource`, if any.
     pub(crate) fn get(&mut self, resource: &Resource) -> Option<Response> {
         let result = if self.disabled() { Ok(None) } else { self.get_internal(resource) };
-        self.report(result, "read resource").ok().flatten().map(|(response, _size)| response)
+        self.report(result).ok().flatten().map(|(response, _size)| response)
     }
 
     pub(super) fn get_internal(&mut self, resource: &Resource) -> DbResult<Option<(Response, u64)>> {
@@ -225,7 +224,7 @@ impl OfflineDatabase {
             }
             Ok(result)
         })();
-        self.report(result, "write resource").unwrap_or((false, 0))
+        self.report(result).unwrap_or((false, 0))
     }
 
     /// Stores `response` for `resource`, first making room in the ambient
@@ -266,7 +265,6 @@ impl OfflineDatabase {
             self.ambient_cache_size()?;
             let stats = DatabaseSizeChangeStats::new(self)?;
             if !self.evict(Some(size), &stats)? {
-                tracing::info!(target: log_target::DATABASE, "Unable to make space for entry");
                 return Ok((false, 0));
             }
             Some(stats)
@@ -380,7 +378,7 @@ impl OfflineDatabase {
             "id NOT IN (SELECT resource_id FROM region_resources)",
             [],
         );
-        self.report(result, "invalidate ambient cache")
+        self.report(result)
     }
 
     /// Makes the tiles and resources whose ids match the conditions stale
@@ -432,7 +430,7 @@ impl OfflineDatabase {
             }
             Ok(())
         })();
-        self.report(result, "clear ambient cache")
+        self.report(result)
     }
 
     /// Frees enough pages to fit the ambient cache and any incoming copy,
@@ -552,7 +550,7 @@ impl OfflineDatabase {
         if result.is_err() {
             self.maximum_ambient_cache_size = previous_maximum_ambient_cache_size;
         }
-        self.report(result, "set maximum ambient cache size")
+        self.report(result)
     }
 
     pub(super) fn update_ambient_cache_size(&mut self, stats: &DatabaseSizeChangeStats) -> DbResult<()> {

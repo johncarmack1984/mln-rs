@@ -28,7 +28,6 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     CS_OWNDC, CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassExW, WNDCLASSEXW, WS_POPUP,
 };
 
-use crate::log_target;
 use crate::renderer_backend::PlatformContext;
 use crate::types::Gl;
 
@@ -383,16 +382,12 @@ struct GroupContext {
 impl PlatformContext for GroupContext {
     fn make_current(&mut self) {
         self.previous = current().filter(|(_, context)| *context != self.context);
-        if let Err(e) = make_current(self.dc, self.context) {
-            tracing::error!(target: log_target::GRAPHICS_BACKEND, error = %e, "Switching OpenGL context failed");
-        }
+        let _ = make_current(self.dc, self.context);
     }
 
     fn done_current(&mut self) {
         let (dc, context) = self.previous.take().unwrap_or((std::ptr::null_mut(), std::ptr::null_mut()));
-        if let Err(e) = make_current(dc, context) {
-            tracing::error!(target: log_target::GRAPHICS_BACKEND, error = %e, "Removing OpenGL context failed");
-        }
+        let _ = make_current(dc, context);
     }
 }
 

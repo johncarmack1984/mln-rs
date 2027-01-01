@@ -12,7 +12,6 @@ use wasm_bindgen::JsValue;
 use super::device::{Device, RendererBackend, SurfaceFormat};
 use super::gpu::WebGpu;
 use super::js::{self, texture_usage};
-use crate::log_target;
 
 /// What an overlay draws into ([`SurfaceTarget::set_overlay`]): the frame's
 /// surface texture view, after the map and before it is presented.
@@ -155,15 +154,16 @@ impl State {
             return None;
         }
         if self.configured != Some(size) {
-            if let Err(error) = js::configure_context(
+            if js::configure_context(
                 self.ctx,
                 self.device.id(),
                 self.format.code(),
                 self.usage,
                 size.width,
                 size.height,
-            ) {
-                tracing::error!(target: log_target::RENDER, ?error, "Configuring the WebGPU canvas failed");
+            )
+            .is_err()
+            {
                 return None;
             }
             self.configured = Some(size);
@@ -206,21 +206,16 @@ impl State {
                 mipmapped: false,
                 sample_count: 1,
             })
-            .map_err(|error| tracing::error!(target: log_target::RENDER, %error, "Creating a depth texture failed"))
             .ok()?;
         self.depth_stencil = Some((id, size));
         Some(id)
     }
 
     fn read_back(&mut self, gpu: &mut WebGpu, color: TextureId, size: Size) {
-        let readback = gpu.read_texture(color, TextureRegion::whole(size));
-        match readback {
-            Ok(readback) => {
-                if let Some((stale, _)) = self.pending_readback.replace((readback, size)) {
-                    destroy_unused(gpu, [ResourceId::Readback(stale)]);
-                }
-            }
-            Err(error) => log_readback_failed(&error),
+        if let Ok(readback) = gpu.read_texture(color, TextureRegion::whole(size))
+            && let Some((stale, _)) = self.pending_readback.replace((readback, size))
+        {
+            destroy_unused(gpu, [ResourceId::Readback(stale)]);
         }
     }
 
@@ -234,10 +229,7 @@ impl State {
                 self.pending_readback = Some((readback, size));
                 return;
             }
-            Err(error) => {
-                log_readback_failed(&error);
-                return;
-            }
+            Err(_) => return,
         };
         if self.format == SurfaceFormat::Bgra8Unorm {
             for texel in texels.as_chunks_mut::<4>().0 {
@@ -314,10 +306,6 @@ impl FrameTarget for SurfaceTarget {
             destroy_unused(gpu, [ResourceId::Texture(id)]);
         }
     }
-}
-
-fn log_readback_failed(error: &mln_gfx::gpu::GpuError) {
-    tracing::error!(target: log_target::RENDER, %error, "Reading a WebGPU frame failed");
 }
 
 impl Drop for State {

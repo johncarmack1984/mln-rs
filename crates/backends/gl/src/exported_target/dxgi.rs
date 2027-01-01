@@ -36,7 +36,6 @@ use super::{
     framebuffer_of,
 };
 use crate::device::Device;
-use crate::log_target;
 use crate::state::State;
 use crate::types::{Gl, TextureID};
 use crate::wgl::{self, Loader};
@@ -388,28 +387,8 @@ impl Exporter {
     /// matching DXGI adapter, returning `None` when the driver lacks support.
     pub(crate) fn probe(device: &Device) -> Option<Exporter> {
         let loader = device.wgl_group()?.loader();
-        let functions = match d3d_functions() {
-            Ok(functions) => functions,
-            Err(error) => {
-                tracing::info!(
-                    target: log_target::GRAPHICS_BACKEND,
-                    error = %error.message(),
-                    "WGL shares no DXGI textures without D3D11"
-                );
-                return None;
-            }
-        };
-        let (gl, mut platform) = match device.create_context() {
-            Ok(context) => context,
-            Err(error) => {
-                tracing::info!(
-                    target: log_target::GRAPHICS_BACKEND,
-                    error = %error.message(),
-                    "WGL made no probe context for DXGI export"
-                );
-                return None;
-            }
-        };
+        let functions = d3d_functions().ok()?;
+        let (gl, mut platform) = device.create_context().ok()?;
         platform.make_current();
         let result = Self::probe_current(&gl, loader, functions);
         platform.done_current();
@@ -417,18 +396,9 @@ impl Exporter {
     }
 
     fn probe_current(gl: &Gl, loader: Option<Loader>, functions: &D3dFunctions) -> Option<Exporter> {
-        let Some(interop) = InteropFunctions::load(loader) else {
-            tracing::info!(target: log_target::GRAPHICS_BACKEND, "The WGL driver has no WGL_NV_DX_interop2");
-            return None;
-        };
+        let interop = InteropFunctions::load(loader)?;
         let preferred_luid = gl_device_luid(gl, loader);
-        let adapters = match candidate_adapters(functions, preferred_luid) {
-            Ok(adapters) => adapters,
-            Err(error) => {
-                tracing::info!(target: log_target::GRAPHICS_BACKEND, error = %error.message(), "DXGI found no adapters");
-                return None;
-            }
-        };
+        let adapters = candidate_adapters(functions, preferred_luid).ok()?;
         for adapter in adapters {
             let Ok(textures) = TextureDevice::on_adapter(functions, &adapter) else { continue };
             let Ok(sample) = textures.texture(Size::new(1, 1)) else { continue };
@@ -440,10 +410,6 @@ impl Exporter {
                 return Some(Exporter { interop, luid: textures.luid });
             }
         }
-        tracing::info!(
-            target: log_target::GRAPHICS_BACKEND,
-            "No DXGI adapter interoperates with the WGL context through WGL_NV_DX_interop2"
-        );
         None
     }
 
@@ -528,32 +494,19 @@ impl PlatformBlit for BlitBackend {
     const NEEDS_UNBIND: bool = true;
 
     fn lock(&self, slot: *mut c_void) -> bool {
-        let ok = self.interop.lock(self.interop_device, slot);
-        if !ok {
-            tracing::error!(target: log_target::RENDER, "wglDXLockObjectsNV failed before exported blit");
-        }
-        ok
+        self.interop.lock(self.interop_device, slot)
     }
 
     fn unlock(&self, slot: *mut c_void) -> bool {
         let ok = self.interop.unlock(self.interop_device, slot);
         if !ok {
-            tracing::error!(target: log_target::RENDER, "wglDXUnlockObjectsNV failed after exported blit");
             return false;
         }
         // `wglDXUnlockObjectsNV` returns the texture to the owning D3D11 device
         // without necessarily flushing that D3D11 context; wait for D3D11 to
         // complete so another DXGI device sees the blitted frame immediately
         // under `SyncKind::CpuComplete`.
-        if let Err(error) = self.sync.wait_idle() {
-            tracing::error!(
-                target: log_target::RENDER,
-                error = %error.message(),
-                "Flushing D3D11 after exported WGL blit failed"
-            );
-            return false;
-        }
-        true
+        self.sync.wait_idle().is_ok()
     }
 }
 

@@ -1,7 +1,5 @@
 use std::borrow::Cow;
 use std::sync::Arc;
-#[cfg(not(all(feature = "mvt", feature = "mlt")))]
-use std::sync::Once;
 
 use geo_types::{Geometry, Polygon};
 use mln_style::feature::{
@@ -16,8 +14,6 @@ use mln_wire::payload;
 use mln_wire::{Reader, Wire, Writer};
 
 use crate::layer::feature_transform::{FeatureEdit, TransformedFeatures};
-#[cfg(not(all(feature = "mvt", feature = "mlt")))]
-use crate::log_target;
 use crate::tile::TileError;
 use crate::tile::cut::{CutData, CutFeature, CutLayer, Uncut};
 #[cfg(feature = "mlt")]
@@ -80,43 +76,39 @@ pub enum TileData {
 }
 
 impl TileData {
-    /// Builds MVT tile data from encoded bytes, or logs once and returns
-    /// `None` when built without the `mvt` feature.
-    #[cfg_attr(feature = "mvt", expect(clippy::unnecessary_wraps, reason = "returns None when mvt is disabled"))]
-    #[must_use]
-    pub fn from_mvt(bytes: Arc<Vec<u8>>, promote_id: Option<Arc<PromoteId>>) -> Option<Self> {
+    /// Builds MVT tile data from encoded bytes, or returns an unsupported
+    /// error when built without the `mvt` feature.
+    #[cfg_attr(
+        feature = "mvt",
+        expect(clippy::unnecessary_wraps, reason = "returns Err when built without the mvt feature")
+    )]
+    pub fn from_mvt(bytes: Arc<Vec<u8>>, promote_id: Option<Arc<PromoteId>>) -> Result<Self, mln_style::error::Error> {
         #[cfg(feature = "mvt")]
         {
-            Some(TileData::Mvt(MvtTile::with_promote_id(bytes, promote_id)))
+            Ok(TileData::Mvt(MvtTile::with_promote_id(bytes, promote_id)))
         }
         #[cfg(not(feature = "mvt"))]
         {
-            static UNSUPPORTED: Once = Once::new();
             let _ = (bytes, promote_id);
-            UNSUPPORTED.call_once(|| {
-                tracing::warn!(target: log_target::PARSE_TILE, "MVT tiles draw nothing: built without the mvt feature");
-            });
-            None
+            Err(mln_style::error::Error::unsupported("MVT tile decoding is not enabled in this build"))
         }
     }
 
-    /// Builds MLT tile data from encoded bytes, or logs once and returns
-    /// `None` when built without the `mlt` feature.
-    #[cfg_attr(feature = "mlt", expect(clippy::unnecessary_wraps, reason = "returns None when mlt is disabled"))]
-    #[must_use]
-    pub fn from_mlt(bytes: Arc<Vec<u8>>, promote_id: Option<Arc<PromoteId>>) -> Option<Self> {
+    /// Builds MLT tile data from encoded bytes, or returns an unsupported
+    /// error when built without the `mlt` feature.
+    #[cfg_attr(
+        feature = "mlt",
+        expect(clippy::unnecessary_wraps, reason = "returns Err when built without the mlt feature")
+    )]
+    pub fn from_mlt(bytes: Arc<Vec<u8>>, promote_id: Option<Arc<PromoteId>>) -> Result<Self, mln_style::error::Error> {
         #[cfg(feature = "mlt")]
         {
-            Some(TileData::Mlt(MltTile::with_promote_id(bytes, promote_id)))
+            Ok(TileData::Mlt(MltTile::with_promote_id(bytes, promote_id)))
         }
         #[cfg(not(feature = "mlt"))]
         {
-            static UNSUPPORTED: Once = Once::new();
             let _ = (bytes, promote_id);
-            UNSUPPORTED.call_once(|| {
-                tracing::warn!(target: log_target::PARSE_TILE, "MLT tiles draw nothing: built without the mlt feature");
-            });
-            None
+            Err(mln_style::error::Error::unsupported("MLT tile decoding is not enabled in this build"))
         }
     }
 
@@ -157,7 +149,7 @@ impl TileData {
             }
             #[cfg(feature = "mlt")]
             TileData::Mlt(tile) => {
-                tile.layer(name).map(|layer| TileLayer::Mlt(layer, id_property(tile.promote_id(), name)))
+                tile.layer(name)?.map(|layer| TileLayer::Mlt(layer, id_property(tile.promote_id(), name)))
             }
             TileData::Features(features) => Some(TileLayer::Features(features, &[], &[], &[])),
             TileData::Parts(parts) => {
@@ -174,7 +166,7 @@ impl TileData {
             #[cfg(feature = "mvt")]
             TileData::Mvt(tile) => tile.has_layer(name),
             #[cfg(feature = "mlt")]
-            TileData::Mlt(tile) => Ok(tile.has_layer(name)),
+            TileData::Mlt(tile) => tile.has_layer(name),
             TileData::Features(_) | TileData::Parts(_) => Ok(true),
             TileData::Cut(data) => data.has_layer(name),
         }
@@ -875,7 +867,7 @@ mod tests {
                 panic!("not MLT");
             };
             assert_eq!(tile.bytes(), &mlt);
-            assert!(tile.layer("admin").is_some());
+            assert!(tile.layer("admin").unwrap().is_some());
             let promoted = TileData::Mlt(MltTile::with_promote_id(Arc::clone(&mlt), promote_id.clone()));
             let TileData::Mlt(tile) = round_trip(&promoted) else { panic!("not MLT") };
             assert_eq!(tile.promote_id(), promote_id.as_ref());

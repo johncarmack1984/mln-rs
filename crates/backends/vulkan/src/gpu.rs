@@ -3160,7 +3160,7 @@ impl Drop for VulkanGpu {
     fn drop(&mut self) {
         #[cfg(unix)]
         self.release_acquired_video_planes_for_drop();
-        self.device.wait_idle("dropping a VulkanGpu");
+        self.device.wait_idle();
         for (_, prepared) in std::mem::take(&mut self.prepared_pipelines) {
             if let Some(Ok(pipeline)) = prepared.take() {
                 self.discard(Garbage::Pipeline(pipeline));

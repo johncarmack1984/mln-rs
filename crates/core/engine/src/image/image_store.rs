@@ -10,7 +10,6 @@ use mln_style::collections::{VecMap, VecSet};
 use mln_style::hash::{HashMap, HashSet};
 use mln_style::image::StyleImage;
 
-use crate::log_target;
 use crate::render::events::RendererEvent;
 
 /// How many bytes of the images an app adds for
@@ -210,10 +209,6 @@ impl ImageStore {
         self.loaded
     }
 
-    pub(crate) fn dump_debug_logs(&self) {
-        tracing::info!(target: log_target::GENERAL, "Images: loaded {}", self.is_loaded());
-    }
-
     #[must_use]
     pub fn image(&self, id: &str) -> Option<&Arc<StyleImage>> {
         self.images.get(id).or_else(|| self.sprites.as_ref()?.image(id))
@@ -354,8 +349,7 @@ impl ImageStore {
         let id = reply.input.id.clone();
         let result = self.sprites.as_mut()?.receive(reply)?;
         self.revision += 1;
-        if let Err(error) = result {
-            tracing::warn!(target: log_target::STYLE, %id, error = %error, "Failed to draw sprite image");
+        if let Err(_error) = result {
             // Optional images use StyleImageMissing. A resource error would abort a still render.
             return None;
         }

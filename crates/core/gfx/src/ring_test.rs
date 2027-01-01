@@ -283,7 +283,7 @@ impl RingBackend for FakeRing {
     fn tear_down(&mut self, _: &mut FakeGpu) {
         RECORD.with_borrow_mut(|record| record.torn_down += 1);
     }
-    fn wait_for_frames(&self, _: &str) {
+    fn wait_for_frames(&self) {
         RECORD.with_borrow_mut(|record| record.frames_waited += 1);
     }
     fn forget(wait: u32) {

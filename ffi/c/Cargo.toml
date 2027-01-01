@@ -121,8 +121,6 @@ plugins = ["dep:libloading", "dep:mln_plugin", "dep:mln_plugin_abi"]
 [dependencies]
 geo-types.workspace = true
 glam.workspace = true
-tracing.workspace = true
-tracing-log.workspace = true
 mln_gfx.workspace = true
 # The MapLibre Style Spec built-ins, enabled selectively by feature.
 mln_builtins.workspace = true

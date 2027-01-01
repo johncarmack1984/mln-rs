@@ -25,11 +25,11 @@ use mln_style::types::{HeightMode, VisibilityType};
 use mln_style::{Style, sort};
 use mln_wire::{Reader, Wire, Writer};
 
+use crate::Registry;
 use crate::exec::panic;
 use crate::layer::layer_type::ErasedEvaluatedLayer;
 use crate::tile::{OverscaledTileID, TileData, TileLayer};
 use crate::worker::job::SourceKey;
-use crate::{Registry, log_target};
 
 /// How a [`FeatureTransformer`] behaves when its auxiliary source yields zero
 /// matching features for a tile.
@@ -498,9 +498,6 @@ pub(crate) struct TransformPlanning {
     aux_sources_by_target: HashMap<String, Vec<String>>,
     /// Distinct auxiliary source IDs referenced by any active attachment.
     all_aux_sources: VecSet<String>,
-    /// Incompatible `(target_source, aux_source)` pairs already warned about
-    /// for this style version.
-    warned_incompatible: VecSet<(String, String)>,
 }
 
 /// Whether a transform auxiliary layer with `[min_zoom, max_zoom)` is active at
@@ -523,22 +520,10 @@ impl TransformPlanning {
             transformer.plan(style, &mut collector);
             for raw in collector.attachments {
                 let Some(target) = style.layer(&raw.target_layer) else {
-                    tracing::warn!(
-                        target: log_target::STYLE,
-                        transform = transformer.name(),
-                        layer_id = raw.target_layer,
-                        "Feature transform ignored: target layer does not exist"
-                    );
                     continue;
                 };
                 let target_base = target.style().base();
                 if target.style().info().source != SourceKind::Geometry {
-                    tracing::warn!(
-                        target: log_target::STYLE,
-                        transform = transformer.name(),
-                        layer_id = raw.target_layer,
-                        "Feature transform ignored: target layer is not a geometry layer"
-                    );
                     continue;
                 }
                 let target_source_id = target_base.source.clone();
@@ -550,33 +535,13 @@ impl TransformPlanning {
                     OwnedAuxRef::None => None,
                     OwnedAuxRef::Layer(aux_layer_id) => {
                         if aux_layer_id == raw.target_layer {
-                            tracing::warn!(
-                                target: log_target::STYLE,
-                                transform = transformer.name(),
-                                layer_id = raw.target_layer,
-                                "Feature transform ignored: layer cannot transform itself"
-                            );
                             continue;
                         }
                         let Some(aux_layer) = style.layer(&aux_layer_id) else {
-                            tracing::warn!(
-                                target: log_target::STYLE,
-                                transform = transformer.name(),
-                                layer_id = raw.target_layer,
-                                aux_layer_id,
-                                "Feature transform ignored: auxiliary layer does not exist"
-                            );
                             continue;
                         };
                         let aux_style = aux_layer.style();
                         if aux_style.info().source != SourceKind::Geometry {
-                            tracing::warn!(
-                                target: log_target::STYLE,
-                                transform = transformer.name(),
-                                layer_id = raw.target_layer,
-                                aux_layer_id,
-                                "Feature transform ignored: auxiliary layer is not a geometry layer"
-                            );
                             continue;
                         }
                         let aux_base = aux_style.base();
@@ -596,23 +561,9 @@ impl TransformPlanning {
                     }
                     OwnedAuxRef::Source { source, source_layer } => {
                         let Some(src) = style.source(&source) else {
-                            tracing::warn!(
-                                target: log_target::STYLE,
-                                transform = transformer.name(),
-                                layer_id = raw.target_layer,
-                                source,
-                                "Feature transform ignored: auxiliary source does not exist"
-                            );
                             continue;
                         };
                         if src.info().layer_kind != SourceKind::Geometry {
-                            tracing::warn!(
-                                target: log_target::STYLE,
-                                transform = transformer.name(),
-                                layer_id = raw.target_layer,
-                                source,
-                                "Feature transform ignored: auxiliary source is not a geometry source"
-                            );
                             continue;
                         }
                         Some(PlannedAux { source_id: source, source_layer, filter: None, zoom_range: None })
@@ -709,7 +660,7 @@ impl TransformPlanning {
     /// target source's maximum tile zoom.
     pub(crate) fn for_source(
         &mut self,
-        target_source_id: &str,
+        _target_source_id: &str,
         target_source_key: SourceKey,
         target_max_zoom: Option<u8>,
         zoom: f64,
@@ -740,19 +691,6 @@ impl TransformPlanning {
                             if let (Some(target_max), Some(aux_min)) = (target_max_zoom, aux_min_zoom)
                                 && aux_min > target_max
                             {
-                                let pair = (target_source_id.to_owned(), aux.source_id.clone());
-                                if self.warned_incompatible.insert(pair) {
-                                    tracing::warn!(
-                                        target: log_target::STYLE,
-                                        transform = item.transformer.name(),
-                                        layer_id = layer_id.as_str(),
-                                        target_source = target_source_id,
-                                        target_max_zoom = target_max,
-                                        aux_source = aux.source_id.as_str(),
-                                        aux_min_zoom = aux_min,
-                                        "Feature transform ignored: auxiliary source minzoom exceeds target source maxzoom"
-                                    );
-                                }
                                 continue;
                             }
                             if !external_aux.contains(&key) {

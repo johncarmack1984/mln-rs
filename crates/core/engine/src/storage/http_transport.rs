@@ -34,7 +34,6 @@ use std::time::Duration;
 #[cfg(not(any(target_family = "wasm", target_vendor = "apple")))]
 use parking_lot::{Condvar, Mutex};
 
-use crate::log_target;
 #[cfg(not(target_family = "wasm"))]
 use crate::storage::chrono::rfc1123;
 use crate::storage::chrono::{Timestamp, now, parse_http_date};
@@ -69,12 +68,6 @@ pub(crate) fn validate_user_agent(value: &str) -> Result<(), mln_style::error::E
 #[must_use]
 pub(crate) fn user_agent_header<'a>(default: &'a str, headers: &[(String, String)]) -> Option<&'a str> {
     (!headers.iter().any(|(name, _)| name.eq_ignore_ascii_case("user-agent"))).then_some(default)
-}
-
-/// The URL without its query string, for logging without leaking tokens.
-#[must_use]
-pub(crate) fn sanitize_url(url: &str) -> &str {
-    url.split_once('?').map_or(url, |(prefix, _)| prefix)
 }
 
 /// The value of `line` if its header name matches `header`
@@ -239,8 +232,7 @@ pub(crate) fn build_request_headers(
     headers
 }
 
-/// Parsed response headers relevant to caching, validation, retries and format
-/// diagnostics.
+/// Parsed response headers relevant to caching, validation and retries.
 struct ParsedHeaders<'a> {
     modified: Option<Timestamp>,
     etag: Option<String>,
@@ -250,7 +242,6 @@ struct ParsedHeaders<'a> {
     age: Option<u64>,
     retry_after: Option<String>,
     x_rate_limit_reset: Option<String>,
-    content_type: Option<&'a str>,
     total_size: Option<u64>,
 }
 
@@ -264,7 +255,6 @@ fn parse_headers(headers: &[(String, String)]) -> ParsedHeaders<'_> {
         age: None,
         retry_after: None,
         x_rate_limit_reset: None,
-        content_type: None,
         total_size: None,
     };
     for (name, value) in headers {
@@ -295,8 +285,6 @@ fn parse_headers(headers: &[(String, String)]) -> ParsedHeaders<'_> {
             parsed.retry_after = Some(value.to_owned());
         } else if let Some(value) = header_value(name, "x-rate-limit-reset", value) {
             parsed.x_rate_limit_reset = Some(value.to_owned());
-        } else if let Some(value) = header_value(name, "content-type", value) {
-            parsed.content_type = Some(value);
         } else if let Some(value) = header_value(name, "content-range", value) {
             parsed.total_size = value
                 .trim()
@@ -356,11 +344,6 @@ pub(crate) fn build_response(resource: &Resource, transfer: Result<RawResponse, 
     }
 
     let parsed = parse_headers(&transfer.headers);
-    if matches!(transfer.status, 200 | 206)
-        && let Some(content_type) = parsed.content_type
-    {
-        warn_of_other_vector_format(resource, content_type);
-    }
 
     let response_code = transfer.status;
     let body = if response_code == 200 || response_code == 206 {
@@ -458,43 +441,6 @@ pub(crate) fn accept_header(resource: &Resource, headers: &[(String, String)]) -
         TileFormat::Mlt => "application/vnd.maplibre-tile, */*;q=0.1",
         TileFormat::Image => "image/png, image/webp, image/jpeg, */*;q=0.1",
     })
-}
-
-/// The vector tile format that a `Content-Type` value names, if it names one.
-fn vector_tile_format(content_type: &str) -> Option<TileFormat> {
-    let essence = content_type.split(';').next().unwrap_or_default().trim();
-    let is = |media_type: &str| essence.eq_ignore_ascii_case(media_type);
-    if is("application/vnd.maplibre-tile") || is("application/vnd.maplibre-vector-tile") {
-        Some(TileFormat::Mlt)
-    } else if is("application/vnd.mapbox-vector-tile") || is("application/x-protobuf") {
-        Some(TileFormat::Mvt)
-    } else {
-        None
-    }
-}
-
-/// Warns when `resource` is a vector tile and its response's `content_type`
-/// names the other vector format: the source's `encoding` is likely wrong,
-/// or the server ignored the `Accept` header. The tile still decodes as its
-/// tileset's format.
-fn warn_of_other_vector_format(resource: &Resource, content_type: &str) {
-    let Some(expected) = resource.tile_data.as_ref().map(|tile| tile.format) else {
-        return;
-    };
-    let name = match expected {
-        TileFormat::Mvt => "MVT",
-        TileFormat::Mlt => "MLT",
-        TileFormat::Image => return,
-    };
-    if vector_tile_format(content_type).is_some_and(|sent| sent != expected) {
-        tracing::warn!(
-            target: log_target::HTTP_REQUEST,
-            url = %resource.url,
-            expected = name,
-            actual = content_type,
-            "The response's content type isn't the tileset's tile format"
-        );
-    }
 }
 
 /// Whether two absolute `http` or `https` URLs have the same origin: scheme,
@@ -635,11 +581,6 @@ impl BlockingHttpPool {
                 inner.handles.push(handle);
             }
             Err(error) => {
-                tracing::error!(
-                    target: log_target::HTTP_REQUEST,
-                    error = %error,
-                    "HTTP transport worker thread failed to start"
-                );
                 let mut inner = self.state.inner.lock();
                 inner.workers = inner.workers.saturating_sub(1);
                 if inner.workers == 0 {
@@ -909,34 +850,9 @@ mod tests {
     }
 
     #[test]
-    fn content_types_name_vector_tile_formats() {
-        assert_eq!(Some(TileFormat::Mlt), vector_tile_format("application/vnd.maplibre-tile"));
-        assert_eq!(Some(TileFormat::Mlt), vector_tile_format("application/vnd.maplibre-vector-tile"));
-        assert_eq!(Some(TileFormat::Mvt), vector_tile_format("Application/X-Protobuf; charset=binary"));
-        assert_eq!(Some(TileFormat::Mvt), vector_tile_format("application/vnd.mapbox-vector-tile"));
-        assert_eq!(None, vector_tile_format("application/octet-stream"));
-    }
-
-    #[test]
-    fn a_vector_tile_of_the_other_format_warns_and_still_delivers() {
-        let log = crate::tests::log_capture::LogCapture::new();
+    fn a_vector_tile_of_the_other_format_still_delivers() {
         let res = response(200, &[("Content-Type", "application/x-protobuf")], &tile_of(TileFormat::Mlt));
         assert!(res.data().is_some() && !res.is_error());
-        let warning = "The response's content type isn't the tileset's tile format \
-                       url=https://example.com/0/0/0 expected=MLT actual=application/x-protobuf";
-        assert_eq!(1, log.count(tracing::Level::WARN, log_target::HTTP_REQUEST, warning));
-        assert_eq!(0, log.unchecked_count());
-    }
-
-    #[test]
-    fn a_vector_tile_of_its_own_or_no_named_format_doesnt_warn() {
-        let log = crate::tests::log_capture::LogCapture::new();
-        response(200, &[("Content-Type", "application/vnd.maplibre-tile")], &tile_of(TileFormat::Mlt));
-        response(200, &[("Content-Type", "application/octet-stream")], &tile_of(TileFormat::Mlt));
-        response(200, &[("Content-Type", "application/x-protobuf")], &tile_of(TileFormat::Mvt));
-        response(200, &[("Content-Type", "application/x-protobuf")], &tile_of(TileFormat::Image));
-        response(404, &[("Content-Type", "application/x-protobuf")], &tile_of(TileFormat::Mlt));
-        assert_eq!(0, log.unchecked_count());
     }
 
     /// Seconds from now until the response expires.

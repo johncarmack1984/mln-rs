@@ -46,7 +46,6 @@ use crate::draw::upload::{self, AttributeBindingArray, AttributeSlots};
 use crate::draw::vertex::{VertexBinding, attributes_of, replace_attributes};
 use crate::draw::vertex_attribute::VertexAttributeArray;
 use crate::draw::vertices::{VertexBuffer, Vertices};
-use crate::log_target;
 use crate::render::paint_parameters::DrawTarget;
 
 /// The textures a draw binds, by the slots of its program's textures.
@@ -1453,13 +1452,6 @@ fn vertex_slots(
         }
     }
     if slots.len() > MAX_VERTEX_BUFFERS {
-        tracing::warn!(
-            target: log_target::RENDER,
-            program = program.name,
-            count = slots.len(),
-            expected = MAX_VERTEX_BUFFERS,
-            "A program uses more vertex buffers than the limit"
-        );
         slots.truncate(MAX_VERTEX_BUFFERS);
     }
     slots

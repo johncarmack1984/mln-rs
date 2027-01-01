@@ -21,7 +21,6 @@ use mln_style::error::{Error, ErrorKind};
 use rusqlite::types::FromSqlError;
 use rusqlite::{Connection, Row, ffi};
 
-use crate::log_target;
 use crate::storage::cache_policy;
 use crate::storage::constants::DEFAULT_MAX_CACHE_SIZE;
 use crate::storage::resource::{Resource, TileKey};
@@ -159,18 +158,17 @@ impl OfflineDatabase {
         // Assume that we can't open the database right now and work with an
         // empty database object.
         if let Err(e) = db.initialize() {
-            db.handle_error(&e, "open database");
+            db.handle_error(&e);
         }
         db
     }
 
     #[cfg(test)]
     pub(crate) fn change_path(&mut self, path: &str) {
-        tracing::info!(target: log_target::DATABASE, "Changing the database path.");
         self.cleanup();
         self.path = path.to_owned();
         if let Err(e) = self.initialize() {
-            self.handle_error(&e, "open database");
+            self.handle_error(&e);
         }
     }
 
@@ -188,77 +186,36 @@ impl OfflineDatabase {
 
         let has_region =
             self.query_row("SELECT EXISTS(SELECT 1 FROM regions)", [], |row| Ok(row.get::<_, i64>(0)? != 0));
-        let has_region = self.report(has_region, "check regions").ok().flatten().unwrap_or(false);
+        let has_region = self.report(has_region).ok().flatten().unwrap_or(false);
         !has_region
     }
 
-    fn handle_error(&mut self, error: &DatabaseError, action: &str) {
-        match error {
-            DatabaseError::Sqlite { code, message } => {
-                let primary_code = code & 0xff;
-                if primary_code == ffi::SQLITE_NOTADB
-                    || primary_code == ffi::SQLITE_CORRUPT
-                    || *code == ffi::SQLITE_READONLY_DBMOVED
-                {
-                    // The database was corruped, moved away, or deleted.
-                    // We're going to start fresh with a clean slate for the
-                    // next operation.
-                    tracing::error!(
-                        target: log_target::DATABASE,
-                        code = i64::from(primary_code),
-                        action,
-                        error = %message,
-                        "Offline database operation failed"
-                    );
-                    if !self.read_only
-                        && let Err(io_ex) = self.remove_existing()
-                    {
-                        self.handle_error(&io_ex, action);
-                    }
-                } else {
-                    // We treat the error as temporary, and pretend we have an
-                    // inaccessible DB.
-                    tracing::warn!(
-                        target: log_target::DATABASE,
-                        code = i64::from(primary_code),
-                        action,
-                        error = %message,
-                        "Offline database operation failed"
-                    );
+    fn handle_error(&mut self, error: &DatabaseError) {
+        if let DatabaseError::Sqlite { code, .. } = error {
+            let primary_code = code & 0xff;
+            if primary_code == ffi::SQLITE_NOTADB
+                || primary_code == ffi::SQLITE_CORRUPT
+                || *code == ffi::SQLITE_READONLY_DBMOVED
+            {
+                // The database was corrupted, moved away, or deleted.
+                // Start fresh with a clean slate for the next operation.
+                if !self.read_only {
+                    let _ = self.remove_existing();
                 }
             }
-            DatabaseError::Io { code, message } => {
-                // We failed to delete the database file.
-                tracing::error!(
-                    target: log_target::DATABASE,
-                    code = i64::from(*code),
-                    action,
-                    error = %message,
-                    "Offline database operation failed"
-                );
-            }
-            DatabaseError::Failed(message) => {
-                tracing::error!(target: log_target::DATABASE, action, error = %message, "Offline database operation failed");
-            }
-            DatabaseError::InvalidArgument(_) => {
-                tracing::error!(target: log_target::DATABASE, action, "Offline database operation failed");
-            }
-            DatabaseError::RegionNotFound(_) => {}
         }
     }
 
     /// Handles `result`'s error, if any (see `handle_error`), and passes
     /// the result on.
-    fn report<T>(&mut self, result: DbResult<T>, action: &str) -> DbResult<T> {
+    fn report<T>(&mut self, result: DbResult<T>) -> DbResult<T> {
         if let Err(e) = &result {
-            self.handle_error(e, action);
+            self.handle_error(e);
         }
         result
     }
 
     fn remove_existing(&mut self) -> DbResult<()> {
-        tracing::warn!(target: log_target::DATABASE, "Removing existing incompatible offline database");
-
         self.discard_pending_accessed();
         self.current_ambient_cache_size = None;
         let filename = match &self.db {
@@ -349,7 +306,7 @@ impl OfflineDatabase {
             }
             self.vacuum()
         })();
-        self.report(result, "pack storage")
+        self.report(result)
     }
 
     #[cfg(test)]
@@ -365,7 +322,7 @@ impl OfflineDatabase {
         self.cleanup();
         self.read_only = read_only;
         if let Err(e) = self.initialize() {
-            self.handle_error(&e, "reopen database read-only");
+            self.handle_error(&e);
         }
     }
 
@@ -373,7 +330,7 @@ impl OfflineDatabase {
     /// if any.
     pub(crate) fn reset_database(&mut self) -> DbResult<()> {
         let result = self.check_flags().and_then(|()| self.remove_existing()).and_then(|()| self.initialize());
-        self.report(result, "reset database")
+        self.report(result)
     }
 }
 

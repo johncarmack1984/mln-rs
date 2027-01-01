@@ -37,7 +37,6 @@ use objc2_foundation::{
 use parking_lot::Mutex;
 
 use crate::exec::panic;
-use crate::log_target;
 use crate::storage::http_transport::{
     HttpTransport, RawResponse, TransferRequest, build_request_headers, range_ignored, range_not_supported_error,
     same_origin,
@@ -152,14 +151,7 @@ define_class!(
                 }
             }) {
                 Ok(redirect) => redirect,
-                Err(message) => {
-                    tracing::error!(
-                        target: log_target::HTTP_REQUEST,
-                        error = %message,
-                        "NSURLSession redirect callback panicked"
-                    );
-                    Redirect::Stop
-                }
+                Err(_message) => Redirect::Stop,
             };
             match redirect {
                 Redirect::Original => completion_handler.call((std::ptr::from_ref(request).cast_mut(),)),
@@ -172,7 +164,7 @@ define_class!(
 
         #[unsafe(method(URLSession:task:didCompleteWithError:))]
         fn did_complete_with_error(&self, _session: &NSURLSession, task: &NSURLSessionTask, error: Option<&NSError>) {
-            if let Err(message) = panic::catch(|| {
+            if let Err(_message) = panic::catch(|| {
                 let Some(active) = self.ivars().tasks.lock().remove(&task.taskIdentifier()) else {
                     return;
                 };
@@ -188,13 +180,7 @@ define_class!(
                 // After a caller cancel (NSURLErrorCancelled), `finish` drops
                 // the result.
                 active.request.finish(result);
-            }) {
-                tracing::error!(
-                    target: log_target::HTTP_REQUEST,
-                    error = %message,
-                    "NSURLSession completion callback panicked"
-                );
-            }
+            }) {}
         }
     }
 
@@ -233,21 +219,14 @@ define_class!(
                 }
             }) {
                 Ok(disposition) => disposition,
-                Err(message) => {
-                    tracing::error!(
-                        target: log_target::HTTP_REQUEST,
-                        error = %message,
-                        "NSURLSession response callback panicked"
-                    );
-                    NSURLSessionResponseDisposition::Cancel
-                }
+                Err(_message) => NSURLSessionResponseDisposition::Cancel,
             };
             completion_handler.call((disposition,));
         }
 
         #[unsafe(method(URLSession:dataTask:didReceiveData:))]
         fn did_receive_data(&self, _session: &NSURLSession, data_task: &NSURLSessionDataTask, data: &NSData) {
-            if let Err(message) = panic::catch(|| {
+            if let Err(_message) = panic::catch(|| {
                 let mut tasks = self.ivars().tasks.lock();
                 if let Some(active) = tasks.get_mut(&data_task.taskIdentifier())
                     && matches!(active.status, Some(200 | 206))
@@ -265,11 +244,6 @@ define_class!(
                     active.body.extend_from_slice(unsafe { data.as_bytes_unchecked() });
                 }
             }) {
-                tracing::error!(
-                    target: log_target::HTTP_REQUEST,
-                    error = %message,
-                    "NSURLSession data callback panicked"
-                );
                 data_task.cancel();
             }
         }

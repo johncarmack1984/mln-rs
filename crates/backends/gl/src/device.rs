@@ -47,7 +47,6 @@ use crate::borrowed_target::SurfaceHandle;
 #[cfg(not(all(target_vendor = "apple", not(target_os = "macos"))))]
 use crate::egl::from_proc_address;
 use crate::egl::{Egl, library};
-use crate::log_target;
 use crate::renderer_backend::PlatformContext;
 use crate::types::Gl;
 
@@ -156,10 +155,8 @@ fn with_api<T>(egl: &Egl, api: Api, f: impl FnOnce() -> Result<T, String>) -> Re
         egl.bind_api(api.egl()).map_err(|e| format!("Error setting the EGL rendering API: {e}"))?;
     }
     let result = f();
-    if previous != api.egl()
-        && let Err(e) = egl.bind_api(previous)
-    {
-        tracing::error!(target: log_target::GRAPHICS_BACKEND, error = %e, "Error setting the EGL rendering API back");
+    if previous != api.egl() {
+        let _ = egl.bind_api(previous);
     }
     result
 }
@@ -185,37 +182,12 @@ fn create_pbuffer(egl: &Egl, display: egl::Display, config: egl::Config) -> Resu
         .map_err(|e| format!("Could not create surface: {e}"))
 }
 
-/// The EGL platform of the library's display.
-#[derive(Clone, Copy)]
-enum EglPlatform {
-    /// Mesa's surfaceless platform, which needs no window system.
-    Surfaceless,
-    /// ANGLE's Metal backend on macOS.
-    #[cfg(target_os = "macos")]
-    AngleMetal,
-    /// The default display.
-    Default,
-}
-
-impl EglPlatform {
-    /// The platform as a device's log record gives it.
-    fn name(self) -> &'static str {
-        match self {
-            EglPlatform::Surfaceless => "surfaceless",
-            #[cfg(target_os = "macos")]
-            EglPlatform::AngleMetal => "angle-metal",
-            EglPlatform::Default => "default",
-        }
-    }
-}
-
 /// The EGL library and its display (`EGLDisplayConfig`), which every
 /// library device of the process shares, and its config for each API. The
 /// display stays initialized.
 struct EglDisplay {
     egl: &'static Egl,
     display: egl::Display,
-    platform: EglPlatform,
     /// The display's config of each API, found when first asked.
     configs: [OnceLock<Result<egl::Config, String>>; 2],
 }
@@ -247,7 +219,7 @@ impl EglDisplay {
         #[cfg(target_os = "macos")]
         let angle_metal = client_extensions.split(' ').any(|e| e == "EGL_ANGLE_platform_angle_metal");
         // SAFETY: the default native display is valid on every platform.
-        let (display, platform) = unsafe {
+        let display = unsafe {
             let platform_display = match egl.upcast::<egl::EGL1_5>() {
                 #[cfg(target_os = "macos")]
                 Some(egl15) if angle_metal => egl15
@@ -262,22 +234,19 @@ impl EglDisplay {
                             egl::ATTRIB_NONE,
                         ],
                     )
-                    .ok()
-                    .map(|display| (display, EglPlatform::AngleMetal)),
+                    .ok(),
                 Some(egl15) if surfaceless => egl15
                     .get_platform_display(PLATFORM_SURFACELESS_MESA, egl::DEFAULT_DISPLAY, &[egl::ATTRIB_NONE])
-                    .ok()
-                    .map(|display| (display, EglPlatform::Surfaceless)),
+                    .ok(),
                 _ => None,
             };
-            platform_display
-                .or_else(|| egl.get_display(egl::DEFAULT_DISPLAY).map(|display| (display, EglPlatform::Default)))
+            platform_display.or_else(|| egl.get_display(egl::DEFAULT_DISPLAY))
         }
         .ok_or("Failed to obtain a valid EGL display.")?;
         egl.initialize(display).map_err(|e| format!("eglInitialize() failed: {e}"))?;
         #[cfg(target_os = "freebsd")]
         pin_mesa_egl();
-        Ok(EglDisplay { egl, display, platform, configs: [OnceLock::new(), OnceLock::new()] })
+        Ok(EglDisplay { egl, display, configs: [OnceLock::new(), OnceLock::new()] })
     }
 
     /// The display's config of `api`, or why it has none.
@@ -374,9 +343,7 @@ unsafe impl Sync for ShareGroup {}
 impl Drop for ShareGroup {
     fn drop(&mut self) {
         let EglDisplay { egl, display, .. } = self.display;
-        if let Err(e) = egl.destroy_context(*display, self.root) {
-            tracing::error!(target: log_target::GRAPHICS_BACKEND, error = %e, "Failed to destroy EGL context");
-        }
+        if let Err(_e) = egl.destroy_context(*display, self.root) {}
     }
 }
 
@@ -435,15 +402,12 @@ impl SingleContext {
             turn.previous = current_other_than(egl, self.context);
             let previous = egl.query_api();
             if previous != self.api.egl()
-                && let Err(e) = egl.bind_api(self.api.egl())
-            {
-                tracing::error!(target: log_target::GRAPHICS_BACKEND, error = %e, "Error setting the EGL rendering API");
-            }
+                && let Err(_e) = egl.bind_api(self.api.egl())
+            {}
             turn.previous_api = Some(previous);
-            if let Err(e) =
+            if let Err(_e) =
                 egl.make_current(self.display.display, Some(self.surface), Some(self.surface), Some(self.context))
             {
-                tracing::error!(target: log_target::GRAPHICS_BACKEND, error = %e, "Switching OpenGL context failed");
             }
             turn.holder = Some(thread);
         }
@@ -469,15 +433,11 @@ impl SingleContext {
             return;
         }
         let egl = self.display.egl;
-        if let Err(e) = restore(egl, self.display.display, turn.previous.take()) {
-            tracing::error!(target: log_target::GRAPHICS_BACKEND, error = %e, "Removing OpenGL context failed");
-        }
+        if let Err(_e) = restore(egl, self.display.display, turn.previous.take()) {}
         if let Some(previous) = turn.previous_api.take()
             && previous != self.api.egl()
-            && let Err(e) = egl.bind_api(previous)
-        {
-            tracing::error!(target: log_target::GRAPHICS_BACKEND, error = %e, "Error setting the EGL rendering API back");
-        }
+            && let Err(_e) = egl.bind_api(previous)
+        {}
         turn.holder = None;
         drop(turn);
         self.free.notify_one();
@@ -488,12 +448,8 @@ impl Drop for SingleContext {
     fn drop(&mut self) {
         // Each renderer holds the context, so none has the turn any more.
         let EglDisplay { egl, display, .. } = self.display;
-        if let Err(e) = egl.destroy_surface(*display, self.surface) {
-            tracing::error!(target: log_target::GRAPHICS_BACKEND, error = %e, "Failed to destroy EGL surface");
-        }
-        if let Err(e) = egl.destroy_context(*display, self.context) {
-            tracing::error!(target: log_target::GRAPHICS_BACKEND, error = %e, "Failed to destroy EGL context");
-        }
+        if let Err(_e) = egl.destroy_surface(*display, self.surface) {}
+        if let Err(_e) = egl.destroy_context(*display, self.context) {}
     }
 }
 
@@ -576,7 +532,6 @@ impl Device {
                 return Err(Error::unsupported("the sessions of a WGL device have a context each"));
             }
             let group = crate::wgl::Group::library()?;
-            tracing::info!(target: log_target::RENDER, "graphics device uses WGL");
             Ok(Device::of(Kind::Wgl(group)))
         }
         #[cfg(not(any(windows, all(target_vendor = "apple", not(target_os = "macos")))))]
@@ -587,7 +542,7 @@ impl Device {
     fn egl_library(api: Api, single_context: bool) -> Result<Device, Error> {
         let display = EglDisplay::get().map_err(Error::unsupported)?;
         let config = display.config(api).map_err(Error::unsupported)?;
-        let EglDisplay { egl, display: egl_display, platform, .. } = *display;
+        let EglDisplay { egl, display: egl_display, .. } = *display;
         let context =
             create_context(egl, egl_display, config, None, api, api.context_attributes()).map_err(Error::failed)?;
         let kind = if single_context {
@@ -610,7 +565,6 @@ impl Device {
         } else {
             Kind::Library(ShareGroup { display, config, api, root: context })
         };
-        tracing::info!(target: log_target::RENDER, platform = platform.name(), "graphics device uses an EGL platform");
         Ok(Device::of(kind))
     }
 
@@ -965,18 +919,12 @@ impl SurfaceSwap {
         match self {
             SurfaceSwap::Egl { egl, display, surface } => match egl.swap_buffers(*display, *surface) {
                 Ok(()) => Ok(()),
-                Err(e) => {
-                    tracing::error!(target: log_target::GRAPHICS_BACKEND, error = %e, "eglSwapBuffers() failed");
-                    Err(Error::failed(format!("eglSwapBuffers() failed: {e}")))
-                }
+                Err(e) => Err(Error::failed(format!("eglSwapBuffers() failed: {e}"))),
             },
             #[cfg(windows)]
             SurfaceSwap::Wgl(dc) => match crate::wgl::swap_buffers(*dc) {
                 Ok(()) => Ok(()),
-                Err(e) => {
-                    tracing::error!(target: log_target::GRAPHICS_BACKEND, error = %e, "Swapping the WGL buffers failed");
-                    Err(Error::failed(format!("Swapping the WGL buffers failed: {e}")))
-                }
+                Err(e) => Err(Error::failed(format!("Swapping the WGL buffers failed: {e}"))),
             },
         }
     }
@@ -1119,40 +1067,28 @@ impl PlatformContext for EglContext {
         self.previous = current_other_than(egl, self.context);
         let previous_api = egl.query_api();
         if previous_api != self.api.egl()
-            && let Err(e) = egl.bind_api(self.api.egl())
-        {
-            tracing::error!(target: log_target::GRAPHICS_BACKEND, error = %e, "Error setting the EGL rendering API");
-        }
+            && let Err(_e) = egl.bind_api(self.api.egl())
+        {}
         self.previous_api = Some(previous_api);
-        if let Err(e) = egl.make_current(self.display, self.surface, self.surface, Some(self.context)) {
-            tracing::error!(target: log_target::GRAPHICS_BACKEND, error = %e, "Switching OpenGL context failed");
-        }
+        if let Err(_e) = egl.make_current(self.display, self.surface, self.surface, Some(self.context)) {}
     }
 
     fn done_current(&mut self) {
         let egl = self.egl;
-        if let Err(e) = restore(egl, self.display, self.previous.take()) {
-            tracing::error!(target: log_target::GRAPHICS_BACKEND, error = %e, "Removing OpenGL context failed");
-        }
+        if let Err(_e) = restore(egl, self.display, self.previous.take()) {}
         if let Some(previous) = self.previous_api.take()
             && previous != self.api.egl()
-            && let Err(e) = egl.bind_api(previous)
-        {
-            tracing::error!(target: log_target::GRAPHICS_BACKEND, error = %e, "Error setting the EGL rendering API back");
-        }
+            && let Err(_e) = egl.bind_api(previous)
+        {}
     }
 }
 
 impl Drop for EglContext {
     fn drop(&mut self) {
         let egl = self.egl;
-        if let Err(e) = egl.destroy_context(self.display, self.context) {
-            tracing::error!(target: log_target::GRAPHICS_BACKEND, error = %e, "Failed to destroy EGL context");
-        }
+        if let Err(_e) = egl.destroy_context(self.display, self.context) {}
         if let Some(surface) = self.surface.filter(|_| self.owns_surface)
-            && let Err(e) = egl.destroy_surface(self.display, surface)
-        {
-            tracing::error!(target: log_target::GRAPHICS_BACKEND, error = %e, "Failed to destroy EGL surface");
-        }
+            && let Err(_e) = egl.destroy_surface(self.display, surface)
+        {}
     }
 }

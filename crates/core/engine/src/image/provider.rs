@@ -11,11 +11,11 @@ use mln_style::image::{StyleImage, StyleImageSource};
 use mln_style::size::Size;
 use mln_style::sprite::{Sprite, SpriteAsset, SpriteSource, SpriteTemplate};
 
+use crate::Registry;
 use crate::image::image_store::{ImageDependencies, ImageMap};
 use crate::plugin::host::SpriteProvider;
 use crate::storage::resource::encode_component;
 use crate::tile_store::layer_resources::{LayerResourceStore, LoadCx};
-use crate::{Registry, log_target};
 
 pub(crate) const MAX_INPUT_BYTES: usize = 4 * 1024 * 1024;
 
@@ -195,7 +195,6 @@ impl Sprites {
                 }
                 SpriteSource::Plugin { kind, .. } => {
                     let Some(provider) = registry.sprite_type(kind) else {
-                        tracing::warn!(target:log_target::STYLE,kind,"Unknown sprite type");
                         continue;
                     };
                     store.plugins.insert(kind.clone(), provider);

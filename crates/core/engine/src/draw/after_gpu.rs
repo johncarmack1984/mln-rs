@@ -8,8 +8,6 @@ use std::sync::{Arc, Weak as SyncWeak};
 use mln_gfx::gpu::{Gpu, Wait};
 use parking_lot::Mutex;
 
-use crate::log_target;
-
 /// Where a layer queues work that waits for the GPU: what runs once the GPU
 /// finished the work that the renderer gave it so far, or once the
 /// renderer's graphics objects are lost, such as the freeing of what a
@@ -176,9 +174,7 @@ impl AfterGpuQueue {
         if pending.is_empty() {
             return;
         }
-        if let Err(error) = gpu.flush(Wait::UntilDone) {
-            tracing::error!(target: log_target::RENDER, error = %error, "Waiting for the GPU before the work after it failed");
-        }
+        if let Err(_error) = gpu.flush(Wait::UntilDone) {}
         run_merged(pending, GpuEnd::Finished);
     }
 

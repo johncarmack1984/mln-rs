@@ -79,6 +79,23 @@ impl Map {
         })
     }
 
+    /// Non-fatal warnings collected while parsing the currently loaded style
+    /// document, serialized as a JSON array of strings.
+    pub fn style_warnings_json(&self, reply: Reply<String>) -> Result<(), Error> {
+        self.query(reply, |map| {
+            let warnings = map.style().warnings();
+            let mut out = String::from("[");
+            for (index, warning) in warnings.iter().enumerate() {
+                if index > 0 {
+                    out.push(',');
+                }
+                mln_wire::json::write_string(&mut out, warning);
+            }
+            out.push(']');
+            Ok(out)
+        })
+    }
+
     // MARK: - Sources
 
     /// A source of the style as a style JSON source object, or `None` when

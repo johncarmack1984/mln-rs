@@ -10,7 +10,6 @@ use mln_style::time::Instant;
 use parking_lot::{Condvar, Mutex, MutexGuard};
 
 use crate::exec::{panic, thread};
-use crate::log_target;
 use crate::storage::network_monitor::{self, MonitorCallback, PlatformMonitor};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -426,12 +425,7 @@ impl NetworkController {
 
         if reap {
             let controller = Arc::clone(self);
-            if let Err(error) = thread::spawn("NetworkMonitorIdle", move || controller.reap_when_idle()) {
-                tracing::warn!(
-                    target: log_target::GENERAL,
-                    error = %error,
-                    "Could not spawn the idle network monitor's thread; stopping the monitor now"
-                );
+            if let Err(_error) = thread::spawn("NetworkMonitorIdle", move || controller.reap_when_idle()) {
                 let old_monitor = {
                     let mut state = self.state.lock();
                     state.reaping = false;
@@ -485,8 +479,7 @@ impl NetworkController {
             };
             drop(old_monitor);
         });
-        if let Err(message) = result {
-            tracing::error!(target: log_target::GENERAL, error = %message, "Idle network monitor's thread panicked");
+        if let Err(_message) = result {
             self.state.lock().reaping = false;
         }
     }

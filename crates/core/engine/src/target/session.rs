@@ -524,13 +524,6 @@ impl TargetSession {
             .unwrap_or_default()
     }
 
-    /// Logs the attached renderer's sources and tiles.
-    pub fn dump_debug_logs(&self) {
-        if let Some(renderer) = self.local.renderer() {
-            renderer.dump_debug_logs();
-        }
-    }
-
     /// Receives finished background tile/glyph replies and returns buffered
     /// renderer events.
     pub fn receive_tiles(&mut self) -> Vec<RendererEvent> {

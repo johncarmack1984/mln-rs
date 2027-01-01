@@ -9,7 +9,6 @@ use wasm_bindgen_futures::JsFuture;
 
 use super::gpu::WebGpu;
 use super::js;
-use crate::log_target;
 
 /// Which adapter the browser prefers when several GPUs are available.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -189,7 +188,6 @@ impl Device {
     /// Takes the first uncaptured device error since the last drain.
     pub(crate) fn take_error(&self) -> Option<String> {
         let error = js::take_device_error(self.inner.state)?;
-        tracing::error!(target: log_target::RENDER, %error, "WebGPU device error");
         Some(error)
     }
 

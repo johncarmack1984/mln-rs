@@ -20,7 +20,7 @@ fn parsed_since(map: &StillMap, from: usize, source: Option<&str>) -> Vec<DataTi
     map.events[from..]
         .iter()
         .filter_map(|event| match event {
-            MapEvent::TileAction { op: TileOperation::StartParse, id, source_id }
+            MapEvent::TileAction { op: TileOperation::StartParse, id, source_id, .. }
                 if source.is_none_or(|source| source == source_id) =>
             {
                 Some(*id)

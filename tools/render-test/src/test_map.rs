@@ -75,9 +75,6 @@ pub trait TestMap {
 
     /// The viewport's padding.
     fn padding(&mut self) -> Result<EdgeInsets, MapError>;
-
-    /// Logs what the map is waiting for, for a test that timed out.
-    fn dump_debug_logs(&mut self) {}
 }
 
 /// Creates the map for a test.

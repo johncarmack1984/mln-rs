@@ -2437,3 +2437,81 @@ fn a_plugin_layer_whose_blend_reads_the_backdrop_draws_on_the_map_not_its_shared
     assert_eq!(destination_of(LayerBlend::Screen), (32, 32));
     assert_eq!(destination_of(LayerBlend::Multiply), (64, 64));
 }
+
+#[test]
+fn a_failing_plugin_bucket_preserves_sibling_layers() {
+    struct FailingBucketPlugin;
+    struct FailingBucketInstance;
+
+    impl mln_plugin::LayerPlugin for FailingBucketPlugin {
+        type Instance = FailingBucketInstance;
+
+        fn desc(&self) -> mln_plugin::LayerDesc<'_> {
+            mln_plugin::LayerDesc {
+                name: "test:failing-bucket",
+                input: mln_plugin::LayerInput::GeometryTiles,
+                ..mln_plugin::LayerDesc::default()
+            }
+        }
+
+        fn create_instance(&self, _evaluated: mln_plugin::EvaluatedLayer<'_>) -> mln_plugin::Result<Self::Instance> {
+            Ok(FailingBucketInstance)
+        }
+
+        fn build_tile_geometry(
+            &self,
+            _cx: &mut mln_plugin::TileBuildCx<'_>,
+            _out: &mut mln_plugin::TileGeometryBuilder<'_>,
+        ) -> mln_plugin::Result<()> {
+            Err(mln_plugin::Error::invalid_argument("broken plugin bucket"))
+        }
+    }
+
+    impl mln_plugin::LayerInstance for FailingBucketInstance {
+        type TileResources = ();
+
+        fn evaluate(&mut self, _cx: mln_plugin::EvaluateCx<'_>) -> mln_plugin::Evaluation {
+            mln_plugin::Evaluation::passes(mln_plugin::RenderPasses::TRANSLUCENT)
+        }
+    }
+
+    let sibling_probe = Arc::new(Mutex::new(GeomLayerProbe::default()));
+    let mut builder = RegistryBuilder::new();
+    register_stub_geometry_source(&mut builder, "test:src", None);
+    builder.add_layer_plugin(FailingBucketPlugin).unwrap();
+    let style_layer = DynamicStyleLayerType::new(DynamicLayerDesc {
+        info: LayerTypeInfo::borrowed("test:sibling", SourceKind::Geometry, true),
+        properties: vec![],
+        reports_content_elevation: false,
+    })
+    .unwrap();
+    let sibling_layer = DynamicLayerType::new(
+        DynamicLayerConfig::new(style_layer),
+        Arc::new(GeomLayerHandler { probe: Arc::clone(&sibling_probe) }),
+    );
+    builder.add_dynamic_layer_type(sibling_layer).unwrap();
+    let registry = builder.build();
+
+    let style = r#"{
+        "version": 8,
+        "sources": { "src": { "type": "test:src" } },
+        "layers": [
+            { "id": "failing", "type": "test:failing-bucket", "source": "src" },
+            { "id": "sibling", "type": "test:sibling", "source": "src" }
+        ]
+    }"#;
+    let style = Arc::new(Style::from_json(registry.style(), style).unwrap());
+    let pool = crate::exec::pool::Pool::local();
+    let mut renderer = TestRenderer::with_registry(Size::new(64, 64), registry, &pool);
+    let mut transform = Transform::new(ConstrainMode::HeightOnly);
+    transform.resize(Size::new(64, 64)).unwrap();
+
+    for _ in 0..8 {
+        renderer.frame(&Arc::new(update_parameters(Arc::clone(&style), transform.view().clone(), MapMode::Continuous)));
+        pool.run_all();
+    }
+
+    let probe = sibling_probe.lock();
+    assert!(probe.buckets_built > 0, "sibling layer should still build buckets when a plugin bucket fails");
+    assert!(probe.tiles_created > 0, "sibling layer should still render tiles when a plugin bucket fails");
+}

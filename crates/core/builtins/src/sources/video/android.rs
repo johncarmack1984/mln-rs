@@ -15,7 +15,6 @@ use mln_gfx::Size;
 
 use self::ndk::{Codec, DataSource, Extractor, Format, Image, ImageReader, Ndk};
 use super::codec_player::{self, CodecBackend, Dequeue, Mode, Yuv420Format, Yuv420Layout, copy_yuv_420};
-use crate::log_target;
 
 const FRAMES_IN_FLIGHT: usize = 3;
 const IMAGE_WAIT: Duration = Duration::from_secs(1);
@@ -219,11 +218,7 @@ impl CodecBackend for AndroidBackend {
     fn on_format_changed(&mut self) -> bool {
         let Some(layout) = self.read_output_layout() else { return false };
         self.output_layout = Some(layout);
-        if self.mode() == Mode::Gpu && (layout.left != 0 || layout.top != 0) {
-            tracing::info!(target: log_target::RENDER, crop_left = layout.left, crop_top = layout.top, "Video frame has nonzero crop origin; switching to CPU path");
-            return true;
-        }
-        false
+        self.mode() == Mode::Gpu && (layout.left != 0 || layout.top != 0)
     }
 
     fn discard_output(&mut self, (index, _): Self::Buffer) -> Result<(), String> {
@@ -234,16 +229,8 @@ impl CodecBackend for AndroidBackend {
         let time = Some(time_us as f64 / 1e6);
         let frame = if let Some(reader) = self.decoder()?.reader.as_ref().map(Arc::clone) {
             self.decoder()?.codec.release_output(index, true)?;
-            let image = match reader.acquire_latest(IMAGE_WAIT) {
-                Ok(Some(image)) => image,
-                Ok(None) => {
-                    tracing::warn!(target: log_target::RENDER, "A decoded video frame didn't reach the image reader; switching to CPU path");
-                    return Ok(None);
-                }
-                Err(error) => {
-                    tracing::info!(target: log_target::RENDER, error = %error, "Image reader acquisition failed; switching to CPU path");
-                    return Ok(None);
-                }
+            let Ok(Some(image)) = reader.acquire_latest(IMAGE_WAIT) else {
+                return Ok(None);
             };
             let Some((buffer, width, height)) = image.acquire_full_buffer()? else {
                 return Ok(None);

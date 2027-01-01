@@ -22,7 +22,6 @@ use mln_style::sources::tileset::PromoteId;
 use mln_style::types::HeightMode;
 use mlt_core::{GeometryType, GeometryValues, ParsedLayer01, ParsedProperty};
 
-use crate::log_target;
 use crate::tile::TileError;
 use crate::tile::tile_data::FeatureGroups;
 
@@ -32,8 +31,8 @@ struct LayerSlot {
     name: String,
     /// Framed byte range (`varint(size) + tag + body`) in `MltData::bytes`.
     bytes: Range<usize>,
-    /// Decoded on first [`MltTile::layer`] call; `None` if decoding failed.
-    decoded: OnceLock<Option<Layer>>,
+    /// Decoded on first [`MltTile::layer`] call, preserving any decode error.
+    decoded: OnceLock<Result<Layer, String>>,
 }
 
 struct MltData {
@@ -41,7 +40,7 @@ struct MltData {
     promote_id: Option<Arc<PromoteId>>,
     /// The tile's vector layers, indexed from headers on first read without
     /// decompressing any layer streams.
-    slots: OnceLock<Vec<LayerSlot>>,
+    slots: OnceLock<Result<Vec<LayerSlot>, String>>,
 }
 
 /// MapLibre Tile data. Cloning shares the bytes and the decoded layers.
@@ -74,41 +73,33 @@ impl MltTile {
         &self.0.bytes
     }
 
-    fn slots(&self) -> &[LayerSlot] {
-        self.0.slots.get_or_init(|| {
-            index_layers(&self.0.bytes).unwrap_or_else(|e| {
-                tracing::warn!(target: log_target::PARSE_TILE, error = %e, "MLT parse failed");
-                Vec::new()
-            })
-        })
+    fn slots(&self) -> Result<&[LayerSlot], TileError> {
+        self.0.slots.get_or_init(|| index_layers(&self.0.bytes)).as_deref().map_err(|e| TileError::Mlt(e.clone()))
     }
 
     /// Whether the tile has a layer named `name`, checked from headers without
     /// decompressing layer streams.
-    pub(crate) fn has_layer(&self, name: &str) -> bool {
-        self.slots().iter().any(|slot| slot.name == name)
+    pub(crate) fn has_layer(&self, name: &str) -> Result<bool, TileError> {
+        Ok(self.slots()?.iter().any(|slot| slot.name == name))
     }
 
     /// The first layer named `name`, decoded on first access.
-    pub(crate) fn layer(&self, name: &str) -> Option<MltLayer<'_>> {
-        let slot = self.slots().iter().find(|slot| slot.name == name)?;
+    pub(crate) fn layer(&self, name: &str) -> Result<Option<MltLayer<'_>>, TileError> {
+        let Some(slot) = self.slots()?.iter().find(|slot| slot.name == name) else {
+            return Ok(None);
+        };
         let layer = slot
             .decoded
-            .get_or_init(|| match decode_layer(&self.0.bytes[slot.bytes.clone()]) {
-                Ok(layer) => Some(layer),
-                Err(e) => {
-                    tracing::warn!(target: log_target::PARSE_TILE, error = %e, "MLT parse failed");
-                    None
-                }
-            })
-            .as_ref()?;
-        Some(MltLayer(layer))
+            .get_or_init(|| decode_layer(&self.0.bytes[slot.bytes.clone()]))
+            .as_ref()
+            .map_err(|e| TileError::Mlt(e.clone()))?;
+        Ok(Some(MltLayer(layer)))
     }
 
     /// The names of the tile's layers, in tile order, duplicates included.
     #[cfg(test)]
     pub(crate) fn layer_names(&self) -> Vec<String> {
-        self.slots().iter().map(|slot| slot.name.clone()).collect()
+        self.slots().map_or_else(|_| Vec::new(), |slots| slots.iter().map(|slot| slot.name.clone()).collect())
     }
 }
 
@@ -916,7 +907,7 @@ mod tests {
         bytes.extend(tile());
         let tile = MltTile::new(Arc::new(bytes));
         assert_eq!(tile.layer_names(), ["l"]);
-        assert_eq!(tile.layer("l").unwrap().len(), 3);
+        assert_eq!(tile.layer("l").unwrap().unwrap().len(), 3);
     }
 
     #[cfg(feature = "mlt-v2")]
@@ -962,10 +953,10 @@ mod tests {
                 [tile(), lines("relative", Some(ground)), lines("flat", None), lines("sea", Some(absolute))].concat();
             let tile = MltTile::new(Arc::new(bytes));
             assert_eq!(tile.layer_names(), ["l", "relative", "flat", "sea"]);
-            assert!(tile.layer("l").unwrap().feature(2).unwrap().geometry().unwrap().heights().is_none());
+            assert!(tile.layer("l").unwrap().unwrap().feature(2).unwrap().geometry().unwrap().heights().is_none());
 
             let geometry = |name| {
-                let line = tile.layer(name).unwrap().feature(0).unwrap();
+                let line = tile.layer(name).unwrap().unwrap().feature(0).unwrap();
                 assert_eq!(line.id(), Identifier::Uint(15));
                 assert_eq!(line.value_ref("kind"), Some(ValueRef::Int(7)));
                 let geometry = line.geometry().unwrap();
@@ -1034,7 +1025,7 @@ mod tests {
             feature.finish().unwrap();
             let bytes = layer.finish().encode(v2().with_tessellation(Tessellation::Always)).unwrap();
             let tile = MltTile::new(Arc::new(bytes));
-            let outline = tile.layer("outline").unwrap().feature(0).unwrap().geometry().unwrap();
+            let outline = tile.layer("outline").unwrap().unwrap().feature(0).unwrap().geometry().unwrap();
             assert_eq!(outline.heights().unwrap().meters, [1., 2., 3., 1.]);
             assert_eq!(outline.triangles(), [0, 1, 2]);
         }
@@ -1049,16 +1040,16 @@ mod tests {
             broken[0] -= 1;
             broken.extend(tile());
             let tile = MltTile::new(Arc::new(broken));
-            assert!(tile.has_layer("broken"));
-            assert!(tile.layer("broken").is_none());
-            assert_eq!(tile.layer("l").unwrap().len(), 3);
+            assert!(tile.has_layer("broken").unwrap());
+            assert!(tile.layer("broken").is_err());
+            assert_eq!(tile.layer("l").unwrap().unwrap().len(), 3);
         }
     }
 
     #[test]
     fn features_read_their_columns() {
         let tile = MltTile::new(Arc::new(tile()));
-        let layer = tile.layer("l").unwrap();
+        let layer = tile.layer("l").unwrap().unwrap();
         assert_eq!((layer.name(), layer.len()), ("l", 3));
         let [multi_point, polygon, line] = [0, 1, 2].map(|i| layer.feature(i).unwrap());
         assert!(layer.feature(3).is_err());
@@ -1095,12 +1086,12 @@ mod tests {
             let threads: Vec<_> = (0..4)
                 .map(|_| {
                     let tile = tile.clone();
-                    scope.spawn(move || std::ptr::from_ref(tile.layer("admin").unwrap().0) as usize)
+                    scope.spawn(move || std::ptr::from_ref(tile.layer("admin").unwrap().unwrap().0) as usize)
                 })
                 .collect();
             threads.into_iter().map(|thread| thread.join().unwrap()).collect()
         });
-        let here = std::ptr::from_ref(tile.layer("admin").unwrap().0) as usize;
+        let here = std::ptr::from_ref(tile.layer("admin").unwrap().unwrap().0) as usize;
         assert!(layers.iter().all(|&layer| layer == here));
     }
 
@@ -1117,7 +1108,7 @@ mod tests {
         let config =
             EncoderConfig::from_profile(Profile::Web(Network::Offline)).with_tessellation(Tessellation::Always);
         let tile = MltTile::new(Arc::new(layer.encode(config).unwrap()));
-        let polygon = tile.layer("l").unwrap().feature(1).unwrap();
+        let polygon = tile.layer("l").unwrap().unwrap().feature(1).unwrap();
         assert_eq!(polygon.feature_type(), FeatureType::Polygon);
         assert_eq!(polygon.geometry().unwrap().triangles(), [1, 2, 0]);
     }
@@ -1167,15 +1158,20 @@ mod tests {
         let path = Path::new(&std::env::var_os("CARGO_MANIFEST_DIR").unwrap())
             .join("testdata/test/fixtures/map/issue12432/0-0-0.mlt");
         let tile = MltTile::new(Arc::new(std::fs::read(path).unwrap()));
-        assert!(tile.has_layer("admin"));
-        assert!(tile.has_layer("water"));
-        assert!(!tile.has_layer("nonexistent"));
-        assert!(tile.slots().iter().all(|slot| slot.decoded.get().is_none()));
+        assert!(tile.has_layer("admin").unwrap());
+        assert!(tile.has_layer("water").unwrap());
+        assert!(!tile.has_layer("nonexistent").unwrap());
+        assert!(tile.slots().unwrap().iter().all(|slot| slot.decoded.get().is_none()));
 
-        let admin = tile.layer("admin").unwrap();
+        let admin = tile.layer("admin").unwrap().unwrap();
         assert!(admin.len() > 0);
-        let decoded_names: Vec<&str> =
-            tile.slots().iter().filter(|slot| slot.decoded.get().is_some()).map(|slot| slot.name.as_str()).collect();
+        let decoded_names: Vec<&str> = tile
+            .slots()
+            .unwrap()
+            .iter()
+            .filter(|slot| slot.decoded.get().is_some())
+            .map(|slot| slot.name.as_str())
+            .collect();
         assert_eq!(decoded_names, ["admin"]);
     }
 
@@ -1196,7 +1192,7 @@ mod tests {
         }
         let bytes = layer.encode(EncoderConfig::from_profile(Profile::Native(Network::Cellular4G))).unwrap();
         let tile = MltTile::new(Arc::new(bytes));
-        let decoded = tile.layer("places").unwrap();
+        let decoded = tile.layer("places").unwrap().unwrap();
         assert_eq!(decoded.feature(0).unwrap().value_ref("name:en"), Some(ValueRef::String("London")));
         assert_eq!(decoded.feature(0).unwrap().value_ref("name:fr"), Some(ValueRef::String("Londres")));
         assert_eq!(decoded.feature(1).unwrap().value_ref("name:fr"), None);

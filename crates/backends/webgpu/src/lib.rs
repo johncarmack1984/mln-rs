@@ -22,10 +22,6 @@ mod surface_target;
 mod writes;
 
 #[cfg(target_family = "wasm")]
-mod log_target {
-    pub(crate) const RENDER: &str = "mln_webgpu::render";
-}
-
 #[cfg(target_family = "wasm")]
 pub use borrowed_target::{BorrowedTarget, BorrowedTextures, Texture, WebGpuRing, depth_stencil_format};
 #[cfg(target_family = "wasm")]

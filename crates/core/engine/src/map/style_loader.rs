@@ -31,7 +31,6 @@ use crate::exec::event_queue::{EventQueue, Waker};
 use crate::exec::pool::{Pool, TaskGroup};
 use crate::image::decoder;
 use crate::image::sprite::load_sprite;
-use crate::log_target;
 use crate::registry::Registry;
 use crate::source::erased::{DescribeImageJob, DescribeJob, ErasedSourceType};
 use crate::source::{Described, Fetch, Load, Respond};
@@ -482,7 +481,6 @@ impl StyleLoader {
         if let Err(error) = error_streak(&mut self.failing, res) {
             if let Some(error) = error {
                 let message = format!("loading style failed: {}", error.message);
-                tracing::error!(target: log_target::SETUP, error = %error.message, "Loading the style failed");
                 let error = Error::failed(error.message.clone());
                 if !self.delivered {
                     self.last_error = Some(error.clone());
@@ -504,7 +502,6 @@ impl StyleLoader {
                         "the style request returned no content"
                     };
                     let message = format!("loading style failed: {error}");
-                    tracing::error!(target: log_target::SETUP, error, "Loading the style failed");
                     let error = Error::failed(error);
                     self.last_error = Some(error.clone());
                     events.push(LoadEvent::Failed(StyleLoadError::Load(message)));
@@ -534,7 +531,6 @@ impl StyleLoader {
             Ok(parsed) => parsed,
             Err(error) => {
                 let message = format!("Failed to parse style: {error}");
-                tracing::error!(target: log_target::PARSE_STYLE, error = %error, "Failed to parse the style");
                 // A document that fails to parse leaves a loaded style as it
                 // is, its error with it.
                 if !self.document_loaded {
@@ -663,7 +659,6 @@ impl StyleLoader {
     /// for a sprite the document names.
     fn sprite_failed(&mut self, sprite: Option<Sprite>, error: Error, events: &mut Vec<LoadEvent>) {
         self.last_error = Some(error.clone());
-        tracing::error!(target: log_target::STYLE, error = %error, "Failed to load the sprite");
         let id = sprite.as_ref().map_or(DEFAULT_SPRITE, |sprite| sprite.id.as_str());
         if let Some(entry) = self.sprites.iter_mut().find(|entry| entry.id() == id) {
             entry.loaded = sprite.is_some();
@@ -778,7 +773,10 @@ fn describe_image(data: Option<Data>, describe: DescribeImageJob, respond: Respo
         return;
     };
     decoder::decode(&data, move |result| {
-        respond(result.map_err(|error| Error::failed(error.into_message())).and_then(describe));
+        respond(match result {
+            Ok(image) => describe(image),
+            Err(error) => Err(Error::failed(error.into_message())),
+        });
     });
 }
 

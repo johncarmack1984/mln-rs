@@ -214,16 +214,16 @@ impl ThroughCodec {
         let (id, body) = envelope::read_job_id(&request.bytes).unwrap();
         let job = self.worker.decode_job(body, request.payloads).unwrap();
         let (sender, reply) = std::sync::mpsc::channel();
-        run_job(Run { id, job, superseded: Arc::default() }, Some(&mut self.cache), None, move |r, times| {
-            let _ = sender.send((r, times));
+        run_job(Run { id, job, superseded: Arc::default() }, Some(&mut self.cache), None, move |r| {
+            let _ = sender.send(r);
         });
-        let (reply, times) = reply.try_recv().expect("a reply before returning");
-        self.worker.encode_reply(&reply, &times)
+        let reply = reply.try_recv().expect("a reply before returning");
+        self.worker.encode_reply(&reply)
     }
 
     /// Decodes a reply on the map side.
     fn decode(&mut self, reply: Encoded) -> (JobId, JobResult) {
-        let (id, _, body) = envelope::read_reply_header(&reply.bytes).unwrap();
+        let (id, body) = envelope::read_reply_header(&reply.bytes).unwrap();
         (id, self.map.decode_result(body, reply.payloads))
     }
 
@@ -763,7 +763,7 @@ fn evicted_data_needs_sending_again() {
         let mut run = |data| {
             host.handle(map.encode_run(&job(&style, data, Resolved::default())).unwrap());
             let reply = replies.lock().pop().expect("a reply");
-            let (_, _, body) = envelope::read_reply_header(&reply.bytes).unwrap();
+            let (_, body) = envelope::read_reply_header(&reply.bytes).unwrap();
             map.decode_result(body, reply.payloads)
         };
         assert!(matches!(run(full_load(1)), JobResult::Laid(_)));
