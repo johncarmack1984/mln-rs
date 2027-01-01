@@ -104,10 +104,9 @@ pub mod layer_resource;
 /// state rewrites, and the macro that declares a type's binders.
 pub mod binders {
     pub use crate::layer::paint_property_binder::{
-        BinderValue, CrossFadedPaintPropertyBinder, InterleavedVertexBuffer, InterleavedVertexData, LayerBinders,
-        PaintAttributes, PaintBinders, PaintPropertyBinder, PaintPropertyBinderBase, PaintStep, PaintTransition,
-        PatternDependency, PatternLayerMap, PopulateContext, RepaintTile, RowFeatures, bind_paint_property,
-        paint_attributes,
+        CrossFadedImageBinder, InterleavedVertexBuffer, InterleavedVertexData, LayerBinders, PaintAttributes,
+        PaintBinder, PaintBinders, PaintPropertyBinderBase, PaintStep, PaintTransition, PatternDependency,
+        PatternLayerMap, PopulateContext, RepaintTile, RowFeatures, bind_paint_property, paint_attributes,
     };
 }
 pub(crate) mod bucket_geometry;

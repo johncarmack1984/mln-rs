@@ -2,9 +2,8 @@
 // and the bucket's upload moves into the context's stores, which its draws read.
 
 use mln_engine::draw::rows::FeatureRowVertex;
-use mln_engine::layer::binders::{LayerBinders, PaintPropertyBinder};
+use mln_engine::layer::binders::{LayerBinders, PaintBinder};
 use mln_engine::layer::{Bucket, EvaluatedLayer, GeometryVec, Upload};
-use mln_style::color::Color;
 use mln_style::layers::circle_layer_properties::paint_slots;
 use mln_style::layers::{CIRCLE_PAINT_SCHEMA, CirclePaint};
 
@@ -12,13 +11,13 @@ mln_engine::paint_property_binders!(
     [rows]
     pub struct CircleBinders for CirclePaint {
         // Colors come first so neither of their two components can straddle a texel.
-        circle_color: PaintPropertyBinder<Color> => ["color"],
-        circle_stroke_color: PaintPropertyBinder<Color> => ["stroke_color"],
-        circle_blur: PaintPropertyBinder<f32> => ["blur"],
-        circle_opacity: PaintPropertyBinder<f32> => ["opacity"],
-        circle_radius: PaintPropertyBinder<f32> => ["radius"],
-        circle_stroke_opacity: PaintPropertyBinder<f32> => ["stroke_opacity"],
-        circle_stroke_width: PaintPropertyBinder<f32> => ["stroke_width"],
+        circle_color: PaintBinder => ["color"],
+        circle_stroke_color: PaintBinder => ["stroke_color"],
+        circle_blur: PaintBinder => ["blur"],
+        circle_opacity: PaintBinder => ["opacity"],
+        circle_radius: PaintBinder => ["radius"],
+        circle_stroke_opacity: PaintBinder => ["stroke_opacity"],
+        circle_stroke_width: PaintBinder => ["stroke_width"],
     }
 );
 

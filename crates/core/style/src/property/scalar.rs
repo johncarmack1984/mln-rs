@@ -150,6 +150,38 @@ impl EnumSpec {
         }?;
         u16::try_from(pos).ok()
     }
+
+    /// The index of the variant that `expr` names at `context`.
+    pub(crate) fn evaluate(&self, expr: &Expr, context: &EvaluationContext<'_>) -> Option<u16> {
+        if expr.has_type(&Type::String) {
+            self.index_of(&expr.eval_str(context).ok()?)
+        } else {
+            self.index_of(expr.evaluate(context).ok()?.as_str()?)
+        }
+    }
+}
+
+/// Writes the names, which read back as [`EnumSpec::Dynamic`].
+impl mln_wire::Wire for EnumSpec {
+    fn write(&self, w: &mut mln_wire::Writer<'_>) {
+        mln_wire::write_varint(w, self.len() as u64);
+        match self {
+            Self::Static(names) => names.iter().for_each(|name| mln_wire::write_str(w, name)),
+            Self::Dynamic(names) => names.iter().for_each(|name| mln_wire::write_str(w, name)),
+        }
+    }
+
+    fn read(r: &mut mln_wire::Reader<'_>) -> Option<Self> {
+        let len = r.length()?;
+        if len > crate::layer::dynamic::MAX_ENUM_VARIANTS {
+            return r.fail("too many enum variants");
+        }
+        let mut names = Vec::with_capacity(len);
+        for _ in 0..len {
+            names.push(Cow::Owned(mln_wire::read_str(r)?.to_owned()));
+        }
+        Some(Self::Dynamic(names))
+    }
 }
 
 /// `const`-constructible default value for any built-in or dynamic property:
@@ -467,13 +499,7 @@ impl Scalar {
             ValueKind::Rotation => Rotation::evaluate(expr, context).map(Self::Rotation),
             ValueKind::String => String::evaluate(expr, context).map(Self::String),
             ValueKind::Enum => {
-                let enum_spec = spec.enum_spec.as_ref()?;
-                let idx = if expr.has_type(&Type::String) {
-                    enum_spec.index_of(&expr.eval_str(context).ok()?)?
-                } else {
-                    let val = expr.evaluate(context).ok()?;
-                    enum_spec.index_of(val.as_str()?)?
-                };
+                let idx = spec.enum_spec.as_ref()?.evaluate(expr, context)?;
                 check_experimental_enum(spec, idx, experimental_style, false).map(Self::Enum)
             }
             _ => {

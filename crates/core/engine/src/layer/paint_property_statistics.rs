@@ -1,89 +1,37 @@
-use std::marker::PhantomData;
-
-use mln_style::color::Color;
-use mln_style::types::Rotation;
-
-/// The value types a binder keeps statistics for: only `f32` tracks a
-/// minimum and maximum.
-pub trait StatisticValue {
-    /// `Some(value)` for `f32`, `None` for the types whose statistics track
-    /// nothing.
-    fn statistic(&self) -> Option<f32>;
-}
-
-impl StatisticValue for f32 {
-    fn statistic(&self) -> Option<f32> {
-        Some(*self)
-    }
-}
-
-impl StatisticValue for Color {
-    fn statistic(&self) -> Option<f32> {
-        None
-    }
-}
-
-impl StatisticValue for [f32; 2] {
-    fn statistic(&self) -> Option<f32> {
-        None
-    }
-}
-
-impl StatisticValue for Rotation {
-    fn statistic(&self) -> Option<f32> {
-        None
-    }
-}
-
-impl StatisticValue for bool {
-    fn statistic(&self) -> Option<f32> {
-        None
-    }
-}
-
-#[derive(Clone, Debug, mln_wire::Wire)]
-pub struct PaintPropertyStatistics<T> {
+/// The range of the values a binder of a float property evaluated, ignoring
+/// NaN; empty for a binder of any other type.
+#[derive(Clone, Debug, Default, mln_wire::Wire)]
+pub struct PaintPropertyStatistics {
     min: Option<f32>,
     max: Option<f32>,
-    #[wire(skip)]
-    _t: PhantomData<T>,
 }
 
-impl<T> Default for PaintPropertyStatistics<T> {
-    fn default() -> Self {
-        PaintPropertyStatistics { min: None, max: None, _t: PhantomData }
-    }
-}
-
-impl<T: StatisticValue> PaintPropertyStatistics<T> {
-    /// The smallest value added; always `None` for value types other than
-    /// `f32`.
+impl PaintPropertyStatistics {
+    /// The smallest value added.
     #[must_use]
     pub fn min(&self) -> Option<f32> {
         self.min
     }
 
-    /// The largest value added; always `None` for value types other than
-    /// `f32`.
+    /// The largest value added.
     #[must_use]
     pub fn max(&self) -> Option<f32> {
         self.max
     }
 
     /// Extends the range to include `value`.
-    pub(crate) fn add(&mut self, value: &T) {
-        if let Some(value) = value.statistic()
-            && !value.is_nan()
-        {
-            self.min = Some(match self.min {
-                Some(min) if min <= value => min,
-                _ => value,
-            });
-            self.max = Some(match self.max {
-                Some(max) if max >= value => max,
-                _ => value,
-            });
+    pub(crate) fn add(&mut self, value: f32) {
+        if value.is_nan() {
+            return;
         }
+        self.min = Some(match self.min {
+            Some(min) if min <= value => min,
+            _ => value,
+        });
+        self.max = Some(match self.max {
+            Some(max) if max >= value => max,
+            _ => value,
+        });
     }
 }
 
@@ -93,18 +41,18 @@ mod tests {
 
     #[test]
     fn tracks_min_and_max_ignoring_nan() {
-        let mut stats = PaintPropertyStatistics::<f32>::default();
+        let mut stats = PaintPropertyStatistics::default();
         assert_eq!(stats.min(), None);
         assert_eq!(stats.max(), None);
 
-        stats.add(&f32::NAN);
+        stats.add(f32::NAN);
         assert_eq!(stats.min(), None);
         assert_eq!(stats.max(), None);
 
-        stats.add(&-5.0);
-        stats.add(&20.0);
-        stats.add(&-30.0);
-        stats.add(&f32::NAN);
+        stats.add(-5.0);
+        stats.add(20.0);
+        stats.add(-30.0);
+        stats.add(f32::NAN);
         assert_eq!(stats.min(), Some(-30.0));
         assert_eq!(stats.max(), Some(20.0));
     }

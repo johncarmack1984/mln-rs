@@ -1,7 +1,5 @@
-use mln_engine::layer::binders::{CrossFadedPaintPropertyBinder, LayerBinders, PaintPropertyBinder};
+use mln_engine::layer::binders::{CrossFadedImageBinder, LayerBinders, PaintBinder};
 use mln_engine::layer::{Bucket, GeometryVec, Upload};
-use mln_style::color::Color;
-use mln_style::expression::Image;
 use mln_style::feature::{GeometryCollection, GeometryCoordinate};
 use mln_style::hash::HashMap;
 use mln_style::layers::FillPaint;
@@ -19,10 +17,10 @@ mln_engine::paint_property_binders!(
     [rows]
     pub struct FillBinders for FillPaint {
         // Keep colors in a single texel and the atlas rectangle texel-aligned.
-        fill_color: PaintPropertyBinder<Color> => ["color"],
-        fill_outline_color: PaintPropertyBinder<Color> => ["outline_color"],
-        fill_pattern: CrossFadedPaintPropertyBinder<Image> => ["pattern_from", "pattern_to", "pattern_pixel_ratio"],
-        fill_opacity: PaintPropertyBinder<f32> => ["opacity"],
+        fill_color: PaintBinder => ["color"],
+        fill_outline_color: PaintBinder => ["outline_color"],
+        fill_pattern: CrossFadedImageBinder => ["pattern_from", "pattern_to", "pattern_pixel_ratio"],
+        fill_opacity: PaintBinder => ["opacity"],
     }
 );
 

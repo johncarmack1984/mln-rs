@@ -12,7 +12,7 @@ use crate::expression::{
     find_zoom_curve_checked,
 };
 use crate::property::evaluation::PropertyEvaluationParameters;
-use crate::property::scalar::{Scalar, ScalarType, ValueKind};
+use crate::property::scalar::{EnumSpec, Scalar, ScalarType, ValueKind};
 use crate::property::schema::PropertySpec;
 use crate::range::Range;
 use crate::wire::SharedExpression;
@@ -339,6 +339,14 @@ impl PropertyExpressionInner {
         self.in_effective_context(context, |context| T::evaluate(&self.expression, context))
             .filter(accepted)
             .or_else(|| self.default_value.as_ref().and_then(T::from_scalar).filter(accepted))
+    }
+
+    /// Evaluates the expression at `context` into the index of a variant of
+    /// `variants`, falling back to its legacy function default if it has one.
+    #[must_use]
+    pub fn try_evaluate_enum(&self, variants: &EnumSpec, context: &EvaluationContext<'_>) -> Option<u16> {
+        self.in_effective_context(context, |cx| variants.evaluate(&self.expression, cx))
+            .or_else(|| self.default_value.as_ref()?.as_enum_index())
     }
 
     /// Like [`try_evaluate`](Self::try_evaluate), into a [`Scalar`] according

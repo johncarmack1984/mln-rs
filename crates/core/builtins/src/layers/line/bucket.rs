@@ -1,15 +1,14 @@
 use mln_engine::draw::rows::FeatureRowVertex;
 use mln_engine::layer::binders::{
-    CrossFadedPaintPropertyBinder, InterleavedVertexBuffer, InterleavedVertexData, LayerBinders, PaintPropertyBinder,
+    CrossFadedImageBinder, InterleavedVertexBuffer, InterleavedVertexData, LayerBinders, PaintBinder,
     PaintPropertyBinderBase, PopulateContext,
 };
 use mln_engine::layer::{Bucket, EvaluatedLayer, GeometryVec, Upload};
 use mln_engine::tile::OverscaledTileID;
 use mln_engine::tile::feature::numeric_value_f64;
 use mln_gfx::gfx_types::AttributeDataType;
-use mln_style::color::Color;
 use mln_style::crs::WorldMapping;
-use mln_style::expression::{EvaluationContext, Image};
+use mln_style::expression::EvaluationContext;
 use mln_style::feature::{GeometryCollection, GeometryTileFeature};
 use mln_style::geometry::FeatureType;
 use mln_style::layers::line_layer_properties::paint_slots;
@@ -35,14 +34,14 @@ mln_engine::paint_property_binders!(
     pub struct LineBinders for LinePaint {
         // The dash entry occupies the first texel whenever it varies by feature.
         line_dasharray: DashArrayBinder => ["dasharray"],
-        line_color: PaintPropertyBinder<Color> => ["color"],
-        line_blur: PaintPropertyBinder<f32> => ["blur"],
-        line_opacity: PaintPropertyBinder<f32> => ["opacity"],
-        line_gap_width: PaintPropertyBinder<f32> => ["gapwidth"],
-        line_offset: PaintPropertyBinder<f32> => ["offset"],
-        line_width: PaintPropertyBinder<f32> => ["width"],
-        line_floor_width: PaintPropertyBinder<f32> => ["floorwidth"],
-        line_pattern: CrossFadedPaintPropertyBinder<Image> => ["pattern_from", "pattern_to"],
+        line_color: PaintBinder => ["color"],
+        line_blur: PaintBinder => ["blur"],
+        line_opacity: PaintBinder => ["opacity"],
+        line_gap_width: PaintBinder => ["gapwidth"],
+        line_offset: PaintBinder => ["offset"],
+        line_width: PaintBinder => ["width"],
+        line_floor_width: PaintBinder => ["floorwidth"],
+        line_pattern: CrossFadedImageBinder => ["pattern_from", "pattern_to"],
     }
 );
 

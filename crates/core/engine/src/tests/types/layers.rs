@@ -208,44 +208,43 @@ pub(crate) use binders::{
 /// feature state rewrites. The tests' draws don't read them.
 #[expect(dead_code, reason = "the binders' draws, which the tests' layers don't make")]
 mod binders {
-    use mln_style::color::Color;
     use mln_style::layers::{CirclePaint, FillExtrusionPaint, FillPaint, HeatmapPaint, LinePaint, SymbolPaint};
 
-    use crate::layer::paint_property_binder::PaintPropertyBinder;
+    use crate::layer::paint_property_binder::PaintBinder;
 
     crate::paint_property_binders!(
         pub struct TestFillBinders for FillPaint {
-            fill_color: PaintPropertyBinder<Color> => ["color"],
+            fill_color: PaintBinder => ["color"],
         }
     );
 
     crate::paint_property_binders!(
         pub struct TestLineBinders for LinePaint {
-            line_color: PaintPropertyBinder<Color> => ["color"],
+            line_color: PaintBinder => ["color"],
         }
     );
 
     crate::paint_property_binders!(
         pub struct TestCircleBinders for CirclePaint {
-            circle_color: PaintPropertyBinder<Color> => ["color"],
+            circle_color: PaintBinder => ["color"],
         }
     );
 
     crate::paint_property_binders!(
         pub struct TestHeatmapBinders for HeatmapPaint {
-            heatmap_weight: PaintPropertyBinder<f32> => ["weight"],
+            heatmap_weight: PaintBinder => ["weight"],
         }
     );
 
     crate::paint_property_binders!(
         pub struct TestFillExtrusionBinders for FillExtrusionPaint {
-            fill_extrusion_color: PaintPropertyBinder<Color> => ["color"],
+            fill_extrusion_color: PaintBinder => ["color"],
         }
     );
 
     crate::paint_property_binders!(
         pub struct TestSymbolBinders for SymbolPaint {
-            text_color: PaintPropertyBinder<Color> => ["color"],
+            text_color: PaintBinder => ["color"],
         }
     );
 }
@@ -417,7 +416,7 @@ impl<S: TestGeometry> Layout for TestLayout<S> {
             binders: cx.binders(),
             heights: None,
         };
-        for &i in &self.features {
+        for (row, &i) in self.features.iter().enumerate() {
             let feature = source_layer.feature(i)?;
             let geometry = feature.geometry()?;
             if S::DRAWS_HEIGHTS
@@ -434,7 +433,7 @@ impl<S: TestGeometry> Layout for TestLayout<S> {
                 vertices.extend([[x, y], [x | 1, y], [x | 1, y | 1], [x, y | 1]].map(|pos| TestVertex { pos }));
                 bucket.triangles.get_mut().extend([0, 1, 2, 0, 3, 2].map(|i| first + i));
             }
-            cx.populate(&mut bucket.binders, i, &feature, bucket.vertices.len(), None, None);
+            cx.populate(&mut bucket.binders, i, &feature, row + 1, None, None);
             cx.index(i, &geometry);
         }
         Ok((!bucket.triangles.is_empty()).then_some(bucket))

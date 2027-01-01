@@ -20,7 +20,6 @@ use mln_gfx::gpu::Gpu;
 use mln_gfx::projection_variant::ProjectionVariant;
 use mln_gfx::types::TextureChannelDataType;
 use mln_style::collections::{VecMap, VecSet};
-use mln_style::color::Color;
 use mln_style::crs::WorldMapping;
 use mln_style::error::Error;
 use mln_style::expression::{EvaluationContext, GlobalStateMap, UnavailableImages, Value};
@@ -28,9 +27,8 @@ use mln_style::feature::{FeatureState, GeometryCollection, GeometryTileFeature};
 use mln_style::layer::dynamic::{DynamicStyleLayerType, UrlOrigin};
 use mln_style::layer::{LayerStyle, SourceKind, StyleLayerType};
 use mln_style::property::evaluated::evaluate_prop;
-use mln_style::property::{ConstDefault, DataDriven, EnumSpec, EvalProp, EvaluatedProperties, Scalar, ValueKind};
+use mln_style::property::{DataDriven, EvalProp, EvaluatedProperties, Scalar, ValueKind};
 use mln_style::tile_id::CanonicalTileID;
-use mln_style::types::Rotation;
 use mln_style::{PropertyEvaluationParameters, TransitionParameters};
 use mln_wire::{Reader, Wire};
 
@@ -55,8 +53,8 @@ use crate::layer::layer_resource::{
 use crate::layer::layer_type::{ErasedLayerType, ErasedLayout, EvaluatedLayer};
 use crate::layer::layout::{LayoutParameters, layers_by_id, source_layer};
 use crate::layer::paint_property_binder::{
-    EnumPaintPropertyBinder, InterleavedVertexBuffer, LayerBinders, PaintAttributes, PaintBinders, PaintPropertyBinder,
-    PaintPropertyBinderBase, bind_paint_property, paint_attributes,
+    InterleavedVertexBuffer, LayerBinders, PaintAttributes, PaintBinder, PaintBinders, PaintPropertyBinderBase,
+    bind_paint_property, paint_attributes,
 };
 use crate::layer::render_layer::{
     DrapeTile, EvaluateCx, Evaluation, FrameQuery, FrameSourceTiles, FrameStores, LayerUpdateParameters, LayerValues,
@@ -83,93 +81,6 @@ use crate::tile_store::dem::DemContents;
 // ---------------------------------------------------------------------------
 // Dynamic paint binders
 // ---------------------------------------------------------------------------
-
-/// A single runtime-typed data-driven paint property binder.
-#[derive(Clone, Debug, mln_wire::Wire)]
-pub enum DynamicPropertyBinder {
-    Float(PaintPropertyBinder<f32>),
-    Color(PaintPropertyBinder<Color>),
-    Vec2(PaintPropertyBinder<[f32; 2]>),
-    Rotation(PaintPropertyBinder<Rotation>),
-    Bool(PaintPropertyBinder<bool>),
-    Enum(EnumPaintPropertyBinder),
-}
-
-impl DynamicPropertyBinder {
-    /// The binder of `value`, a property of `kind` evaluated for a tile at
-    /// `zoom`; an enum's takes the variants of `enum_spec` and the index of
-    /// its default one. `None` for a kind without a binder, or an enum without
-    /// variants.
-    #[must_use]
-    pub fn create(
-        kind: ValueKind,
-        enum_spec: Option<&EnumSpec>,
-        default_variant: u16,
-        value: &EvalProp,
-        zoom: f32,
-    ) -> Option<Self> {
-        Some(match kind {
-            ValueKind::Float => Self::Float(PaintPropertyBinder::create(value, zoom)),
-            ValueKind::Color => Self::Color(PaintPropertyBinder::create(value, zoom)),
-            ValueKind::Vec2 => Self::Vec2(PaintPropertyBinder::create(value, zoom)),
-            ValueKind::Rotation => Self::Rotation(PaintPropertyBinder::create(value, zoom)),
-            ValueKind::Bool => Self::Bool(PaintPropertyBinder::create(value, zoom)),
-            ValueKind::Enum => {
-                let enum_spec = enum_spec?;
-                let variants: Vec<&str> = (0..enum_spec.len())
-                    .filter_map(|index| {
-                        let index = u16::try_from(index).ok()?;
-                        enum_spec.name(index)
-                    })
-                    .collect();
-                Self::Enum(EnumPaintPropertyBinder::create(value, zoom, &variants, u32::from(default_variant)))
-            }
-            _ => return None,
-        })
-    }
-
-    #[must_use]
-    pub fn interpolation_factor(&self, zoom: f32) -> f32 {
-        match self {
-            Self::Float(b) => b.interpolation_factor(zoom),
-            Self::Color(b) => b.interpolation_factor(zoom),
-            Self::Vec2(b) => b.interpolation_factor(zoom),
-            Self::Rotation(b) => b.interpolation_factor(zoom),
-            Self::Bool(b) => b.interpolation_factor(zoom),
-            Self::Enum(b) => b.interpolation_factor(zoom),
-        }
-    }
-
-    #[must_use]
-    pub fn statistics_max_f32(&self) -> Option<f32> {
-        match self {
-            Self::Float(b) => b.statistics.max(),
-            Self::Color(_) | Self::Vec2(_) | Self::Rotation(_) | Self::Bool(_) | Self::Enum(_) => None,
-        }
-    }
-
-    fn as_base(&self) -> &dyn PaintPropertyBinderBase {
-        match self {
-            Self::Float(b) => b,
-            Self::Color(b) => b,
-            Self::Vec2(b) => b,
-            Self::Rotation(b) => b,
-            Self::Bool(b) => b,
-            Self::Enum(b) => b,
-        }
-    }
-
-    fn as_base_mut(&mut self) -> &mut dyn PaintPropertyBinderBase {
-        match self {
-            Self::Float(b) => b,
-            Self::Color(b) => b,
-            Self::Vec2(b) => b,
-            Self::Rotation(b) => b,
-            Self::Bool(b) => b,
-            Self::Enum(b) => b,
-        }
-    }
-}
 
 /// Per-tile cache of uploaded feature-state paint vertex buffers, keyed by
 /// [`InterleavedVertexBuffer`] address so multiple keyed draws on one tile
@@ -224,13 +135,13 @@ pub struct DynamicMapBinder {
     pub slot: u16,
     pub key: String,
     pub buffer: InterleavedVertexBuffer,
-    pub binder: DynamicPropertyBinder,
+    pub binder: PaintBinder,
 }
 
 impl DynamicMapBinder {
     #[must_use]
     pub fn depends_on_feature_state(&self) -> bool {
-        self.binder.as_base().depends_on_feature_state()
+        self.binder.depends_on_feature_state()
     }
 }
 
@@ -241,7 +152,7 @@ pub struct DynamicPaintBinders {
     pub interleaved_vertex_buffer: InterleavedVertexBuffer,
     /// `(paint_slot, binder)` pairs for scalar paint properties with shader
     /// attributes.
-    pub binders: Vec<(u16, DynamicPropertyBinder)>,
+    pub binders: Vec<(u16, PaintBinder)>,
     /// Per-key binders for data-driven entries of keyed map paint properties,
     /// each backed by its own bounded-stride vertex buffer.
     pub map_binders: Vec<DynamicMapBinder>,
@@ -255,7 +166,7 @@ impl DynamicPaintBinders {
         slot: u16,
         map: &EvalProp,
         map_binders: &mut Vec<DynamicMapBinder>,
-        binder: impl Fn(&EvalProp) -> Option<DynamicPropertyBinder>,
+        binder: impl Fn(&EvalProp) -> Option<PaintBinder>,
     ) {
         for (key, entry) in map.as_map().into_iter().flatten() {
             if entry.is_constant() {
@@ -263,41 +174,9 @@ impl DynamicPaintBinders {
             }
             let Some(mut binder) = binder(entry) else { continue };
             let mut buffer = InterleavedVertexBuffer::default();
-            binder.as_base_mut().set_interleaved(&mut buffer);
+            binder.set_interleaved(&mut buffer);
             map_binders.push(DynamicMapBinder { slot, key: key.clone(), buffer, binder });
         }
-    }
-
-    /// Creates binders for every paint property on `layer_type` that declares a
-    /// shader attribute (`attribute.is_some()`).
-    #[must_use]
-    pub fn new_for_type(layer_type: &DynamicStyleLayerType, paint: &EvaluatedProperties, zoom: f32) -> Self {
-        let mut buffer = InterleavedVertexBuffer::default();
-        let mut binders = Vec::new();
-        let mut map_binders = Vec::new();
-        for (slot, spec) in layer_type.paint_properties().iter().enumerate() {
-            if spec.attribute.is_none() {
-                continue;
-            }
-            let (Some(value), Ok(slot)) = (paint.get(slot), u16::try_from(slot)) else {
-                continue;
-            };
-            let default_variant = match &spec.default {
-                ConstDefault::Value(Scalar::Enum(index)) => *index,
-                _ => 0,
-            };
-            let binder = |value: &EvalProp| {
-                DynamicPropertyBinder::create(spec.kind, spec.enum_spec.as_ref(), default_variant, value, zoom)
-            };
-            if spec.is_map() {
-                Self::push_map_binders(slot, value, &mut map_binders, binder);
-                continue;
-            }
-            let Some(mut binder) = binder(value) else { continue };
-            binder.as_base_mut().set_interleaved(&mut buffer);
-            binders.push((slot, binder));
-        }
-        DynamicPaintBinders { interleaved_vertex_buffer: buffer, binders, map_binders }
     }
 
     /// Resolves vertex bindings and uniform flags for a frame's `evaluated`
@@ -335,7 +214,7 @@ impl DynamicPaintBinders {
             };
             let is_constant = evaluated.get(slot).is_none_or(EvalProp::is_constant);
             bind_paint_property(
-                binder.as_base(),
+                binder,
                 &self.interleaved_vertex_buffer,
                 &[attr],
                 is_constant,
@@ -364,7 +243,7 @@ impl DynamicPaintBinders {
             if let Some(entry) = entry {
                 let mut key_read = Vec::new();
                 bind_paint_property(
-                    entry.binder.as_base(),
+                    &entry.binder,
                     &entry.buffer,
                     &[attr],
                     is_constant,
@@ -404,48 +283,35 @@ impl DynamicPaintBinders {
     }
 
     fn scalar_depends_on_feature_state(&self) -> bool {
-        self.binders.iter().any(|(_, b)| b.as_base().depends_on_feature_state())
+        self.binders.iter().any(|(_, b)| b.depends_on_feature_state())
     }
 
     /// Maximum observed value of a `Float` paint binder at 0-based `paint_slot`.
     #[must_use]
     pub fn statistics_max_f32(&self, paint_slot: u16) -> Option<f32> {
-        self.binders.iter().find(|(slot, _)| *slot == paint_slot).and_then(|(_, b)| b.statistics_max_f32())
+        self.binders.iter().find(|(slot, _)| *slot == paint_slot).and_then(|(_, b)| b.statistics.max())
     }
 }
 
-/// The kind of the values of `value`, a property's evaluation, as far as
-/// it tells: `None` for a map or a color ramp.
-fn evaluated_kind(value: &EvalProp) -> Option<ValueKind> {
-    match value {
-        EvalProp::Constant(scalar) => Some(scalar.kind()),
-        EvalProp::CrossFaded(faded) => Some(faded.to.kind()),
-        EvalProp::PerFeature { default, .. } => Some(default.kind()),
-        EvalProp::Transition(transition) => evaluated_kind(&transition.to),
-        EvalProp::Map(_) | EvalProp::ColorRamp(_) => None,
-    }
-}
-
-/// Without its layer type's schema, binds each paint property of a kind
-/// its evaluation tells, but no enum, whose variants only the schema has
-/// ([`new_for_type`](DynamicPaintBinders::new_for_type)).
 impl PaintBinders for DynamicPaintBinders {
-    fn new(paint: &EvaluatedProperties, zoom: f32) -> Self {
-        let binder = |value: &EvalProp| {
-            let kind = evaluated_kind(value)?;
-            DynamicPropertyBinder::create(kind, None, 0, value, zoom)
-        };
+    fn new(layer: &EvaluatedLayer, zoom: f32) -> Self {
         let mut buffer = InterleavedVertexBuffer::default();
         let mut binders = Vec::new();
         let mut map_binders = Vec::new();
-        for (slot, value) in paint.as_slice().iter().enumerate() {
-            let Ok(slot) = u16::try_from(slot) else { continue };
-            if value.as_map().is_some() {
+        for (slot, spec) in layer.style.schema().paint.properties().iter().enumerate() {
+            if spec.attribute.is_none() {
+                continue;
+            }
+            let (Some(value), Ok(slot)) = (layer.paint.get(slot), u16::try_from(slot)) else {
+                continue;
+            };
+            let binder = |value: &EvalProp| PaintBinder::try_create(value, spec.enum_spec.as_ref(), zoom);
+            if spec.is_map() {
                 Self::push_map_binders(slot, value, &mut map_binders, binder);
                 continue;
             }
             let Some(mut binder) = binder(value) else { continue };
-            binder.as_base_mut().set_interleaved(&mut buffer);
+            binder.set_interleaved(&mut buffer);
             binders.push((slot, binder));
         }
         DynamicPaintBinders { interleaved_vertex_buffer: buffer, binders, map_binders }
@@ -456,35 +322,25 @@ impl PaintBinders for DynamicPaintBinders {
     }
 
     fn populate(&mut self, cx: &crate::layer::binders::PopulateContext<'_>) {
-        let grow = |buffer: &mut InterleavedVertexBuffer| {
-            if cx.length > buffer.vertex_count {
-                let added = (cx.length - buffer.vertex_count) * buffer.stride;
-                let data = buffer.shared_vertex_vector.get_mut();
-                data.resize(data.len() + added, 0);
+        self.interleaved_vertex_buffer.populate(cx.length, |buffer| {
+            for (_, binder) in &mut self.binders {
+                binder.populate(buffer, cx);
             }
-        };
-        grow(&mut self.interleaved_vertex_buffer);
-        for (_, binder) in &mut self.binders {
-            binder.as_base_mut().populate(&mut self.interleaved_vertex_buffer, cx);
-        }
-        self.interleaved_vertex_buffer.vertex_count = self.interleaved_vertex_buffer.vertex_count.max(cx.length);
-
+        });
         for entry in &mut self.map_binders {
-            grow(&mut entry.buffer);
-            entry.binder.as_base_mut().populate(&mut entry.buffer, cx);
-            entry.buffer.vertex_count = entry.buffer.vertex_count.max(cx.length);
+            entry.buffer.populate(cx.length, |buffer| entry.binder.populate(buffer, cx));
         }
     }
 
     fn feature_state(&mut self, states: &FeatureStates, layer: &TileLayer<'_>) {
         if !self.interleaved_vertex_buffer.shared_vertex_vector.is_moved() {
             for (_, binder) in &mut self.binders {
-                binder.as_base_mut().update_vectors(&mut self.interleaved_vertex_buffer, states, layer);
+                binder.update_vectors(&mut self.interleaved_vertex_buffer, states, layer);
             }
         }
         for entry in &mut self.map_binders {
             if !entry.buffer.shared_vertex_vector.is_moved() && entry.depends_on_feature_state() {
-                entry.binder.as_base_mut().update_vectors(&mut entry.buffer, states, layer);
+                entry.binder.update_vectors(&mut entry.buffer, states, layer);
             }
         }
     }
@@ -1260,21 +1116,6 @@ struct DynamicLayout {
     selected_features: Vec<usize>,
 }
 
-fn new_layer_binders(
-    layer_type: &DynamicStyleLayerType,
-    layers: &[Arc<EvaluatedLayer>],
-    zoom: f32,
-) -> LayerBinders<DynamicPaintBinders> {
-    let mut layer_binders = Vec::with_capacity(layers.len());
-    for layer in layers {
-        if !layer_binders.iter().any(|(id, _): &(String, DynamicPaintBinders)| *id == layer.style.id) {
-            layer_binders
-                .push((layer.style.id.clone(), DynamicPaintBinders::new_for_type(layer_type, &layer.paint, zoom)));
-        }
-    }
-    LayerBinders::from_layers(layer_binders)
-}
-
 impl ErasedLayout for DynamicLayout {
     fn needs_resources(&self) -> bool {
         self.layer_type.style_type().lays_out_resources()
@@ -1302,7 +1143,7 @@ impl ErasedLayout for DynamicLayout {
             available_images: reads_style_images.then_some(available_images),
             unavailable_images: reads_style_images.then_some(&built.unavailable_images),
             image_dependencies: reads_style_images.then_some(&mut built.image_dependencies),
-            binders: new_layer_binders(layer_type.style_type(), &layers, zoom),
+            binders: LayerBinders::new(&layers, zoom),
             layer_resources: resolved.map(|r| &r.layer_resources),
         };
         let mut bucket = match layer_type.handler().build_bucket(&mut cx) {
@@ -2118,6 +1959,7 @@ mod tests {
     use std::borrow::Cow;
 
     use mln_style::Style;
+    use mln_style::color::Color;
     use mln_style::crs::Crs;
     use mln_style::expression::Functions;
     use mln_style::feature::{Identifier, PropertyMap, Value as FeatureValue};
@@ -2125,6 +1967,7 @@ mod tests {
     use mln_style::layer::dynamic::{DynamicDefault, DynamicLayerDesc, DynamicPropertyDesc};
     use mln_style::layer::{LayerTypeInfo, PropertyScope};
     use mln_style::registry::StyleRegistry;
+    use mln_style::types::Rotation;
     use mln_wire::Writer;
 
     use super::*;
@@ -2147,6 +1990,13 @@ mod tests {
         }
         fn id(&self) -> Identifier {
             self.id.clone()
+        }
+    }
+
+    struct NoopHandler;
+    impl DynamicLayerHandler for NoopHandler {
+        fn create_instance(&self, _values: &LayerValues) -> Box<dyn DynamicLayerInstance> {
+            unreachable!()
         }
     }
 
@@ -2225,7 +2075,10 @@ mod tests {
         let default_eval = EvaluatedProperties::defaults(schema);
         let evaluated = uneval.evaluate_with_previous(schema, &PropertyEvaluationParameters::new(4.0), &default_eval);
 
-        let mut binders = DynamicPaintBinders::new_for_type(&style_type, &evaluated, 4.0);
+        let layer_type = DynamicLayerType::new(DynamicLayerConfig::new(style_type.clone()), Arc::new(NoopHandler));
+        let layer = Arc::new(EvaluatedLayer::with_paint(dyn_style, evaluated, Arc::new(layer_type)));
+        let mut layers = LayerBinders::<DynamicPaintBinders>::new(std::slice::from_ref(&layer), 4.0);
+        let binders = layers.values_mut().next().unwrap();
         assert!(binders.depends_on_feature_state());
         assert_eq!(binders.interpolation_factor(0, 4.0), 0.0);
 
@@ -2266,7 +2119,7 @@ mod tests {
         let mut bucket = DynamicBucket {
             vertices: vec![],
             indexes: vec![],
-            binders: LayerBinders::from_layers(vec![("b".to_owned(), binders)]),
+            binders: layers,
             ranges: vec![DrawRange::indexes(0)],
             metadata: vec![9, 8, 7],
             max_elevation: 1.5,
@@ -2303,7 +2156,7 @@ mod tests {
                 &decoded_binder.interleaved_vertex_buffer,
                 decoded_binder.depends_on_feature_state(),
             );
-            let paint = decoded_binder.paint(&style_type, &evaluated, verts.as_ref());
+            let paint = decoded_binder.paint(&style_type, &layer.paint, verts.as_ref());
             assert!(paint.vertices.as_ref().is_some_and(|v| v.attributes.iter().any(|a| a.name == "a_radius")));
             assert!(paint.uniforms.contains("a_tint"));
             assert!(!paint.uniforms.contains("a_radius"));
@@ -2313,13 +2166,6 @@ mod tests {
     #[test]
     fn dynamic_build_cx_exposes_global_state_and_parameters() {
         use mln_style::subdivision_granularity::SubdivisionGranularitySetting;
-
-        struct NoopHandler;
-        impl DynamicLayerHandler for NoopHandler {
-            fn create_instance(&self, _values: &LayerValues) -> Box<dyn DynamicLayerInstance> {
-                unreachable!()
-            }
-        }
 
         let style_type = DynamicStyleLayerType::new(DynamicLayerDesc {
             info: LayerTypeInfo::borrowed("test:global-state-layout", SourceKind::Geometry, true),
@@ -2478,7 +2324,9 @@ mod tests {
         let default_eval = EvaluatedProperties::defaults(schema);
         let evaluated = uneval.evaluate_with_previous(schema, &PropertyEvaluationParameters::new(4.0), &default_eval);
 
-        let mut binders = DynamicPaintBinders::new_for_type(&style_type, &evaluated, 4.0);
+        let layer_type = DynamicLayerType::new(DynamicLayerConfig::new(style_type), Arc::new(NoopHandler));
+        let layer = EvaluatedLayer::with_paint(dyn_style, evaluated, Arc::new(layer_type));
+        let mut binders = DynamicPaintBinders::new(&layer, 4.0);
         assert!(binders.depends_on_feature_state());
         assert!((binders.interpolation_factor(1, 4.5) - 0.5).abs() < 1e-5);
 
@@ -2508,7 +2356,7 @@ mod tests {
             let stride = b.interleaved_vertex_buffer.stride;
             bytemuck::cast_slice::<u8, f32>(&data[..stride]).to_vec()
         };
-        // Interleaved slots (`PaintPropertyBinder` reserves `2 * DIMENSIONS` floats per binder):
+        // Interleaved slots (a binder of any type but an enum reserves both zoom stops):
         // - offset (Vec2, 4 floats): [3.0, 4.0, 0.0, 0.0]
         // - heading (Rotation composite, 2 floats): shortest-arc [350.0, 370.0]
         // - kind (Enum source, 1 float): [1.0] ("beta")
@@ -2546,7 +2394,12 @@ mod tests {
         let bytes = w.finish().unwrap();
         let mut cx = FnCx(Functions::with_builtins());
         let mut r = Reader::new(&bytes).with_context(&mut cx);
-        let decoded = DynamicPaintBinders::read(&mut r).unwrap();
+        let mut decoded = DynamicPaintBinders::read(&mut r).unwrap();
         assert_eq!(read_floats(&decoded), after);
+
+        // The decoded binders evaluate new states, an enum's by its variants' names.
+        states.insert("42".to_owned(), FeatureState::new());
+        decoded.feature_state(&states, &tile_layer);
+        assert_eq!(read_floats(&decoded), before);
     }
 }

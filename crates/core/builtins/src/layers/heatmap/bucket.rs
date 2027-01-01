@@ -4,7 +4,7 @@
 
 use mln_engine::draw::ground::point_center;
 use mln_engine::draw::rows::FeatureRowVertex;
-use mln_engine::layer::binders::{LayerBinders, PaintPropertyBinder};
+use mln_engine::layer::binders::{LayerBinders, PaintBinder};
 use mln_engine::layer::{Bucket, EvaluatedLayer, GeometryVec, Upload};
 use mln_style::constants::EXTENT;
 use mln_style::feature::{GeometryCollection, GeometryCoordinate};
@@ -19,8 +19,8 @@ use crate::layers::segments::{SegmentBase, add_point_quads};
 mln_engine::paint_property_binders!(
     [fixed_rows]
     pub struct HeatmapBinders for HeatmapPaint {
-        heatmap_radius: PaintPropertyBinder<f32> => ["radius"],
-        heatmap_weight: PaintPropertyBinder<f32> => ["weight"],
+        heatmap_radius: PaintBinder => ["radius"],
+        heatmap_weight: PaintBinder => ["weight"],
     }
 );
 

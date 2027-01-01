@@ -15,8 +15,7 @@ use std::rc::Rc;
 
 use mln_engine::draw::{Resources, Texture};
 use mln_engine::layer::binders::{
-    InterleavedVertexBuffer, InterleavedVertexData, PaintPropertyBinder, PaintPropertyBinderBase, PaintStep,
-    PaintTransition,
+    InterleavedVertexBuffer, InterleavedVertexData, PaintBinder, PaintPropertyBinderBase, PaintStep, PaintTransition,
 };
 use mln_engine::layer::{BuildCx, EvaluatedLayer};
 use mln_engine::tile::TileLayer;
@@ -288,7 +287,7 @@ fn top(layer: &EvaluatedLayer, feature: &dyn GeometryTileFeature, zoom: f32, inp
 /// the colors by elevation, which are of the features as they are laid out.
 #[derive(Clone, Debug, mln_wire::Wire)]
 pub(crate) enum FillExtrusionColorBinder {
-    Plain(PaintPropertyBinder<Color>),
+    Plain(PaintBinder),
     Elevation(ElevationColors),
 }
 
@@ -318,7 +317,7 @@ impl FillExtrusionColorBinder {
             EvalProp::PerFeature { expression, .. } if reads_elevation(value) => {
                 FillExtrusionColorBinder::Elevation(ElevationColors::new(value, expression, zoom))
             }
-            _ => FillExtrusionColorBinder::Plain(PaintPropertyBinder::create(value, zoom)),
+            _ => FillExtrusionColorBinder::Plain(PaintBinder::create(value, zoom)),
         }
     }
 

@@ -9,11 +9,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use glam::Vec2;
 use mln_engine::draw::rows::FeatureRowVertex;
 use mln_engine::draw::{DrawRange, Uniforms};
-use mln_engine::layer::binders::{PaintBinders as _, PaintPropertyBinder};
+use mln_engine::layer::binders::{PaintBinder, PaintBinders as _};
 use mln_engine::layer::{Bucket, EvaluatedLayer, GeometryVec, Upload};
 use mln_engine::text::glyph::{GlyphPaint, TextImages};
 use mln_style::collections::VecMap;
-use mln_style::color::Color;
 use mln_style::expression::{EvaluationContext, GlobalStateMap};
 use mln_style::feature::{GeometryCoordinate, GeometryCoordinates, GeometryTileFeature};
 use mln_style::filter::Filter;
@@ -33,11 +32,11 @@ use crate::layers::symbol::quads::{QuadPaint, SymbolQuad};
 mln_engine::paint_property_binders!(
     [rows]
     pub struct SymbolIconBinders for SymbolPaint {
-        icon_color: PaintPropertyBinder<Color> => ["fill_color"],
-        icon_halo_color: PaintPropertyBinder<Color> => ["halo_color"],
-        icon_opacity: PaintPropertyBinder<f32> => ["opacity"],
-        icon_halo_width: PaintPropertyBinder<f32> => ["halo_width"],
-        icon_halo_blur: PaintPropertyBinder<f32> => ["halo_blur"],
+        icon_color: PaintBinder => ["fill_color"],
+        icon_halo_color: PaintBinder => ["halo_color"],
+        icon_opacity: PaintBinder => ["opacity"],
+        icon_halo_width: PaintBinder => ["halo_width"],
+        icon_halo_blur: PaintBinder => ["halo_blur"],
     }
 );
 
@@ -60,14 +59,14 @@ impl SymbolIconBinders {
 mln_engine::paint_property_binders!(
     [rows]
     pub struct SymbolTextBinders for SymbolPaint {
-        palette_1 = palette_color(0): PaintPropertyBinder<Color> => ["palette_1"],
-        palette_2 = palette_color(1): PaintPropertyBinder<Color> => ["palette_2"],
-        palette_3 = palette_color(2): PaintPropertyBinder<Color> => ["palette_3"],
-        text_color: PaintPropertyBinder<Color> => ["fill_color"],
-        text_halo_color: PaintPropertyBinder<Color> => ["halo_color"],
-        text_opacity: PaintPropertyBinder<f32> => ["opacity"],
-        text_halo_width: PaintPropertyBinder<f32> => ["halo_width"],
-        text_halo_blur: PaintPropertyBinder<f32> => ["halo_blur"],
+        palette_1 = palette_color(0): PaintBinder => ["palette_1"],
+        palette_2 = palette_color(1): PaintBinder => ["palette_2"],
+        palette_3 = palette_color(2): PaintBinder => ["palette_3"],
+        text_color: PaintBinder => ["fill_color"],
+        text_halo_color: PaintBinder => ["halo_color"],
+        text_opacity: PaintBinder => ["opacity"],
+        text_halo_width: PaintBinder => ["halo_width"],
+        text_halo_blur: PaintBinder => ["halo_blur"],
     }
 );
 
@@ -650,10 +649,9 @@ impl SymbolBucket {
             icon_size.expression().is_some_and(|e| !e.is_feature_constant() || !e.is_zoom_constant());
         let mut binders = VecMap::new();
         for (id, properties) in paint_properties {
-            let evaluated = &properties.paint;
             binders.entry(id.clone()).or_insert_with(|| PaintProperties {
-                icon_binders: SymbolIconBinders::new(evaluated, zoom),
-                text_binders: SymbolTextBinders::new(evaluated, zoom),
+                icon_binders: SymbolIconBinders::new(properties, zoom),
+                text_binders: SymbolTextBinders::new(properties, zoom),
             });
         }
         let max_height_offset = max_height_offset(&symbol_instances);

@@ -7,11 +7,10 @@ use glam::DVec2;
 use mln_engine::draw::DrawRange;
 use mln_engine::geo::constants::M2PI;
 use mln_engine::layer::binders::{
-    CrossFadedPaintPropertyBinder, LayerBinders, PaintPropertyBinder, PaintPropertyBinderBase, PatternLayerMap,
+    CrossFadedImageBinder, LayerBinders, PaintBinder, PaintPropertyBinderBase, PatternLayerMap,
 };
 use mln_engine::layer::{Bucket, BuildCx, EvaluatedLayer, GeometryVec, Upload};
 use mln_engine::tile::geometry_tile_data::limit_holes;
-use mln_style::color::Color;
 use mln_style::crs::WorldMapping;
 use mln_style::expression::{EvaluationContext, Image};
 use mln_style::feature::{GeometryCollection, GeometryCoordinates, GeometryTileFeature, classify_rings};
@@ -39,12 +38,12 @@ mln_engine::paint_property_binders!(
     [rows]
     pub struct FillExtrusionBinders for FillExtrusionPaint {
         fill_extrusion_color: FillExtrusionColorBinder => ["color"],
-        fill_extrusion_roof_color: PaintPropertyBinder<Color> => ["roof_color"],
-        fill_extrusion_pattern: CrossFadedPaintPropertyBinder<Image> => ["pattern_from", "pattern_to", "pattern_pixel_ratio"],
-        fill_extrusion_base: PaintPropertyBinder<f32> => ["base"],
-        fill_extrusion_height: PaintPropertyBinder<f32> => ["height"],
-        fill_extrusion_opacity: PaintPropertyBinder<f32> => ["opacity"],
-        fill_extrusion_roof_height: PaintPropertyBinder<f32> => ["roof_height"],
+        fill_extrusion_roof_color: PaintBinder => ["roof_color"],
+        fill_extrusion_pattern: CrossFadedImageBinder => ["pattern_from", "pattern_to", "pattern_pixel_ratio"],
+        fill_extrusion_base: PaintBinder => ["base"],
+        fill_extrusion_height: PaintBinder => ["height"],
+        fill_extrusion_opacity: PaintBinder => ["opacity"],
+        fill_extrusion_roof_height: PaintBinder => ["roof_height"],
     }
 );
 
