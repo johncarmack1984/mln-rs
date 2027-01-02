@@ -282,8 +282,12 @@ impl TerrainDraws {
                     } else {
                         (ColorMode::unblended(), cull_face_mode)
                     };
-                    let mesh = || mesh_objects(context, &depth_shader, color, mesh, cull);
-                    entry.get_or_insert_with(mesh)
+                    let Some(draw) =
+                        entry.get_or_insert_with(|| mesh_objects(context, &depth_shader, color, mesh, cull))
+                    else {
+                        continue;
+                    };
+                    draw
                 } else {
                     let (drape, below_tex, above_tex, shader, color_mode) = match set {
                         Set::Stack(stack) => match self.scratch.stack_roles[stack] {
@@ -351,8 +355,11 @@ impl TerrainDraws {
                     let above_tex = above_tex.cloned();
                     drape_coords = coords;
                     let mesh = &meshes[surface_mesh];
-                    let mesh = || mesh_objects(context, shader, color_mode, mesh, cull_face_mode);
-                    let draw = entry.get_or_insert_with(mesh);
+                    let Some(draw) =
+                        entry.get_or_insert_with(|| mesh_objects(context, shader, color_mode, mesh, cull_face_mode))
+                    else {
+                        continue;
+                    };
                     if let Some(objects) = context.mesh_mut(draw) {
                         objects.set_shader_define(TERRAIN_SHADOWS, stack_shadow);
                         objects.set_shader_define(TERRAIN_LIGHTING, stack_lighting);
@@ -445,7 +452,7 @@ impl TerrainDraws {
             if matches!(set, Set::Shadow) {
                 frame.project_cascades(shadow.is_some_and(FrameShadow::cascades));
             }
-            frame.finish(gpu, context, None, []);
+            frame.finish(gpu, context, None, None);
         }
         self.scratch.stack_shaders.clear();
         self.scratch.stack_shadings = recycle_empty(stack_shadings);

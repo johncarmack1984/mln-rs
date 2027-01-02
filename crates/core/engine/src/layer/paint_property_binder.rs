@@ -621,7 +621,7 @@ impl FeatureVertexRanges {
         &self,
         states: &crate::layer::bucket::FeatureStates,
         layer: &TileLayer<'_>,
-        mut f: impl FnMut(std::ops::Range<usize>, &mut EvaluationContext<'_>),
+        f: &mut dyn FnMut(std::ops::Range<usize>, &mut EvaluationContext<'_>),
     ) {
         for (id, state) in states {
             let Some(positions) = self.ranges.get(id) else { continue };
@@ -1016,13 +1016,13 @@ impl PaintPropertyBinderBase for PaintBinder {
             let Some(offset) = vertex_data.offset() else { return };
             let Animation { columns, zoom, feature_map } = &mut **animation;
             let Some(map) = feature_map else { return };
-            map.visit(states, layer, |range, context| {
+            map.visit(states, layer, &mut |range, context| {
                 context.zoom = Some(*zoom);
                 Animation::cache(columns, context, range.clone());
                 Animation::write(columns, range, offset, buffer, statistics);
             });
         } else if let Some((function, Some(map))) = kind.function() {
-            map.visit(states, layer, |range, context| function.write(context, range, buffer, statistics));
+            map.visit(states, layer, &mut |range, context| function.write(context, range, buffer, statistics));
         }
     }
 
@@ -1210,6 +1210,10 @@ impl RowFeatures {
 
     /// Visit the original features in geometry order without rebuilding the index.
     pub fn visit(&self, tile: &RepaintTile<'_>, mut write: impl FnMut(&PopulateContext<'_>)) -> Option<()> {
+        self.visit_dyn(tile, &mut write)
+    }
+
+    fn visit_dyn(&self, tile: &RepaintTile<'_>, write: &mut dyn FnMut(&PopulateContext<'_>)) -> Option<()> {
         let positions = ImagePositions::default();
         let mut sections = self.sections.iter().peekable();
         for (row, &index) in self.indexes.iter().enumerate() {

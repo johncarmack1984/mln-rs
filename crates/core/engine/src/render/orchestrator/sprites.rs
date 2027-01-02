@@ -78,7 +78,7 @@ impl Producer {
             instance.render(time.map(instant_to_ns), &mut res, &mut self.group)
         })?
         .map_err(mln_plugin::Error::into_message)?;
-        self.group.finish(gpu, parameters.context, None, []);
+        self.group.finish(gpu, parameters.context, None, None);
         if pixels.is_some() == self.group.draws() {
             return Err("expected either sprite pixels or draws".into());
         }

@@ -47,7 +47,7 @@ use crate::draw::projection::{
 use crate::image::image_store::{ImageDependencies, ImageStore, ImageType};
 use crate::layer::bucket_geometry::{bucket_indexes, bucket_vertices};
 use crate::layer::dynamic::{DynamicBucket, DynamicFrameTile, DynamicTileData, DynamicUpdateCx, PaintVertexCache};
-use crate::layer::layer_drawing::TileMap;
+use crate::layer::layer_drawing::RawTileMap;
 use crate::layer::layer_resource::PaintResources;
 use crate::layer::render_layer::Evaluation;
 use crate::placement::{Shape, TestedShape};
@@ -670,7 +670,7 @@ impl PrepareCxReadBackend for EnginePrepareCxRo<'_, '_> {
 pub(super) struct EnginePrepareCxRw<'r, 'a> {
     pub(super) images: &'r ImageStore,
     pub(super) layer_id: &'r str,
-    pub(super) tiles: &'r mut TileMap<Box<dyn Any>>,
+    pub(super) tiles: &'r mut RawTileMap,
     pub(super) res: EngineResources<'r, 'a>,
     pub(super) targets: Option<&'r mut SharedTargets>,
     pub(super) evaluation: &'r mut Evaluation,
@@ -684,14 +684,14 @@ impl PrepareCxMutBackend for EnginePrepareCxRw<'_, '_> {
     }
 
     fn tile_resources_mut(&mut self, tile_id: TileId) -> PluginResult<Option<&mut dyn Any>> {
-        Ok(overscaled_tile_id(tile_id).ok().and_then(|id| self.tiles.get_mut(&id)).map(Box::as_mut))
+        Ok(overscaled_tile_id(tile_id).ok().and_then(|id| self.tiles.get_any_mut(&id)))
     }
 
     fn tile_resources_and_allocator(
         &mut self,
         tile_id: TileId,
     ) -> PluginResult<(Option<&mut dyn Any>, PluginResources<'_>)> {
-        let tile = overscaled_tile_id(tile_id).ok().and_then(|id| self.tiles.get_mut(&id)).map(Box::as_mut);
+        let tile = overscaled_tile_id(tile_id).ok().and_then(|id| self.tiles.get_any_mut(&id));
         Ok((tile, PluginResources::from_backend(&mut self.res)))
     }
 
@@ -699,7 +699,7 @@ impl PrepareCxMutBackend for EnginePrepareCxRw<'_, '_> {
         let Ok(id) = overscaled_tile_id(tile_id) else {
             return TileChanges::default();
         };
-        let Some(mut entry) = self.tiles.entry(&id) else {
+        let Some(mut entry) = self.tiles.entry_raw(&id) else {
             return TileChanges::default();
         };
         let c = entry.take_changes();

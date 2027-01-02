@@ -250,10 +250,12 @@ impl Layer for RenderBackgroundLayer {
         };
         for &tile_id in *picked {
             let Some(mut entry) = tiles.entry(&tile_id) else { continue };
-            let cached = entry.get_or_insert_with(|| BackgroundTile {
+            let Some(cached) = entry.get_or_insert_with(|| BackgroundTile {
                 mesh: Self::build_tile(geometry, res, &tile_id, shader.clone(), color_mode, variant),
                 built_for,
-            });
+            }) else {
+                continue;
+            };
             if pattern_texture.is_some() {
                 cached.mesh.set_texture(
                     res,

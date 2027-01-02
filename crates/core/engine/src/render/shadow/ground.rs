@@ -170,7 +170,7 @@ impl GroundShadowPass {
             self.meshes.push_flat_draw(context, transform, shadow, &mut groups);
         }
         for group in groups {
-            group.finish(gpu, context, None, []);
+            group.finish(gpu, context, None, None);
         }
     }
 

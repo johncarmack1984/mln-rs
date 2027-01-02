@@ -50,6 +50,10 @@ use crate::render::shadow::{CasterProjection, FrameShadow};
 use crate::render::terrain::FrameGround;
 use crate::tile::{OverscaledTileID, UnwrappedTileID};
 
+/// Callback invoked by [`Group::finish`] when any draw clips, populating the
+/// stencil tile list directly.
+pub(crate) type FillClipTiles<'a> = &'a mut dyn FnMut(&mut Vec<UnwrappedTileID>);
+
 /// What a layer's frame draws into.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DrawsInto {
@@ -915,16 +919,16 @@ impl Group {
     /// they were pushed among draws of the same order. Where there are any,
     /// it first writes the buffers they read, with `paint_params` where the
     /// frame has paint parameters of its own (a drape's). Where a draw
-    /// clips, the group clips to the masks of `tiles`.
+    /// clips, invokes `fill_clip` to populate the stencil masks' tile list.
     pub(crate) fn finish(
         &mut self,
         gpu: &mut dyn Gpu,
         context: &mut Context,
         paint_params: Option<&GlobalPaintParamsUBO>,
-        tiles: impl IntoIterator<Item = UnwrappedTileID>,
+        fill_clip: Option<FillClipTiles<'_>>,
     ) {
         if let Some(depth) = &mut self.late_depth {
-            depth.finish(gpu, context, paint_params, []);
+            depth.finish(gpu, context, paint_params, None);
             if !depth.draws() {
                 self.late_depth = None;
             }
@@ -955,7 +959,9 @@ impl Group {
         stencil_tiles.clear();
         stencil_runs.clear();
         if any_clip {
-            stencil_tiles.extend(tiles);
+            if let Some(fill_clip) = fill_clip {
+                fill_clip(stencil_tiles);
+            }
             if stencil_tiles.len() > PaintParameters::MAX_STENCIL_VALUE {
                 *stencil_runs = StencilRun::of(draws);
             }
@@ -1546,7 +1552,7 @@ impl Draws {
         gpu: &mut dyn Gpu,
         context: &mut Context,
         paint_params: Option<&GlobalPaintParamsUBO>,
-        tiles: impl IntoIterator<Item = UnwrappedTileID>,
+        fill_clip: Option<FillClipTiles<'_>>,
     ) {
         self.finish_targets(gpu, context, paint_params);
         if let Some(shadow) = &mut self.shadow {
@@ -1554,12 +1560,12 @@ impl Draws {
             // Only retained draws reuse the previous shadow depth; rebuilding
             // allocates a new revision because mutable buffers may have changed.
             shadow.id = SimpleIdentity::new();
-            shadow.finish(gpu, context, paint_params, []);
+            shadow.finish(gpu, context, paint_params, None);
             if !shadow.draws() {
                 self.shadow = None;
             }
         }
-        self.main.finish(gpu, context, paint_params, tiles);
+        self.main.finish(gpu, context, paint_params, fill_clip);
     }
 
     /// The targets' part of [`finish`](Self::finish), which doesn't depend
@@ -1573,7 +1579,7 @@ impl Draws {
         self.targets.truncate(self.frame_targets);
         for (target, group) in &mut self.targets {
             debug_assert!(group.composite.is_none(), "draws into a target that composite");
-            group.finish(gpu, context, paint_params, []);
+            group.finish(gpu, context, paint_params, None);
             context.declare_target(target);
         }
     }
@@ -1700,7 +1706,7 @@ impl SingleDraw {
     pub(crate) fn write<B: DrawBlocks>(&mut self, gpu: &mut dyn Gpu, context: &mut Context, blocks: B) {
         let SingleDraw { mesh, draw, group } = self;
         group.push(mesh, *draw, blocks);
-        group.finish(gpu, context, None, []);
+        group.finish(gpu, context, None, None);
     }
 
     /// Uploads the mesh, if the draw's blocks were written.
@@ -1884,7 +1890,7 @@ mod tests {
             // Valid push_raw and push_at_raw succeed and finish cleanly.
             assert!(group.push_raw(&raw_mesh, draw, &[&per_draw]).is_ok());
             assert!(group.push_at_raw(&raw_mesh, tile, &proj, clipped, &[&per_draw]).is_ok());
-            group.finish(gpu, context, None, [tile.to_unwrapped()]);
+            group.finish(gpu, context, None, Some(&mut |out| out.push(tile.to_unwrapped())));
             group.upload(gpu, context, None);
             assert_eq!(group.draws.len(), 2);
             assert_eq!(group.stencil_tiles, vec![tile.to_unwrapped()]);
@@ -1978,7 +1984,7 @@ mod tests {
                 .unwrap();
             group.block(&SkyPropsUBO::default());
 
-            group.finish(gpu, context, None, []);
+            group.finish(gpu, context, None, None);
             group.upload(gpu, context, Some(depth));
 
             let expected_z = PaintParameters::sublayer_depth(depth.depth_range_size, depth.current_layer, SubLayer::L2);
@@ -2020,7 +2026,7 @@ mod tests {
                 },
                 (),
             );
-            group.finish(gpu, context, None, []);
+            group.finish(gpu, context, None, None);
             group.upload(gpu, context, None);
             assert_eq!(group.draws[0].clip_depth_patch, ClipDepthPatch::None);
             assert_eq!(group.projections[0].depth_offset, 0.25);

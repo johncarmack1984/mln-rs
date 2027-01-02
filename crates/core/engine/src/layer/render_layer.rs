@@ -35,7 +35,7 @@ use crate::geo::ScreenCoordinate;
 use crate::image::image_store::{ImageDependencies, ImageStore, ImageType};
 use crate::layer::bucket::ErasedBucket;
 use crate::layer::dynamic::DynamicLayerType;
-use crate::layer::layer_drawing::{ChangedBuckets, TileMap};
+use crate::layer::layer_drawing::{ChangedBuckets, RawTileMap, TileMap};
 use crate::layer::layer_resource::{DrawResourceRef, HeldResources};
 use crate::layer::layer_type::{ErasedLayerType, EvaluatedLayer, entry};
 use crate::layer::tile_input::input::Find;
@@ -400,10 +400,10 @@ pub struct LayerUpdateParameters<'a> {
     pub(crate) found: &'a mut Vec<FoundTile>,
 }
 
-/// Drops offscreen `TileMap` entries whose underlying tile has been evicted
-/// from the source's tile cache.
-pub(crate) fn prune_evicted_offscreen<T>(
-    map: &mut TileMap<T>,
+/// Drops offscreen [`RawTileMap`] entries whose underlying tile has been
+/// evicted from the source's tile cache.
+pub(crate) fn prune_evicted_offscreen(
+    map: &mut RawTileMap,
     parameters: &LayerUpdateParameters<'_>,
     eviction_epoch: &mut u64,
 ) {
@@ -416,7 +416,7 @@ pub(crate) fn prune_evicted_offscreen<T>(
     let epoch = source_tiles.eviction_epoch();
     if epoch != *eviction_epoch {
         *eviction_epoch = epoch;
-        map.retain_offscreen(|id| source_tiles.contains_tile(&id.data_id()));
+        map.retain_offscreen(&mut |id| source_tiles.contains_tile(&id.data_id()));
     }
 }
 
@@ -1484,8 +1484,9 @@ impl<L: Layer> Hosted<L> {
             tiles,
             draws,
         );
-        let camera_tiles = tiles.iter().filter(|tile| !tile.shadow_only()).map(|tile| tile.draw_id().to_unwrapped());
-        finish_layer_draws(draws, gpu, parameters, camera_tiles, occluders);
+        finish_layer_draws(draws, gpu, parameters, occluders, &mut |out| {
+            out.extend(tiles.iter().filter(|tile| !tile.shadow_only()).map(|tile| tile.draw_id().to_unwrapped()));
+        });
         if is_map {
             // Keep dirty while any tile is fading so the first frame after
             // expiry rebuilds with final opacity instead of reusing a partial fade.
@@ -1498,26 +1499,32 @@ impl<L: Layer> Hosted<L> {
 }
 
 /// Finalizes `draws` after a layer's `prepare` hook, attaching the frame's
-/// paint parameters and deduplicated clip tiles when `occluders` are present.
+/// paint parameters and populating stencil clip tiles directly when any draw
+/// clips.
 pub(crate) fn finish_layer_draws(
     draws: &mut Draws,
     gpu: &mut dyn Gpu,
     parameters: &mut PaintParameters<'_>,
-    draw_tiles: impl Iterator<Item = UnwrappedTileID>,
     occluders: &[UnwrappedTileID],
+    fill_clip: &mut dyn FnMut(&mut Vec<UnwrappedTileID>),
 ) {
     let paint_params = parameters.own_paint_params();
     if parameters.shadow.as_deref().is_some_and(crate::render::shadow::FrameShadow::cascades) {
         draws.project_cascades();
     }
-    if occluders.is_empty() {
-        draws.finish(gpu, parameters.context, paint_params.as_ref(), draw_tiles);
-    } else {
-        let mut clip_tiles: Vec<UnwrappedTileID> = draw_tiles.chain(occluders.iter().copied()).collect();
-        clip_tiles.sort_unstable();
-        clip_tiles.dedup();
-        draws.finish(gpu, parameters.context, paint_params.as_ref(), clip_tiles);
-    }
+    draws.finish(
+        gpu,
+        parameters.context,
+        paint_params.as_ref(),
+        Some(&mut |stencil_tiles| {
+            fill_clip(stencil_tiles);
+            if !occluders.is_empty() {
+                stencil_tiles.extend_from_slice(occluders);
+                stencil_tiles.sort_unstable();
+                stencil_tiles.dedup();
+            }
+        }),
+    );
 }
 
 /// Lends the backend's commands of `gpu` `at` its time in the frame of
@@ -1527,7 +1534,7 @@ pub(crate) fn lend_layer_commands(
     gpu: &mut dyn Gpu,
     parameters: &mut PaintParameters<'_>,
     at: LendAt,
-    callback: impl FnOnce(Lent<'_>),
+    callback: &mut dyn FnMut(Lent<'_>),
 ) {
     let Some(transform) = parameters.lent_transform else { return };
     let frame = parameters.frame();
@@ -1537,11 +1544,8 @@ pub(crate) fn lend_layer_commands(
         LendAt::Pass => return,
     };
     let after_gpu = parameters.context.after_gpu().handle();
-    let mut callback = Some(callback);
     let lent = gpu.lend(&mut |raw| {
-        if let Some(callback) = callback.take() {
-            callback(Lent { raw, frame: &frame, transform: &transform, layer_depth, after_gpu });
-        }
+        callback(Lent { raw, frame: &frame, transform: &transform, layer_depth, after_gpu });
     });
     if let Err(error) = lent {
         parameters.context.fail(format!("Lending a layer the frame's commands failed: {error}"));
@@ -1551,7 +1555,7 @@ pub(crate) fn lend_layer_commands(
 /// Lends `layer` the backend's commands of `gpu` `at` its time in the frame
 /// of `parameters`.
 fn lend<L: Layer>(layer: &mut L, gpu: &mut dyn Gpu, parameters: &mut PaintParameters<'_>, at: LendAt) {
-    lend_layer_commands(gpu, parameters, at, |lent| layer.lend(at, lent));
+    lend_layer_commands(gpu, parameters, at, &mut |lent| layer.lend(at, lent));
 }
 
 /// Whether layers of `L`'s type draw from their source's tiles: false for a
@@ -2010,7 +2014,7 @@ impl<L: Layer> RenderLayer for Hosted<L> {
                 } else if !parameters.retain_offscreen {
                     map.clear_offscreen();
                 }
-                prune_evicted_offscreen(map, parameters, offscreen_eviction_epoch);
+                prune_evicted_offscreen(map.raw_mut(), parameters, offscreen_eviction_epoch);
                 return;
             };
             base.found = start..parameters.found.len();
@@ -2026,7 +2030,7 @@ impl<L: Layer> RenderLayer for Hosted<L> {
             ) {
                 *draws_dirty = true;
             }
-            prune_evicted_offscreen(map, parameters, offscreen_eviction_epoch);
+            prune_evicted_offscreen(map.raw_mut(), parameters, offscreen_eviction_epoch);
             return;
         }
         let mut tiles: Vec<FrameTile<'_, L>> = recycle_empty(std::mem::take(stored_frame_tiles));
@@ -2077,7 +2081,7 @@ impl<L: Layer> RenderLayer for Hosted<L> {
                 *draws_dirty = true;
             }
         }
-        prune_evicted_offscreen(map, parameters, offscreen_eviction_epoch);
+        prune_evicted_offscreen(map.raw_mut(), parameters, offscreen_eviction_epoch);
         *stored_frame_tiles = recycle_empty(tiles);
     }
 

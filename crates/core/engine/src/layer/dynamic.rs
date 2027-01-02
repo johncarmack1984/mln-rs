@@ -46,7 +46,7 @@ use crate::image::image_store::{ImageDependencies, ImageStore, ImageType};
 use crate::layer::bucket::{Bucket, ErasedBucket, FeatureStates, Stored, Upload};
 use crate::layer::bucket_geometry::{BucketGeometry, GeometryVec};
 use crate::layer::bucket_parameters::BucketParameters;
-use crate::layer::layer_drawing::{BucketChanges, ChangedBuckets, MadeFrom, TileMap};
+use crate::layer::layer_drawing::{BucketChanges, ChangedBuckets, MadeFrom, RawTileMap};
 use crate::layer::layer_resource::{
     DrawResourceRef, HeldResources, LayoutResource, LayoutResourceKey, PaintResources, ResourceDecodeBuilder,
 };
@@ -685,7 +685,7 @@ impl DynamicTileCx<'_, '_> {
 pub struct DynamicPrepareCx<'a, 'f> {
     pub base: &'a mut RenderLayerBase,
     pub values: &'a LayerValues,
-    pub tiles: &'a mut TileMap<Box<dyn Any>>,
+    pub(crate) tiles: &'a mut RawTileMap,
     pub picked: &'a [OverscaledTileID],
     pub res: Resources<'a>,
     pub frame: &'a LayerFrame<'f>,
@@ -767,15 +767,15 @@ impl DynamicPrepareCx<'_, '_> {
 
     #[must_use]
     pub fn tile_state(&self, tile_id: &OverscaledTileID) -> Option<&dyn Any> {
-        self.tiles.get(tile_id).map(Box::as_ref)
+        self.tiles.get_any(tile_id)
     }
 
     pub fn tile_state_mut(&mut self, tile_id: &OverscaledTileID) -> Option<&mut Box<dyn Any>> {
-        self.tiles.get_mut(tile_id)
+        self.tiles.get_box_mut(tile_id)
     }
 
     pub fn take_tile_changes(&mut self, tile_id: &OverscaledTileID) -> BucketChanges {
-        self.tiles.entry(tile_id).map_or_else(BucketChanges::default, |mut entry| entry.take_changes())
+        self.tiles.entry_raw(tile_id).map_or_else(BucketChanges::default, |mut entry| entry.take_changes())
     }
 }
 
@@ -1363,7 +1363,7 @@ pub(crate) struct DynamicHosted {
     layer_type: DynamicLayerType,
     base: RenderLayerBase,
     values: LayerValues,
-    tiles: TileMap<Box<dyn Any>>,
+    tiles: RawTileMap,
     picked: Vec<OverscaledTileID>,
     draws: Draws,
     instance: Box<dyn DynamicLayerInstance>,
@@ -1395,7 +1395,7 @@ impl DynamicHosted {
             layer_type,
             base,
             values,
-            tiles: TileMap::default(),
+            tiles: RawTileMap::default(),
             picked: Vec::new(),
             draws: Draws::default(),
             instance,
@@ -1449,25 +1449,25 @@ impl DynamicHosted {
             map.retire();
         }
         if !layer_type.has_tiles() {
-            for (_, mut entry) in map.entries() {
-                if entry.get().is_some_and(|value| !instance.keeps(values, value.as_ref())) {
+            for (_, mut entry) in map.entries_raw() {
+                if entry.get_any().is_some_and(|value| !instance.keeps(values, value)) {
                     entry.retire();
                 }
             }
             return;
         }
         for tile in tiles {
-            let Some(mut entry) = map.entry(&tile.id()) else { continue };
+            let Some(mut entry) = map.entry_raw(&tile.id()) else { continue };
             entry.show(tile.made_from());
-            if entry.get().is_some_and(|value| !instance.keeps(values, value.as_ref())) {
+            if entry.get_any().is_some_and(|value| !instance.keeps(values, value)) {
                 entry.retire();
             }
-            if entry.get().is_none() && tile.data().is_some() {
+            if entry.get_any().is_none() && tile.data().is_some() {
                 entry.take_changes();
-                let previous = entry.take_previous();
+                let previous = entry.take_previous_any();
                 let res = Resources::new(&mut *gpu, &mut *context);
                 let mut cx = DynamicTileCx { base, values, res, frame, paint_resources };
-                entry.set(instance.tile(&mut cx, tile, previous));
+                entry.set_any(instance.tile(&mut cx, tile, previous));
             }
         }
     }
@@ -1515,13 +1515,9 @@ impl DynamicHosted {
             style_image_version,
         };
         instance.prepare(&mut cx, tiles, draws);
-        crate::layer::render_layer::finish_layer_draws(
-            draws,
-            gpu,
-            parameters,
-            tiles.iter().filter(|t| !t.tile.shadow_only).map(|tile| tile.draw_id().to_unwrapped()),
-            occluders,
-        );
+        crate::layer::render_layer::finish_layer_draws(draws, gpu, parameters, occluders, &mut |out| {
+            out.extend(tiles.iter().filter(|t| !t.tile.shadow_only).map(|tile| tile.draw_id().to_unwrapped()));
+        });
     }
 
     fn lend_commands(
@@ -1530,7 +1526,7 @@ impl DynamicHosted {
         parameters: &mut PaintParameters<'_>,
         at: LendAt,
     ) {
-        crate::layer::render_layer::lend_layer_commands(gpu, parameters, at, |lent| instance.lend(at, lent));
+        crate::layer::render_layer::lend_layer_commands(gpu, parameters, at, &mut |lent| instance.lend(at, lent));
     }
 }
 
@@ -1671,7 +1667,7 @@ impl RenderLayer for DynamicHosted {
         self.use_projection_variant(ProjectionVariant::new(parameters.view().is_globe(), stands));
         if !self.layer_type.has_tiles() {
             if self.layer_type.config().picks_tiles {
-                self.tiles.set_tiles_with_cache(self.picked.iter().copied(), self.retain_offscreen);
+                self.tiles.set_tiles_from_slice(&self.picked, self.retain_offscreen);
             }
             if self.layer_type.config().picks_tiles && self.tiles.is_empty() {
                 self.remove_frame_draws();
@@ -1765,7 +1761,7 @@ impl RenderLayer for DynamicHosted {
         self.use_projection_variant(ProjectionVariant::Mercator);
         if !self.layer_type.has_tiles() {
             if self.layer_type.config().picks_tiles {
-                self.tiles.set_tiles(drape.tiles.iter().copied());
+                self.tiles.set_tiles_from_slice(drape.tiles, true);
             }
             self.draw(gpu, parameters, &[], &[], DynamicDrawsFor::Drape(draws, &drape.tile), drape.stores.images);
             return;

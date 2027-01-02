@@ -98,7 +98,7 @@ impl GlobeDepthPass {
             let frame_draw = Draw { order: draw.seq(), depth, ..Draw::DEFAULT };
             self.frame.push_at(draw, *tile_id, &projection, frame_draw, ());
         }
-        self.frame.finish(gpu, context, None, []);
+        self.frame.finish(gpu, context, None, None);
         evict_meshes(&mut self.meshes, frame);
         cover
     }
