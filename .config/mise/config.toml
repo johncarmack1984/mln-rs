@@ -51,6 +51,9 @@ all_compile = false
 # Aqua's 134.a package omits linux-arm64; the GitHub release still ships it.
 # version_prefix: mise would otherwise strip the leading "v" of "version_".
 "github:WebAssembly/binaryen" = { version = "134.a", version_prefix = "version_" }
+# After wasm-opt, renumbers locals and reorders functions so that the release
+# build compresses better (tools/web-build.sh).
+"github:sargunv/wasm-reshape" = "0.1.0"
 # The browser build's page (examples/web) and its check.
 "core:node" = "26.15.1"
 "aqua:pnpm/pnpm" = "12.31.0"

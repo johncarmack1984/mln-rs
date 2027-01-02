@@ -46,7 +46,8 @@
 # the functions of a type or module side by side, where a compressor finds
 # what they share. WEB_OPT_FLAGS explains the other flags that are there for
 # the compressor. The flags go to wasm-opt: `--strip-debug` to ship, or `-g`
-# to keep the function names.
+# to keep the function names. Last, wasm-reshape renames what wasm-opt leaves
+# alone (`web_reshape`).
 
 web_build() {
     local checkout="$1" target="$2" profile="$3" build="$4"
@@ -98,6 +99,8 @@ web_build() {
         # Fail before the build, not after it.
         command -v wasm-opt > /dev/null ||
             { echo "error: wasm-opt not found: put binaryen's wasm-opt on the PATH (examples/web/README.md)" >&2; return 1; }
+        command -v wasm-reshape > /dev/null ||
+            { echo "error: wasm-reshape not found: put it on the PATH (examples/web/README.md)" >&2; return 1; }
         # Only nightly can rebuild std with its smaller implementations.
         cargo+=("+$MLN_NIGHTLY")
         config+=("-Zbuild-std=std,panic_abort" -Zbuild-std-features=optimize_for_size -Zprofile-hint-mostly-unused)
@@ -160,6 +163,20 @@ web_opt() {
     wasm-opt "${WEB_OPT_FLAGS[@]}" "$@" "$input" -o "$output"
 }
 
+# Makes a module smaller once it is compressed, by renaming alone
+# (https://github.com/sargunv/wasm-reshape): it gives locals the numbers that
+# similar code elsewhere in the module uses, so that the copies a compressor
+# finds are byte-identical, and puts functions that share code side by side.
+# It adds, removes and moves no instruction, and checks its output against its
+# input.
+#
+# It runs last on each module: wasm-opt numbers locals and orders functions
+# for its own ends, and a module that passes through it again, even only to
+# have a section stripped, loses part of the renaming.
+web_reshape() {
+    wasm-reshape "$1" -o "$1" --quiet
+}
+
 web_bind() {
     local target="$1" profile="$2" crate="$3" out="$4"
     shift 4
@@ -193,8 +210,13 @@ web_bind() {
             else
                 wasm-opt --strip-target-features -g "$out/${crate}_bg.wasm" -o "$out/${crate}_bg.wasm"
             fi
+            # The named copy too, so that it stays the module that ships:
+            # the same code gets the same numbering and order.
+            web_reshape "$MLN_WASM_KEEP_NAMES_DIR/$named"
+            web_reshape "$out/${crate}_bg.wasm"
         else
             web_opt "$out/${crate}_bg.wasm" "$out/${crate}_bg.wasm" --strip-target-features "$@"
+            web_reshape "$out/${crate}_bg.wasm"
         fi
     fi
 }

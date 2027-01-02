@@ -8,7 +8,7 @@ Chromium, Firefox).
 ## Build and run
 
 .config/mise/config.toml pins the tools: wasm-bindgen-cli, binaryen's
-`wasm-opt`, Node and pnpm.
+`wasm-opt`, wasm-reshape, Node and pnpm.
 
 ```sh
 mise install
