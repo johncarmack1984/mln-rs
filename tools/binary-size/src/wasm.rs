@@ -244,8 +244,13 @@ fn brotli_len(bytes: &[u8]) -> Result<u64, String> {
     Ok(out.len() as u64)
 }
 
-/// The name without the crates' disambiguators, and the crate it counts
-/// toward.
+/// The name without its bracketed numbers, and the crate it counts toward.
+///
+/// A crate is followed by its disambiguator and a path
+/// (`alloc[2716ef69]::vec::Vec`). wasm-bindgen also numbers the functions that
+/// share a name (`finish_grow[3]`), in the same brackets but at the end of the
+/// name: that number is dropped too, so that the copies add up, and the name
+/// before it is not a crate.
 fn without_disambiguators(name: &str) -> (String, Option<&str>) {
     let mut out = String::with_capacity(name.len());
     let mut crates = Vec::new();
@@ -257,9 +262,12 @@ fn without_disambiguators(name: &str) -> (String, Option<&str>) {
         let ident_start = rest[..open].rfind(|c: char| !(c.is_alphanumeric() || c == '_')).map_or(0, |i| i + 1);
         match hash {
             Some(hash) if ident_start < open => {
-                crates.push(&rest[ident_start..open]);
+                let after = &rest[open + hash.len() + 2..];
+                if after.starts_with("::") {
+                    crates.push(&rest[ident_start..open]);
+                }
                 out.push_str(&rest[..open]);
-                rest = &rest[open + hash.len() + 2..];
+                rest = after;
             }
             _ => {
                 out.push_str(&rest[..=open]);
@@ -394,6 +402,19 @@ pub(crate) mod tests {
         );
         assert_eq!(without_disambiguators("decode::<[u8; 4], 256usize>"), ("decode::<[u8; 4], 256usize>".into(), None));
         assert_eq!(without_disambiguators("__wbindgen_malloc"), ("__wbindgen_malloc".into(), None));
+    }
+
+    #[test]
+    fn a_number_for_a_repeated_name_is_not_a_crate() {
+        let first = without_disambiguators("<alloc[42d2b33b]::raw_vec::RawVecInner>::finish_grow");
+        let third = without_disambiguators("<alloc[42d2b33b]::raw_vec::RawVecInner>::finish_grow[3]");
+        assert_eq!(first, ("<alloc::raw_vec::RawVecInner>::finish_grow".into(), Some("alloc")));
+        assert_eq!(third, first, "the copies count as one function of one crate");
+        assert_eq!(
+            without_disambiguators("<mln_wire[266f479d]::Table<u8> as core[cfb08b3c]::hash::Hasher>::write[12]"),
+            ("<mln_wire::Table<u8> as core::hash::Hasher>::write".into(), Some("mln_wire"))
+        );
+        assert_eq!(without_disambiguators("memcpy[1]"), ("memcpy".into(), None));
     }
 
     #[test]
