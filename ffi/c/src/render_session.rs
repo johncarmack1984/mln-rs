@@ -8,6 +8,7 @@ use std::sync::{Arc, Weak};
 #[cfg(not(target_family = "wasm"))]
 use std::thread::ThreadId;
 
+#[cfg(not(target_family = "wasm"))]
 use ::mln_runtime::frame_pacer::{FramePacer, Limit};
 use ::mln_runtime::{
     AttachOptions, ClipDepthRange, DemandMode, DemandOrigin, Driver, DriverWork, FrameDemand, FrameDisposition,
@@ -22,24 +23,28 @@ use crate::abi::{self, Fields};
 use crate::callback::Wake;
 use crate::completion::{PendingCompletion, Plain};
 use crate::error::Error;
-use crate::generated::abi::{KNOWN_FRAME_DEMAND_FLAGS, KNOWN_FRAME_PACING_OPTION_FIELDS, KNOWN_GPU_SYNC_KIND_FLAGS};
+#[cfg(not(target_family = "wasm"))]
+use crate::generated::abi::KNOWN_FRAME_PACING_OPTION_FIELDS;
+use crate::generated::abi::{KNOWN_FRAME_DEMAND_FLAGS, KNOWN_GPU_SYNC_KIND_FLAGS};
 use crate::generated::types::{
     MLN_CLIP_DEPTH_RANGE_NEGATIVE_ONE_TO_ONE, MLN_CLIP_DEPTH_RANGE_ZERO_TO_ONE, MLN_FRAME_DEMAND_FORCE,
-    MLN_FRAME_DEMAND_WAIT_FOR_UPDATE, MLN_FRAME_PACING_OPTION_MAXIMUM_FRAMES_PER_SECOND, MLN_FRAME_PACING_OPTION_VIEW,
-    MLN_GPU_SYNC_CPU_COMPLETE, MLN_RENDER_ABANDON_DISPOSITION_CLEAN, MLN_RENDER_ABANDON_DISPOSITION_QUARANTINED,
-    MLN_RENDER_CAPABILITY_FRAME_ACQUISITION, MLN_RENDER_CAPABILITY_PRESENTATION, MLN_RENDER_CAPABILITY_READBACK,
-    MLN_RENDER_DRIVER_CALLER_GRAPHICS_THREAD, MLN_RENDER_DRIVER_CORE_WORKER, MLN_RENDER_RESULT_FAILED,
-    MLN_RENDER_RESULT_NO_UPDATE, MLN_RENDER_RESULT_RENDERED, MLN_RENDER_RESULT_SUPERSEDED,
-    MLN_RENDER_RESULT_TARGET_NOT_READY, MLN_RENDER_STATE_ABANDONED, MLN_RENDER_STATE_ATTACHED,
-    MLN_RENDER_STATE_ATTACHING, MLN_RENDER_STATE_DETACHED, MLN_RENDER_STATE_DETACHING, MLN_RENDER_STATE_FAILED,
-    MLN_STATUS_NATIVE_ERROR, MLN_STATUS_OK, MLN_STATUS_TARGET_LOST, mln_completion, mln_diagnostic, mln_frame_demand,
-    mln_frame_pacing_options, mln_frame_transform, mln_logical_extent, mln_map, mln_map_view, mln_mat4,
-    mln_render_abandon_result, mln_render_attach_options, mln_render_capabilities, mln_render_frame_batch,
-    mln_render_frame_batch_view, mln_render_frame_result, mln_render_snapshot, mln_status, mln_vec4,
+    MLN_FRAME_DEMAND_WAIT_FOR_UPDATE, MLN_GPU_SYNC_CPU_COMPLETE, MLN_RENDER_ABANDON_DISPOSITION_CLEAN,
+    MLN_RENDER_ABANDON_DISPOSITION_QUARANTINED, MLN_RENDER_CAPABILITY_FRAME_ACQUISITION,
+    MLN_RENDER_CAPABILITY_PRESENTATION, MLN_RENDER_CAPABILITY_READBACK, MLN_RENDER_DRIVER_CALLER_GRAPHICS_THREAD,
+    MLN_RENDER_DRIVER_CORE_WORKER, MLN_RENDER_RESULT_FAILED, MLN_RENDER_RESULT_NO_UPDATE, MLN_RENDER_RESULT_RENDERED,
+    MLN_RENDER_RESULT_SUPERSEDED, MLN_RENDER_RESULT_TARGET_NOT_READY, MLN_RENDER_STATE_ABANDONED,
+    MLN_RENDER_STATE_ATTACHED, MLN_RENDER_STATE_ATTACHING, MLN_RENDER_STATE_DETACHED, MLN_RENDER_STATE_DETACHING,
+    MLN_RENDER_STATE_FAILED, MLN_STATUS_NATIVE_ERROR, MLN_STATUS_OK, MLN_STATUS_TARGET_LOST, mln_completion,
+    mln_diagnostic, mln_frame_demand, mln_frame_pacing_options, mln_frame_transform, mln_logical_extent, mln_map,
+    mln_map_view, mln_mat4, mln_render_abandon_result, mln_render_attach_options, mln_render_capabilities,
+    mln_render_frame_batch, mln_render_frame_batch_view, mln_render_frame_result, mln_render_snapshot, mln_status,
+    mln_vec4,
 };
+#[cfg(not(target_family = "wasm"))]
+use crate::generated::types::{MLN_FRAME_PACING_OPTION_MAXIMUM_FRAMES_PER_SECOND, MLN_FRAME_PACING_OPTION_VIEW};
 use crate::handles::{self, HandleKind, HandleTable};
 use crate::map::{self, MapObject};
-use crate::{acquired_frame, buffer, events, render_target, view};
+use crate::{buffer, events, gpu_device, render_target, view};
 
 /// The queued wakes of the render target attached to a [`MapObject`].
 #[derive(Clone)]
@@ -114,6 +119,7 @@ pub(crate) struct AttachRequest {
     redraw_wake: Arc<Wake>,
     has_redraw_wake: bool,
     driver_work_wake: Arc<Wake>,
+    #[cfg(has_acquired_frames)]
     pub(crate) producer_sync_kinds: ::mln_runtime::SyncKinds,
     pub(crate) keep_depth: bool,
 }
@@ -140,7 +146,8 @@ pub(crate) unsafe fn attach_options(options: *const mln_render_attach_options) -
         redraw_wake: Arc::new(Wake::new(&options.redraw_wake)?),
         has_redraw_wake: options.redraw_wake.callback.is_some(),
         driver_work_wake: Arc::new(Wake::new(&options.driver_work_wake)?),
-        producer_sync_kinds: crate::gpu_device::sync_kinds(options.producer_sync_kinds),
+        #[cfg(has_acquired_frames)]
+        producer_sync_kinds: gpu_device::sync_kinds(options.producer_sync_kinds),
         keep_depth: options.keep_depth,
     })
 }
@@ -286,8 +293,8 @@ pub(crate) unsafe extern "C" fn mln_map_get_render_capabilities(
             // A target whose frames don't leave it has nothing to wait on.
             producer_sync_kind: capabilities
                 .producer_sync_kind
-                .map_or(MLN_GPU_SYNC_CPU_COMPLETE, crate::gpu_device::sync_kind_value),
-            consumer_sync_kinds: crate::gpu_device::sync_flags(capabilities.consumer_sync_kinds),
+                .map_or(MLN_GPU_SYNC_CPU_COMPLETE, gpu_device::sync_kind_value),
+            consumer_sync_kinds: gpu_device::sync_flags(capabilities.consumer_sync_kinds),
             export_kind: capabilities
                 .export_kind
                 .map_or(crate::generated::types::MLN_GPU_EXPORT_KIND_NONE, render_target::export_kind_value),
@@ -421,20 +428,34 @@ pub(crate) unsafe extern "C" fn mln_map_set_frame_pacing(
     out_diagnostic: *mut mln_diagnostic,
 ) -> mln_status {
     export!(out_diagnostic, {
-        let map_obj = map::resolve(map)?;
-        let pacer = if options.is_null() {
-            None
-        } else {
+        #[cfg(target_family = "wasm")]
+        {
+            let _map_obj = map::resolve(map)?;
+            if options.is_null() {
+                return Ok(());
+            }
             // SAFETY: the caller's contract.
-            let options = unsafe { abi::read_sized(options) }?;
-            Some(frame_pacer(&options)?)
-        };
-        map_obj.map.set_frame_pacer(pacer)?;
-        Ok(())
+            let _options = unsafe { abi::read_sized(options) }?;
+            Err(Error::new(ErrorKind::Unsupported, "the browser drives frames with requestAnimationFrame"))
+        }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let map_obj = map::resolve(map)?;
+            let pacer = if options.is_null() {
+                None
+            } else {
+                // SAFETY: the caller's contract.
+                let options = unsafe { abi::read_sized(options) }?;
+                Some(frame_pacer(&options)?)
+            };
+            map_obj.map.set_frame_pacer(pacer)?;
+            Ok(())
+        }
     })
 }
 
 /// A pacer of the display that `options` names, at its frame rate limit.
+#[cfg(not(target_family = "wasm"))]
 fn frame_pacer(options: &mln_frame_pacing_options) -> Result<Arc<FramePacer>, Error> {
     let fields = Fields::new(options.fields, KNOWN_FRAME_PACING_OPTION_FIELDS, "mln_frame_pacing_options.fields")?;
     let limit = match fields.get(MLN_FRAME_PACING_OPTION_MAXIMUM_FRAMES_PER_SECOND, options.maximum_frames_per_second) {
@@ -588,9 +609,7 @@ pub(crate) unsafe extern "C" fn mln_map_release_target(
     export!(out_diagnostic, {
         // SAFETY: the caller's contract.
         unsafe {
-            map::query(map, completion, Map::release_target, |sync| {
-                sync.map(|sync| Plain(acquired_frame::c_sync(sync)))
-            })
+            map::query(map, completion, Map::release_target, |sync| sync.map(|sync| Plain(gpu_device::c_sync(sync))))
         }
     })
 }

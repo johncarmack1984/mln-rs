@@ -2,35 +2,66 @@
 //! (`render_target.h`), and their textures (`texture.h`).
 
 use core::ffi::c_void;
+#[cfg(has_acquired_frames)]
 use std::sync::Arc;
+#[cfg(has_acquired_frames)]
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use ::mln_runtime::{
-    AcquiredFrame, ConsumerSync, ExportedImage, FrameDepth, FrameTexture, FrameTextureKind, FrameView, GpuSync,
-    NativeTexture, SyncKind,
-};
+#[cfg(has_exported_rings)]
+use ::mln_runtime::ExportedImage;
+#[cfg(any(backend_metal, backend_vulkan, backend_d3d12, backend_gl, has_exported_rings))]
+use ::mln_runtime::FrameDepth;
+#[cfg(any(backend_metal, backend_vulkan, backend_d3d12, backend_gl))]
+use ::mln_runtime::NativeTexture;
+#[cfg(has_acquired_frames)]
+use ::mln_runtime::{AcquiredFrame, ConsumerSync, FrameTexture, FrameTextureKind, FrameView, GpuSync, SyncKind};
 use mln_style::error::ErrorKind;
+#[cfg(has_acquired_frames)]
 use parking_lot::Mutex;
 
 use crate::error::Error;
-#[cfg(backend_webgl)]
-use crate::generated::types::mln_web_gl_texture_frame;
+#[cfg(backend_d3d12)]
+use crate::generated::types::mln_d3d12_texture_frame;
+#[cfg(backend_metal)]
+use crate::generated::types::mln_metal_texture_frame;
+#[cfg(has_exported_rings)]
 use crate::generated::types::{
-    MLN_ACQUIRED_FRAME_TEXTURE_KIND_ANDROID_HARDWARE_BUFFER, MLN_ACQUIRED_FRAME_TEXTURE_KIND_D3D12,
-    MLN_ACQUIRED_FRAME_TEXTURE_KIND_DMA_BUF, MLN_ACQUIRED_FRAME_TEXTURE_KIND_DXGI_SHARED_TEXTURE,
-    MLN_ACQUIRED_FRAME_TEXTURE_KIND_IO_SURFACE, MLN_ACQUIRED_FRAME_TEXTURE_KIND_METAL,
-    MLN_ACQUIRED_FRAME_TEXTURE_KIND_OPAQUE_FD, MLN_ACQUIRED_FRAME_TEXTURE_KIND_OPEN_GL,
-    MLN_ACQUIRED_FRAME_TEXTURE_KIND_VULKAN, MLN_ACQUIRED_FRAME_TEXTURE_KIND_WEB_GL, mln_acquired_frame,
-    mln_acquired_frame_info, mln_acquired_frame_texture, mln_acquired_frame_texture_data,
-    mln_acquired_frame_texture_kind, mln_android_hardware_buffer_frame, mln_d3d12_texture_frame, mln_diagnostic,
-    mln_dma_buf_frame, mln_dma_buf_plane, mln_dxgi_shared_texture_frame, mln_gpu_sync, mln_io_surface_frame, mln_map,
-    mln_metal_texture_frame, mln_opaque_fd_frame, mln_open_gl_texture_frame, mln_render_frame_result, mln_status,
-    mln_vulkan_texture_frame,
+    MLN_ACQUIRED_FRAME_TEXTURE_KIND_ANDROID_HARDWARE_BUFFER, MLN_ACQUIRED_FRAME_TEXTURE_KIND_DMA_BUF,
+    MLN_ACQUIRED_FRAME_TEXTURE_KIND_DXGI_SHARED_TEXTURE, mln_android_hardware_buffer_frame, mln_dma_buf_frame,
+    mln_dma_buf_plane, mln_dxgi_shared_texture_frame, mln_io_surface_frame, mln_opaque_fd_frame,
 };
-use crate::handles::{self, HandleKind, HandleTable};
-use crate::{abi, map, render_session};
+#[cfg(has_acquired_frames)]
+use crate::generated::types::{
+    MLN_ACQUIRED_FRAME_TEXTURE_KIND_D3D12, MLN_ACQUIRED_FRAME_TEXTURE_KIND_IO_SURFACE,
+    MLN_ACQUIRED_FRAME_TEXTURE_KIND_METAL, MLN_ACQUIRED_FRAME_TEXTURE_KIND_OPAQUE_FD, mln_acquired_frame_texture_data,
+};
+#[cfg(backend_gl)]
+use crate::generated::types::{MLN_ACQUIRED_FRAME_TEXTURE_KIND_OPEN_GL, mln_open_gl_texture_frame};
+#[cfg(backend_vulkan)]
+use crate::generated::types::{MLN_ACQUIRED_FRAME_TEXTURE_KIND_VULKAN, mln_vulkan_texture_frame};
+#[cfg(backend_webgl)]
+use crate::generated::types::{MLN_ACQUIRED_FRAME_TEXTURE_KIND_WEB_GL, mln_web_gl_texture_frame};
+use crate::generated::types::{
+    mln_acquired_frame, mln_acquired_frame_info, mln_acquired_frame_texture, mln_acquired_frame_texture_kind,
+    mln_diagnostic, mln_gpu_sync, mln_map, mln_render_frame_result, mln_status,
+};
+#[cfg(has_acquired_frames)]
+use crate::handles::{HandleKind, HandleTable};
+use crate::{abi, handles, map};
+#[cfg(has_acquired_frames)]
+use crate::{gpu_device, render_session};
+
+#[cfg(not(has_acquired_frames))]
+fn invalid_frame(frame: mln_acquired_frame) -> Error {
+    if frame == handles::NULL {
+        Error::invalid_argument("mln_acquired_frame handle must not be null")
+    } else {
+        Error::invalid_argument("mln_acquired_frame handle was never created by this process")
+    }
+}
 
 /// An acquired frame, until the host releases or discards it.
+#[cfg(has_acquired_frames)]
 struct FrameObject {
     frame: Mutex<Held>,
     /// The views that keep the frame in place.
@@ -39,6 +70,7 @@ struct FrameObject {
     fallback_scale_factor: f64,
     /// The planes of an exported dmabuf, which `mln_dma_buf_frame.planes`
     /// points into while the frame lives.
+    #[cfg(has_exported_rings)]
     dma_buf_planes: Vec<mln_dma_buf_plane>,
     /// The web object handles of a WebGL2 frame's color and depth textures,
     /// kept alive until the frame and all its views end.
@@ -53,6 +85,7 @@ struct WebGlTextures {
 }
 
 /// What a frame's handle holds.
+#[cfg(has_acquired_frames)]
 #[derive(Default)]
 struct Held {
     /// The frame, until the host releases or discards it.
@@ -62,6 +95,7 @@ struct Held {
     discarded: Option<AcquiredFrame>,
 }
 
+#[cfg(has_acquired_frames)]
 impl Held {
     fn as_ref(&self) -> Option<&AcquiredFrame> {
         self.frame.as_ref()
@@ -72,17 +106,20 @@ impl Held {
     }
 }
 
+#[cfg(has_acquired_frames)]
 static FRAMES: HandleTable<FrameObject> = HandleTable::new(HandleKind::AcquiredFrame);
 
 fn unsupported(message: impl Into<std::borrow::Cow<'static, str>>) -> Error {
     Error::new(ErrorKind::Unsupported, message)
 }
 
+#[cfg(has_acquired_frames)]
 fn target_lost() -> Error {
     Error::new(ErrorKind::TargetLost, "the render session failed, or was detached, abandoned, or disposed")
 }
 
 /// Runs `read` on the frame `frame` names.
+#[cfg(has_acquired_frames)]
 fn with_frame<R>(
     frame: mln_acquired_frame,
     read: impl FnOnce(&FrameObject, &AcquiredFrame) -> Result<R, Error>,
@@ -95,6 +132,7 @@ fn with_frame<R>(
 
 /// Runs `read` on the frame `frame` names, while its session can still
 /// render: the frame's objects are valid until then.
+#[cfg(has_acquired_frames)]
 fn with_live_frame<R>(
     frame: mln_acquired_frame,
     read: impl FnOnce(&FrameObject, &AcquiredFrame) -> Result<R, Error>,
@@ -122,36 +160,50 @@ pub(crate) unsafe extern "C" fn mln_map_acquire_frame(
         // SAFETY: the caller's contract.
         let out_frame = unsafe { handles::out_handle(out_frame, "out_frame") }?;
         let map = map::resolve(map)?;
-        let Some(frame) = map.map.acquire_frame()? else {
-            return Ok(());
-        };
-        let dma_buf_planes = match frame.texture().map(|texture| &texture.kind) {
-            Some(FrameTextureKind::Exported(ExportedImage::DmaBuf { planes, .. })) => planes
-                .iter()
-                .map(|plane| mln_dma_buf_plane { fd: plane.fd.as_raw(), offset: plane.offset, stride: plane.stride })
-                .collect(),
-            _ => Vec::new(),
-        };
-        #[cfg(backend_webgl)]
-        let web_gl_textures = match frame.texture().map(|texture| &texture.kind) {
-            Some(FrameTextureKind::WebGl { texture, depth, .. }) => Some(WebGlTextures {
-                color: crate::web::OwnedWebObject::new(texture.raw().clone().into()),
-                depth: depth.as_ref().map(|depth| crate::web::OwnedWebObject::new(depth.raw().clone().into())),
-            }),
-            _ => None,
-        };
-        let fallback_scale_factor = map.map.snapshot().map_or(1.0, |snap| snap.view.extent.scale_factor);
-        let frame = FrameObject {
-            frame: Mutex::new(Held { frame: Some(frame), discarded: None }),
-            views: AtomicU32::new(0),
-            fallback_scale_factor,
-            dma_buf_planes,
+        #[cfg(not(has_acquired_frames))]
+        {
+            let _ = (out_frame, map);
+            Err(unsupported("this build does not support ring targets"))
+        }
+        #[cfg(has_acquired_frames)]
+        {
+            let Some(frame) = map.map.acquire_frame()? else {
+                return Ok(());
+            };
+            #[cfg(has_exported_rings)]
+            let dma_buf_planes = match frame.texture().map(|texture| &texture.kind) {
+                Some(FrameTextureKind::Exported(ExportedImage::DmaBuf { planes, .. })) => planes
+                    .iter()
+                    .map(|plane| mln_dma_buf_plane {
+                        fd: plane.fd.as_raw(),
+                        offset: plane.offset,
+                        stride: plane.stride,
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            };
             #[cfg(backend_webgl)]
-            web_gl_textures,
-        };
-        // A frame that gets no handle drops, which gives it back.
-        *out_frame = FRAMES.insert(Arc::new(frame))?;
-        Ok(())
+            let web_gl_textures = match frame.texture().map(|texture| &texture.kind) {
+                Some(FrameTextureKind::WebGl { texture, depth, .. }) => Some(WebGlTextures {
+                    color: crate::web::OwnedWebObject::new(texture.raw().clone().into()),
+                    depth: depth.as_ref().map(|depth| crate::web::OwnedWebObject::new(depth.raw().clone().into())),
+                }),
+                _ => None,
+            };
+            let fallback_scale_factor = map.map.snapshot().map_or(1.0, |snap| snap.view.extent.scale_factor);
+            let frame = FrameObject {
+                frame: Mutex::new(Held { frame: Some(frame), discarded: None }),
+                views: AtomicU32::new(0),
+                fallback_scale_factor,
+                #[cfg(has_exported_rings)]
+                dma_buf_planes,
+                #[cfg(backend_webgl)]
+                web_gl_textures,
+            };
+            // A frame that gets no handle drops, which gives it back.
+            *out_frame = FRAMES.insert(Arc::new(frame))?;
+            Ok(())
+        }
     })
 }
 
@@ -169,13 +221,21 @@ pub(crate) unsafe extern "C" fn mln_acquired_frame_get_result(
     export!(out_diagnostic, non_null(out_result), {
         // SAFETY: the caller's contract.
         unsafe { abi::check_out_size(out_result) }?;
-        let result = with_frame(frame, |_, acquired| Ok(render_session::frame_result(acquired.result())))?;
-        // SAFETY: the caller's contract.
-        unsafe { abi::write_sized(out_result, &result) }
+        #[cfg(not(has_acquired_frames))]
+        {
+            Err(invalid_frame(frame))
+        }
+        #[cfg(has_acquired_frames)]
+        {
+            let result = with_frame(frame, |_, acquired| Ok(render_session::frame_result(acquired.result())))?;
+            // SAFETY: the caller's contract.
+            unsafe { abi::write_sized(out_result, &result) }
+        }
     })
 }
 
 /// The texture of `acquired`.
+#[cfg(has_acquired_frames)]
 fn frame_texture(acquired: &AcquiredFrame) -> Result<&FrameTexture, Error> {
     acquired.texture().ok_or_else(|| unsupported("the frame has no texture"))
 }
@@ -194,20 +254,30 @@ pub(crate) unsafe extern "C" fn mln_acquired_frame_get_info(
     export!(out_diagnostic, non_null(out_info), {
         // SAFETY: the caller's contract.
         unsafe { abi::check_out_size(out_info) }?;
-        let info = with_frame(frame, |object, acquired| {
-            let texture = frame_texture(acquired)?;
-            let scale_factor =
-                acquired.result().view.as_ref().map_or(object.fallback_scale_factor, |view| view.extent.scale_factor);
-            Ok(mln_acquired_frame_info {
-                size: size_of::<mln_acquired_frame_info>() as u32,
-                width: texture.size.width,
-                height: texture.size.height,
-                scale_factor,
-                slot: acquired.slot() as u32,
-            })
-        })?;
-        // SAFETY: the caller's contract.
-        unsafe { abi::write_sized(out_info, &info) }
+        #[cfg(not(has_acquired_frames))]
+        {
+            Err(invalid_frame(frame))
+        }
+        #[cfg(has_acquired_frames)]
+        {
+            let info = with_frame(frame, |object, acquired| {
+                let texture = frame_texture(acquired)?;
+                let scale_factor = acquired
+                    .result()
+                    .view
+                    .as_ref()
+                    .map_or(object.fallback_scale_factor, |view| view.extent.scale_factor);
+                Ok(mln_acquired_frame_info {
+                    size: size_of::<mln_acquired_frame_info>() as u32,
+                    width: texture.size.width,
+                    height: texture.size.height,
+                    scale_factor,
+                    slot: acquired.slot() as u32,
+                })
+            })?;
+            // SAFETY: the caller's contract.
+            unsafe { abi::write_sized(out_info, &info) }
+        }
     })
 }
 
@@ -254,41 +324,24 @@ pub(crate) unsafe extern "C" fn mln_acquired_frame_get_producer_sync(
     export!(out_diagnostic, non_null(out_sync), {
         // SAFETY: the caller's contract.
         unsafe { abi::check_out_size(out_sync) }?;
-        let sync = with_live_frame(frame, |_, acquired| Ok(acquired.producer_sync()))?;
-        // SAFETY: the caller's contract.
-        unsafe { abi::write_sized(out_sync, &c_sync(sync)) }
+        #[cfg(not(has_acquired_frames))]
+        {
+            Err(invalid_frame(frame))
+        }
+        #[cfg(has_acquired_frames)]
+        {
+            let sync = with_live_frame(frame, |_, acquired| Ok(acquired.producer_sync()))?;
+            // SAFETY: the caller's contract.
+            unsafe { abi::write_sized(out_sync, &gpu_device::c_sync(sync)) }
+        }
     })
-}
-
-/// `sync` as the header's `mln_gpu_sync`.
-pub(crate) fn c_sync(sync: GpuSync) -> mln_gpu_sync {
-    mln_gpu_sync {
-        size: size_of::<mln_gpu_sync>() as u32,
-        kind: crate::gpu_device::sync_kind_value(sync.kind),
-        handle: sync.handle,
-        value: sync.value,
-    }
-}
-
-/// The descriptor of a sync file that `handle` names, an `int` widened with
-/// or without its sign: `None` for -1, as Vulkan exports for a semaphore
-/// that is already signaled.
-///
-/// Fails with [`ErrorKind::InvalidArgument`] for another negative value, or
-/// one that is no `int`.
-pub(crate) fn sync_file_descriptor(handle: u64) -> Result<Option<i32>, Error> {
-    let fd = i32::try_from(handle as i64).ok().or_else(|| (handle == u64::from(u32::MAX)).then_some(-1));
-    match fd {
-        Some(-1) => Ok(None),
-        Some(fd) if fd >= 0 => Ok(Some(fd)),
-        _ => Err(Error::invalid_argument("a sync file's handle must be a file descriptor, or -1")),
-    }
 }
 
 /// The kind of the host's consumer `sync`, a known one, and a sync file of
 /// -1 as a finished read.
+#[cfg(has_acquired_frames)]
 fn consumer_kind(sync: GpuSync) -> Result<GpuSync, Error> {
-    if sync.kind == SyncKind::SyncFd && sync_file_descriptor(sync.handle)?.is_none() {
+    if sync.kind == SyncKind::SyncFd && gpu_device::sync_file_descriptor(sync.handle)?.is_none() {
         return Ok(GpuSync::of(SyncKind::CpuComplete));
     }
     Ok(sync)
@@ -300,11 +353,12 @@ fn consumer_kind(sync: GpuSync) -> Result<GpuSync, Error> {
 ///
 /// A sync file's descriptor, which [`consumer_kind`] checked, is the host's
 /// to hand over.
+#[cfg(has_acquired_frames)]
 unsafe fn consumer_sync(sync: GpuSync) -> ConsumerSync {
     #[cfg(unix)]
     if sync.kind == SyncKind::SyncFd {
         use std::os::fd::FromRawFd as _;
-        let file = sync_file_descriptor(sync.handle)
+        let file = gpu_device::sync_file_descriptor(sync.handle)
             .ok()
             .flatten()
             // SAFETY: the caller's contract.
@@ -332,54 +386,69 @@ pub(crate) unsafe extern "C" fn mln_acquired_frame_release(
         if consumer_completion.is_null() {
             return Err(Error::invalid_argument("consumer_completion must not be null"));
         }
-        // SAFETY: the caller's contract.
-        let sync = unsafe { abi::read_sized(consumer_completion) }?;
-        let kind = crate::gpu_device::sync_kind_of(sync.kind);
-        if kind.is_some_and(|kind| kind.names_object() && kind != SyncKind::SyncFd) && sync.handle == 0 {
-            return Err(Error::invalid_argument("consumer synchronization must have a nonzero handle"));
+        #[cfg(not(has_acquired_frames))]
+        {
+            Err(invalid_frame(frame))
         }
-        // A sync file of -1 is a finished read, which every session takes.
-        let consumer =
-            kind.map(|kind| consumer_kind(GpuSync { kind, handle: sync.handle, value: sync.value })).transpose()?;
-        let object = FRAMES.get(frame)?;
-        let mut held = object.frame.lock();
-        if object.views.load(Ordering::Acquire) != 0 {
-            return Err(Error::new(ErrorKind::Busy, "acquired frame has active borrowed views"));
+        #[cfg(has_acquired_frames)]
+        {
+            // SAFETY: the caller's contract.
+            let sync = unsafe { abi::read_sized(consumer_completion) }?;
+            let kind = gpu_device::sync_kind_of(sync.kind);
+            if kind.is_some_and(|kind| kind.names_object() && kind != SyncKind::SyncFd) && sync.handle == 0 {
+                return Err(Error::invalid_argument("consumer synchronization must have a nonzero handle"));
+            }
+            // A sync file of -1 is a finished read, which every session takes.
+            let consumer =
+                kind.map(|kind| consumer_kind(GpuSync { kind, handle: sync.handle, value: sync.value })).transpose()?;
+            let object = FRAMES.get(frame)?;
+            let mut held = object.frame.lock();
+            if object.views.load(Ordering::Acquire) != 0 {
+                return Err(Error::new(ErrorKind::Busy, "acquired frame has active borrowed views"));
+            }
+            let acquired = held.as_ref().ok_or_else(|| Error::invalid_state("acquired frame was already released"))?;
+            let Some(consumer) = consumer.filter(|consumer| acquired.accepts(consumer.kind)) else {
+                return Err(unsupported("render backend does not support this gpu sync kind"));
+            };
+            let acquired = held.take().ok_or_else(|| Error::invalid_state("acquired frame was already released"))?;
+            drop(held);
+            let _ = FRAMES.remove(frame);
+            // SAFETY: the host hands over a sync file with a release that
+            // succeeds, which this is from here on.
+            let consumer = unsafe { consumer_sync(consumer) };
+            acquired.release(consumer).map_err(|(_, _, error)| error)
         }
-        let acquired = held.as_ref().ok_or_else(|| Error::invalid_state("acquired frame was already released"))?;
-        let Some(consumer) = consumer.filter(|consumer| acquired.accepts(consumer.kind)) else {
-            return Err(unsupported("render backend does not support this gpu sync kind"));
-        };
-        let acquired = held.take().ok_or_else(|| Error::invalid_state("acquired frame was already released"))?;
-        drop(held);
-        let _ = FRAMES.remove(frame);
-        // SAFETY: the host hands over a sync file with a release that
-        // succeeds, which this is from here on.
-        let consumer = unsafe { consumer_sync(consumer) };
-        acquired.release(consumer).map_err(|(_, _, error)| error)
     })
 }
 
 /// Gives up `frame` without a consumer sync, as `mln_handle_dispose()` does.
 /// A frame that was released or disposed of already leaves nothing to do.
 pub(crate) fn dispose(frame: mln_acquired_frame) -> Result<(), Error> {
-    let Some(object) = FRAMES.find(frame)? else { return Ok(()) };
-    let mut held = object.frame.lock();
-    // A release that runs at the same time took the frame first.
-    let Some(acquired) = held.take() else { return Ok(()) };
-    let _ = FRAMES.remove(frame);
-    // A view keeps the frame's sync objects in place until it ends.
-    if object.views.load(Ordering::Acquire) != 0 {
-        held.discarded = Some(acquired);
-        return Ok(());
+    #[cfg(not(has_acquired_frames))]
+    {
+        Err(invalid_frame(frame))
     }
-    drop(held);
-    acquired.discard();
-    Ok(())
+    #[cfg(has_acquired_frames)]
+    {
+        let Some(object) = FRAMES.find(frame)? else { return Ok(()) };
+        let mut held = object.frame.lock();
+        // A release that runs at the same time took the frame first.
+        let Some(acquired) = held.take() else { return Ok(()) };
+        let _ = FRAMES.remove(frame);
+        // A view keeps the frame's sync objects in place until it ends.
+        if object.views.load(Ordering::Acquire) != 0 {
+            held.discarded = Some(acquired);
+            return Ok(());
+        }
+        drop(held);
+        acquired.discard();
+        Ok(())
+    }
 }
 
 /// A view's scope: the frame it holds in place, and the session's count of
 /// it.
+#[cfg(has_acquired_frames)]
 struct ViewScope(Arc<FrameObject>, FrameView);
 
 /// `mln_acquired_frame_view_begin()`.
@@ -397,20 +466,28 @@ pub(crate) unsafe extern "C" fn mln_acquired_frame_view_begin(
         if out_scope.is_null() {
             return Err(Error::invalid_argument("out_scope must not be null"));
         }
-        let object = FRAMES.get(frame)?;
-        let view = {
-            let held = object.frame.lock();
-            let acquired = held.as_ref().ok_or_else(|| Error::invalid_state("acquired frame was already released"))?;
-            // The session counts the view, and checks that it can still
-            // render, in one step with an abandon's check of the count.
-            let view = acquired.view()?;
-            object.views.fetch_add(1, Ordering::AcqRel);
-            view
-        };
-        let scope = Box::into_raw(Box::new(ViewScope(object, view)));
-        // SAFETY: non-null, and the caller's contract.
-        unsafe { out_scope.write(scope.cast()) };
-        Ok(())
+        #[cfg(not(has_acquired_frames))]
+        {
+            Err(invalid_frame(frame))
+        }
+        #[cfg(has_acquired_frames)]
+        {
+            let object = FRAMES.get(frame)?;
+            let view = {
+                let held = object.frame.lock();
+                let acquired =
+                    held.as_ref().ok_or_else(|| Error::invalid_state("acquired frame was already released"))?;
+                // The session counts the view, and checks that it can still
+                // render, in one step with an abandon's check of the count.
+                let view = acquired.view()?;
+                object.views.fetch_add(1, Ordering::AcqRel);
+                view
+            };
+            let scope = Box::into_raw(Box::new(ViewScope(object, view)));
+            // SAFETY: non-null, and the caller's contract.
+            unsafe { out_scope.write(scope.cast()) };
+            Ok(())
+        }
     })
 }
 
@@ -422,26 +499,33 @@ pub(crate) unsafe extern "C" fn mln_acquired_frame_view_begin(
 /// and no call ended yet.
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn mln_acquired_frame_view_end(scope: *mut c_void) {
-    if scope.is_null() {
-        return;
-    }
-    // SAFETY: the caller's contract: a scope of `view_begin`, ended once.
-    let ViewScope(object, view) = *unsafe { Box::from_raw(scope.cast::<ViewScope>()) };
-    crate::export::catch_and_log(|| {
-        let mut held = object.frame.lock();
-        drop(view);
-        let discarded = (object.views.fetch_sub(1, Ordering::AcqRel) == 1).then(|| held.discarded.take()).flatten();
-        drop(held);
-        if let Some(frame) = discarded {
-            frame.discard();
+    #[cfg(not(has_acquired_frames))]
+    let _ = scope;
+    #[cfg(has_acquired_frames)]
+    {
+        if scope.is_null() {
+            return;
         }
-    });
+        // SAFETY: the caller's contract: a scope of `view_begin`, ended once.
+        let ViewScope(object, view) = *unsafe { Box::from_raw(scope.cast::<ViewScope>()) };
+        crate::export::catch_and_log(|| {
+            let mut held = object.frame.lock();
+            drop(view);
+            let discarded = (object.views.fetch_sub(1, Ordering::AcqRel) == 1).then(|| held.discarded.take()).flatten();
+            drop(held);
+            if let Some(frame) = discarded {
+                frame.discard();
+            }
+        });
+    }
 }
 
+#[cfg(has_acquired_frames)]
 fn different_backend() -> Error {
     unsupported("the frame's texture is of a different render backend")
 }
 
+#[cfg(has_exported_rings)]
 fn other_export() -> Error {
     unsupported("the frame's ring shares its textures in another way")
 }
@@ -461,22 +545,33 @@ pub(crate) unsafe extern "C" fn mln_acquired_frame_get_texture(
     export!(out_diagnostic, non_null(out_texture), {
         // SAFETY: the caller's contract.
         unsafe { abi::check_out_size(out_texture) }?;
-        if !(MLN_ACQUIRED_FRAME_TEXTURE_KIND_METAL..=MLN_ACQUIRED_FRAME_TEXTURE_KIND_OPAQUE_FD).contains(&kind) {
-            return Err(Error::invalid_argument("kind is invalid"));
+        #[cfg(not(has_acquired_frames))]
+        {
+            let _ = kind;
+            Err(invalid_frame(frame))
         }
-        let data = with_live_frame(frame, |object, acquired| texture_data(object, frame_texture(acquired)?, kind))?;
-        let texture = mln_acquired_frame_texture { size: size_of::<mln_acquired_frame_texture>() as u32, kind, data };
-        // SAFETY: the caller's contract.
-        unsafe { abi::write_sized(out_texture, &texture) }
+        #[cfg(has_acquired_frames)]
+        {
+            if !(MLN_ACQUIRED_FRAME_TEXTURE_KIND_METAL..=MLN_ACQUIRED_FRAME_TEXTURE_KIND_OPAQUE_FD).contains(&kind) {
+                return Err(Error::invalid_argument("kind is invalid"));
+            }
+            let data = with_live_frame(frame, |object, acquired| texture_data(object, frame_texture(acquired)?, kind))?;
+            let texture =
+                mln_acquired_frame_texture { size: size_of::<mln_acquired_frame_texture>() as u32, kind, data };
+            // SAFETY: the caller's contract.
+            unsafe { abi::write_sized(out_texture, &texture) }
+        }
     })
 }
 
 /// The texture of `kind` that `texture`, of the frame `object`, has.
+#[cfg(has_acquired_frames)]
 fn texture_data(
     object: &FrameObject,
     texture: &FrameTexture,
     kind: mln_acquired_frame_texture_kind,
 ) -> Result<mln_acquired_frame_texture_data, Error> {
+    #[cfg(has_exported_rings)]
     let exported = || match &texture.kind {
         FrameTextureKind::Exported(image) => Ok(image),
         _ => Err(unsupported("the frame's texture isn't of an exported ring")),
@@ -485,6 +580,7 @@ fn texture_data(
     // SAFETY: zeros are a valid value of each variant.
     let mut data: mln_acquired_frame_texture_data = unsafe { core::mem::zeroed() };
     match kind {
+        #[cfg(backend_metal)]
         MLN_ACQUIRED_FRAME_TEXTURE_KIND_METAL => {
             let Some(&FrameTextureKind::Metal { texture: object, device, pixel_format }) = texture.native_kind() else {
                 return Err(different_backend());
@@ -503,6 +599,7 @@ fn texture_data(
                 depth_pixel_format,
             };
         }
+        #[cfg(backend_vulkan)]
         MLN_ACQUIRED_FRAME_TEXTURE_KIND_VULKAN => {
             let Some(&FrameTextureKind::Vulkan { image, view, device, format, layout }) = texture.native_kind() else {
                 return Err(different_backend());
@@ -525,6 +622,7 @@ fn texture_data(
                 depth_layout,
             };
         }
+        #[cfg(backend_gl)]
         MLN_ACQUIRED_FRAME_TEXTURE_KIND_OPEN_GL => {
             let Some(&FrameTextureKind::OpenGl { texture: name, target }) = texture.native_kind() else {
                 return Err(different_backend());
@@ -537,23 +635,20 @@ fn texture_data(
             };
             data.open_gl = mln_open_gl_texture_frame { texture: name, target, depth_texture, depth_internal_format };
         }
+        #[cfg(backend_webgl)]
         MLN_ACQUIRED_FRAME_TEXTURE_KIND_WEB_GL => {
-            #[cfg(backend_webgl)]
-            {
-                let (Some(&FrameTextureKind::WebGl { target, .. }), Some(textures)) =
-                    (texture.native_kind(), &object.web_gl_textures)
-                else {
-                    return Err(different_backend());
-                };
-                data.web_gl = mln_web_gl_texture_frame {
-                    texture: textures.color.handle(),
-                    target,
-                    depth_texture: textures.depth.as_ref().map_or(0, crate::web::OwnedWebObject::handle),
-                };
-            }
-            #[cfg(not(backend_webgl))]
-            return Err(different_backend());
+            let (Some(&FrameTextureKind::WebGl { target, .. }), Some(textures)) =
+                (texture.native_kind(), &object.web_gl_textures)
+            else {
+                return Err(different_backend());
+            };
+            data.web_gl = mln_web_gl_texture_frame {
+                texture: textures.color.handle(),
+                target,
+                depth_texture: textures.depth.as_ref().map_or(0, crate::web::OwnedWebObject::handle),
+            };
         }
+        #[cfg(backend_d3d12)]
         MLN_ACQUIRED_FRAME_TEXTURE_KIND_D3D12 => {
             let Some(&FrameTextureKind::D3d12 { resource, device, format, state }) = texture.native_kind() else {
                 return Err(different_backend());
@@ -574,12 +669,14 @@ fn texture_data(
                 depth_state,
             };
         }
+        #[cfg(has_exported_rings)]
         MLN_ACQUIRED_FRAME_TEXTURE_KIND_IO_SURFACE => {
             let &ExportedImage::IoSurface { surface } = exported()? else {
                 return Err(other_export());
             };
             data.io_surface = mln_io_surface_frame { surface: surface as usize as *mut c_void };
         }
+        #[cfg(has_exported_rings)]
         MLN_ACQUIRED_FRAME_TEXTURE_KIND_DMA_BUF => {
             let ExportedImage::DmaBuf { fourcc, modifier, planes: listed } = exported()? else {
                 return Err(other_export());
@@ -591,12 +688,14 @@ fn texture_data(
                 plane_count: listed.len(),
             };
         }
+        #[cfg(has_exported_rings)]
         MLN_ACQUIRED_FRAME_TEXTURE_KIND_ANDROID_HARDWARE_BUFFER => {
             let &ExportedImage::AndroidHardwareBuffer { buffer } = exported()? else {
                 return Err(other_export());
             };
             data.android_hardware_buffer = mln_android_hardware_buffer_frame { buffer: buffer as usize as *mut c_void };
         }
+        #[cfg(has_exported_rings)]
         MLN_ACQUIRED_FRAME_TEXTURE_KIND_DXGI_SHARED_TEXTURE => {
             let ExportedImage::DxgiSharedTexture { handle, format } = exported()? else {
                 return Err(other_export());
@@ -604,6 +703,7 @@ fn texture_data(
             data.dxgi_shared_texture =
                 mln_dxgi_shared_texture_frame { format: *format, handle: handle.as_raw() as usize as *mut c_void };
         }
+        #[cfg(has_exported_rings)]
         MLN_ACQUIRED_FRAME_TEXTURE_KIND_OPAQUE_FD => {
             let ExportedImage::OpaqueFd { fd, allocation_size, dedicated, format } = exported()? else {
                 return Err(other_export());
@@ -626,13 +726,20 @@ fn texture_data(
                 depth_format,
             };
         }
+        MLN_ACQUIRED_FRAME_TEXTURE_KIND_METAL..=MLN_ACQUIRED_FRAME_TEXTURE_KIND_D3D12 => {
+            return Err(different_backend());
+        }
+        #[cfg(not(has_exported_rings))]
+        MLN_ACQUIRED_FRAME_TEXTURE_KIND_IO_SURFACE..=MLN_ACQUIRED_FRAME_TEXTURE_KIND_OPAQUE_FD => {
+            return Err(unsupported("the frame's texture isn't of an exported ring"));
+        }
         _ => return Err(Error::invalid_argument("kind is invalid")),
     }
     Ok(data)
 }
 
 #[cfg(test)]
-#[cfg(unix)]
+#[cfg(all(unix, has_acquired_frames))]
 mod tests {
     use std::os::fd::{IntoRawFd as _, OwnedFd};
 

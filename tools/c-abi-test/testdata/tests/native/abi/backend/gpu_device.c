@@ -94,13 +94,15 @@ static void wrap_rejects_malformed_descriptors(void) {
   );
   descriptor.kind = MLN_GPU_DEVICE_KIND_WEB_GL;
   descriptor.data.web_gl.context = 0;
-  MLN_TEST_INVALID(
+  // Only a browser build wraps a WebGL2 context; unbuilt kinds report
+  // UNSUPPORTED before checking variant fields, while output handles are still
+  // validated.
+  MLN_TEST_STATUS(
+    MLN_STATUS_UNSUPPORTED,
     mln_gpu_device_wrap(&descriptor, &device, MLN_TEST_DIAGNOSTIC)
   );
-  // Validation reads the handle, which names no object outside a browser.
   descriptor.data.web_gl.context = 1;
   MLN_TEST_INVALID(mln_gpu_device_wrap(&descriptor, NULL, MLN_TEST_DIAGNOSTIC));
-  // Only a browser build wraps a WebGL2 context.
   MLN_TEST_STATUS(
     MLN_STATUS_UNSUPPORTED,
     mln_gpu_device_wrap(&descriptor, &device, MLN_TEST_DIAGNOSTIC)

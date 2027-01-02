@@ -3,6 +3,7 @@
 use mln_gfx::gfx_types::AttributeDataType;
 use mln_gfx::shaders::block::Block;
 use mln_gfx::shaders::program::Program;
+use mln_gfx::shaders::source::Sources;
 use mln_plugin::{
     AttributeDesc, AttributeFormat, BlockDesc, BlockMember, BlockMemberType, BufferDesc, BufferKind,
     GlslEsAttributePrecision, GlslEsMemberPrecision, GlslEsSource, GlslPrecision, HlslSource, MslSource, ProgramDesc,
@@ -212,21 +213,34 @@ fn create_program_from_wire(desc: &WireProgramDesc) -> Result<&'static Program, 
 
     let properties: Vec<&str> = desc.properties.iter().map(String::as_str).collect();
 
-    let wgsl = desc.wgsl.as_ref().map(|w| WgslSource { vertex: &w.vertex, fragment: &w.fragment, prelude: &w.prelude });
-    let msl = desc.msl.as_ref().map(|m| MslSource {
-        vertex_main_function: &m.vertex_main_function,
-        fragment_main_function: &m.fragment_main_function,
-        source: &m.source,
-        fast_math: m.fast_math,
-    });
+    let wgsl = Sources::WGSL_ENABLED
+        .then(|| {
+            desc.wgsl.as_ref().map(|w| WgslSource { vertex: &w.vertex, fragment: &w.fragment, prelude: &w.prelude })
+        })
+        .flatten();
+    let msl = Sources::MSL_ENABLED
+        .then(|| {
+            desc.msl.as_ref().map(|m| MslSource {
+                vertex_main_function: &m.vertex_main_function,
+                fragment_main_function: &m.fragment_main_function,
+                source: &m.source,
+                fast_math: m.fast_math,
+            })
+        })
+        .flatten();
+    let hlsl = Sources::HLSL_ENABLED
+        .then(|| desc.hlsl.as_ref().map(|h| HlslSource { shared: &h.shared, vertex: &h.vertex, fragment: &h.fragment }))
+        .flatten();
+    let spirv = Sources::SPIRV_ENABLED.then_some(desc.spirv.as_deref()).flatten();
 
-    let es_member_names: Vec<Vec<&str>> = desc.glsl_es.as_ref().map_or_default(|es| {
+    let glsl_es_wire = Sources::GLSL_ES_ENABLED.then_some(desc.glsl_es.as_ref()).flatten();
+    let es_member_names: Vec<Vec<&str>> = glsl_es_wire.map_or_default(|es| {
         es.member_precisions.iter().map(|mp| mp.member_names.iter().map(String::as_str).collect()).collect()
     });
-    let es_attr_names: Vec<Vec<&str>> = desc.glsl_es.as_ref().map_or_default(|es| {
+    let es_attr_names: Vec<Vec<&str>> = glsl_es_wire.map_or_default(|es| {
         es.attribute_precisions.iter().map(|ap| ap.attribute_names.iter().map(String::as_str).collect()).collect()
     });
-    let es_members: Vec<GlslEsMemberPrecision<'_>> = desc.glsl_es.as_ref().map_or_default(|es| {
+    let es_members: Vec<GlslEsMemberPrecision<'_>> = glsl_es_wire.map_or_default(|es| {
         es.member_precisions
             .iter()
             .zip(&es_member_names)
@@ -237,7 +251,7 @@ fn create_program_from_wire(desc: &WireProgramDesc) -> Result<&'static Program, 
             })
             .collect()
     });
-    let es_attrs: Vec<GlslEsAttributePrecision<'_>> = desc.glsl_es.as_ref().map_or_default(|es| {
+    let es_attrs: Vec<GlslEsAttributePrecision<'_>> = glsl_es_wire.map_or_default(|es| {
         es.attribute_precisions
             .iter()
             .zip(&es_attr_names)
@@ -248,8 +262,8 @@ fn create_program_from_wire(desc: &WireProgramDesc) -> Result<&'static Program, 
             .collect()
     });
     let es_samplers: Vec<&str> =
-        desc.glsl_es.as_ref().map_or_default(|es| es.highp_samplers.iter().map(String::as_str).collect());
-    let glsl_es = desc.glsl_es.as_ref().map(|es| GlslEsSource {
+        glsl_es_wire.map_or_default(|es| es.highp_samplers.iter().map(String::as_str).collect());
+    let glsl_es = glsl_es_wire.map(|es| GlslEsSource {
         vertex: &es.vertex,
         fragment: &es.fragment,
         member_precisions: &es_members,
@@ -269,8 +283,8 @@ fn create_program_from_wire(desc: &WireProgramDesc) -> Result<&'static Program, 
         properties: &properties,
         wgsl,
         msl,
-        hlsl: desc.hlsl.as_ref().map(|h| HlslSource { shared: &h.shared, vertex: &h.vertex, fragment: &h.fragment }),
-        spirv: desc.spirv.as_deref(),
+        hlsl,
+        spirv,
         glsl_es,
     };
     mln_engine::plugin::create_program_static(&sdk_desc).map_err(|e| Error::invalid_argument(e.into_message()))

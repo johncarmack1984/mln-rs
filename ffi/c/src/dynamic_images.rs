@@ -21,7 +21,7 @@ use crate::generated::types::{
     mln_gpu_image_frame, mln_gpu_image_release, mln_gpu_sync, mln_map, mln_status,
 };
 use crate::map::command;
-use crate::{abi, acquired_frame, handles, style, texture};
+use crate::{abi, gpu_device, handles, style, texture};
 
 // MARK: - Release callback hook
 
@@ -89,7 +89,7 @@ impl Drop for ReleaseHook {
         backend_gl,
         backend_webgl,
         target_os = "android",
-        all(target_family = "wasm", feature = "webgpu")
+        backend_webgpu
     )),
     expect(dead_code, reason = "only used when a backend accepts GPU image frames")
 )]
@@ -112,7 +112,7 @@ fn parse_sync(sync: &mln_gpu_sync) -> Result<Option<mln_gpu_sync>, Error> {
             Ok(Some(*sync))
         }
         MLN_GPU_SYNC_SYNC_FD => {
-            if acquired_frame::sync_file_descriptor(sync.handle)?.is_none() {
+            if gpu_device::sync_file_descriptor(sync.handle)?.is_none() {
                 Ok(None)
             } else {
                 Ok(Some(*sync))
@@ -126,7 +126,7 @@ fn parse_sync(sync: &mln_gpu_sync) -> Result<Option<mln_gpu_sync>, Error> {
 #[cfg(any(all(backend_vulkan, unix), target_os = "android"))]
 fn dup_sync_fd(handle: u64) -> Result<Option<std::os::fd::OwnedFd>, Error> {
     use std::os::fd::BorrowedFd;
-    let Some(raw) = acquired_frame::sync_file_descriptor(handle)? else {
+    let Some(raw) = gpu_device::sync_file_descriptor(handle)? else {
         return Ok(None);
     };
     // SAFETY: caller's contract on the live sync file descriptor; duplicating
@@ -295,7 +295,7 @@ fn parse_gl_ready(ready: Option<mln_gpu_sync>) -> Result<Option<mln_gl::glow::Na
     }
 }
 
-#[cfg(any(backend_webgl, all(target_family = "wasm", feature = "webgpu")))]
+#[cfg(any(backend_webgl, backend_webgpu))]
 fn check_queue_order_only(ready: Option<mln_gpu_sync>) -> Result<(), Error> {
     if ready.is_some_and(|s| s.kind != MLN_GPU_SYNC_QUEUE_ORDER) {
         return Err(unsupported_sync());
@@ -450,7 +450,7 @@ unsafe fn build_gpu_image(
                     check_queue_order_only(ready)?;
                     Ok((texture.as_frame(), texture.size()))
                 }
-                #[cfg(all(target_family = "wasm", feature = "webgpu"))]
+                #[cfg(backend_webgpu)]
                 texture::GpuTextureInner::WebGpu { device, image, .. } => {
                     check_queue_order_only(ready)?;
                     let frame_img =
@@ -464,7 +464,7 @@ unsafe fn build_gpu_image(
                     backend_d3d12,
                     backend_gl,
                     backend_webgl,
-                    all(target_family = "wasm", feature = "webgpu")
+                    backend_webgpu
                 )))]
                 _ => {
                     let _ = ready;
@@ -496,7 +496,7 @@ unsafe fn build_gpu_image(
 
                 // SAFETY: `frame.kind == MLN_GPU_IMAGE_FRAME_KIND_VULKAN`.
                 let vulkan = unsafe { frame.data.vulkan };
-                let device = crate::gpu_device::get(vulkan.device)?;
+                let device = gpu_device::get(vulkan.device)?;
                 let ::mln_runtime::Device::Vulkan(vk_device) = device else {
                     return Err(Error::invalid_argument(
                         "mln_vulkan_image_frame.device must be a Vulkan mln_gpu_device",
@@ -646,12 +646,12 @@ unsafe fn build_gpu_image(
             }
         }
         MLN_GPU_IMAGE_FRAME_KIND_WEB_GPU => {
-            #[cfg(all(target_family = "wasm", feature = "webgpu"))]
+            #[cfg(backend_webgpu)]
             {
                 check_queue_order_only(ready)?;
                 // SAFETY: `frame.kind == MLN_GPU_IMAGE_FRAME_KIND_WEB_GPU`.
                 let web_gpu = unsafe { frame.data.web_gpu };
-                let device = crate::gpu_device::get(web_gpu.device)?;
+                let device = gpu_device::get(web_gpu.device)?;
                 let ::mln_runtime::Device::WebGpu(dev) = device else {
                     return Err(Error::invalid_argument(
                         "mln_web_gpu_image_frame.device must be a WebGPU mln_gpu_device",
@@ -662,7 +662,7 @@ unsafe fn build_gpu_image(
                 let size = image.size();
                 Ok((GpuImage::new(image), size))
             }
-            #[cfg(not(all(target_family = "wasm", feature = "webgpu")))]
+            #[cfg(not(backend_webgpu))]
             {
                 let _ = ready;
                 Err(Error::unsupported("WebGPU dynamic images"))
@@ -1269,7 +1269,7 @@ mod tests {
         assert_eq!(vk_info.initial_layout, 0);
 
         // Transition UNDEFINED -> GENERAL and clear to satisfy the producer contract.
-        let ::mln_runtime::Device::Vulkan(vk_dev) = crate::gpu_device::get(device).unwrap() else {
+        let ::mln_runtime::Device::Vulkan(vk_dev) = gpu_device::get(device).unwrap() else {
             panic!("expected Vulkan device");
         };
         let ash = vk_dev.ash_device();

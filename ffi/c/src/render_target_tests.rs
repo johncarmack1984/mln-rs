@@ -24,12 +24,20 @@ fn targets_check_their_kind_size_and_objects() {
         mln_render_target_data,
     };
     let fake = NonNull::<c_void>::dangling().as_ptr();
-    let Ok(Target::Surface { size, kind, .. }) = read(&wayland(fake, fake), Some(2.0)) else {
-        panic!("a Wayland surface is a surface target")
-    };
-    assert_eq!((size, kind), (Size::new(64, 32), SurfaceType::Wayland));
-    assert_eq!(read(&wayland(core::ptr::null_mut(), fake), None).err(), Some(MLN_STATUS_INVALID_ARGUMENT));
-    assert_eq!(read(&wayland(fake, core::ptr::null_mut()), None).err(), Some(MLN_STATUS_INVALID_ARGUMENT));
+    #[cfg(has_unix_window)]
+    {
+        let Ok(Target::Surface { size, kind, .. }) = read(&wayland(fake, fake), Some(2.0)) else {
+            panic!("a Wayland surface is a surface target")
+        };
+        assert_eq!((size, kind), (Size::new(64, 32), SurfaceType::Wayland));
+        assert_eq!(read(&wayland(core::ptr::null_mut(), fake), None).err(), Some(MLN_STATUS_INVALID_ARGUMENT));
+        assert_eq!(read(&wayland(fake, core::ptr::null_mut()), None).err(), Some(MLN_STATUS_INVALID_ARGUMENT));
+    }
+    #[cfg(not(has_unix_window))]
+    {
+        assert!(matches!(read(&wayland(fake, fake), Some(2.0)), Ok(Target::Unsupported(_))));
+        assert!(matches!(read(&wayland(core::ptr::null_mut(), fake), None), Ok(Target::Unsupported(_))));
+    }
 
     let offscreen = |width, height| {
         let logical_size = mln_logical_size { width, height };
@@ -53,9 +61,13 @@ fn targets_check_their_kind_size_and_objects() {
         let data = mln_render_target_data { android_window: mln_android_window_target { logical_size, window } };
         target(MLN_RENDER_TARGET_KIND_ANDROID_WINDOW, data)
     };
-    #[cfg(not(target_os = "android"))]
-    assert!(matches!(read(&android(fake), None), Ok(Target::Unsupported(_))));
+    #[cfg(target_os = "android")]
     assert_eq!(read(&android(core::ptr::null_mut()), None).err(), Some(MLN_STATUS_INVALID_ARGUMENT));
+    #[cfg(not(target_os = "android"))]
+    {
+        assert!(matches!(read(&android(fake), None), Ok(Target::Unsupported(_))));
+        assert!(matches!(read(&android(core::ptr::null_mut()), None), Ok(Target::Unsupported(_))));
+    }
 
     // Reading a layer target leaves the layer alone: the call retains it
     // once its handles check out.
@@ -64,10 +76,15 @@ fn targets_check_their_kind_size_and_objects() {
         target(MLN_RENDER_TARGET_KIND_METAL_LAYER, data)
     };
     #[cfg(backend_metal)]
-    assert!(matches!(read(&metal(fake), None), Ok(Target::Surface { kind: SurfaceType::MetalLayer, .. })));
+    {
+        assert!(matches!(read(&metal(fake), None), Ok(Target::Surface { kind: SurfaceType::MetalLayer, .. })));
+        assert_eq!(read(&metal(core::ptr::null_mut()), None).err(), Some(MLN_STATUS_INVALID_ARGUMENT));
+    }
     #[cfg(not(backend_metal))]
-    assert!(matches!(read(&metal(fake), None), Ok(Target::Unsupported(_))));
-    assert_eq!(read(&metal(core::ptr::null_mut()), None).err(), Some(MLN_STATUS_INVALID_ARGUMENT));
+    {
+        assert!(matches!(read(&metal(fake), None), Ok(Target::Unsupported(_))));
+        assert!(matches!(read(&metal(core::ptr::null_mut()), None), Ok(Target::Unsupported(_))));
+    }
 
     // Nor does reading a ring of Metal textures retain them.
     let textures = [fake];
@@ -88,9 +105,13 @@ fn targets_check_their_kind_size_and_objects() {
     assert!(matches!(read(&ring, None), Ok(Target::Unsupported(_))));
 
     // OpenHarmony takes only its own windows: see the OpenHarmony test.
-    #[cfg(not(target_env = "ohos"))]
-    assert!(matches!(read(&ohos(8, 8, fake), None), Ok(Target::Unsupported(_))));
+    #[cfg(target_env = "ohos")]
     assert_eq!(read(&ohos(8, 8, core::ptr::null_mut()), None).err(), Some(MLN_STATUS_INVALID_ARGUMENT));
+    #[cfg(not(target_env = "ohos"))]
+    {
+        assert!(matches!(read(&ohos(8, 8, fake), None), Ok(Target::Unsupported(_))));
+        assert!(matches!(read(&ohos(8, 8, core::ptr::null_mut()), None), Ok(Target::Unsupported(_))));
+    }
 }
 
 /// An `OpenHarmony` target of `window`, `width` by `height` logical pixels.

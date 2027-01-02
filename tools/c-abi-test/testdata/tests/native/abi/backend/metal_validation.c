@@ -1,7 +1,6 @@
 // Metal rings and devices: what attach, set_target, and mln_gpu_device_wrap()
-// reject before they reach a device. Every build validates a Metal ring before
-// it reports that it carries no Metal backend, so these tables run on every
-// preset.
+// reject before they reach a device. Builds with Metal validate Metal rings
+// and descriptors; builds without Metal report MLN_STATUS_UNSUPPORTED.
 
 #include "support/attach_table.h"
 #include "support/host_graphics.h"
@@ -132,23 +131,31 @@ static void metal_attach_rejects_malformed_calls(void) {
 #else
   describe_ring(&call, MLN_TEST_FAKE_HANDLE);
 #endif
-  static const mln_test_validation_case ring_rows[] = {
-    MLN_TEST_BORROWED_CASES(metal_borrowed_textures),
-    {"null texture", ring_without_texture, MLN_STATUS_INVALID_ARGUMENT, NULL},
+  if (metal_build()) {
+    static const mln_test_validation_case ring_rows[] = {
+      MLN_TEST_BORROWED_CASES(metal_borrowed_textures),
+      {"null texture", ring_without_texture, MLN_STATUS_INVALID_ARGUMENT, NULL},
 #if defined(MLN_FFI_TEST_BACKEND_METAL)
-    {"a physical size the texture does not have",
-     ring_with_another_physical_size, MLN_STATUS_INVALID_ARGUMENT,
-     "physical size"},
-    {"textures of two pixel formats", ring_with_two_pixel_formats,
-     MLN_STATUS_INVALID_ARGUMENT, "pixel format"},
-#else
-    {"a well-formed ring", NULL, MLN_STATUS_UNSUPPORTED, NULL},
+      {"a physical size the texture does not have",
+       ring_with_another_physical_size, MLN_STATUS_INVALID_ARGUMENT,
+       "physical size"},
+      {"textures of two pixel formats", ring_with_two_pixel_formats,
+       MLN_STATUS_INVALID_ARGUMENT, "pixel format"},
 #endif
-  };
-  mln_test_run_attach_table(
-    mln_test_submit_target_attach, &call, ring_rows,
-    sizeof(ring_rows) / sizeof(ring_rows[0])
-  );
+    };
+    mln_test_run_attach_table(
+      mln_test_submit_target_attach, &call, ring_rows,
+      sizeof(ring_rows) / sizeof(ring_rows[0])
+    );
+  } else {
+    static const mln_test_validation_case unsupported_rows[] = {
+      {"a well-formed ring", NULL, MLN_STATUS_UNSUPPORTED, NULL},
+    };
+    mln_test_run_attach_table(
+      mln_test_submit_target_attach, &call, unsupported_rows,
+      sizeof(unsupported_rows) / sizeof(unsupported_rows[0])
+    );
+  }
 
 #if defined(MLN_FFI_TEST_BACKEND_METAL)
   mln_handle_dispose(call.device, NULL);
@@ -195,14 +202,16 @@ static void metal_set_target_rejects_malformed_replacements(void) {
 #else
   describe_ring(&call, MLN_TEST_FAKE_HANDLE);
 #endif
-  static const mln_test_validation_case ring_rows[] = {
-    MLN_TEST_BORROWED_CASES(metal_borrowed_textures),
-    {"null texture", ring_without_texture, MLN_STATUS_INVALID_ARGUMENT, NULL},
-  };
-  mln_test_run_set_target_table(
-    mln_test_submit_target_set_target, &call, ring_rows,
-    sizeof(ring_rows) / sizeof(ring_rows[0])
-  );
+  if (metal_build()) {
+    static const mln_test_validation_case ring_rows[] = {
+      MLN_TEST_BORROWED_CASES(metal_borrowed_textures),
+      {"null texture", ring_without_texture, MLN_STATUS_INVALID_ARGUMENT, NULL},
+    };
+    mln_test_run_set_target_table(
+      mln_test_submit_target_set_target, &call, ring_rows,
+      sizeof(ring_rows) / sizeof(ring_rows[0])
+    );
+  }
 
 #if defined(MLN_FFI_TEST_BACKEND_METAL)
   call.map = fixture.map;
@@ -237,8 +246,12 @@ static void wrap_metal_rejects_malformed_descriptors(void) {
   MLN_TEST_INVALID(mln_gpu_device_wrap(&edited, &device, NULL));
   edited = fake;
   edited.data.metal.device = NULL;
-  MLN_TEST_INVALID(mln_gpu_device_wrap(&edited, &device, NULL));
-  if (!metal_build()) {
+  if (metal_build()) {
+    MLN_TEST_INVALID(mln_gpu_device_wrap(&edited, &device, NULL));
+  } else {
+    MLN_TEST_STATUS(
+      MLN_STATUS_UNSUPPORTED, mln_gpu_device_wrap(&edited, &device, NULL)
+    );
     MLN_TEST_STATUS(
       MLN_STATUS_UNSUPPORTED, mln_gpu_device_wrap(&fake, &device, NULL)
     );

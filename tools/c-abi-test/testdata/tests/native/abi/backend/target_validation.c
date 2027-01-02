@@ -1,7 +1,7 @@
 // Render target descriptors: what mln_map_attach_target() and
-// mln_map_set_target() reject before they reach a device. Every
-// build validates each kind's descriptor before it reports that it can't
-// render to the kind, so these tables run on every preset.
+// mln_map_set_target() reject before they reach a device. Built kinds validate
+// their descriptor fields; kinds not built for this target report
+// MLN_STATUS_UNSUPPORTED without parsing their variant fields.
 
 #include "support/attach_table.h"
 #include "support/test_support.h"
@@ -241,6 +241,52 @@ static const kind_rows every_kind[] = {
 
 enum { kind_count = sizeof(every_kind) / sizeof(every_kind[0]) };
 
+// Whether `kind` is built into this library for the current target.
+static bool kind_built(mln_render_target_kind kind) {
+  const mln_render_backend_flags backends =
+    mln_test_library_capabilities().render_backends;
+  switch (kind) {
+    case MLN_RENDER_TARGET_KIND_OFFSCREEN:
+      return true;
+    case MLN_RENDER_TARGET_KIND_METAL_LAYER:
+      return (backends & MLN_RENDER_BACKEND_FLAG_METAL) != 0;
+    case MLN_RENDER_TARGET_KIND_VULKAN_SURFACE:
+      return (backends & MLN_RENDER_BACKEND_FLAG_VULKAN) != 0;
+    case MLN_RENDER_TARGET_KIND_OPEN_GL_SURFACE:
+      return (backends & MLN_RENDER_BACKEND_FLAG_OPEN_GL) != 0;
+    case MLN_RENDER_TARGET_KIND_WIN32_WINDOW:
+#if defined(_WIN64)
+      return true;
+#else
+      return false;
+#endif
+    case MLN_RENDER_TARGET_KIND_XLIB_WINDOW:
+    case MLN_RENDER_TARGET_KIND_WAYLAND_SURFACE:
+#if defined(__unix__) && !defined(__APPLE__) && !defined(__ANDROID__) && \
+  !defined(__OHOS__)
+      return true;
+#else
+      return false;
+#endif
+    case MLN_RENDER_TARGET_KIND_ANDROID_WINDOW:
+#if defined(__ANDROID__)
+      return true;
+#else
+      return false;
+#endif
+    case MLN_RENDER_TARGET_KIND_OHOS_WINDOW:
+#if defined(__OHOS__)
+      return true;
+#else
+      return false;
+#endif
+    case MLN_RENDER_TARGET_KIND_WEB_CANVAS:
+      return false;
+    default:
+      return false;
+  }
+}
+
 // The rows that every target checks before its kind's.
 static const mln_test_validation_case target_rows[] = {
   {"undersized target", undersized_target, MLN_STATUS_INVALID_ARGUMENT,
@@ -249,8 +295,8 @@ static const mln_test_validation_case target_rows[] = {
   {"unknown kind", unknown_kind, MLN_STATUS_INVALID_ARGUMENT, "kind"},
 };
 
-// Each attach checks every pointer and handle it reads, and each kind's
-// descriptor, before it reaches a device.
+// Each attach checks every pointer and handle it reads, and each built kind's
+// descriptor, before it reaches a device; unbuilt kinds fail with UNSUPPORTED.
 static void attach_rejects_malformed_targets(void) {
   mln_runtime runtime = mln_test_create_runtime();
   mln_map map = mln_test_create_target_map(runtime);
@@ -273,22 +319,33 @@ static void attach_rejects_malformed_targets(void) {
         sizeof(call), mln_test_submit_target_attach, NULL
       );
     }
-    mln_test_run_validation_table(
-      every_kind[index].rows, every_kind[index].row_count, &call, sizeof(call),
-      mln_test_submit_target_attach, NULL
-    );
-    mln_test_run_validation_table(
-      &every_kind[index].overflow, 1, &call, sizeof(call),
-      mln_test_submit_target_attach, NULL
-    );
+    if (kind_built(every_kind[index].kind)) {
+      mln_test_run_validation_table(
+        every_kind[index].rows, every_kind[index].row_count, &call,
+        sizeof(call), mln_test_submit_target_attach, NULL
+      );
+      mln_test_run_validation_table(
+        &every_kind[index].overflow, 1, &call, sizeof(call),
+        mln_test_submit_target_attach, NULL
+      );
+    } else {
+      static const mln_test_validation_case unsupported_row = {
+        "an unbuilt target kind", NULL, MLN_STATUS_UNSUPPORTED, NULL
+      };
+      mln_test_run_validation_table(
+        &unsupported_row, 1, &call, sizeof(call), mln_test_submit_target_attach,
+        NULL
+      );
+    }
   }
   mln_test_destroy_map(map);
   mln_test_destroy_runtime(runtime);
 }
 
-// set_target checks its target before the session, so each row gets its
-// edit's status from a disposed session. A well-formed window then reaches
-// the session, and an offscreen target is never a replacement.
+// set_target checks its target before the session, so each built kind's row
+// gets its edit's status from a disposed session. A well-formed window (or an
+// unbuilt kind) then reaches the session, and an offscreen target is never a
+// replacement.
 static void set_target_rejects_malformed_targets(void) {
   mln_runtime runtime = mln_test_create_runtime();
   mln_map map = mln_test_create_target_map(runtime);
@@ -311,10 +368,12 @@ static void set_target_rejects_malformed_targets(void) {
         sizeof(call), mln_test_submit_target_set_target, NULL
       );
     }
-    mln_test_run_validation_table(
-      every_kind[index].rows, every_kind[index].row_count, &call, sizeof(call),
-      mln_test_submit_target_set_target, NULL
-    );
+    if (kind_built(every_kind[index].kind)) {
+      mln_test_run_validation_table(
+        every_kind[index].rows, every_kind[index].row_count, &call,
+        sizeof(call), mln_test_submit_target_set_target, NULL
+      );
+    }
     const mln_test_validation_case well_formed =
       every_kind[index].kind == MLN_RENDER_TARGET_KIND_OFFSCREEN
         ? (

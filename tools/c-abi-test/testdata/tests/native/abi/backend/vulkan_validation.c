@@ -1,7 +1,6 @@
 // Vulkan rings and devices: what attach, set_target, and mln_gpu_device_wrap()
-// reject before they reach a device. Every build validates a Vulkan ring before
-// it reports that it carries no Vulkan backend, so these tables run on every
-// preset.
+// reject before they reach a device. Builds with Vulkan validate Vulkan rings
+// and descriptors; builds without Vulkan report MLN_STATUS_UNSUPPORTED.
 
 #include "support/attach_table.h"
 #include "support/host_graphics.h"
@@ -98,42 +97,69 @@ static void vulkan_attach_rejects_malformed_calls(void) {
   mln_test_target_call call =
     mln_test_target_call_default(map, MLN_RENDER_DRIVER_CORE_WORKER);
   describe_ring(&call);
-  static const mln_test_validation_case ring_rows[] = {
-    MLN_TEST_BORROWED_CASES(vulkan_borrowed_textures),
-    {"null image", ring_without_image, MLN_STATUS_INVALID_ARGUMENT,
-     "image and an image view"},
-    {"null image view", ring_without_image_view, MLN_STATUS_INVALID_ARGUMENT,
-     "image and an image view"},
-    {"zero format", ring_without_format, MLN_STATUS_INVALID_ARGUMENT,
-     "format and final_layout"},
-    {"zero final layout", ring_without_final_layout,
-     MLN_STATUS_INVALID_ARGUMENT, "format and final_layout"},
-    {"unknown owner", ring_with_unknown_owner, MLN_STATUS_INVALID_ARGUMENT,
-     "owner is invalid"},
-    {"a well-formed ring without a device", NULL, MLN_STATUS_UNSUPPORTED, NULL},
-  };
-  mln_test_run_attach_table(
-    mln_test_submit_target_attach, &call, ring_rows,
-    sizeof(ring_rows) / sizeof(ring_rows[0])
-  );
+  if (vulkan_build()) {
+    static const mln_test_validation_case ring_rows[] = {
+      MLN_TEST_BORROWED_CASES(vulkan_borrowed_textures),
+      {"null image", ring_without_image, MLN_STATUS_INVALID_ARGUMENT,
+       "image and an image view"},
+      {"null image view", ring_without_image_view, MLN_STATUS_INVALID_ARGUMENT,
+       "image and an image view"},
+      {"zero format", ring_without_format, MLN_STATUS_INVALID_ARGUMENT,
+       "format and final_layout"},
+      {"zero final layout", ring_without_final_layout,
+       MLN_STATUS_INVALID_ARGUMENT, "format and final_layout"},
+      {"unknown owner", ring_with_unknown_owner, MLN_STATUS_INVALID_ARGUMENT,
+       "owner is invalid"},
+      {"a well-formed ring without a device", NULL, MLN_STATUS_UNSUPPORTED,
+       NULL},
+    };
+    mln_test_run_attach_table(
+      mln_test_submit_target_attach, &call, ring_rows,
+      sizeof(ring_rows) / sizeof(ring_rows[0])
+    );
 
-  call.descriptor.target = (mln_render_target){
-    .size = sizeof(mln_render_target),
-    .kind = MLN_RENDER_TARGET_KIND_VULKAN_SURFACE,
-    .data.vulkan_surface = {
-      .logical_size = mln_test_target_size(), .surface = high_handle
-    },
-  };
-  static const mln_test_validation_case surface_rows[] = {
-    {"null surface", surface_without_surface, MLN_STATUS_INVALID_ARGUMENT,
-     "must not be null"},
-    {"a well-formed surface without a device", NULL, MLN_STATUS_UNSUPPORTED,
-     NULL},
-  };
-  mln_test_run_validation_table(
-    surface_rows, sizeof(surface_rows) / sizeof(surface_rows[0]), &call,
-    sizeof(call), mln_test_submit_target_attach, NULL
-  );
+    call.descriptor.target = (mln_render_target){
+      .size = sizeof(mln_render_target),
+      .kind = MLN_RENDER_TARGET_KIND_VULKAN_SURFACE,
+      .data.vulkan_surface = {
+        .logical_size = mln_test_target_size(), .surface = high_handle
+      },
+    };
+    static const mln_test_validation_case surface_rows[] = {
+      {"null surface", surface_without_surface, MLN_STATUS_INVALID_ARGUMENT,
+       "must not be null"},
+      {"a well-formed surface without a device", NULL, MLN_STATUS_UNSUPPORTED,
+       NULL},
+    };
+    mln_test_run_validation_table(
+      surface_rows, sizeof(surface_rows) / sizeof(surface_rows[0]), &call,
+      sizeof(call), mln_test_submit_target_attach, NULL
+    );
+  } else {
+    static const mln_test_validation_case unsupported_ring[] = {
+      {"a well-formed ring", NULL, MLN_STATUS_UNSUPPORTED, NULL},
+    };
+    mln_test_run_attach_table(
+      mln_test_submit_target_attach, &call, unsupported_ring,
+      sizeof(unsupported_ring) / sizeof(unsupported_ring[0])
+    );
+
+    call.descriptor.target = (mln_render_target){
+      .size = sizeof(mln_render_target),
+      .kind = MLN_RENDER_TARGET_KIND_VULKAN_SURFACE,
+      .data.vulkan_surface = {
+        .logical_size = mln_test_target_size(), .surface = high_handle
+      },
+    };
+    static const mln_test_validation_case unsupported_surface[] = {
+      {"a well-formed surface", NULL, MLN_STATUS_UNSUPPORTED, NULL},
+    };
+    mln_test_run_validation_table(
+      unsupported_surface,
+      sizeof(unsupported_surface) / sizeof(unsupported_surface[0]), &call,
+      sizeof(call), mln_test_submit_target_attach, NULL
+    );
+  }
 
   mln_test_destroy_map(map);
   mln_test_destroy_runtime(runtime);
@@ -148,16 +174,18 @@ static void vulkan_set_target_rejects_malformed_replacements(void) {
     mln_test_target_call_default(map, MLN_RENDER_DRIVER_CORE_WORKER);
   call.map = mln_test_create_disposed_map(runtime);
   describe_ring(&call);
-  static const mln_test_validation_case ring_rows[] = {
-    MLN_TEST_BORROWED_CASES(vulkan_borrowed_textures),
-    {"null image", ring_without_image, MLN_STATUS_INVALID_ARGUMENT, NULL},
-    {"null image view", ring_without_image_view, MLN_STATUS_INVALID_ARGUMENT,
-     NULL},
-  };
-  mln_test_run_set_target_table(
-    mln_test_submit_target_set_target, &call, ring_rows,
-    sizeof(ring_rows) / sizeof(ring_rows[0])
-  );
+  if (vulkan_build()) {
+    static const mln_test_validation_case ring_rows[] = {
+      MLN_TEST_BORROWED_CASES(vulkan_borrowed_textures),
+      {"null image", ring_without_image, MLN_STATUS_INVALID_ARGUMENT, NULL},
+      {"null image view", ring_without_image_view, MLN_STATUS_INVALID_ARGUMENT,
+       NULL},
+    };
+    mln_test_run_set_target_table(
+      mln_test_submit_target_set_target, &call, ring_rows,
+      sizeof(ring_rows) / sizeof(ring_rows[0])
+    );
+  }
 
 #if defined(MLN_FFI_TEST_BACKEND_VULKAN)
   mln_test_render_fixture fixture = {0};
@@ -205,21 +233,22 @@ static void wrap_vulkan_rejects_malformed_descriptors(void) {
   mln_gpu_device_descriptor edited = fake;
   edited.size = sizeof(mln_gpu_device_descriptor) - 1;
   MLN_TEST_INVALID(mln_gpu_device_wrap(&edited, &device, NULL));
-  edited = fake;
-  edited.data.vulkan.context.device = NULL;
-  MLN_TEST_INVALID(mln_gpu_device_wrap(&edited, &device, NULL));
-  edited = fake;
-  edited.data.vulkan.context.graphics_queue = NULL;
-  MLN_TEST_INVALID(mln_gpu_device_wrap(&edited, &device, NULL));
-  edited = fake;
-  edited.data.vulkan.queue_lock.lock = lock_nothing;
-  MLN_TEST_INVALID(mln_gpu_device_wrap(&edited, &device, NULL));
-  edited = fake;
-  edited.data.vulkan.queue_lock.release_user_data = lock_nothing;
-  MLN_TEST_INVALID(mln_gpu_device_wrap(&edited, &device, NULL));
   mln_gpu_device occupied = 1;
   MLN_TEST_INVALID(mln_gpu_device_wrap(&fake, &occupied, NULL));
-  if (!vulkan_build()) {
+  if (vulkan_build()) {
+    edited = fake;
+    edited.data.vulkan.context.device = NULL;
+    MLN_TEST_INVALID(mln_gpu_device_wrap(&edited, &device, NULL));
+    edited = fake;
+    edited.data.vulkan.context.graphics_queue = NULL;
+    MLN_TEST_INVALID(mln_gpu_device_wrap(&edited, &device, NULL));
+    edited = fake;
+    edited.data.vulkan.queue_lock.lock = lock_nothing;
+    MLN_TEST_INVALID(mln_gpu_device_wrap(&edited, &device, NULL));
+    edited = fake;
+    edited.data.vulkan.queue_lock.release_user_data = lock_nothing;
+    MLN_TEST_INVALID(mln_gpu_device_wrap(&edited, &device, NULL));
+  } else {
     MLN_TEST_STATUS(
       MLN_STATUS_UNSUPPORTED, mln_gpu_device_wrap(&fake, &device, NULL)
     );

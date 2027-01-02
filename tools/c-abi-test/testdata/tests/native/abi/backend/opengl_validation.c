@@ -1,8 +1,8 @@
 // OpenGL rings, surfaces, and devices: what attach, set_target, and
 // mln_gpu_device_wrap() reject before they reach a context, and which context
-// providers a build carries. Every build validates an OpenGL target before it
-// reports that it renders to none, so these tables run on every preset. The
-// contexts name the preset's provider, or EGL on a build without OpenGL.
+// providers a build carries. Builds with OpenGL validate OpenGL targets and
+// descriptors; builds without them report MLN_STATUS_UNSUPPORTED. The contexts
+// name the preset's provider, or EGL on a build without OpenGL.
 
 #include "support/attach_table.h"
 #include "support/host_graphics.h"
@@ -127,38 +127,69 @@ static void describe_webgl_ring(mln_test_target_call* call) {
   };
 }
 
+static bool opengl_build(void) {
+  return (mln_test_library_capabilities().render_backends &
+          MLN_RENDER_BACKEND_FLAG_OPEN_GL) != 0;
+}
+
 static void opengl_attach_rejects_malformed_calls(void) {
   mln_runtime runtime = mln_test_create_runtime();
   mln_map map = mln_test_create_target_map(runtime);
+  const bool has_gl = opengl_build();
+  const bool has_webgl =
+    (mln_test_library_capabilities().open_gl_context_providers &
+     MLN_OPEN_GL_CONTEXT_PROVIDER_FLAG_WEB_GL) != 0;
 
   mln_test_target_call call =
     mln_test_target_call_default(map, MLN_RENDER_DRIVER_CALLER_GRAPHICS_THREAD);
   describe_ring(&call);
-  static const mln_test_validation_case ring_rows[] = {
-    MLN_TEST_BORROWED_CASES(open_gl_borrowed_textures),
-    {"no texture", ring_without_texture, MLN_STATUS_INVALID_ARGUMENT, NULL},
-    {"zero target", ring_without_target, MLN_STATUS_INVALID_ARGUMENT,
-     "GL_TEXTURE_2D"},
-    {"a well-formed ring without a device", NULL, MLN_STATUS_UNSUPPORTED, NULL},
-  };
-  mln_test_run_attach_table(
-    mln_test_submit_target_attach, &call, ring_rows,
-    sizeof(ring_rows) / sizeof(ring_rows[0])
-  );
+  if (has_gl) {
+    static const mln_test_validation_case ring_rows[] = {
+      MLN_TEST_BORROWED_CASES(open_gl_borrowed_textures),
+      {"no texture", ring_without_texture, MLN_STATUS_INVALID_ARGUMENT, NULL},
+      {"zero target", ring_without_target, MLN_STATUS_INVALID_ARGUMENT,
+       "GL_TEXTURE_2D"},
+      {"a well-formed ring without a device", NULL, MLN_STATUS_UNSUPPORTED,
+       NULL},
+    };
+    mln_test_run_attach_table(
+      mln_test_submit_target_attach, &call, ring_rows,
+      sizeof(ring_rows) / sizeof(ring_rows[0])
+    );
+  } else {
+    static const mln_test_validation_case unsupported_ring[] = {
+      {"a well-formed ring", NULL, MLN_STATUS_UNSUPPORTED, NULL},
+    };
+    mln_test_run_attach_table(
+      mln_test_submit_target_attach, &call, unsupported_ring,
+      sizeof(unsupported_ring) / sizeof(unsupported_ring[0])
+    );
+  }
 
   describe_webgl_ring(&call);
-  static const mln_test_validation_case webgl_ring_rows[] = {
-    MLN_TEST_BORROWED_CASES(web_gl_borrowed_textures),
-    {"no texture", webgl_ring_without_texture, MLN_STATUS_INVALID_ARGUMENT,
-     NULL},
-    {"duplicate depth texture", webgl_ring_with_duplicate_depth_texture,
-     MLN_STATUS_INVALID_ARGUMENT, "distinct depth textures"},
-    {"a well-formed ring without a device", NULL, MLN_STATUS_UNSUPPORTED, NULL},
-  };
-  mln_test_run_attach_table(
-    mln_test_submit_target_attach, &call, webgl_ring_rows,
-    sizeof(webgl_ring_rows) / sizeof(webgl_ring_rows[0])
-  );
+  if (has_webgl) {
+    static const mln_test_validation_case webgl_ring_rows[] = {
+      MLN_TEST_BORROWED_CASES(web_gl_borrowed_textures),
+      {"no texture", webgl_ring_without_texture, MLN_STATUS_INVALID_ARGUMENT,
+       NULL},
+      {"duplicate depth texture", webgl_ring_with_duplicate_depth_texture,
+       MLN_STATUS_INVALID_ARGUMENT, "distinct depth textures"},
+      {"a well-formed ring without a device", NULL, MLN_STATUS_UNSUPPORTED,
+       NULL},
+    };
+    mln_test_run_attach_table(
+      mln_test_submit_target_attach, &call, webgl_ring_rows,
+      sizeof(webgl_ring_rows) / sizeof(webgl_ring_rows[0])
+    );
+  } else {
+    static const mln_test_validation_case unsupported_webgl[] = {
+      {"a well-formed webgl ring", NULL, MLN_STATUS_UNSUPPORTED, NULL},
+    };
+    mln_test_run_attach_table(
+      mln_test_submit_target_attach, &call, unsupported_webgl,
+      sizeof(unsupported_webgl) / sizeof(unsupported_webgl[0])
+    );
+  }
 
   call.descriptor.target = (mln_render_target){
     .size = sizeof(mln_render_target),
@@ -167,16 +198,27 @@ static void opengl_attach_rejects_malformed_calls(void) {
       .logical_size = mln_test_target_size(), .surface = MLN_TEST_FAKE_HANDLE
     },
   };
-  static const mln_test_validation_case surface_rows[] = {
-    {"null surface", surface_without_surface, MLN_STATUS_INVALID_ARGUMENT,
-     "must not be null"},
-    {"a well-formed surface without a device", NULL, MLN_STATUS_UNSUPPORTED,
-     NULL},
-  };
-  mln_test_run_validation_table(
-    surface_rows, sizeof(surface_rows) / sizeof(surface_rows[0]), &call,
-    sizeof(call), mln_test_submit_target_attach, NULL
-  );
+  if (has_gl) {
+    static const mln_test_validation_case surface_rows[] = {
+      {"null surface", surface_without_surface, MLN_STATUS_INVALID_ARGUMENT,
+       "must not be null"},
+      {"a well-formed surface without a device", NULL, MLN_STATUS_UNSUPPORTED,
+       NULL},
+    };
+    mln_test_run_validation_table(
+      surface_rows, sizeof(surface_rows) / sizeof(surface_rows[0]), &call,
+      sizeof(call), mln_test_submit_target_attach, NULL
+    );
+  } else {
+    static const mln_test_validation_case unsupported_surface[] = {
+      {"a well-formed surface", NULL, MLN_STATUS_UNSUPPORTED, NULL},
+    };
+    mln_test_run_validation_table(
+      unsupported_surface,
+      sizeof(unsupported_surface) / sizeof(unsupported_surface[0]), &call,
+      sizeof(call), mln_test_submit_target_attach, NULL
+    );
+  }
 
   mln_test_destroy_map(map);
   mln_test_destroy_runtime(runtime);
@@ -191,14 +233,16 @@ static void opengl_set_target_rejects_malformed_replacements(void) {
     mln_test_target_call_default(map, MLN_RENDER_DRIVER_CORE_WORKER);
   call.map = mln_test_create_disposed_map(runtime);
   describe_ring(&call);
-  static const mln_test_validation_case ring_rows[] = {
-    MLN_TEST_BORROWED_CASES(open_gl_borrowed_textures),
-    {"no texture", ring_without_texture, MLN_STATUS_INVALID_ARGUMENT, NULL},
-  };
-  mln_test_run_set_target_table(
-    mln_test_submit_target_set_target, &call, ring_rows,
-    sizeof(ring_rows) / sizeof(ring_rows[0])
-  );
+  if (opengl_build()) {
+    static const mln_test_validation_case ring_rows[] = {
+      MLN_TEST_BORROWED_CASES(open_gl_borrowed_textures),
+      {"no texture", ring_without_texture, MLN_STATUS_INVALID_ARGUMENT, NULL},
+    };
+    mln_test_run_set_target_table(
+      mln_test_submit_target_set_target, &call, ring_rows,
+      sizeof(ring_rows) / sizeof(ring_rows[0])
+    );
+  }
 
 #if defined(MLN_FFI_TEST_BACKEND_OPENGL)
   mln_test_render_fixture fixture = {0};
@@ -231,9 +275,11 @@ static mln_status wrap(const mln_gpu_device_descriptor* descriptor) {
   return status;
 }
 
-// mln_gpu_device_wrap() checks the OpenGL context's kind and handles before it
-// reaches the platform.
+// mln_gpu_device_wrap() checks the OpenGL context's kind and built provider
+// handles before it reaches the platform; unbuilt providers return UNSUPPORTED.
 static void wrap_open_gl_rejects_malformed_contexts(void) {
+  const uint32_t supported =
+    mln_test_library_capabilities().open_gl_context_providers;
   mln_gpu_device device = MLN_HANDLE_NULL;
   MLN_TEST_INVALID(mln_gpu_device_wrap(NULL, &device, NULL));
   const mln_gpu_device_descriptor fake = fake_context(PRESET_KIND);
@@ -243,18 +289,30 @@ static void wrap_open_gl_rejects_malformed_contexts(void) {
   MLN_TEST_INVALID(wrap(&edited));
   edited.kind = 0;
   MLN_TEST_INVALID(wrap(&edited));
+  const mln_status egl_status =
+    (supported & MLN_OPEN_GL_CONTEXT_PROVIDER_FLAG_EGL) != 0
+      ? MLN_STATUS_INVALID_ARGUMENT
+      : MLN_STATUS_UNSUPPORTED;
   edited = fake_context(MLN_GPU_DEVICE_KIND_EGL);
   edited.data.egl.share_context = NULL;
-  MLN_TEST_INVALID(wrap(&edited));
+  MLN_TEST_STATUS(egl_status, wrap(&edited));
   edited = fake_context(MLN_GPU_DEVICE_KIND_EGL);
   edited.data.egl.display = NULL;
-  MLN_TEST_INVALID(wrap(&edited));
+  MLN_TEST_STATUS(egl_status, wrap(&edited));
+  const mln_status wgl_status =
+    (supported & MLN_OPEN_GL_CONTEXT_PROVIDER_FLAG_WGL) != 0
+      ? MLN_STATUS_INVALID_ARGUMENT
+      : MLN_STATUS_UNSUPPORTED;
   edited = fake_context(MLN_GPU_DEVICE_KIND_WGL);
   edited.data.wgl.share_context = NULL;
-  MLN_TEST_INVALID(wrap(&edited));
+  MLN_TEST_STATUS(wgl_status, wrap(&edited));
+  const mln_status webgl_status =
+    (supported & MLN_OPEN_GL_CONTEXT_PROVIDER_FLAG_WEB_GL) != 0
+      ? MLN_STATUS_INVALID_ARGUMENT
+      : MLN_STATUS_UNSUPPORTED;
   edited = fake_context(MLN_GPU_DEVICE_KIND_WEB_GL);
   edited.data.web_gl.context = 0;
-  MLN_TEST_INVALID(wrap(&edited));
+  MLN_TEST_STATUS(webgl_status, wrap(&edited));
 }
 
 // A build carries its preset's provider, and can carry others beside it, as

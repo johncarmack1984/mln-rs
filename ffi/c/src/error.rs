@@ -30,6 +30,7 @@ pub(crate) fn error_status(error: &Error) -> mln_status {
 }
 
 /// Converts a graphics error into the shared core [`Error`].
+#[cfg(any(backend_metal, backend_vulkan, backend_d3d12, backend_gl, backend_webgl, backend_webgpu))]
 #[cold]
 pub(crate) fn from_gfx(error: mln_gfx::Error) -> Error {
     let kind = match error.kind() {

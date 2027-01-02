@@ -4,11 +4,13 @@
 use core::ffi::c_void;
 use std::sync::Arc;
 
+use ::mln_runtime::Device;
+#[cfg(backend_vulkan)]
+use ::mln_runtime::DmaBufFormat;
 #[cfg(backend_d3d12)]
 use ::mln_runtime::ExportKind;
 #[cfg(any(backend_vulkan, backend_d3d12))]
 use ::mln_runtime::ExportedImage;
-use ::mln_runtime::{Device, DmaBufFormat};
 use mln_style::bitmap::PremultipliedImage;
 use mln_style::error::ErrorKind;
 
@@ -16,23 +18,19 @@ use crate::abi::{self, Fields};
 use crate::completion::CompletionValue;
 use crate::error::Error;
 use crate::generated::abi::KNOWN_GPU_TEXTURE_OPTION_FIELDS;
-#[cfg(any(
-    backend_metal,
-    backend_vulkan,
-    backend_d3d12,
-    backend_gl,
-    backend_webgl,
-    all(target_family = "wasm", feature = "webgpu")
-))]
+#[cfg(any(backend_metal, backend_vulkan, backend_d3d12, backend_gl, backend_webgl, backend_webgpu))]
 use crate::generated::types;
+#[cfg(backend_vulkan)]
 use crate::generated::types::{
     MLN_GPU_TEXTURE_EXPORT_KIND_ANDROID_HARDWARE_BUFFER, MLN_GPU_TEXTURE_EXPORT_KIND_DMA_BUF,
+    MLN_GPU_TEXTURE_EXPORT_KIND_OPAQUE_FD, mln_dma_buf_plane,
+};
+use crate::generated::types::{
     MLN_GPU_TEXTURE_EXPORT_KIND_DXGI_SHARED_HANDLE, MLN_GPU_TEXTURE_EXPORT_KIND_IO_SURFACE,
-    MLN_GPU_TEXTURE_EXPORT_KIND_NONE, MLN_GPU_TEXTURE_EXPORT_KIND_OPAQUE_FD, MLN_GPU_TEXTURE_KIND_DXGI_SHARED_TEXTURE,
-    MLN_GPU_TEXTURE_KIND_METAL, MLN_GPU_TEXTURE_OPTION_EXPORT, mln_buffer_view, mln_completion, mln_diagnostic,
-    mln_dma_buf_plane, mln_gpu_device, mln_gpu_texture, mln_gpu_texture_data, mln_gpu_texture_info,
-    mln_gpu_texture_kind, mln_gpu_texture_options, mln_map, mln_status, mln_texture_image_info,
-    mln_texture_readback_result,
+    MLN_GPU_TEXTURE_EXPORT_KIND_NONE, MLN_GPU_TEXTURE_KIND_DXGI_SHARED_TEXTURE, MLN_GPU_TEXTURE_KIND_METAL,
+    MLN_GPU_TEXTURE_OPTION_EXPORT, mln_buffer_view, mln_completion, mln_diagnostic, mln_gpu_device, mln_gpu_texture,
+    mln_gpu_texture_data, mln_gpu_texture_info, mln_gpu_texture_kind, mln_gpu_texture_options, mln_map, mln_status,
+    mln_texture_image_info, mln_texture_readback_result,
 };
 use crate::handles::{self, HandleKind, HandleTable};
 use crate::{gpu_device, map};
@@ -94,7 +92,7 @@ unsafe impl Sync for SendIoSurface {}
 /// An engine-allocated writable RGBA8 2D GPU texture (`mln_gpu_texture`).
 pub(crate) struct GpuTextureObject {
     pub(crate) inner: GpuTextureInner,
-    #[cfg_attr(not(backend_vulkan), expect(dead_code, reason = "only Vulkan dmabuf exports populate planes"))]
+    #[cfg(backend_vulkan)]
     dma_buf_planes: Vec<mln_dma_buf_plane>,
 }
 
@@ -109,7 +107,7 @@ pub(crate) enum GpuTextureInner {
     Gl(mln_gl::AllocatedTexture),
     #[cfg(backend_webgl)]
     WebGl { texture: mln_gl::AllocatedWebTexture, web_object: crate::web::OwnedWebObject },
-    #[cfg(all(target_family = "wasm", feature = "webgpu"))]
+    #[cfg(backend_webgpu)]
     WebGpu { device: mln_webgpu::Device, image: mln_webgpu::WebGpuImage, web_object: crate::web::OwnedWebObject },
 }
 
@@ -125,16 +123,19 @@ pub(crate) fn dispose(texture: mln_gpu_texture) -> Result<(), Error> {
 
 enum TextureExport {
     None,
+    #[cfg(backend_metal)]
     IoSurface,
+    #[cfg(backend_vulkan)]
     AndroidHardwareBuffer {
-        #[cfg_attr(not(backend_vulkan), expect(dead_code, reason = "only Vulkan allocates AHB exports"))]
         usage: u64,
     },
+    #[cfg(backend_vulkan)]
     DmaBuf {
-        #[cfg_attr(not(backend_vulkan), expect(dead_code, reason = "only Vulkan allocates dmabuf exports"))]
         formats: Vec<DmaBufFormat>,
     },
+    #[cfg(backend_vulkan)]
     OpaqueFd,
+    #[cfg(backend_d3d12)]
     DxgiSharedHandle,
 }
 
@@ -156,12 +157,15 @@ unsafe fn parse_options(options: *const mln_gpu_texture_options) -> Result<Textu
     };
     match export_mode.kind {
         MLN_GPU_TEXTURE_EXPORT_KIND_NONE => Ok(TextureExport::None),
+        #[cfg(backend_metal)]
         MLN_GPU_TEXTURE_EXPORT_KIND_IO_SURFACE => Ok(TextureExport::IoSurface),
+        #[cfg(backend_vulkan)]
         MLN_GPU_TEXTURE_EXPORT_KIND_ANDROID_HARDWARE_BUFFER => {
             // SAFETY: `kind == ANDROID_HARDWARE_BUFFER`.
             let usage = unsafe { export_mode.data.android_hardware_buffer.usage };
             Ok(TextureExport::AndroidHardwareBuffer { usage })
         }
+        #[cfg(backend_vulkan)]
         MLN_GPU_TEXTURE_EXPORT_KIND_DMA_BUF => {
             // SAFETY: `kind == DMA_BUF`.
             let dma = unsafe { export_mode.data.dma_buf };
@@ -178,8 +182,13 @@ unsafe fn parse_options(options: *const mln_gpu_texture_options) -> Result<Textu
             };
             Ok(TextureExport::DmaBuf { formats })
         }
+        #[cfg(backend_vulkan)]
         MLN_GPU_TEXTURE_EXPORT_KIND_OPAQUE_FD => Ok(TextureExport::OpaqueFd),
+        #[cfg(backend_d3d12)]
         MLN_GPU_TEXTURE_EXPORT_KIND_DXGI_SHARED_HANDLE => Ok(TextureExport::DxgiSharedHandle),
+        MLN_GPU_TEXTURE_EXPORT_KIND_IO_SURFACE..=MLN_GPU_TEXTURE_EXPORT_KIND_DXGI_SHARED_HANDLE => {
+            Err(Error::new(ErrorKind::Unsupported, "this texture export kind is not supported by this build"))
+        }
         _ => Err(Error::invalid_argument("mln_gpu_texture_options.export_mode.kind is invalid")),
     }
 }
@@ -197,6 +206,7 @@ fn allocate_on_device(device: &Device, size: mln_gfx::Size, export: TextureExpor
                         .map_err(crate::error::from_gfx)?;
                     (image, Some(SendIoSurface(surface)))
                 }
+                #[cfg(any(backend_vulkan, backend_d3d12))]
                 _ => {
                     return Err(Error::new(
                         ErrorKind::Unsupported,
@@ -204,7 +214,11 @@ fn allocate_on_device(device: &Device, size: mln_gfx::Size, export: TextureExpor
                     ));
                 }
             };
-            Ok(GpuTextureObject { inner: GpuTextureInner::Metal { image, surface }, dma_buf_planes: Vec::new() })
+            Ok(GpuTextureObject {
+                inner: GpuTextureInner::Metal { image, surface },
+                #[cfg(backend_vulkan)]
+                dma_buf_planes: Vec::new(),
+            })
         }
         #[cfg(backend_vulkan)]
         Device::Vulkan(vulkan) => {
@@ -215,6 +229,7 @@ fn allocate_on_device(device: &Device, size: mln_gfx::Size, export: TextureExpor
                 TextureExport::AndroidHardwareBuffer { usage } => {
                     Some(mln_vulkan::VulkanExport::AndroidHardwareBuffer { usage: *usage })
                 }
+                #[cfg(any(backend_metal, backend_d3d12))]
                 _ => {
                     return Err(Error::new(
                         ErrorKind::Unsupported,
@@ -238,6 +253,7 @@ fn allocate_on_device(device: &Device, size: mln_gfx::Size, export: TextureExpor
             let d3d_export = match export {
                 TextureExport::None => None,
                 TextureExport::DxgiSharedHandle => Some(ExportKind::DxgiSharedHandle),
+                #[cfg(any(backend_metal, backend_vulkan))]
                 _ => {
                     return Err(Error::new(
                         ErrorKind::Unsupported,
@@ -247,7 +263,11 @@ fn allocate_on_device(device: &Device, size: mln_gfx::Size, export: TextureExpor
             };
             let allocated =
                 mln_d3d12::AllocatedImage::allocate(d3d12, size, d3d_export).map_err(crate::error::from_gfx)?;
-            Ok(GpuTextureObject { inner: GpuTextureInner::D3d12(allocated), dma_buf_planes: Vec::new() })
+            Ok(GpuTextureObject {
+                inner: GpuTextureInner::D3d12(allocated),
+                #[cfg(backend_vulkan)]
+                dma_buf_planes: Vec::new(),
+            })
         }
         #[cfg(backend_gl)]
         Device::Gl(gl) => {
@@ -255,13 +275,15 @@ fn allocate_on_device(device: &Device, size: mln_gfx::Size, export: TextureExpor
                 return Err(Error::new(ErrorKind::Unsupported, "OpenGL dynamic textures do not support export"));
             }
             let allocated = gl.allocate_texture(size).map_err(crate::error::from_gfx)?;
-            Ok(GpuTextureObject { inner: GpuTextureInner::Gl(allocated), dma_buf_planes: Vec::new() })
+            Ok(GpuTextureObject {
+                inner: GpuTextureInner::Gl(allocated),
+                #[cfg(backend_vulkan)]
+                dma_buf_planes: Vec::new(),
+            })
         }
         #[cfg(backend_webgl)]
         Device::WebGl { wrapped, .. } => {
-            if !matches!(export, TextureExport::None) {
-                return Err(Error::new(ErrorKind::Unsupported, "WebGL dynamic textures do not support export"));
-            }
+            let TextureExport::None = export;
             let Some(webgl) = wrapped else {
                 return Err(Error::new(
                     ErrorKind::Unsupported,
@@ -270,19 +292,14 @@ fn allocate_on_device(device: &Device, size: mln_gfx::Size, export: TextureExpor
             };
             let texture = webgl.allocate_texture(size).map_err(crate::error::from_gfx)?;
             let web_object = crate::web::OwnedWebObject::new(texture.texture().raw().clone().into());
-            Ok(GpuTextureObject { inner: GpuTextureInner::WebGl { texture, web_object }, dma_buf_planes: Vec::new() })
+            Ok(GpuTextureObject { inner: GpuTextureInner::WebGl { texture, web_object } })
         }
-        #[cfg(all(target_family = "wasm", feature = "webgpu"))]
+        #[cfg(backend_webgpu)]
         Device::WebGpu(webgpu) => {
-            if !matches!(export, TextureExport::None) {
-                return Err(Error::new(ErrorKind::Unsupported, "WebGPU dynamic textures do not support export"));
-            }
+            let TextureExport::None = export;
             let image = mln_webgpu::WebGpuImage::allocate(webgpu, size).map_err(crate::error::from_gfx)?;
             let web_object = crate::web::OwnedWebObject::new(image.texture());
-            Ok(GpuTextureObject {
-                inner: GpuTextureInner::WebGpu { device: webgpu.clone(), image, web_object },
-                dma_buf_planes: Vec::new(),
-            })
+            Ok(GpuTextureObject { inner: GpuTextureInner::WebGpu { device: webgpu.clone(), image, web_object } })
         }
         _ => {
             let _ = (size, export);
@@ -324,26 +341,12 @@ fn unsupported_kind() -> Error {
     Error::new(ErrorKind::Unsupported, "the texture has no backing of this kind")
 }
 
-#[cfg(not(any(
-    backend_metal,
-    backend_vulkan,
-    backend_d3d12,
-    backend_gl,
-    backend_webgl,
-    all(target_family = "wasm", feature = "webgpu")
-)))]
+#[cfg(not(any(backend_metal, backend_vulkan, backend_d3d12, backend_gl, backend_webgl, backend_webgpu)))]
 fn texture_info_data(_object: &GpuTextureObject, _kind: mln_gpu_texture_kind) -> Result<mln_gpu_texture_data, Error> {
     Err(unsupported_kind())
 }
 
-#[cfg(any(
-    backend_metal,
-    backend_vulkan,
-    backend_d3d12,
-    backend_gl,
-    backend_webgl,
-    all(target_family = "wasm", feature = "webgpu")
-))]
+#[cfg(any(backend_metal, backend_vulkan, backend_d3d12, backend_gl, backend_webgl, backend_webgpu))]
 fn texture_info_data(object: &GpuTextureObject, kind: mln_gpu_texture_kind) -> Result<mln_gpu_texture_data, Error> {
     // SAFETY: zeros are a valid value of each union variant.
     let mut data: mln_gpu_texture_data = unsafe { core::mem::zeroed() };
@@ -439,7 +442,7 @@ fn texture_info_data(object: &GpuTextureObject, kind: mln_gpu_texture_kind) -> R
             data.web_gl = types::mln_web_gl_gpu_texture { texture: web_object.handle() };
             Ok(data)
         }
-        #[cfg(all(target_family = "wasm", feature = "webgpu"))]
+        #[cfg(backend_webgpu)]
         (GpuTextureInner::WebGpu { web_object, .. }, types::MLN_GPU_TEXTURE_KIND_WEB_GPU) => {
             data.web_gpu = types::mln_web_gpu_gpu_texture { texture: web_object.handle() };
             Ok(data)
