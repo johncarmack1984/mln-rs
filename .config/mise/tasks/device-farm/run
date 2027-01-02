@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 #MISE description="Run the tests on AWS Device Farm's phones with your AWS credentials (tools/device-farm)"
-#USAGE arg "<platform>" help="The phones' platform, a target of .config/device-farm.toml" {
-#USAGE   choices "android" "ios"
+#USAGE arg "<platform>" help="The fleet in .config/device-farm.toml" {
+#USAGE   choices "android" "android-extended" "ios"
 #USAGE }
-#USAGE flag "--package <dir>" help="The test package that device-farm:package built (default: target/device-farm/<platform>)"
+#USAGE flag "--package <dir>" help="The test package that device-farm:package built (both Android fleets default to target/device-farm/android)"
 #USAGE flag "--results <dir>" default="target/device-farm/results" help="Where to download each phone's output and artifacts"
 # Waits for the run, which an interruption stops, and exits 0 when it passed.
 set -euo pipefail
 export AWS_REGION=us-west-2 AWS_PAGER=
 
-package=${usage_package:-target/device-farm/$usage_platform}
+package=${usage_package:-target/device-farm/${usage_platform%-extended}}
 run=$(tools/device-farm/schedule.sh "$usage_platform" "$package" "mln-rs local $(git rev-parse --short HEAD)")
 echo "Scheduled $run"
 trap 'aws devicefarm stop-run --arn "$run" > /dev/null; exit 1' INT TERM

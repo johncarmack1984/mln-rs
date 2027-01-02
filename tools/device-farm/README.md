@@ -85,6 +85,19 @@ Device Farm project, reads `.config/device-farm.toml` and the test specs from
   Re-run button on the check run runs the package again.
 - It passes a pull request's check runs as not needed.
 
+### Extended Android fleet
+
+To run the same Android package on the Galaxy A51 (Mali-G72, Android 13), Pixel
+4a (Adreno 618, Android 11) and Pixel 10 (PowerVR, Android 16), select
+`extended_android` when starting `ci` manually or run
+
+```sh
+gh workflow run ci.yml --ref <branch> -f extended_android=true
+```
+
+This overrides `units` and selects only those three phones. The App reports the
+run under `device-test / android-extended`.
+
 ### On a pull request
 
 To run a pull request's branch on the phones before it merges, such as to check
@@ -113,7 +126,10 @@ mise -E target-android run device-farm:package android
 mise run device-farm:run android
 ```
 
-and iOS's on a Mac with Xcode:
+For the extended fleet, use `mise run device-farm:run android-extended` with the
+same package.
+
+For iOS on a Mac with Xcode:
 
 ```sh
 mise run device-farm:package ios

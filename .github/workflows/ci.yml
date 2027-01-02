@@ -11,6 +11,10 @@ on:
   workflow_dispatch:
     # tools/ci/plan.py reads the inputs from the event payload.
     inputs:
+      extended_android:
+        description: Run the extended Android fleet only (overrides units)
+        type: boolean
+        default: false
       # arbitre ignore=unused-workflow-input
       units:
         description: JSON array of coverage units to run (empty runs all)
@@ -24,7 +28,8 @@ on:
 
 concurrency:
   group:
-    ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+    ${{ github.workflow }}-${{ github.event.pull_request.number ||
+    inputs.extended_android && 'android-extended' || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -43,8 +48,8 @@ env:
 jobs:
   # Rubberstamp plans which coverage units a pull request needs, per
   # .config/rubberstamp.yml, and tools/ci/plan.py selects their jobs from
-  # tools/ci/jobs.json. Pushes to main and manual runs without `inputs.units`
-  # run every unit.
+  # tools/ci/jobs.json. Pushes to main and manual runs with the default
+  # inputs run every unit.
   plan:
     name: plan
     runs-on: blacksmith-2vcpu-ubuntu-2604
@@ -525,7 +530,9 @@ jobs:
     if:
       ${{ github.event.pull_request.state != 'closed' &&
       contains(fromJSON(needs.plan.outputs.jobs), 'prepare-device-tests') }}
-    name: prepare-${{ matrix.platform }}-device-tests
+    name:
+      prepare-${{ inputs.extended_android && 'android-extended' ||
+      matrix.platform }}-device-tests
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.prepare-device-tests) }}
@@ -548,7 +555,9 @@ jobs:
       - name: Upload the package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ matrix.platform }}-device-tests
+          name:
+            ${{ inputs.extended_android && 'android-extended' || matrix.platform
+            }}-device-tests
           path: target/device-farm/${{ matrix.platform }}
           retention-days: 3
           # The package's archives are compressed already.

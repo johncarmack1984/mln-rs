@@ -26,6 +26,21 @@ devices = [
   "arn:aws:devicefarm:us-west-2::device:092D78E7B4694568812D5FF0711CD346", # Samsung Galaxy S25
 ]
 
+# Manual dispatch only. The same Android package runs on three other GPUs.
+[targets.android-extended]
+trigger_job = "prepare-android-extended-device-tests"
+artifact_name = "android-extended-device-tests"
+check_name = "device-test / android-extended"
+test_type = "APPIUM_WEB_NODE"
+package_filename = "tests.zip"
+test_spec_path = "tools/device-farm/android/test-spec.yml"
+job_timeout_minutes = 60
+devices = [
+  "arn:aws:devicefarm:us-west-2::device:FE809921D72C48798B9F7DEFF547F79C", # Samsung A51, Android 13
+  "arn:aws:devicefarm:us-west-2::device:BC43DC9386D040D79D3802CF8AA00A96", # Google Pixel 4a, Android 11
+  "arn:aws:devicefarm:us-west-2::device:876125E44C784FCD9A31D40F1E37E11F", # Google Pixel 10, Android 16
+]
+
 # An app test: Device Farm signs the app and installs it, and the test spec
 # launches it over devicectl.
 [targets.ios]

@@ -116,14 +116,20 @@ def outputs(rows: list[dict], secrets: bool) -> dict:
 def main() -> None:
     event_name = os.environ["GITHUB_EVENT_NAME"]
     event = json.loads(pathlib.Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
-    units = planned_units(
-        event_name,
-        event,
-        os.environ.get("RUBBERSTAMP_ALL", ""),
-        os.environ.get("RUBBERSTAMP_UNITS", "[]"),
-    )
+    if event_name == "workflow_dispatch" and (
+        event.get("inputs", {}).get("extended_android") == "true"
+    ):
+        units = ["android-device-farm"]
+        secrets = False
+    else:
+        units = planned_units(
+            event_name,
+            event,
+            os.environ.get("RUBBERSTAMP_ALL", ""),
+            os.environ.get("RUBBERSTAMP_UNITS", "[]"),
+        )
+        secrets = secrets_available(event_name, event, os.environ["GITHUB_REPOSITORY"])
     rows = selected(units)
-    secrets = secrets_available(event_name, event, os.environ["GITHUB_REPOSITORY"])
     with pathlib.Path(os.environ["GITHUB_OUTPUT"]).open("a") as output:
         for key, value in outputs(rows, secrets).items():
             if isinstance(value, bool):

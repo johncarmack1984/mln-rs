@@ -394,6 +394,20 @@ class PlanCommandTest(unittest.TestCase):
         self.assertEqual(json.loads(parsed["target"]), {"include": []})
         self.assertIn("Jobs: commits, lint, web", summary)
 
+    def test_extended_android_only_builds_the_android_package(self) -> None:
+        plan, _ = self.run_plan(
+            event_name="workflow_dispatch",
+            event_payload={
+                "inputs": {"extended_android": "true", "units": '["ios-device-farm"]'}
+            },
+        )
+        self.assertEqual(
+            json.loads(plan["jobs"]), ["commits", "lint", "prepare-device-tests"]
+        )
+        self.assertEqual(plan["secrets"], "false")
+        phones = json.loads(plan["prepare-device-tests"])["include"]
+        self.assertEqual([row["platform"] for row in phones], ["android"])
+
     def test_workflow_dispatch_units_override(self) -> None:
         parsed, summary = self.run_plan(
             event_name="workflow_dispatch",
