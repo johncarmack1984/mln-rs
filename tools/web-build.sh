@@ -44,7 +44,8 @@
 # made the module bigger after brotli and slower to start. wasm-opt also sorts
 # the functions by name, which puts the instances of a generic function and
 # the functions of a type or module side by side, where a compressor finds
-# what they share. The flags go to wasm-opt: `--strip-debug` to ship, or `-g`
+# what they share. WEB_OPT_FLAGS explains the other flags that are there for
+# the compressor. The flags go to wasm-opt: `--strip-debug` to ship, or `-g`
 # to keep the function names.
 
 web_build() {
@@ -119,6 +120,19 @@ web_build() {
 
 # Release wasm-opt flags shared by every browser module (`web_bind`).
 #
+# Some make the module smaller only once it is compressed, as a server sends it:
+#
+# - `--dealign` gives loads and stores the same alignment hint. Browsers
+#   validate the hint but generate the same code for any value on x86 and ARM.
+#   The pass leaves atomics, whose alignment is fixed, and SIMD lane accesses.
+#   It comes before `-Oz` so that code differing only in its hints merges.
+# - `--flatten --rereloop` rebuilds each function's control flow from its
+#   basic blocks, so similar code nests alike. `-Oz` then cleans up the locals
+#   that flattening adds, so the two have to come before it.
+# - `--skip-pass=local-cse` leaves repeated expressions repeated, which a
+#   compressor encodes better than the locals that would hold their values.
+#   Browsers' optimizing compilers eliminate common subexpressions themselves.
+#
 # `--skip-pass=merge-similar-functions` avoids a WebKit JavaScriptCore ARM64
 # Wasm JIT bug: `merge-similar-functions` merges monomorphized `dyn Any`
 # downcasts (such as `mln_wire::part_mut::<Table<K>>` and `Any::downcast_ref`)
@@ -126,10 +140,14 @@ web_build() {
 # `call_indirect`, and JSC zeroes the upper 64 bits of that `v128` parameter
 # after tier-up, causing `TypeId` checks to fail silently.
 WEB_OPT_FLAGS=(
+    --dealign
+    --flatten
+    --rereloop
     -Oz
     --converge
     --one-caller-inline-max-function-size=20
     --skip-pass=merge-similar-functions
+    --skip-pass=local-cse
     --zero-filled-memory
     --low-memory-unused
     --reorder-functions-by-name
