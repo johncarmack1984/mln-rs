@@ -24,7 +24,7 @@ use crate::layer::bucket::{ErasedBucket, Stored};
 use crate::layer::bucket_parameters::BucketParameters;
 use crate::layer::dynamic::DynamicLayerType;
 use crate::layer::layout::{BuildCx, Layout, LayoutCx, LayoutParameters, layers_by_id};
-use crate::layer::render_layer::{Hosted, Layer, RenderLayer};
+use crate::layer::render_layer::{Layer, RenderLayer, boxed_render_layer};
 use crate::layer::tile_input::input::Find;
 use crate::layer::tile_layout::{Built, Resolved};
 use crate::render::pass::Passes;
@@ -280,7 +280,7 @@ impl<L: Layer> ErasedLayerType for LayerEntry<L> {
     }
 
     fn create_render_layer(&self, style: &Arc<LayerStyle>) -> Option<Box<dyn RenderLayer>> {
-        self.is_of(style).then(|| Hosted::<L>::boxed(Arc::clone(style)))
+        self.is_of(style).then(|| boxed_render_layer::<L>(Arc::clone(style)))
     }
 
     fn needs_resources(&self, group: &[Arc<EvaluatedLayer>]) -> bool {

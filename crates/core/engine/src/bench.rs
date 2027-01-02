@@ -27,7 +27,7 @@ use crate::draw::identity::SimpleIdentity;
 use crate::image::image_store::ImageMap;
 use crate::layer::bucket::{Bucket, ErasedBucket, LayerFeatureStates};
 use crate::layer::layer_type::EvaluatedLayer;
-use crate::layer::render_layer::{Hosted, Layer, RenderLayer};
+use crate::layer::render_layer::{Layer, boxed_render_layer};
 use crate::layer::tile_layout::{Dependencies, LayoutParams, Resolved};
 use crate::map::MapMode;
 pub use crate::placement::PlacingLayers;
@@ -321,10 +321,9 @@ pub fn render_tiles(ids: impl IntoIterator<Item = OverscaledTileID>, view: &View
 /// renderer evaluates them.
 #[must_use]
 pub fn evaluate<L: Layer>(style: Arc<LayerStyle>, parameters: &PropertyEvaluationParameters) -> Arc<EvaluatedLayer> {
-    let mut render_layer = Hosted::<L>::new(style);
+    let mut render_layer = boxed_render_layer::<L>(style);
     render_layer.evaluate(parameters);
-    let (_, values) = render_layer.layer_mut();
-    Arc::clone(&values.evaluated)
+    Arc::clone(&render_layer.base().evaluated_properties)
 }
 
 /// The copies of buckets that benchmarks' layers place, kept where a tile

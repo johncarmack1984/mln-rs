@@ -326,6 +326,11 @@ impl Layer for RenderRasterLayer {
     type Tile = ImageDraw;
     const TERRAIN: OnTerrain = OnTerrain::Drapes;
     const RETAIN_DRAWS: bool = true;
+    const CHECKS_KEEPS: bool = false;
+
+    fn wants_update(&self, _values: &LayerValues) -> bool {
+        false
+    }
 
     fn new(_values: &LayerValues) -> Self {
         RenderRasterLayer { geometry: MaskedTileGeometry::new(), parent_textures: HashMap::default() }

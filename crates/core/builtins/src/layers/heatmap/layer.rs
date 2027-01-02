@@ -295,6 +295,11 @@ impl Layer for RenderHeatmapLayer {
     type Style = Heatmap;
     type Input = Features<HeatmapLayout>;
     type Tile = HeatmapTile;
+    const CHECKS_KEEPS: bool = false;
+
+    fn wants_update(&self, _values: &LayerValues) -> bool {
+        false
+    }
 
     const TERRAIN: OnTerrain = OnTerrain::Stands(GroundDepth::Fog);
 

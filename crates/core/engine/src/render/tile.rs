@@ -18,15 +18,15 @@ use crate::camera::{ProjectionData, View};
 use crate::draw::LayerFrame;
 use crate::draw::identity::SimpleIdentity;
 use crate::draw::projection::{TileTransform, tile_projection_ubo};
-use crate::layer::layer_drawing::MadeFrom;
 use crate::layer::render_layer::Layer;
-use crate::layer::tile_input::TileData;
 use crate::layer::tile_input::input::Find;
+use crate::layer::tile_input::{RasterTile, TileData};
 use crate::render::paint_parameters::TransformParameters;
 use crate::render::pass::{Pass, Passes};
 use crate::source::render_image_source::ImageTile;
 use crate::tile::{DataTileID, OverscaledTileID, UnwrappedTileID};
-use crate::tile_store::contents::Contents;
+use crate::tile_store::contents::{Contents, GeometryContents};
+use crate::tile_store::dem::DemContents;
 use crate::tile_store::tile::Tile;
 use crate::tile_store::tile_mask::TileMask;
 
@@ -364,49 +364,45 @@ impl<T: Layer> Clone for FrameTile<'_, T> {
 
 impl<T: Layer> Copy for FrameTile<'_, T> {}
 
+/// Compact non-generic tile data carried by [`RawFrameTile`].
+#[derive(Clone, Copy)]
+pub(crate) enum RawTileData<'a> {
+    None,
+    Geometry { contents: &'a GeometryContents, index: usize },
+    Raster(RasterTile<'a>),
+    Dem(&'a DemContents),
+}
+
+/// Non-generic fade info resolved on demand only for fading tiles.
+#[derive(Clone, Copy)]
+pub(crate) struct RawTileFade<'a> {
+    pub(crate) parent: Option<(OverscaledTileID, RawTileData<'a>)>,
+    pub(crate) elapsed: Duration,
+    pub(crate) fade_in: bool,
+}
+
+/// Compact non-generic frame tile view shared across built-in layer types so
+/// [`FrameSourceTiles`](crate::layer::render_layer::FrameSourceTiles) and
+/// [`LayerExecutor`](crate::layer::render_layer::LayerExecutor) compile once.
+#[derive(Clone, Copy)]
+pub(crate) struct RawFrameTile<'a> {
+    pub(crate) tile: &'a RenderTile,
+    pub(crate) wrap: i16,
+    pub(crate) data: RawTileData<'a>,
+}
+
 impl<'a, T: Layer> FrameTile<'a, T> {
-    /// The tile `tile` holding nothing for the layer, without fade.
+    /// Materializes a typed [`FrameTile`] from a non-generic [`RawFrameTile`].
+    #[inline]
     #[must_use]
-    pub(crate) fn empty(tile: &'a RenderTile) -> Self {
-        FrameTile { tile, wrap: tile.id.wrap, data: None, fade: None }
-    }
-
-    /// The tile `tile`, which shows `content`, as the layer `layer_id`
-    /// sees it, and where it found what the tile holds for the layer.
-    #[must_use]
-    pub(crate) fn find(
-        tile: &'a RenderTile,
-        content: Option<TileContent<'a>>,
-        layer_id: &str,
-    ) -> (Self, Option<ViewPlace>) {
-        let found = content.and_then(|content| <T::Input as Find>::find(content, layer_id));
-        let frame_tile = FrameTile { tile, wrap: tile.id.wrap, data: found.map(|(data, _)| data), fade: None };
-        (frame_tile, found.map(|(_, place)| place))
-    }
-
-    /// The tile `tile`, which shows `content`, as the layer `layer_id`
-    /// sees it, with what it holds for the layer at `view` in `content`,
-    /// where [`find`](Self::find) found it.
-    #[must_use]
-    pub(crate) fn at(
-        tile: &'a RenderTile,
-        content: Option<TileContent<'a>>,
-        layer_id: &str,
-        view: Option<ViewPlace>,
-    ) -> Self {
-        let data = content.zip(view).and_then(|(content, place)| <T::Input as Find>::at(content, place));
-        debug_assert_eq!(data.is_some(), view.is_some(), "a tile's contents changed since the frame's update");
-        debug_assert!(
-            data.is_none_or(|data| <T::Input as Find>::is_for(data, layer_id)),
-            "a layer found at another's place"
-        );
-        FrameTile { tile, wrap: tile.id.wrap, data, fade: None }
-    }
-
-    /// The tile, which fades as `fade` says.
-    #[must_use]
-    pub(crate) fn with_fade(self, fade: Option<TileFade<'a, T>>) -> Self {
-        FrameTile { fade, ..self }
+    pub(crate) fn from_raw(raw: RawFrameTile<'a>, fade: Option<RawTileFade<'a>>) -> Self {
+        let data = <T::Input as Find>::from_raw(raw.data);
+        let fade = fade.map(|fade| {
+            let parent =
+                fade.parent.and_then(|(id, parent_data)| Some((id, <T::Input as Find>::from_raw(parent_data)?)));
+            TileFade::new(parent, fade.elapsed, fade.fade_in)
+        });
+        FrameTile { tile: raw.tile, wrap: raw.wrap, data, fade }
     }
 
     /// How the tile fades in the map's frame, while it does; never in a
@@ -414,18 +410,6 @@ impl<'a, T: Layer> FrameTile<'a, T> {
     #[must_use]
     pub fn fade(self) -> Option<TileFade<'a, T>> {
         self.fade
-    }
-
-    /// The tile, drawn in the world copy `wrap`.
-    #[must_use]
-    pub(crate) fn in_copy(self, wrap: i16) -> Self {
-        FrameTile { wrap, ..self }
-    }
-
-    /// What the layer's value of the tile is made from, if the tile holds
-    /// anything for the layer ([`TileContent::stamp`]).
-    pub(crate) fn made_from(self) -> Option<MadeFrom> {
-        self.data.map(|data| <T::Input as Find>::made_from(data, &self.tile.mask))
     }
 
     /// Whether only the sun sees this tile. Skip all camera draws for it.

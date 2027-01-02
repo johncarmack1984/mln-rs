@@ -162,6 +162,11 @@ impl Layer for RenderCircleLayer {
     type Style = Circle;
     type Input = Features<CircleLayout>;
     const RETAIN_DRAWS: bool = true;
+    const CHECKS_KEEPS: bool = false;
+
+    fn wants_update(&self, _values: &LayerValues) -> bool {
+        false
+    }
 
     fn query_radius(data: TileData<'_, RenderCircleLayer>, layer: &EvaluatedLayer) -> f32 {
         data.bucket.query_radius(layer)

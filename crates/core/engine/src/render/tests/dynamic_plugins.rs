@@ -2579,3 +2579,113 @@ fn a_failing_plugin_bucket_preserves_sibling_layers() {
     assert!(probe.buckets_built > 0, "sibling layer should still build buckets when a plugin bucket fails");
     assert!(probe.tiles_created > 0, "sibling layer should still render tiles when a plugin bucket fails");
 }
+
+#[test]
+fn dynamic_geometry_layer_skips_prepare_when_evaluated_to_no_passes() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    const PROPS: &[mln_plugin::PropertyDesc<'static>] =
+        &[mln_plugin::PropertyDesc::paint("opacity", mln_plugin::PropertyDefault::Float(1.0))];
+
+    struct OpacityPlugin {
+        builds: Arc<AtomicUsize>,
+        prepares: Arc<AtomicUsize>,
+    }
+
+    struct OpacityInstance {
+        prepares: Arc<AtomicUsize>,
+    }
+
+    impl mln_plugin::LayerPlugin for OpacityPlugin {
+        type Instance = OpacityInstance;
+
+        fn desc(&self) -> mln_plugin::LayerDesc<'_> {
+            mln_plugin::LayerDesc {
+                name: "test:opacity-geom",
+                input: mln_plugin::LayerInput::GeometryTiles,
+                properties: PROPS,
+                ..mln_plugin::LayerDesc::default()
+            }
+        }
+
+        fn create_instance(&self, _evaluated: mln_plugin::EvaluatedLayer<'_>) -> mln_plugin::Result<Self::Instance> {
+            Ok(OpacityInstance { prepares: Arc::clone(&self.prepares) })
+        }
+
+        fn build_tile_geometry(
+            &self,
+            _cx: &mut mln_plugin::TileBuildCx<'_>,
+            out: &mut mln_plugin::TileGeometryBuilder<'_>,
+        ) -> mln_plugin::Result<()> {
+            self.builds.fetch_add(1, Ordering::Relaxed);
+            out.set_metadata(&[1, 2, 3, 4])?;
+            Ok(())
+        }
+    }
+
+    impl mln_plugin::LayerInstance for OpacityInstance {
+        type TileResources = ();
+
+        fn evaluate(&mut self, cx: mln_plugin::EvaluateCx<'_>) -> mln_plugin::Evaluation {
+            let opacity = cx.evaluated().paint_f32(0).unwrap_or(1.0);
+            if opacity > 0.0 {
+                mln_plugin::Evaluation::passes(mln_plugin::RenderPasses::TRANSLUCENT)
+            } else {
+                mln_plugin::Evaluation::passes(mln_plugin::RenderPasses::NONE)
+            }
+        }
+
+        fn prepare(&mut self, _cx: &mut mln_plugin::PrepareCx<'_, ()>, _out: &mut mln_plugin::Draws<'_>) {
+            self.prepares.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    let builds = Arc::new(AtomicUsize::new(0));
+    let prepares = Arc::new(AtomicUsize::new(0));
+    let mut builder = RegistryBuilder::new();
+    mln_style::expression::functions::register_builtin_functions(builder.functions_mut()).unwrap();
+    register_stub_geometry_source(&mut builder, "test:src", None);
+    builder.add_layer_plugin(OpacityPlugin { builds: Arc::clone(&builds), prepares: Arc::clone(&prepares) }).unwrap();
+    let registry = builder.build();
+
+    let style = Arc::new(
+        Style::from_json(
+            registry.style(),
+            r#"{
+                "version": 8,
+                "sources": { "src": { "type": "test:src" } },
+                "layers": [{
+                    "id": "toggle",
+                    "type": "test:opacity-geom",
+                    "source": "src",
+                    "paint": { "opacity": ["step", ["zoom"], 1.0, 0.5, 0.0] }
+                }]
+            }"#,
+        )
+        .unwrap(),
+    );
+
+    let pool = crate::exec::pool::Pool::local();
+    let mut renderer = TestRenderer::with_registry(Size::new(64, 64), registry, &pool);
+    let mut transform = Transform::new(ConstrainMode::HeightOnly);
+    transform.resize(Size::new(64, 64)).unwrap();
+
+    for _ in 0..4 {
+        renderer.frame(&Arc::new(update_parameters(Arc::clone(&style), transform.view().clone(), MapMode::Continuous)));
+        pool.run_all();
+    }
+    let builds_before = builds.load(Ordering::Relaxed);
+    assert!(builds_before > 0, "bucket should have been built while translucent");
+    assert!(prepares.load(Ordering::Relaxed) > 0, "layer should prepare while translucent");
+
+    // Moving zoom past the step threshold evaluates opacity to 0 while keeping
+    // the z0 tile's previously laid-out translucent bucket; `prepare` must not run.
+    transform.jump_to(&CameraOptions { zoom: Some(0.6), ..Default::default() });
+    prepares.store(0, Ordering::Relaxed);
+    for _ in 0..2 {
+        renderer.frame(&Arc::new(update_parameters(Arc::clone(&style), transform.view().clone(), MapMode::Continuous)));
+        pool.run_all();
+    }
+    assert_eq!(builds_before, builds.load(Ordering::Relaxed), "zoom change within z0 retains existing bucket");
+    assert_eq!(0, prepares.load(Ordering::Relaxed), "retained bucket passes must not override empty evaluation");
+}

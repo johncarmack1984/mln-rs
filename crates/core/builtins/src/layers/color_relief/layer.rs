@@ -390,6 +390,11 @@ impl Layer for RenderColorReliefLayer {
     type Tile = ReliefTile;
     const TERRAIN: OnTerrain = OnTerrain::Drapes;
     const RETAIN_DRAWS: bool = true;
+    const CHECKS_KEEPS: bool = false;
+
+    fn wants_update(&self, _values: &LayerValues) -> bool {
+        false
+    }
 
     fn new(values: &LayerValues) -> Self {
         let mut layer = RenderColorReliefLayer {

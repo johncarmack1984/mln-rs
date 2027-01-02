@@ -24,7 +24,7 @@ use crate::draw::range::DrawRange;
 use crate::draw::store::IndexBuffer;
 use crate::draw::vertex_attribute::{SharedAttribute, Uniforms, VertexAttributeArray};
 use crate::draw::vertices::VertexBuffer;
-use crate::layer::layer_drawing::TileMap;
+use crate::layer::layer_drawing::RawTileMap;
 use crate::render::light::GroundLight;
 use crate::render::paint_parameters::PaintParameters;
 use crate::render::shadow::{FrameShadow, SHADOWS_DEFINE};
@@ -69,7 +69,7 @@ struct StackDraws {
     /// Optional custom surface shader define that `tiles` were built with.
     shader_define: Option<Define>,
     /// The mesh of each tile's draw.
-    tiles: TileMap<Mesh>,
+    tiles: RawTileMap,
     /// The frame's draws of them.
     frame: Group,
 }
@@ -261,7 +261,8 @@ impl TerrainDraws {
                 (self.ground.is_some() || self.shadow.is_some()).then(|| mesh(&mut self.meshes, context, false, poles));
             let meshes = &self.meshes;
             for (set, draws) in sets(&mut self.stacks, &mut self.depth, &mut self.ground, &mut self.shadow) {
-                let Some(mut entry) = draws.tiles.entry(&tile.id) else {
+                let mut tiles = draws.tiles.view_mut::<Mesh>();
+                let Some(mut entry) = tiles.entry(&tile.id) else {
                     continue;
                 };
                 // Where a stack draws nothing in the tile, it has no drape

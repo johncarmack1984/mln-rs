@@ -763,6 +763,9 @@ impl Layer for RenderFillExtrusionLayer {
     type Style = FillExtrusion;
     type Input = Features<PatternLayout<FillExtrusionLayoutSpec>>;
     const RETAIN_DRAWS: bool = true;
+    fn wants_update(&self, _values: &LayerValues) -> bool {
+        false
+    }
     fn crossfades(values: &LayerValues) -> bool {
         may_crossfade(&values.transitioning, paint_slots::FILL_EXTRUSION_PATTERN)
     }

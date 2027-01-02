@@ -690,6 +690,7 @@ impl Layer for RenderFillLayer {
     type Style = Fill;
     type Input = Features<PatternLayout<FillLayoutSpec>>;
     const RETAIN_DRAWS: bool = true;
+    const CHECKS_KEEPS: bool = false;
     fn crossfades(values: &LayerValues) -> bool {
         may_crossfade(&values.transitioning, paint_slots::FILL_PATTERN)
     }

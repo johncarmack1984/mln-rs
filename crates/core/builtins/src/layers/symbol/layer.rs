@@ -923,6 +923,11 @@ impl Layer for RenderSymbolLayer {
     type Input = Features<SymbolTileLayout>;
     type Tile = SymbolTile;
     const RETAIN_DRAWS: bool = true;
+    const CHECKS_KEEPS: bool = false;
+
+    fn wants_update(&self, _values: &LayerValues) -> bool {
+        false
+    }
 
     /// Symbols draw the lower of two tiles' overlapping symbols over the
     /// higher's.

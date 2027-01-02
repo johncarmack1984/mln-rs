@@ -1140,6 +1140,71 @@ fn a_repaint_requested_during_prepare_preserves_coverage_and_refines_on_time() {
     assert_eq!(map.frame_info().3.len(), 4);
 }
 
+#[test]
+fn a_dynamic_drape_layer_redraws_on_deadline_with_stationary_camera() {
+    use mln_style::layer::dynamic::{DynamicLayerDesc, DynamicStyleLayerType};
+    use mln_style::layer::{LayerTypeInfo, SourceKind};
+
+    use crate::draw::Draws;
+    use crate::layer::OnTerrain;
+    use crate::layer::dynamic::{
+        DynamicFrameTile, DynamicLayerConfig, DynamicLayerHandler, DynamicLayerInstance, DynamicLayerType,
+        DynamicPrepareCx,
+    };
+
+    #[derive(Clone, Copy)]
+    struct ClockOverlay {
+        trigger: Instant,
+    }
+
+    impl DynamicLayerHandler for ClockOverlay {
+        fn create_instance(&self, _: &crate::layer::LayerValues) -> Box<dyn DynamicLayerInstance> {
+            Box::new(*self)
+        }
+    }
+
+    impl DynamicLayerInstance for ClockOverlay {
+        fn prepare(&mut self, cx: &mut DynamicPrepareCx<'_, '_>, _: &[DynamicFrameTile<'_>], _: &mut Draws) {
+            if cx.frame.time_point() == Some(self.trigger) {
+                cx.request_repaint_after(DELAY);
+            }
+        }
+    }
+
+    const DELAY: Duration = Duration::from_secs(2);
+    let start = crate::tests::start_time();
+    let overlay = DynamicStyleLayerType::new(DynamicLayerDesc {
+        info: LayerTypeInfo::borrowed("test:clock-overlay", SourceKind::None, true),
+        properties: vec![],
+        reports_content_elevation: false,
+    })
+    .unwrap();
+    let mut config = DynamicLayerConfig::new(overlay);
+    config.terrain = OnTerrain::Drapes;
+    let mut builder = crate::tests::registry_builder();
+    builder.add_dynamic_layer_type(DynamicLayerType::new(config, Arc::new(ClockOverlay { trigger: start }))).unwrap();
+    let style = r#"{
+        "version": 8,
+        "terrain": {"source": "dem"},
+        "sources": {"dem": {"type": "raster-dem", "tiles": ["dem/{z}/{x}/{y}.png"], "tileSize": 256}},
+        "layers": [{"id": "background", "type": "background"}, {"id": "overlay", "type": "test:clock-overlay"}]
+    }"#;
+    let mut map = DrapedMap::with_style(Tiles::default(), builder.build(), style);
+    map.time_point = Some(start);
+    map.transform.jump_to(&CameraOptions {
+        center: Some(LatLng::new(0.0, 0.0).unwrap()),
+        zoom: Some(3.0),
+        ..Default::default()
+    });
+    map.settle();
+    assert_eq!(map.textured().len(), 4);
+
+    // Without moving the camera or changing style/paint properties, advancing
+    // to the scheduled repaint deadline must redraw all four drapes.
+    map.time_point = Some(start + DELAY);
+    assert_eq!(map.frame_info().3.len(), 4);
+}
+
 /// Brand-new terrain drapes that have no retired ancestor stand-in (such as
 /// parent tiles entering while zooming out rapidly, or new tiles entering on a
 /// fast pan) must draw immediately even when `camera_moving` is true so tiles
