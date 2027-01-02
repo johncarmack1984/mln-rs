@@ -2864,6 +2864,10 @@ impl Gpu for VulkanGpu {
         // sets have the layouts of their indices in the shared pipeline
         // layout.
         if open.state.set_pipeline(draw.pipeline) {
+            // Arm's Mali drivers lose the device when a draw relies on the
+            // sets bound before a pipeline change, though the shared
+            // layout keeps them bound, so each pipeline gets them again.
+            open.sets = [vk::DescriptorSet::null(); DescriptorSetType::COUNT];
             unsafe { device.cmd_bind_pipeline(command_buffer, vk::PipelineBindPoint::GRAPHICS, pipeline.pipeline) };
         }
         let handles = &bindings.handles[self.windows.current_window()];
