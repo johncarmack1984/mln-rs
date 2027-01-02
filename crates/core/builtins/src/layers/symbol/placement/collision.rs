@@ -163,6 +163,7 @@ pub(crate) fn intersects_tile_edges(
     clippy::too_many_arguments,
     reason = "takes the index, collision context, feature, boxes, run, shift, and reusable scratch"
 )]
+#[cfg_attr(mln_opt_speed, optimize(speed))]
 pub(crate) fn place_feature(
     index: &CollisionIndex,
     part: &PartCollision<'_>,
@@ -231,6 +232,7 @@ pub(crate) fn place_feature(
 }
 
 /// Places a line label's collision circles along its line.
+#[cfg_attr(mln_opt_speed, optimize(speed))]
 fn place_line_feature(
     index: &CollisionIndex,
     part: &PartCollision<'_>,
@@ -385,6 +387,7 @@ struct PathLineLabel<'a> {
 /// circles of `label.radius` along the path its glyphs draw on, from its
 /// first glyph to its last, a radius apart and thinned where they lie close
 /// on screen.
+#[cfg_attr(mln_opt_speed, optimize(speed))]
 fn place_path_line_label(
     index: &CollisionIndex,
     part: &PartCollision<'_>,
@@ -496,6 +499,7 @@ fn place_path_line_label(
 /// `ignore_placement`, in that of those they don't; queries find them by
 /// the instance id of `ctx`'s bucket, and skip them where the ground in
 /// front of `stands_at` hides them.
+#[cfg_attr(mln_opt_speed, optimize(speed))]
 pub(crate) fn insert_feature(
     index: &mut CollisionIndex,
     symbol: &SymbolInstance,

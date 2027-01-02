@@ -541,15 +541,12 @@ elided_lifetimes_in_paths = "warn"
 redundant_imports = "warn"
 # The benchmarks' builds give hash maps a fixed seed (tools/bench/profile.toml),
 # the Android tests' builds take the Java VM from the test host
-# (.config/mise/config.target-android.toml), `tools/spirv` compiles the
-# shader-owning crates before their `.br` packs exist on disk, and release
-# browser Wasm builds (`tools/web-build.sh`) set `mln_wasm_opt_speed` to apply
-# `#[optimize(speed)]` to hot inner loops under `opt-level = "z"`.
+# (.config/mise/config.target-android.toml), and `tools/spirv` compiles the
+# shader-owning crates before their `.br` packs exist on disk.
 unexpected_cfgs = { level = "warn", check-cfg = [
   "cfg(mln_bench_fixed_hash)",
   "cfg(mln_android_test_host)",
   "cfg(mln_generate_spirv)",
-  "cfg(mln_wasm_opt_speed)",
 ] }
 
 [workspace.lints.clippy]
@@ -752,7 +749,11 @@ codegen-units = 16
 opt-level = 2
 
 # Fat LTO with one codegen unit: smaller release binaries, for a longer
-# build. The browser build adds opt-level "z" (`mise run web:build`).
+# build. Everything compiles at opt-level "s" by default, while `mln-rs-c`
+# stays at opt-level 3 so Fat-LTO runs LLVM's vectorizing O3 pipeline on
+# `#[optimize(speed)]` hot loops and the pure-compute leaf crates below
+# rather than disabling auto-vectorization globally. Browser Wasm builds
+# override to opt-level "z" (`tools/web-build.sh`).
 #
 # A panic aborts the process instead of unwinding. Hosts link the C library
 # and plugins as static libraries, often beside other Rust libraries, and an
@@ -761,9 +762,29 @@ opt-level = 2
 # their packaging strip the unwind tables that name it. Tests and benchmarks
 # ignore this setting and unwind.
 [profile.release]
+opt-level = "s"
 lto = "fat"
 codegen-units = 1
 panic = "abort"
+
+[profile.release.package.mln-rs-c]
+opt-level = 3
+
+# Non-generic pure-compute leaf crates whose inner loops decode tiles,
+# rasterize glyph outlines, validate UTF-8, or decompress streams (shared by
+# native and browser Wasm release builds).
+[profile.release.package.ab_glyph_rasterizer]
+opt-level = 3
+[profile.release.package.buffa]
+opt-level = 3
+[profile.release.package.fast-mvt]
+opt-level = 3
+[profile.release.package.mlt-core]
+opt-level = 3
+[profile.release.package.simdutf8]
+opt-level = 3
+[profile.release.package.zlib-rs]
+opt-level = 3
 
 # Debug builds, the tests' among them, compress and decompress tiles, the
 # offline database and PNGs through zlib-rs, which is many times slower

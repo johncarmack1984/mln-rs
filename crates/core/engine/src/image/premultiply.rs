@@ -6,6 +6,7 @@ use mln_style::bitmap::{PremultipliedImage, UnassociatedImage};
 /// Multiplies each color channel by alpha: `c = (c * a + 127) / 255` in
 /// integer arithmetic.
 #[must_use]
+#[cfg_attr(mln_opt_speed, optimize(speed))]
 pub(crate) fn premultiply(src: UnassociatedImage) -> PremultipliedImage {
     let (size, mut data) = src.into_parts();
     let bytes = PremultipliedImage::CHANNELS * size.width as usize * size.height as usize;
@@ -26,6 +27,7 @@ pub(crate) fn premultiply(src: UnassociatedImage) -> PremultipliedImage {
 /// saturates to 255, the nearest color that alpha can hold.
 #[must_use]
 #[cfg(not(target_family = "wasm"))]
+#[cfg_attr(mln_opt_speed, optimize(speed))]
 pub(crate) fn unpremultiply(src: PremultipliedImage) -> UnassociatedImage {
     let (size, mut data) = src.into_parts();
     let bytes = UnassociatedImage::CHANNELS * size.width as usize * size.height as usize;

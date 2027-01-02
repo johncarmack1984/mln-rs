@@ -432,7 +432,7 @@ impl FeatureIndexBuilder {
     /// each of its rings that reaches into the tile, to the bucket of
     /// `bucket_leader_id`, whose layers [`set_bucket_layer_ids`](Self::set_bucket_layer_ids)
     /// recorded.
-    #[cfg_attr(mln_wasm_opt_speed, optimize(speed))]
+    #[cfg_attr(mln_opt_speed, optimize(speed))]
     pub(crate) fn insert(
         &mut self,
         geometries: &GeometryCollection,

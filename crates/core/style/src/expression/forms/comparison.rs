@@ -141,7 +141,7 @@ impl Comparison {
         FeatureValue::Array(serialized)
     }
 
-    #[cfg_attr(mln_wasm_opt_speed, optimize(speed))]
+    #[cfg_attr(mln_opt_speed, optimize(speed))]
     pub(crate) fn eval_bool(&self, params: &EvaluationContext<'_>) -> EvalResult<bool> {
         match self.operands {
             Operands::Numbers => {

@@ -16,7 +16,7 @@ use std::fmt;
 use std::ops::Index;
 
 /// The position of `key` in the sorted `keys`, or where it would go.
-#[cfg_attr(mln_wasm_opt_speed, optimize(speed))]
+#[cfg_attr(mln_opt_speed, optimize(speed))]
 fn search<K: Borrow<Q>, Q: Ord + ?Sized>(keys: &[K], key: &Q) -> Result<usize, usize> {
     // An insert past the last key is the common case of building a map in
     // order, so check that first.

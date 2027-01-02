@@ -27,6 +27,7 @@ use std::path::PathBuf;
 
 fn main() {
     println!("cargo::rerun-if-changed=build.rs");
+    emit_opt_speed_cfg();
     generate_bidi_tables();
 
     let feature = |name: &str| std::env::var_os(format!("CARGO_FEATURE_{}", name.to_uppercase())).is_some();
@@ -171,4 +172,25 @@ fn generate_bidi_tables() {
 
     let out_dir = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR set by Cargo"));
     std::fs::write(out_dir.join("bidi_tables.rs"), out).expect("write bidi_tables.rs");
+}
+
+/// Enables `cfg(mln_opt_speed)` under `opt-level = "s" | "z"` on `rustc` 1.101+,
+/// where `#[optimize(speed)]` is stable.
+fn emit_opt_speed_cfg() {
+    println!("cargo::rustc-check-cfg=cfg(mln_opt_speed)");
+    println!("cargo::rerun-if-env-changed=OPT_LEVEL");
+    if !matches!(std::env::var("OPT_LEVEL").as_deref(), Ok("s" | "z")) {
+        return;
+    }
+    let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+    let Ok(out) = std::process::Command::new(rustc).arg("--version").output() else {
+        return;
+    };
+    let ver = String::from_utf8_lossy(&out.stdout);
+    let mut nums = ver.split_whitespace().nth(1).unwrap_or_default().split('.').filter_map(|p| p.parse::<u32>().ok());
+    if let (Some(major), Some(minor)) = (nums.next(), nums.next())
+        && (major, minor) >= (1, 101)
+    {
+        println!("cargo::rustc-cfg=mln_opt_speed");
+    }
 }

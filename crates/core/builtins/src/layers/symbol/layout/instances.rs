@@ -62,7 +62,7 @@ pub(super) struct FeatureSymbols<'a> {
 impl FeatureSymbols<'_> {
     /// Writes the quads of the feature's symbols into `out`, reusing its
     /// buffers across features.
-    #[cfg_attr(mln_wasm_opt_speed, optimize(speed))]
+    #[cfg_attr(mln_opt_speed, optimize(speed))]
     fn fill_quads(&self, out: &mut SymbolQuadSet) {
         out.clear();
         let text = &self.shaped.text;

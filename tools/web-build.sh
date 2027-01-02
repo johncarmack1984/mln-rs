@@ -21,11 +21,12 @@
 # (`-Z location-detail=none`), parallelize rustc's frontend
 # (`--jobs-frontend=4`), mark large mostly-unused dependencies with
 # `-Z profile-hint-mostly-unused` so rustc skips compiling uncalled functions,
-# and default to opt-level "z" everywhere. Only small pure-compute leaf crates
-# (`hot_crates`) take opt-level 3, while `--cfg mln_wasm_opt_speed` enables
-# function-level `#[optimize(speed)]` on the small set of hot inner loops in
-# `mln_engine`, `mln_builtins`, and `mln_style`. `simdutf8` is kept at
-# opt-level 3 so LLVM inlines its `v128` helpers instead of emitting
+# and default to opt-level "z" everywhere (inheriting the 6 pure-compute leaf
+# crates at opt-level 3 from root Cargo.toml's `[profile.release]`), while
+# each core crate's `build.rs` automatically sets `cfg(mln_opt_speed)` under
+# `opt-level = "s" | "z"` on rustc 1.101+ to apply `#[optimize(speed)]` on
+# hot inner loops in `mln_engine`, `mln_builtins`, and `mln_style`. `simdutf8`
+# stays at opt-level 3 so LLVM inlines its `v128` helpers instead of emitting
 # `(param ... v128)` functions (JSC ARM64 JIT safety).
 # Release map builds also enable MIR move elimination
 # (`-Z mir-move-elimination=yes`) to avoid redundant stack copies; shapers
@@ -46,56 +47,42 @@
 # what they share. The flags go to wasm-opt: `--strip-debug` to ship, or `-g`
 # to keep the function names.
 
-# Pure-compute leaf crates whose inner loops decode tiles, validate UTF-8, or
-# decompress streams. Scoped per build inside `web_build`. (`earcut` is
-# omitted because `Earcut<N>` is generic and monomorphized in `mln_builtins`.)
-MAP_HOT_CRATES=(buffa fast-mvt mlt-core simdutf8 zlib-rs)
-SHAPER_HOT_CRATES=(ab_glyph_rasterizer zlib-rs)
-
 web_build() {
     local checkout="$1" target="$2" profile="$3" build="$4"
     local packages cargo=(cargo) config=() crate immediate_abort=false mir_move_elimination=false
     # Crates of which browser builds call only a small fraction; scoped per
     # build to the packages present in its dependency graph.
     local hint_unused=(web-sys js-sys)
-    # Leaf compute crates compiled at opt-level 3, scoped per build.
-    local hot_crates=()
     shift 4
     case "$build" in
         c-webgpu)
             packages=(-p mln-rs-c --no-default-features --features "mln-rs-c/webgpu,mln-rs-c/mvt,mln-rs-c/pmtiles,mln-rs-c/spatial-expressions,mln-rs-c/locale,mln-rs-c/mlt,mln-rs-c/layers,mln-rs-c/video,mln-rs-c/plugins")
             hint_unused+=(hotpath)
-            hot_crates=("${MAP_HOT_CRATES[@]}")
             immediate_abort=true
             mir_move_elimination=true
             ;;
         c-gl)
             packages=(-p mln-rs-c --no-default-features --features "mln-rs-c/gl,mln-rs-c/mvt,mln-rs-c/pmtiles,mln-rs-c/spatial-expressions,mln-rs-c/locale,mln-rs-c/mlt,mln-rs-c/layers,mln-rs-c/video,mln-rs-c/plugins")
             hint_unused+=(hotpath)
-            hot_crates=("${MAP_HOT_CRATES[@]}")
             immediate_abort=true
             mir_move_elimination=true
             ;;
         c-shaper-webgpu | c-shaper-gl)
             packages=(-p mln-rs-web-shaper)
-            hot_crates=("${SHAPER_HOT_CRATES[@]}")
             immediate_abort=true
             ;;
         demo)
             packages=(-p mln-rs-web)
             hint_unused+=(hotpath naga object)
-            hot_crates=("${MAP_HOT_CRATES[@]}")
             mir_move_elimination=true
             ;;
         demo-webgl)
             packages=(-p mln-rs-web --no-default-features --features webgl)
             hint_unused+=(hotpath naga object)
-            hot_crates=("${MAP_HOT_CRATES[@]}")
             mir_move_elimination=true
             ;;
         demo-shaper)
             packages=(-p mln-rs-web-shaper)
-            hot_crates=("${SHAPER_HOT_CRATES[@]}")
             immediate_abort=true
             ;;
         *)
@@ -114,13 +101,11 @@ web_build() {
         cargo+=("+$MLN_NIGHTLY")
         config+=("-Zbuild-std=std,panic_abort" -Zbuild-std-features=optimize_for_size -Zprofile-hint-mostly-unused)
         local -x CARGO_PROFILE_RELEASE_OPT_LEVEL=z
-        for crate in ${hot_crates[@]+"${hot_crates[@]}"}; do
-            config+=(--config "profile.release.package.\"$crate\".opt-level=3")
-        done
+        config+=(--config 'profile.release.package."mln-rs-c".opt-level="z"')
         for crate in "${hint_unused[@]}"; do
             config+=(--config "profile.release.package.\"$crate\".hint-mostly-unused=true")
         done
-        RUSTFLAGS="${RUSTFLAGS} --cfg mln_wasm_opt_speed -Z location-detail=none -Z unstable-options --jobs-frontend=4"
+        RUSTFLAGS="${RUSTFLAGS} -Z location-detail=none -Z unstable-options --jobs-frontend=4"
         if [[ "$mir_move_elimination" == true ]]; then
             RUSTFLAGS="${RUSTFLAGS} -Z mir-move-elimination=yes"
         fi

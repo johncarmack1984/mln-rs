@@ -225,6 +225,7 @@ struct Arc {
 /// round it; and where its arc would stay within [`ARC_TOLERANCE`] of it. A
 /// corner rounds over at most half its shorter edge, and no further than
 /// the triangle it cuts or adds stays clear of the polygon's other edges.
+#[cfg_attr(mln_opt_speed, optimize(speed))]
 pub(crate) fn round_polygon<R: AsRef<[Point<i16>]>>(polygon: &[R], scratch: &mut RoundedScratch) -> bool {
     scratch.ring_points.clear();
     scratch.ring_ranges.clear();
@@ -293,6 +294,7 @@ fn push_distinct_points(ring: &[Point<i16>], out: &mut Vec<DVec2>) {
 /// Adds to `arcs` the arc of each corner of the ring `points`, the
 /// polygon's ring `ring_index` (a hole after the first), that rounds, with
 /// their vertices' offsets added to `offsets`.
+#[cfg_attr(mln_opt_speed, optimize(speed))]
 fn ring_arcs(
     points: &[DVec2],
     ring_index: usize,
@@ -379,6 +381,7 @@ impl EdgeIndex<'_> {
     /// vertex `corner_at` of a ring) and the points that far along its
     /// edges, towards `towards_previous` and `towards_next`, grows before
     /// it meets another edge of the polygon.
+    #[cfg_attr(mln_opt_speed, optimize(speed))]
     fn clearance(
         &self,
         corner: DVec2,
@@ -477,6 +480,7 @@ impl EdgeGrid {
 /// The least `s` for which the segment from `a` to `b` meets the triangle
 /// of `corner` and the points `s` along `u` and `v` from it, or infinity if
 /// it lies outside their angle.
+#[cfg_attr(mln_opt_speed, optimize(speed))]
 fn cone_distance(corner: DVec2, u: DVec2, v: DVec2, a: DVec2, b: DVec2) -> f64 {
     // A point's coordinates along u and v, which the triangle bounds by
     // x ≥ 0, y ≥ 0 and x + y ≤ s.
@@ -553,6 +557,7 @@ fn add_arc_offsets(
 
 /// Adds the ring `points`, with the `arcs` of its corners and their
 /// `offsets`, to `rounded`, numbering the corners on from `corners`.
+#[cfg_attr(mln_opt_speed, optimize(speed))]
 fn add_ring(
     rounded: &mut RoundedPolygon,
     points: &[DVec2],

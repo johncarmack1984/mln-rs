@@ -158,6 +158,7 @@ impl Indexed<'_> {
 
     /// [`Indexed::add`] into segments of one sort key, which a draw orders
     /// by: a mesh continues the last segment only if it has `sort_key`.
+    #[cfg_attr(mln_opt_speed, optimize(speed))]
     pub(crate) fn add_keyed<B: VertexBuffer + ?Sized, const N: usize>(
         &mut self,
         vertices: &mut B,

@@ -106,6 +106,7 @@ impl FillBuffers<'_> {
     /// cells per axis, for the globe. Otherwise a geometry that carries
     /// triangles, as MLT tiles' do, is filled with them unless they point
     /// past its vertices or the bucket rounds corners.
+    #[cfg_attr(mln_opt_speed, optimize(speed))]
     pub(crate) fn add_polygons(
         &mut self,
         geometry: &GeometryCollection,
@@ -159,6 +160,7 @@ impl FillBuffers<'_> {
 
     /// Adds one classified polygon (outer ring and its holes), borrowing its
     /// rings directly without cloning whenever possible.
+    #[cfg_attr(mln_opt_speed, optimize(speed))]
     fn add_polygon(
         &mut self,
         polygon: &[&[Point<i16>]],
@@ -208,6 +210,7 @@ impl FillBuffers<'_> {
     /// Adds the mesh of `tessellator.fill.rounded.rounded`, the polygon of the
     /// tile `canonical` with its corners rounded, subdivided as
     /// [`FillBuffers::add_polygons`] subdivides with `granularity`.
+    #[cfg_attr(mln_opt_speed, optimize(speed))]
     fn add_rounded(&mut self, canonical: &CanonicalTileID, granularity: u32, tessellator: &mut Tessellator) {
         let Tessellator { earcut, fill, .. } = tessellator;
         let FillScratch { rounded: rounded_scratch, core_points, triangles, lines, started } = fill;
@@ -289,6 +292,7 @@ impl FillBuffers<'_> {
 
     /// Adds the mesh of `rings`, filled with `triangles` and outlined
     /// around each ring that `outlined` picks.
+    #[cfg_attr(mln_opt_speed, optimize(speed))]
     fn add_rings<R: AsRef<[Point<i16>]>>(
         &mut self,
         rings: &[R],

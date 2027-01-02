@@ -605,7 +605,7 @@ impl GeometryTileFeature for Feature<'_> {
         }
     }
 
-    #[cfg_attr(mln_wasm_opt_speed, optimize(speed))]
+    #[cfg_attr(mln_opt_speed, optimize(speed))]
     fn value_ref(&self, key: &str) -> Option<ValueRef<'_>> {
         match self {
             #[cfg(feature = "mvt")]

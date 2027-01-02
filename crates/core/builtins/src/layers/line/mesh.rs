@@ -293,7 +293,7 @@ impl LineAttributes<'_> {
 /// A line of fewer than two distinct points, or a ring of fewer than three,
 /// adds nothing.
 /// Returns the length in tile units for the color ramp of a clipped line.
-#[cfg_attr(mln_wasm_opt_speed, optimize(speed))]
+#[cfg_attr(mln_opt_speed, optimize(speed))]
 pub(super) fn add_line(
     output: Output<'_>,
     attributes: LineAttributes<'_>,
@@ -759,7 +759,7 @@ impl Builder<'_, MapBuffers<'_>> {
     /// `normal`, and moved back along the line by `end_left` and `end_right`
     /// times the extrusion: forward for a negative one. `line-offset` moves
     /// the left vertex along `offset` and the right one along its opposite.
-    #[cfg_attr(mln_wasm_opt_speed, optimize(speed))]
+    #[cfg_attr(mln_opt_speed, optimize(speed))]
     fn add_pair(
         &mut self,
         at: Position,

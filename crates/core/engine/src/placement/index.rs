@@ -389,6 +389,7 @@ impl CollisionIndex {
     /// collides with `group`.
     #[inline]
     #[must_use]
+    #[cfg_attr(mln_opt_speed, optimize(speed))]
     pub fn collides(&self, shape: &Shape, overlap: Overlap, group: CollisionGroup) -> bool {
         let row = self.collisions.row(group);
         let collides = |placed: &PlacedShape| row.is_none_or(|row| collides_with(row, placed.collision_group_id));
@@ -403,6 +404,7 @@ impl CollisionIndex {
 
     /// Inserts `shapes`, which stand for `item`, in `group`.
     #[inline]
+    #[cfg_attr(mln_opt_speed, optimize(speed))]
     pub fn insert(&mut self, shapes: &[Option<Shape>], item: &Item<'_>, group: CollisionGroup) {
         let mut iter = shapes.iter().flatten();
         let Some(&first) = iter.next() else {

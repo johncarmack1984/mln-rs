@@ -98,6 +98,7 @@ pub(super) fn rgba_buffer(size: Size, format: &str) -> Result<Vec<u8>, Error> {
 /// Widens the pixels of `N` bytes packed at the front of `data` to the
 /// four-byte pixels that fill it, each by `to_rgba`, in place.
 #[cfg(any(not(target_family = "wasm"), feature = "font-face-shaper"))]
+#[cfg_attr(mln_opt_speed, optimize(speed))]
 pub(crate) fn expand_to_rgba<const N: usize>(data: &mut [u8], to_rgba: impl Fn([u8; N]) -> [u8; 4]) {
     // Back to front: a pixel's wider copy lands at or past where it was, so
     // it overwrites only pixels already widened.

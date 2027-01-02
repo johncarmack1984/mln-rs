@@ -352,7 +352,7 @@ fn add_run(
 
 /// Adds the vertices and triangles of `quad`, and returns the index of its
 /// first vertex in its segment.
-#[cfg_attr(mln_wasm_opt_speed, optimize(speed))]
+#[cfg_attr(mln_opt_speed, optimize(speed))]
 fn add_quad(buffer: &mut Buffer, run: &RunInfo, quad: &SymbolQuad) -> usize {
     let tex = quad.tex;
     let (tl, br) = (quad.pixel_offset_tl, quad.pixel_offset_br);

@@ -658,6 +658,7 @@ impl<'a> PulledTriCursor<'a> {
 /// [`MAX_UNIFIED_PULLED_VERTICES`] bucket vertices densely (`5 * local + 0..4`
 /// for wall corners, `5 * local + 4` for roofs), falling back to wide roof-only
 /// indexing ([`PULLED_ROOF_WIDE_BIT`]) for oversized polygons.
+#[cfg_attr(mln_opt_speed, optimize(speed))]
 pub(crate) fn build_unified_pulled_indices<Src>(
     src: &[Src],
     read: impl Fn(&Src) -> ([i16; 2], u16),
@@ -799,6 +800,7 @@ type UnifiedQuadMesh = (Vec<ExtrusionUnifiedVertex>, Vec<u16>, Vec<SegmentBase>,
 /// without storage-buffer vertex pulling (WebGL 2 / OpenGL ES). Only referenced
 /// roof vertices and non-discarded, non-zero-length wall quads are emitted in a
 /// single linear pass with pre-sized buffers.
+#[cfg_attr(mln_opt_speed, optimize(speed))]
 pub(crate) fn build_unified_quad_mesh<Src>(
     src: &[Src],
     read: impl Fn(&Src) -> ([i16; 2], u16, u16),
@@ -1220,6 +1222,7 @@ impl FillExtrusionBucket {
     /// Adds the walls and the roof of one polygon, an outer ring and its
     /// holes. The roof's vertices are the outline's, unless it is the
     /// globe's subdivided `roof`, which has vertices of its own.
+    #[cfg_attr(mln_opt_speed, optimize(speed))]
     fn add_polygon<R: AsRef<[Point<i16>]>>(
         &mut self,
         polygon: &[R],

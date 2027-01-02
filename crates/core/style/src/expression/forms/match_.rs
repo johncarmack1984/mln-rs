@@ -106,7 +106,7 @@ impl Match {
     }
 
     /// The output that the input selects.
-    #[cfg_attr(mln_wasm_opt_speed, optimize(speed))]
+    #[cfg_attr(mln_opt_speed, optimize(speed))]
     fn select(&self, params: &EvaluationContext<'_>) -> EvalResult<&Expr> {
         let index = match &self.labels {
             Labels::Int(labels) => {

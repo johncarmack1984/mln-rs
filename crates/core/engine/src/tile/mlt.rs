@@ -669,7 +669,7 @@ impl Layer {
         })
     }
 
-    #[cfg_attr(mln_wasm_opt_speed, optimize(speed))]
+    #[cfg_attr(mln_opt_speed, optimize(speed))]
     fn collect_geometry(
         &self,
         index: usize,
@@ -801,7 +801,7 @@ impl MltFeature<'_> {
         id.map_or(Identifier::Null, Identifier::Uint)
     }
 
-    #[cfg_attr(mln_wasm_opt_speed, optimize(speed))]
+    #[cfg_attr(mln_opt_speed, optimize(speed))]
     pub(crate) fn value_ref(&self, key: &str) -> Option<ValueRef<'_>> {
         self.layer.column(key)?.values.get(self.index)
     }

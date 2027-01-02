@@ -46,6 +46,7 @@ impl Earcut {
     /// The indices point into the polygon's rings concatenated in order. A
     /// ring may repeat its first point at the end. A polygon whose outer
     /// ring is empty has no triangles.
+    #[cfg_attr(mln_opt_speed, optimize(speed))]
     pub(crate) fn triangulate<T: Copy + Into<f64>, R: AsRef<[Point<T>]>>(&mut self, polygon: &[R]) -> &[[u32; 3]] {
         // earcut indexes out of bounds on an empty outer ring with holes.
         if polygon.first().is_none_or(|ring| ring.as_ref().is_empty()) {
@@ -65,6 +66,7 @@ impl Earcut {
     /// Triangulates flat `points` partitioned contiguously into an outer ring
     /// and its holes by `ring_ranges`.
     #[cfg(feature = "layer-fill")]
+    #[cfg_attr(mln_opt_speed, optimize(speed))]
     pub(crate) fn triangulate_flat(&mut self, points: &[Point<f64>], ring_ranges: &[Range<usize>]) -> &[[u32; 3]] {
         if ring_ranges.first().is_none_or(Range::is_empty) {
             return &[];

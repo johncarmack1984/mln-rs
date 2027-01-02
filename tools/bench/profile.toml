@@ -19,7 +19,7 @@
 # two target directories.
 [profile.benchmark]
 inherits = "release"
-opt-level = 3
+opt-level = "s"
 lto = false
 codegen-units = 16
 incremental = false
@@ -28,14 +28,32 @@ debug-assertions = false
 overflow-checks = false
 panic = "unwind"
 
-# The harness itself compiles as one unit. It holds the scenarios' copies of
+# The harness itself compiles as one unit at opt-level 3 (matching
+# `[profile.release.package.mln-rs-c]`). It holds the scenarios' copies of
 # generic code, such as the JSON parsing of serde_json, and how many units
 # split it depends on the size of every library's code. Split into several,
 # an edit to a library a scenario never calls can change how the compiler
 # inlines the scenario's code, and its instruction count with it, by more
 # than a verdict's threshold.
 [profile.benchmark.package.mln-rs-bench]
+opt-level = 3
 codegen-units = 1
+
+# Match `[profile.release]`'s pure-compute leaf crates explicitly so
+# `mln-bench compare` builds both sides with identical optimization levels
+# even when comparing against a commit whose `Cargo.toml` predates them.
+[profile.benchmark.package.ab_glyph_rasterizer]
+opt-level = 3
+[profile.benchmark.package.buffa]
+opt-level = 3
+[profile.benchmark.package.fast-mvt]
+opt-level = 3
+[profile.benchmark.package.mlt-core]
+opt-level = 3
+[profile.benchmark.package.simdutf8]
+opt-level = 3
+[profile.benchmark.package.zlib-rs]
+opt-level = 3
 
 # `mln_bench_fixed_hash` gives the libraries' hash maps a fixed seed
 # (mln_style::hash), so that a scenario hashes the same way in every process:

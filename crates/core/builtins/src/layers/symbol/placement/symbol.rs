@@ -70,6 +70,7 @@ fn orientation(vertical: bool) -> TextWritingModeType {
 
 impl Placer<'_> {
     /// Places `symbol` (at `symbol_index`), a symbol of `ctx`'s bucket, and records where.
+    #[cfg_attr(mln_opt_speed, optimize(speed))]
     pub(super) fn place_symbol(
         &mut self,
         symbol_index: usize,
