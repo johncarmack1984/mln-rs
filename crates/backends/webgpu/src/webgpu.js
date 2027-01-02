@@ -97,6 +97,12 @@ export async function request_device(preference) {
     adapter.info?.isFallbackAdapter ?? adapter.isFallbackAdapter,
   );
 }
+export function settle_promise(promise, cb) {
+  promise.then(
+    (v) => cb(true, v),
+    (e) => cb(false, e),
+  );
+}
 export function device_lost(slot) {
   return objects[slot].lost;
 }

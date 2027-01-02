@@ -39,8 +39,8 @@ enum Case {
 pub(crate) struct GpuCheck(Rc<std::cell::RefCell<State>>);
 
 impl GpuCheck {
-    /// Makes the backend and runs the first case on it, in a task of its
-    /// own. Restarts a check that ran already.
+    /// Makes the backend and runs the first case on it. Restarts a check that
+    /// ran already.
     pub(crate) fn start(&self) {
         if matches!(*self.0.borrow(), State::Starting) {
             return;
@@ -48,8 +48,8 @@ impl GpuCheck {
         self.drop_readback();
         *self.0.borrow_mut() = State::Starting;
         let check = self.clone();
-        wasm_bindgen_futures::spawn_local(async move {
-            let state = match backend().await {
+        request_backend(move |backend| {
+            let state = match backend {
                 Ok(mut backend) => {
                     let host = |bytes: &[u8]| js_sys::Uint8Array::from(bytes);
                     let ran = conformance::host_writes(&mut *backend.gpu(), host);
@@ -119,16 +119,21 @@ type Backend = mln_webgpu::RendererBackend;
 #[cfg(not(feature = "webgpu"))]
 type Backend = mln_gl::RendererBackend;
 
-/// A [`Backend`] of the check's own: on the browser's WebGPU, or on a WebGL2
-/// canvas of its own.
-fn backend() -> impl Future<Output = Result<Backend, Error>> {
+/// Acquires a [`Backend`] of the check's own: on the browser's WebGPU, or on a
+/// WebGL2 canvas of its own, passing the result to `on_ready`.
+fn request_backend(on_ready: impl FnOnce(Result<Backend, Error>) + 'static) {
     #[cfg(feature = "webgpu")]
-    return async {
-        let device = mln_webgpu::Device::request().await?;
-        Ok(mln_webgpu::RendererBackend::new(&device))
-    };
+    {
+        let promise = mln_webgpu::Device::request_promise(mln_webgpu::DeviceOptions::default());
+        mln_engine::web::settle_promise(&promise, move |outcome| {
+            on_ready(
+                mln_webgpu::Device::from_request_result(outcome)
+                    .map(|device| mln_webgpu::RendererBackend::new(&device)),
+            );
+        });
+    }
     #[cfg(not(feature = "webgpu"))]
-    std::future::ready(webgl_backend())
+    on_ready(webgl_backend());
 }
 
 #[cfg(not(feature = "webgpu"))]

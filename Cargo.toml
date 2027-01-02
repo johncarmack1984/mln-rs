@@ -439,7 +439,6 @@ objc2-core-video = { version = "0.3.2", default-features = false, features = [
 js-sys = { version = "0.3.108" }
 tsify = "0.5.8"
 wasm-bindgen = { version = "=0.2.131" }
-wasm-bindgen-futures = { version = "0.4.81" }
 web-sys = { version = "0.3.108", features = [
   "AbortController",
   "AbortSignal",

@@ -465,9 +465,47 @@ impl TargetPlan<Surface> {
         }
         #[cfg(has_webgl)]
         if let Some(restored) = self.web_gl_context_restored(Surface::canvas) {
-            let _ = wasm_bindgen_futures::JsFuture::from(restored).await;
+            let _ = crate::web::promise_future(&restored).await;
         }
         Ok(())
+    }
+
+    /// On `wasm32`, runs the same preparation as [`prepare_web_gpu`](Self::prepare_web_gpu)
+    /// without Rust futures, passing the ready plan to `on_ready`.
+    #[cfg(target_family = "wasm")]
+    #[doc(hidden)]
+    pub fn start_prepare(self, on_ready: impl FnOnce(Result<Self, Error>) + 'static) {
+        self.start_prepare_boxed(Box::new(on_ready));
+    }
+
+    #[cfg(target_family = "wasm")]
+    fn start_prepare_boxed(self, on_ready: Box<dyn FnOnce(Result<Self, Error>)>) {
+        #[cfg(has_wasm_webgpu)]
+        if self.needs_web_gpu_device(Surface::presents_with_web_gpu) {
+            let mut this = self;
+            let promise = Device::request_web_gpu_promise();
+            crate::web::settle_promise(&promise, move |outcome| match Device::web_gpu_from_request_result(outcome) {
+                Ok(device) => {
+                    this.set_web_gpu_device(device);
+                    this.finish_web_gl_prepare(on_ready);
+                }
+                Err(error) => on_ready(Err(error)),
+            });
+            return;
+        }
+        self.finish_web_gl_prepare(on_ready);
+    }
+
+    #[cfg(target_family = "wasm")]
+    fn finish_web_gl_prepare(self, on_ready: Box<dyn FnOnce(Result<Self, Error>)>) {
+        #[cfg(has_webgl)]
+        if let Some(restored) = self.web_gl_context_restored(Surface::canvas) {
+            crate::web::settle_promise(&restored, move |_| {
+                on_ready(Ok(self));
+            });
+            return;
+        }
+        on_ready(Ok(self));
     }
 
     /// Builds the thread-local GPU target for this plan at `physical` pixels.

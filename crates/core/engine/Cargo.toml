@@ -279,7 +279,6 @@ roxmltree = { workspace = true, optional = true }
 mln_webgpu = { workspace = true, optional = true }
 js-sys.workspace = true
 wasm-bindgen.workspace = true
-wasm-bindgen-futures.workspace = true
 web-sys = { workspace = true, features = [
   "DedicatedWorkerGlobalScope",
   "EventTarget",

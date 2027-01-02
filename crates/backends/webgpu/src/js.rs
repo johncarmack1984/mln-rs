@@ -112,6 +112,7 @@ extern "C" {
     ) -> Result<(), JsValue>;
     pub(crate) fn get_handle(id: u32) -> JsValue;
     pub(crate) fn request_device(pref: u8) -> js_sys::Promise;
+    pub(crate) fn settle_promise(promise: &js_sys::Promise, cb: &JsValue);
     pub(crate) fn wrap_device(device: &JsValue) -> JsValue;
     pub(crate) fn free(id: u32);
     pub(crate) fn release_device(dev: u32, state: u32);

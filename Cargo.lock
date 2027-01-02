@@ -2776,7 +2776,6 @@ dependencies = [
  "ureq",
  "vello_common 0.5.0",
  "wasm-bindgen",
- "wasm-bindgen-futures",
  "web-sys",
  "wgpu",
  "windows",
@@ -3244,7 +3243,6 @@ dependencies = [
  "serde_json",
  "tsify",
  "wasm-bindgen",
- "wasm-bindgen-futures",
  "web-sys",
 ]
 
@@ -3265,7 +3263,6 @@ dependencies = [
  "js-sys",
  "mln-rs-gfx",
  "wasm-bindgen",
- "wasm-bindgen-futures",
  "web-sys",
 ]
 

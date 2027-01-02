@@ -71,6 +71,13 @@ impl Map {
         self.attach_planned_target(plan)
     }
 
+    /// Attaches a validated, prepared [`TargetPlan`] synchronously.
+    #[cfg(target_family = "wasm")]
+    #[doc(hidden)]
+    pub fn set_planned_target(&mut self, plan: TargetPlan<Surface>) -> Result<(), Error> {
+        self.attach_planned_target(plan)
+    }
+
     fn attach_planned_target(&mut self, plan: TargetPlan<Surface>) -> Result<(), Error> {
         let factory = self.renderer_factory()?;
         let size = plan.size();

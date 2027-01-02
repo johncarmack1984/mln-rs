@@ -214,7 +214,8 @@ impl WebMap {
         clippy::too_many_arguments,
         reason = "JavaScript passes the canvas, its size and ratio, and the map's options positionally"
     )]
-    pub async fn create(
+    #[wasm_bindgen(unchecked_return_type = "Promise<WebMap>")]
+    pub fn create(
         canvas: JsValue,
         width: u32,
         height: u32,
@@ -225,7 +226,38 @@ impl WebMap {
         style: String,
         cap_drape_memory: Option<bool>,
         video_host: Option<VideoHost>,
-    ) -> Result<WebMap, JsValue> {
+    ) -> js_sys::Promise {
+        Self::create_promise(
+            canvas,
+            width,
+            height,
+            pixel_ratio,
+            load_shaper,
+            fallback_font_faces,
+            local_ideographs,
+            style,
+            cap_drape_memory,
+            video_host,
+        )
+        .unwrap_or_else(|error| js_sys::Promise::reject(&error))
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "forwards WebMap::create's positional JS arguments into fallible promise setup"
+    )]
+    fn create_promise(
+        canvas: JsValue,
+        width: u32,
+        height: u32,
+        pixel_ratio: f64,
+        load_shaper: js_sys::Function,
+        fallback_font_faces: Option<String>,
+        local_ideographs: bool,
+        style: String,
+        cap_drape_memory: Option<bool>,
+        video_host: Option<VideoHost>,
+    ) -> Result<js_sys::Promise, JsValue> {
         shaper::set_loader(load_shaper);
         let options = ContextOptions {
             fetch_preloads: PRELOADS.with(|preloads| preloads.borrow().clone()),
@@ -269,46 +301,63 @@ impl WebMap {
         map.set_waker(Some(Arc::new(move || wake_host(wake_key))));
 
         let surface = Surface::web_canvas(canvas, None).map_err(js_error)?;
-        map.set_target_async(MapTarget::Surface { size, surface, device: None })
-            .await
-            .map_err(|error| not_supported(&error))?;
-
-        let mut app = App::with_style(catalog::style_for(&style));
-        app.load_style(StyleLoad::Current, &mut map);
-        app.sync_camera_settings(&map.snapshot().camera_settings);
-
-        Ok(WebMap {
-            gestures: GestureRecognizer::new(map),
-            _context: context,
-            handles,
-            loaded: false,
-            style_loaded: false,
-            stats: [0.0; 3],
-            rendering: [0.0; 2],
-            attributions: Vec::new(),
-            style_name: String::new(),
-            gesture_changes: Vec::new(),
-            force: true,
-            clock_ref: None,
-            size,
-            pixel_ratio,
-            center_anchored_zoom: false,
-            pointers: Vec::new(),
-            last_pointer_primary: true,
-            notched: false,
-            map_tapped: false,
-            tasks: 0.0,
-            phases: [0.0; PHASES],
-            projection: None,
-            app,
-            hover: None,
-            hover_moved: false,
-            inspection: None,
-            app_effects: Vec::new(),
-            wake_key,
-            #[cfg(feature = "gpu-check")]
-            gpu_check: GpuCheck::default(),
-        })
+        let plan = MapTarget::Surface { size, surface, device: None }.plan().map_err(|error| not_supported(&error))?;
+        let mut pending = Some((map, context, handles, style, plan));
+        Ok(js_sys::Promise::new(&mut |resolve, reject| {
+            let Some((mut map, context, handles, style, plan)) = pending.take() else {
+                return;
+            };
+            plan.start_prepare(move |prepared| {
+                let result = prepared
+                    .and_then(|plan| {
+                        map.set_planned_target(plan)?;
+                        let mut app = App::with_style(catalog::style_for(&style));
+                        app.load_style(StyleLoad::Current, &mut map);
+                        app.sync_camera_settings(&map.snapshot().camera_settings);
+                        Ok(WebMap {
+                            gestures: GestureRecognizer::new(map),
+                            _context: context,
+                            handles,
+                            loaded: false,
+                            style_loaded: false,
+                            stats: [0.0; 3],
+                            rendering: [0.0; 2],
+                            attributions: Vec::new(),
+                            style_name: String::new(),
+                            gesture_changes: Vec::new(),
+                            force: true,
+                            clock_ref: None,
+                            size,
+                            pixel_ratio,
+                            center_anchored_zoom: false,
+                            pointers: Vec::new(),
+                            last_pointer_primary: true,
+                            notched: false,
+                            map_tapped: false,
+                            tasks: 0.0,
+                            phases: [0.0; PHASES],
+                            projection: None,
+                            app,
+                            hover: None,
+                            hover_moved: false,
+                            inspection: None,
+                            app_effects: Vec::new(),
+                            wake_key,
+                            #[cfg(feature = "gpu-check")]
+                            gpu_check: GpuCheck::default(),
+                        })
+                    })
+                    .map_err(|error| not_supported(&error));
+                match result {
+                    Ok(web_map) => {
+                        let _ = resolve.call1(&JsValue::UNDEFINED, &JsValue::from(web_map));
+                    }
+                    Err(error) => {
+                        let _ = reject.call1(&JsValue::UNDEFINED, &error);
+                    }
+                }
+            });
+        }))
     }
 
     pub fn restore_view(&mut self, json: &str) -> Result<(), JsValue> {

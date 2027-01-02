@@ -92,6 +92,48 @@ pub(crate) fn settle_promise_chained(
     settle_promise_boxed(promise, Box::new(on_settled))
 }
 
+#[cfg(has_webgl)]
+struct PromiseState {
+    result: std::cell::Cell<Option<Result<JsValue, JsValue>>>,
+    waker: std::cell::Cell<Option<std::task::Waker>>,
+}
+
+/// Minimal `Future` over a `js_sys::Promise` backed by [`settle_promise`].
+#[cfg(has_webgl)]
+pub(crate) struct PromiseFuture {
+    state: std::rc::Rc<PromiseState>,
+}
+
+#[cfg(has_webgl)]
+pub(crate) fn promise_future(promise: &js_sys::Promise) -> PromiseFuture {
+    let state =
+        std::rc::Rc::new(PromiseState { result: std::cell::Cell::new(None), waker: std::cell::Cell::new(None) });
+    let weak = std::rc::Rc::downgrade(&state);
+    settle_promise(promise, move |outcome| {
+        if let Some(state) = weak.upgrade() {
+            state.result.set(Some(outcome));
+            if let Some(waker) = state.waker.take() {
+                waker.wake();
+            }
+        }
+    });
+    PromiseFuture { state }
+}
+
+#[cfg(has_webgl)]
+impl Future for PromiseFuture {
+    type Output = Result<JsValue, JsValue>;
+
+    fn poll(self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<Self::Output> {
+        if let Some(result) = self.state.result.take() {
+            std::task::Poll::Ready(result)
+        } else {
+            self.state.waker.set(Some(cx.waker().clone()));
+            std::task::Poll::Pending
+        }
+    }
+}
+
 /// Logs a panic's message to the console, and leaves it in the global
 /// `mlnPanic`, for the JavaScript that runs the instance: wasm32-unknown-unknown
 /// aborts on a panic, which traps the instance, and nothing may call into it

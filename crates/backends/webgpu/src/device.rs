@@ -1,11 +1,15 @@
 //! Browser WebGPU device, limits, canvas format, and renderer backend.
 
+use std::cell::Cell;
+use std::pin::Pin;
+use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
+use std::task::{Context, Poll, Waker};
 
 use mln_gfx::gpu::TextureFormat;
 use mln_gfx::{Error, renderer_backend};
 use wasm_bindgen::JsCast as _;
-use wasm_bindgen_futures::JsFuture;
+use wasm_bindgen::closure::Closure;
 
 use super::gpu::WebGpu;
 use super::js;
@@ -109,6 +113,46 @@ pub struct Device {
     inner: Arc<DeviceInner>,
 }
 
+struct PromiseState {
+    result: Cell<Option<Result<wasm_bindgen::JsValue, wasm_bindgen::JsValue>>>,
+    waker: Cell<Option<Waker>>,
+}
+
+/// Minimal `Future` over a `js_sys::Promise` without `wasm-bindgen-futures`.
+struct PromiseFuture {
+    state: Rc<PromiseState>,
+}
+
+impl PromiseFuture {
+    fn new(promise: &js_sys::Promise) -> Self {
+        let state = Rc::new(PromiseState { result: Cell::new(None), waker: Cell::new(None) });
+        let weak = Rc::downgrade(&state);
+        let cb = Closure::once_into_js(move |ok: bool, val: wasm_bindgen::JsValue| {
+            if let Some(state) = weak.upgrade() {
+                state.result.set(Some(if ok { Ok(val) } else { Err(val) }));
+                if let Some(waker) = state.waker.take() {
+                    waker.wake();
+                }
+            }
+        });
+        js::settle_promise(promise, &cb);
+        Self { state }
+    }
+}
+
+impl Future for PromiseFuture {
+    type Output = Result<wasm_bindgen::JsValue, wasm_bindgen::JsValue>;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        if let Some(result) = self.state.result.take() {
+            Poll::Ready(result)
+        } else {
+            self.state.waker.set(Some(cx.waker().clone()));
+            Poll::Pending
+        }
+    }
+}
+
 impl Device {
     /// Requests a WebGPU device from the browser using the default adapter
     /// preference.
@@ -150,7 +194,7 @@ impl Device {
 
     /// Requests a WebGPU device from the browser using `options`.
     pub async fn request_with_options(options: DeviceOptions) -> Result<Device, Error> {
-        Self::from_request_result(JsFuture::from(Self::request_promise(options)).await)
+        Self::from_request_result(PromiseFuture::new(&Self::request_promise(options)).await)
     }
 
     fn from_packed(result: wasm_bindgen::JsValue) -> Result<Device, Error> {
