@@ -56,6 +56,22 @@ impl Device {
         webgpu_backend::Device::from_raw(device).map(Device::WebGpu).map_err(gfx_error)
     }
 
+    /// Starts requesting the browser's WebGPU device without using Rust futures.
+    #[cfg(has_wasm_webgpu)]
+    #[doc(hidden)]
+    pub fn request_web_gpu_promise() -> js_sys::Promise {
+        webgpu_backend::Device::request_promise(webgpu_backend::DeviceOptions::default())
+    }
+
+    /// Completes a browser WebGPU device request from [`request_web_gpu_promise`].
+    #[cfg(has_wasm_webgpu)]
+    #[doc(hidden)]
+    pub fn web_gpu_from_request_result(
+        result: Result<wasm_bindgen::JsValue, wasm_bindgen::JsValue>,
+    ) -> Result<Device, Error> {
+        webgpu_backend::Device::from_request_result(result).map(Device::WebGpu).map_err(gfx_error)
+    }
+
     /// In the browser, the library's device on the browser's WebGPU and the
     /// adapter it picks, which arrive asynchronously. A surface session on a
     /// canvas without a device asks for one itself, and attaches once it

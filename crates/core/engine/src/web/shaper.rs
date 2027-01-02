@@ -10,13 +10,13 @@
 
 use mln_style::bitmap::{AlphaImage, PremultipliedImage};
 use wasm_bindgen::prelude::*;
-use wasm_bindgen_futures::JsFuture;
 
 use crate::text::font_face_engine::{FontFaceEngine, FontFaceLoadOptions, FontFaceShaper, ShaperCallback};
 use crate::text::font_face_wire::{WireGlyph, WireMetrics};
 use crate::text::glyph::{FontData, Glyph, GlyphBitmap, GlyphFont, GlyphID, PaletteIndices};
 use crate::text::{ShapeDirection, ShapedGlyph, ShapedText, sfnt_probe};
 use crate::web::canvas_shaper::{self, CanvasFace};
+use crate::web::settle_promise;
 
 // A panic in the shaper traps its instance, and the trap is a JavaScript
 // exception here. Each call catches it, as an error: thrown through this
@@ -152,11 +152,7 @@ fn ensure_module_ready(ready: ModuleReady) {
     }
     let Step::Load(loader) = step else { return };
     let promise = loader.call0(&JsValue::NULL).and_then(JsCast::dyn_into::<js_sys::Promise>);
-    wasm_bindgen_futures::spawn_local(async move {
-        let loaded = match promise {
-            Ok(promise) => JsFuture::from(promise).await,
-            Err(error) => Err(error),
-        };
+    let finish = move |loaded: Result<JsValue, JsValue>| {
         let (waiting, result) = MODULE.with(|module| {
             let mut module = module.borrow_mut();
             let waiting = match module.take() {
@@ -178,7 +174,11 @@ fn ensure_module_ready(ready: ModuleReady) {
         for ready in waiting {
             ready(result.clone());
         }
-    });
+    };
+    match promise {
+        Ok(promise) => settle_promise(&promise, finish),
+        Err(error) => finish(Err(error)),
+    }
 }
 
 fn open_loaded_face(
@@ -235,15 +235,20 @@ impl FontFaceEngine for ShaperModuleEngine {
             .flatten()
             .filter(|tables| !tables.has_color);
         if let Some(tables) = tables {
-            wasm_bindgen_futures::spawn_local(async move {
-                if let Some(face) =
-                    CanvasFace::open(font, data.clone(), options.clone(), tables.has_gsub, tables.has_fvar).await
-                {
-                    done(Some(Box::new(face)));
-                    return;
-                }
-                open_in_shaper_module(font, data, options, done);
-            });
+            CanvasFace::open_async(
+                font,
+                data.clone(),
+                options.clone(),
+                tables.has_gsub,
+                tables.has_fvar,
+                move |face| {
+                    if let Some(face) = face {
+                        done(Some(Box::new(face)));
+                        return;
+                    }
+                    open_in_shaper_module(font, data, options, done);
+                },
+            );
         } else {
             open_in_shaper_module(font, data, options, done);
         }

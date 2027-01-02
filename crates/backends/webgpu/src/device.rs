@@ -126,20 +126,31 @@ impl Device {
         Self::from_packed(result)
     }
 
-    /// Requests a WebGPU device from the browser using `options`.
-    pub async fn request_with_options(options: DeviceOptions) -> Result<Device, Error> {
+    /// Starts requesting a WebGPU device from the browser using `options`,
+    /// returning the JS promise to pass into [`from_request_result`](Self::from_request_result).
+    #[doc(hidden)]
+    pub fn request_promise(options: DeviceOptions) -> js_sys::Promise {
         let pref = match options.power_preference {
             PowerPreference::None => 0,
             PowerPreference::LowPower => 1,
             PowerPreference::HighPerformance => 2,
         };
-        let result = JsFuture::from(js::request_device(pref))
-            .await
-            .map_err(|error| Error::failed(format!("requesting a WebGPU device: {error:?}")))?;
+        js::request_device(pref)
+    }
+
+    /// Completes a device request from the settled [`request_promise`](Self::request_promise).
+    #[doc(hidden)]
+    pub fn from_request_result(result: Result<wasm_bindgen::JsValue, wasm_bindgen::JsValue>) -> Result<Device, Error> {
+        let result = result.map_err(|error| Error::failed(format!("requesting a WebGPU device: {error:?}")))?;
         if result.is_null() {
             return Err(Error::unsupported("the browser has no WebGPU adapter"));
         }
         Self::from_packed(result)
+    }
+
+    /// Requests a WebGPU device from the browser using `options`.
+    pub async fn request_with_options(options: DeviceOptions) -> Result<Device, Error> {
+        Self::from_request_result(JsFuture::from(Self::request_promise(options)).await)
     }
 
     fn from_packed(result: wasm_bindgen::JsValue) -> Result<Device, Error> {

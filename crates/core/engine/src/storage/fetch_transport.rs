@@ -1,62 +1,27 @@
 //! The browser's `fetch`, which `OnlineCore` starts its transfers with.
 //! The browser's HTTP cache does the caching. A host can hand it responses it
 //! fetched ahead (`OnlineCore::set_fetch_preloads`).
-//!
-//! A request for a resource the requester already has a copy of (one with
-//! prior validators or an expiry) revalidates it: it asks the server, in
-//! fetch's `no-cache` mode, rather than take the browser's copy, which may
-//! be the same stale one under `stale-while-revalidate`.
-//!
-//! When the server can't be reached, a resource that the requester has no
-//! copy of comes from the browser's stored copy, however old, unless the
-//! server requires checking it first (`must-revalidate`, `no-cache`): the
-//! native cache, too, shows a stale copy rather than none, where the
-//! browser's cache would fail the request.
-//!
-//! A tile or image request sends its `Accept` (`accept_header`), which is
-//! CORS-safelisted, so it needs no preflight, and follows redirects.
-//!
-//! The host's headers (`TransferRequest::headers`) go with the request, which
-//! makes a cross-origin request one that the server must allow in its CORS
-//! preflight. fetch follows a redirect with every header it was given, and
-//! can't drop them when the redirect leaves the origin, so a request with the
-//! host's headers doesn't follow redirects: a redirect fails it.
-//!
-//! Dropping a request aborts its fetch, which would otherwise keep loading
-//! beside the fetches that are still wanted.
 
-use std::future::poll_fn;
-use std::pin::pin;
-use std::sync::Arc;
-use std::task::{Poll, Waker};
-
-use parking_lot::Mutex;
+use js_sys::{Array, Function, Uint8Array};
 use wasm_bindgen::prelude::*;
-use wasm_bindgen_futures::JsFuture;
 
-use crate::storage::http_header::CacheControl;
 use crate::storage::http_transport::{self, RawResponse, TransferRequest};
 use crate::storage::response::{Reason, ResourceError};
-
-#[wasm_bindgen]
-extern "C" {
-    /// The global `fetch`, a window's or a worker's.
-    #[wasm_bindgen(js_name = fetch)]
-    fn global_fetch(request: &web_sys::Request) -> js_sys::Promise;
-}
-
-/// The response the host fetched ahead for `url`, if it did and it came.
-async fn preloaded(take: Option<js_sys::Function>, url: &str) -> Option<web_sys::Response> {
-    let take = take?;
-    let promise: js_sys::Promise = take.call1(&JsValue::NULL, &JsValue::from_str(url)).ok()?.dyn_into().ok()?;
-    JsFuture::from(promise).await.ok()?.dyn_into().ok()
-}
+use crate::web::{abort_fetch_js, settle_promise, start_fetch_js};
 
 #[derive(Default)]
 pub(crate) struct FetchTransport {
     /// Where the host's responses fetched ahead come from.
-    preloads: Option<js_sys::Function>,
+    preloads: Option<Function>,
 }
+
+/// Single-threaded `wasm32` cancel handle wrapping the JS `AbortController`.
+struct CancelHandle(JsValue);
+
+// SAFETY: wasm32-unknown-unknown without atomics has one thread, so the
+// cancel handler always runs on the thread that created the controller.
+#[expect(unsafe_code, reason = "wasm32-unknown-unknown has no threads")]
+unsafe impl Send for CancelHandle {}
 
 impl FetchTransport {
     /// Sets where the transport looks before it fetches a whole resource
@@ -65,172 +30,110 @@ impl FetchTransport {
     /// each, or undefined. A promise that rejects is fetched again, as if
     /// there had been none. Responses are used as they are, whatever their
     /// status, as a fetch of `url` would have answered.
-    pub(crate) fn set_preloads(&mut self, take: Option<js_sys::Function>) {
+    pub(crate) fn set_preloads(&mut self, take: Option<Function>) {
         self.preloads = take;
     }
 
-    /// Starts the transfer of `request` in a task of the browser's event
-    /// loop, which calls `request.finish` once it is done, or aborts the
-    /// fetch once the request is dropped.
+    /// Starts the transfer of `request` on the browser's event loop, calling
+    /// `request.finish` once settled, or aborting the fetch once the request
+    /// is dropped.
     pub(crate) fn start(&self, request: TransferRequest) {
-        let take = self.preloads.clone();
-        wasm_bindgen_futures::spawn_local(async move {
+        if request.is_cancelled() {
+            return;
+        }
+        let resource = request.resource();
+        let extra = request.headers();
+        let range = http_transport::range_header(resource);
+        let accept = http_transport::accept_header(resource, extra);
+        let extra_js = Array::new();
+        for (name, value) in extra {
+            extra_js.push(&JsValue::from_str(name));
+            extra_js.push(&JsValue::from_str(value));
+        }
+        let revalidate = resource.prior.is_some();
+        let has_range = resource.data_range.is_some();
+        let started = start_fetch_js(
+            &resource.url,
+            range.as_deref(),
+            accept,
+            &extra_js,
+            self.preloads.as_ref(),
+            revalidate,
+            has_range,
+        );
+        let controller = started.get(0);
+        let promise: js_sys::Promise = started.get(1).unchecked_into();
+
+        if !controller.is_null() && !controller.is_undefined() {
+            let cancel = CancelHandle(controller);
+            request.set_cancel_handler(move || {
+                abort_fetch_js(&cancel.0);
+            });
+        }
+
+        settle_promise(&promise, move |outcome| {
             if request.is_cancelled() {
                 return;
             }
-            let controller = web_sys::AbortController::new().ok();
-            match until_cancelled(&request, fetch(&request, take, controller.as_ref())).await {
-                Some(transfer) => request.finish(transfer),
-                None => {
-                    if let Some(controller) = controller {
-                        controller.abort();
-                    }
-                }
-            }
+            request.finish(decode_fetch_result(outcome));
         });
     }
 }
 
-/// The output of `transfer`, or `None` once `request` is dropped, which
-/// drops `transfer`.
-async fn until_cancelled<T>(request: &TransferRequest, transfer: impl Future<Output = T>) -> Option<T> {
-    // The cancel handler must be `Send`, and the fetch's AbortController
-    // isn't: the handler wakes this task, whose caller aborts the fetch.
-    let waker: Arc<Mutex<Option<Waker>>> = Arc::default();
-    request.set_cancel_handler({
-        let waker = Arc::clone(&waker);
-        move || {
-            let waker = waker.lock().take();
-            if let Some(waker) = waker {
-                waker.wake();
-            }
-        }
-    });
-    let mut transfer = pin!(transfer);
-    poll_fn(|cx| {
-        *waker.lock() = Some(cx.waker().clone());
-        if request.is_cancelled() {
-            return Poll::Ready(None);
-        }
-        transfer.as_mut().poll(cx).map(Some)
-    })
-    .await
+fn error_message(error: &JsValue) -> String {
+    error.as_string().unwrap_or_else(|| format!("{error:?}"))
 }
 
-async fn fetch(
-    request: &TransferRequest,
-    take: Option<js_sys::Function>,
-    controller: Option<&web_sys::AbortController>,
-) -> Result<RawResponse, Box<ResourceError>> {
-    let signal = controller.map(web_sys::AbortController::signal);
-    let connection_error = |error: JsValue| {
-        let message = error.as_string().unwrap_or_else(|| format!("{error:?}"));
-        Box::new(ResourceError::new(Reason::Connection, message))
+fn read_headers(val: &JsValue) -> Vec<(String, String)> {
+    let Some(arr) = val.dyn_ref::<Array>() else {
+        return Vec::new();
     };
-    let resource = request.resource();
-    let url = &resource.url;
-    let range = http_transport::range_header(resource);
-    let revalidate = resource.prior.is_some();
-    let early = match range {
-        None if !revalidate => preloaded(take, url).await,
-        _ => None,
-    };
-    let cache = if revalidate { web_sys::RequestCache::NoCache } else { web_sys::RequestCache::Default };
-    let (response, stale) = match early {
-        Some(response) => (response, false),
-        None => match send(request, range.as_deref(), signal.as_ref(), cache).await {
-            Ok(response) => (response, false),
-            // A requester with a copy keeps showing it.
-            Err(error) if revalidate => return Err(connection_error(error)),
-            Err(error) => match stored_copy(request, range.as_deref(), signal.as_ref()).await {
-                Some(response) => (response, true),
-                None => return Err(connection_error(error)),
-            },
-        },
-    };
-    if response.type_() == web_sys::ResponseType::Opaqueredirect {
-        return Err(Box::new(ResourceError::new(
+    let len = arr.length();
+    let mut headers = Vec::with_capacity((len / 2) as usize);
+    let mut i = 0u32;
+    while i + 1 < len {
+        headers.push((arr.get(i).as_string().unwrap_or_default(), arr.get(i + 1).as_string().unwrap_or_default()));
+        i += 2;
+    }
+    headers
+}
+
+fn decode_fetch_result(outcome: Result<JsValue, JsValue>) -> Result<RawResponse, Box<ResourceError>> {
+    let result = outcome.map_err(|err| Box::new(ResourceError::new(Reason::Connection, error_message(&err))))?;
+    let arr: Array = result.unchecked_into();
+    let kind = arr.get(0).as_f64().unwrap_or(1.0) as u32;
+    match kind {
+        0 => {
+            let status = arr.get(1).as_f64().unwrap_or(0.0) as i64;
+            let stale = arr.get(2).as_bool().unwrap_or(false);
+            let headers = read_headers(&arr.get(3));
+            let body = arr
+                .get(4)
+                .dyn_into::<Uint8Array>()
+                .map(|a| a.to_vec())
+                .map_err(|_| Box::new(ResourceError::new(Reason::Connection, "missing response body".to_owned())));
+            Ok(RawResponse { status, headers, body, stale })
+        }
+        2 => Err(Box::new(ResourceError::new(
             Reason::Other,
             "A request with the host's HTTP headers can't follow a redirect in the browser",
-        )));
-    }
-    if http_transport::range_ignored(resource, i64::from(response.status())) {
-        if let Some(controller) = controller {
-            controller.abort();
+        ))),
+        3 => Err(Box::new(http_transport::range_not_supported_error())),
+        4 => {
+            let status = arr.get(1).as_f64().unwrap_or(0.0) as i64;
+            let stale = arr.get(2).as_bool().unwrap_or(false);
+            let headers = read_headers(&arr.get(3));
+            let err = arr.get(4);
+            Ok(RawResponse {
+                status,
+                headers,
+                body: Err(Box::new(ResourceError::new(Reason::Connection, error_message(&err)))),
+                stale,
+            })
         }
-        return Err(Box::new(http_transport::range_not_supported_error()));
-    }
-    transfer(&response, stale).await.map_err(connection_error)
-}
-
-/// The browser's stored copy of the resource, of any age, for a request that
-/// couldn't reach the server, unless the server requires checking the copy
-/// before each use.
-async fn stored_copy(
-    request: &TransferRequest,
-    range: Option<&str>,
-    signal: Option<&web_sys::AbortSignal>,
-) -> Option<web_sys::Response> {
-    if signal.is_some_and(web_sys::AbortSignal::aborted) {
-        return None;
-    }
-    let response = send(request, range, signal, web_sys::RequestCache::ForceCache).await.ok()?;
-    // A copy of the whole resource isn't the range the request asked for.
-    if range.is_some() && response.status() != 206 {
-        return None;
-    }
-    let cache_control = response.headers().get("Cache-Control").ok().flatten();
-    let cache_control = cache_control.as_deref().map_or_default(CacheControl::parse);
-    (!cache_control.must_revalidate && !cache_control.no_cache).then_some(response)
-}
-
-async fn transfer(response: &web_sys::Response, stale: bool) -> Result<RawResponse, JsValue> {
-    let mut headers = Vec::new();
-    if let Some(entries) = js_sys::try_iter(&response.headers())? {
-        for entry in entries {
-            let entry: js_sys::Array = entry?.dyn_into()?;
-            headers.push((entry.get(0).as_string().unwrap_or_default(), entry.get(1).as_string().unwrap_or_default()));
+        _ => {
+            let err = arr.get(4);
+            Err(Box::new(ResourceError::new(Reason::Connection, error_message(&err))))
         }
     }
-    let status = i64::from(response.status());
-    let body = match response.array_buffer() {
-        Ok(promise) => match JsFuture::from(promise).await {
-            Ok(buffer) => Ok(js_sys::Uint8Array::new(&buffer).to_vec()),
-            Err(error) => Err(Box::new(ResourceError::new(Reason::Connection, format!("{error:?}")))),
-        },
-        Err(error) => Err(Box::new(ResourceError::new(Reason::Connection, format!("{error:?}")))),
-    };
-    Ok(RawResponse { status, headers, body, stale })
-}
-
-/// Fetches `request`'s resource, its `range` of it if any.
-async fn send(
-    request: &TransferRequest,
-    range: Option<&str>,
-    signal: Option<&web_sys::AbortSignal>,
-    cache: web_sys::RequestCache,
-) -> Result<web_sys::Response, JsValue> {
-    let (resource, extra) = (request.resource(), request.headers());
-    let accept = http_transport::accept_header(resource, extra);
-    let init = web_sys::RequestInit::new();
-    init.set_signal(signal);
-    init.set_cache(cache);
-    if range.is_some() || accept.is_some() || !extra.is_empty() {
-        let headers = web_sys::Headers::new()?;
-        if let Some(range) = range {
-            headers.set("Range", range)?;
-        }
-        if let Some(accept) = accept {
-            headers.set("Accept", accept)?;
-        }
-        for (name, value) in extra {
-            headers.set(name, value)?;
-        }
-        init.set_headers(&headers);
-    }
-    if !extra.is_empty() {
-        init.set_redirect(web_sys::RequestRedirect::Manual);
-    }
-    let request = web_sys::Request::new_with_str_and_init(&resource.url, &init)?;
-    JsFuture::from(global_fetch(&request)).await?.dyn_into()
 }

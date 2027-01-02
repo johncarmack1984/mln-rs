@@ -89,14 +89,12 @@ pub(crate) fn cancel_preparing(id: SessionId) {
     let _ = id;
 }
 
-/// In the browser, what the session's build waits for, unless nothing
-/// (`None`): the browser's WebGPU makes the device it needs asynchronously,
-/// and a canvas whose WebGL2 context the browser lost waits for the browser
-/// to restore it. The future resolves once the device is in the session's
-/// [`Init`], or its failure is, and the context is restored, or the session
-/// is torn down first ([`cancel_preparing`]).
+/// In the browser, starts any async preparation the session's build needs
+/// (waiting for a lost WebGL2 context to restore and/or requesting a WebGPU
+/// device), calling `on_done` once ready. Returns `false` when nothing is
+/// needed.
 #[cfg(target_family = "wasm")]
-pub(crate) fn prepare(shared: &Arc<SessionShared>) -> Option<impl Future<Output = ()> + 'static> {
+pub(crate) fn start_prepare(shared: &Arc<SessionShared>, on_done: impl FnOnce() + 'static) -> bool {
     let needs_device = needs_web_gpu_device(shared);
     #[cfg(has_webgl)]
     let restored = web_gl_context_restored(shared).map(|restored| {
@@ -116,13 +114,46 @@ pub(crate) fn prepare(shared: &Arc<SessionShared>) -> Option<impl Future<Output 
     #[cfg(not(has_webgl))]
     let waits = false;
     if !needs_device && !waits {
-        return None;
+        return false;
     }
+
+    let request_device = move |shared: Arc<SessionShared>, on_done: Box<dyn FnOnce()>| {
+        if !needs_device {
+            on_done();
+            return;
+        }
+        #[cfg(feature = "webgpu")]
+        {
+            let promise = Device::request_web_gpu_promise();
+            mln_engine::web::settle_promise(&promise, move |outcome| {
+                let made = Device::web_gpu_from_request_result(outcome);
+                let mut state = shared.state.lock();
+                if let Some(init) = state.init.as_mut().and_then(|init| init.downcast_mut::<Init>()) {
+                    match made {
+                        Ok(device) => init.plan.set_web_gpu_device(device),
+                        Err(error) => init.failure = Some(error),
+                    }
+                }
+                drop(state);
+                on_done();
+            });
+        }
+        #[cfg(not(feature = "webgpu"))]
+        {
+            let mut state = shared.state.lock();
+            if let Some(init) = state.init.as_mut().and_then(|init| init.downcast_mut::<Init>()) {
+                init.failure = Some(Error::unsupported("this build has no WebGPU"));
+            }
+            drop(state);
+            on_done();
+        }
+    };
+
     let shared = Arc::clone(shared);
-    Some(async move {
-        #[cfg(has_webgl)]
-        if let Some((id, restored)) = restored {
-            let outcome = wasm_bindgen_futures::JsFuture::from(restored).await;
+    let on_done: Box<dyn FnOnce()> = Box::new(on_done);
+    #[cfg(has_webgl)]
+    if let Some((id, restored)) = restored {
+        mln_engine::web::settle_promise(&restored, move |outcome| {
             let _ = CANCELS.try_with(|cancels| cancels.borrow_mut().remove(&id));
             if outcome.is_ok_and(|outcome| outcome == wasm_bindgen::JsValue::FALSE) {
                 let mut state = shared.state.lock();
@@ -131,27 +162,16 @@ pub(crate) fn prepare(shared: &Arc<SessionShared>) -> Option<impl Future<Output 
                         "the render session ended before the browser restored its WebGL2 context",
                     ));
                 }
+                drop(state);
+                on_done();
                 return;
             }
-        }
-        if !needs_device {
-            return;
-        }
-        #[cfg(feature = "webgpu")]
-        let made = Device::request_web_gpu().await;
-        #[cfg(not(feature = "webgpu"))]
-        let made: Result<mln_engine::target::Device, Error> = Err(Error::unsupported("this build has no WebGPU"));
-        let mut state = shared.state.lock();
-        if let Some(init) = state.init.as_mut().and_then(|init| init.downcast_mut::<Init>()) {
-            match made {
-                #[cfg(feature = "webgpu")]
-                Ok(device) => init.plan.set_web_gpu_device(device),
-                #[cfg(not(feature = "webgpu"))]
-                Ok(_) => {}
-                Err(error) => init.failure = Some(error),
-            }
-        }
-    })
+            request_device(shared, on_done);
+        });
+        return true;
+    }
+    request_device(shared, on_done);
+    true
 }
 
 impl Worker {

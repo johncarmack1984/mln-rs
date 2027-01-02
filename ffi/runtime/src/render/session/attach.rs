@@ -147,14 +147,14 @@ fn prepare_driver(shared: &Arc<SessionShared>) {
     if !shared.state.lock().needs_renderer(shared.driver) {
         return;
     }
-    let Some(prepared) = crate::render::worker::prepare(shared) else { return };
     shared.preparing.store(true, Ordering::SeqCst);
-    let shared = Arc::downgrade(shared);
-    wasm_bindgen_futures::spawn_local(async move {
-        prepared.await;
-        if let Some(shared) = shared.upgrade() {
+    let weak = Arc::downgrade(shared);
+    if !crate::render::worker::start_prepare(shared, move || {
+        if let Some(shared) = weak.upgrade() {
             shared.preparing.store(false, Ordering::SeqCst);
             shared.queue.wake();
         }
-    });
+    }) {
+        shared.preparing.store(false, Ordering::SeqCst);
+    }
 }

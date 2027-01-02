@@ -605,19 +605,16 @@ pub fn ensure_workers(timeout_ms: Option<u32>) -> js_sys::Promise {
     }
     let timeout_ms = i32::try_from(timeout_ms.unwrap_or(DEFAULT_PING_TIMEOUT_MS)).unwrap_or(i32::MAX).max(1);
     let weak_group = Rc::downgrade(&group);
-    let checks: js_sys::Array = group
-        .workers
-        .lock()
-        .iter()
+    let workers = group.workers.lock().clone();
+    let checks: js_sys::Array = workers
+        .into_iter()
         .enumerate()
         .filter(|(_, worker)| worker.has_live_sessions())
-        .map(|(instance, worker)| {
+        .filter_map(|(instance, worker)| {
             let weak_group = Weak::clone(&weak_group);
-            let weak_worker = Rc::downgrade(worker);
-            let ping = worker.ping(timeout_ms);
-            JsValue::from(wasm_bindgen_futures::future_to_promise(async move {
-                if !await_ping(ping).await
-                    && let Some(group) = weak_group.upgrade()
+            let weak_worker = Rc::downgrade(&worker);
+            let restart = move || {
+                if let Some(group) = weak_group.upgrade()
                     && let Some(worker) = weak_worker.upgrade()
                     && group.is_current(instance, &worker)
                     && worker.has_live_sessions()
@@ -625,16 +622,35 @@ pub fn ensure_workers(timeout_ms: Option<u32>) -> js_sys::Promise {
                 {
                     worker.lose_all();
                 }
-                Ok(JsValue::UNDEFINED)
-            }))
+            };
+            match worker.ping(timeout_ms) {
+                Ping::Immediate(true) => None,
+                Ping::Immediate(false) => {
+                    restart();
+                    None
+                }
+                Ping::Pending { worker, token, race, timer_id } => {
+                    let check = super::settle_promise_chained(&race, move |outcome| {
+                        clear_timeout(&timer_id);
+                        if let Some(worker) = worker.upgrade() {
+                            worker.pending_pings.lock().remove(&token);
+                        }
+                        if !outcome.is_ok_and(|value| value.is_truthy()) {
+                            restart();
+                        }
+                    });
+                    Some(JsValue::from(check))
+                }
+            }
         })
         .collect();
-    let promise = wasm_bindgen_futures::future_to_promise(async move {
-        let _ = wasm_bindgen_futures::JsFuture::from(js_sys::Promise::all(&checks)).await;
+    if checks.length() == 0 {
+        return js_sys::Promise::resolve(&JsValue::UNDEFINED);
+    }
+    let promise = super::settle_promise_chained(&js_sys::Promise::all(&checks), move |_| {
         if let Some(group) = weak_group.upgrade() {
             *group.ensure_in_flight.lock() = None;
         }
-        Ok(JsValue::UNDEFINED)
     });
     *group.ensure_in_flight.lock() = Some(promise.clone());
     promise
@@ -643,20 +659,6 @@ pub fn ensure_workers(timeout_ms: Option<u32>) -> js_sys::Promise {
 enum Ping {
     Immediate(bool),
     Pending { worker: Weak<WorkerHandle>, token: u32, race: js_sys::Promise, timer_id: JsValue },
-}
-
-async fn await_ping(ping: Ping) -> bool {
-    match ping {
-        Ping::Immediate(alive) => alive,
-        Ping::Pending { worker, token, race, timer_id } => {
-            let alive = wasm_bindgen_futures::JsFuture::from(race).await.is_ok_and(|value| value.is_truthy());
-            clear_timeout(&timer_id);
-            if let Some(worker) = worker.upgrade() {
-                worker.pending_pings.lock().remove(&token);
-            }
-            alive
-        }
-    }
 }
 
 fn watch_visibility() {

@@ -19,7 +19,7 @@ use mln_style::error::Error;
 use self::frames::{Behind, PendingDemand, StillDemand};
 pub(crate) use self::init::Init;
 #[cfg(target_family = "wasm")]
-pub(crate) use self::init::{cancel_preparing, prepare};
+pub(crate) use self::init::{cancel_preparing, start_prepare};
 use super::session::{RedrawAction, RenderSessionState, SessionShared, WorkId};
 use super::target::{Driver, Wake, run_wake};
 use crate::completion::Resolver;

@@ -12,7 +12,6 @@ use std::cell::Cell;
 use js_sys::Reflect;
 use mln_style::hash::HashMap;
 use wasm_bindgen::prelude::*;
-use wasm_bindgen_futures::{JsFuture, future_to_promise};
 use web_sys::TextMetrics;
 
 use crate::text::browser_glyph_rasterizer::{
@@ -24,6 +23,7 @@ use crate::text::glyph::{FontData, Glyph, GlyphBitmap, GlyphFont, GlyphID, Glyph
 use crate::text::tiny_sdf::to_sdf_with;
 use crate::text::web_font_utils::{SENTINEL_ADVANCE_EM, SENTINEL_TTF, run_needs_harfrust};
 use crate::text::{GlyphAdjust, GlyphFlags, ShapeDirection, ShapedGlyph, ShapedText};
+use crate::web::settle_promise;
 
 // Rasterize at 2x (48 px/em) so TinySDF produces crisp 24 px/em SDFs.
 // Match `rasterize.rs`'s `GlyphPaint::OUTLINE` contract: 6 logical units of
@@ -111,31 +111,35 @@ thread_local! {
 
 /// Ensures the missing-glyph sentinel font (`__mln_missing`) is registered in
 /// `self.fonts` / `document.fonts` once per thread.
-async fn ensure_sentinel_loaded() -> bool {
-    let promise = SENTINEL.with(|cell| {
+fn ensure_sentinel_loaded_promise() -> js_sys::Promise {
+    SENTINEL.with(|cell| {
         cell.borrow_mut()
             .get_or_insert_with(|| {
-                future_to_promise(async {
-                    let ok = async {
-                        let fonts = font_face_set()?;
-                        let face = FontFace::new_with_u8_array_and_descriptors(
-                            SENTINEL_FAMILY,
-                            &js_sys::Uint8Array::from(SENTINEL_TTF),
-                            &js_sys::Object::new(),
-                        )
-                        .ok()?;
-                        JsFuture::from(face.load()).await.ok()?;
-                        fonts.add(&face).ok()?;
-                        Some(())
+                let Some(fonts) = font_face_set() else {
+                    return js_sys::Promise::resolve(&JsValue::FALSE);
+                };
+                let Ok(face) = FontFace::new_with_u8_array_and_descriptors(
+                    SENTINEL_FAMILY,
+                    &js_sys::Uint8Array::from(SENTINEL_TTF),
+                    &js_sys::Object::new(),
+                ) else {
+                    return js_sys::Promise::resolve(&JsValue::FALSE);
+                };
+                let load = face.load();
+                let mut resolver = None;
+                let done = js_sys::Promise::new(&mut |resolve, _| {
+                    resolver = Some(resolve);
+                });
+                settle_promise(&load, move |outcome| {
+                    let ok = outcome.is_ok() && fonts.add(&face).is_ok();
+                    if let Some(resolve) = resolver {
+                        let _ = resolve.call1(&JsValue::UNDEFINED, &JsValue::from_bool(ok));
                     }
-                    .await
-                    .is_some();
-                    Ok(JsValue::from_bool(ok))
-                })
+                });
+                done
             })
             .clone()
-    });
-    JsFuture::from(promise).await.ok().and_then(|v| v.as_bool()).unwrap_or(false)
+    })
 }
 
 fn is_sentinel_metric(measured: &TextMetrics) -> bool {
@@ -181,64 +185,77 @@ pub(super) struct CanvasFace {
 impl CanvasFace {
     /// Asynchronously registers `data` as a browser `FontFace` and verifies
     /// the sentinel font and shared `OffscreenCanvas` are ready.
-    pub(super) async fn open(
+    pub(super) fn open_async(
         font: GlyphFont,
         data: FontData,
         options: FontFaceLoadOptions,
         has_gsub: bool,
         has_fvar: bool,
-    ) -> Option<Self> {
+        done: impl FnOnce(Option<Self>) + 'static,
+    ) {
         if !supports_options(&options) || data.face_index() != 0 {
-            return None;
+            return done(None);
         }
-        let fonts = font_face_set()?;
-        if !ensure_sentinel_loaded().await {
-            return None;
-        }
-        with_shared_canvas(|_| ())?;
+        let Some(fonts) = font_face_set() else {
+            return done(None);
+        };
+        let sentinel = ensure_sentinel_loaded_promise();
+        settle_promise(&sentinel, move |loaded| {
+            if !loaded.ok().and_then(|v| v.as_bool()).unwrap_or(false) {
+                return done(None);
+            }
+            if with_shared_canvas(|_| ()).is_none() {
+                return done(None);
+            }
 
-        let family_id = NEXT_FAMILY_ID.with(|cell| {
-            let id = cell.get();
-            cell.set(id + 1);
-            id
+            let family_id = NEXT_FAMILY_ID.with(|cell| {
+                let id = cell.get();
+                cell.set(id + 1);
+                id
+            });
+            let family = format!("__mln_f{family_id}");
+            let style_str = if options.italic { "italic" } else { "normal" };
+            let weight_str = options.weight.to_string();
+
+            let descriptors = js_sys::Object::new();
+            let desc_weight = if has_fvar { "1 1000" } else { weight_str.as_str() };
+            let _ = Reflect::set(&descriptors, &"weight".into(), &JsValue::from_str(desc_weight));
+            let _ = Reflect::set(&descriptors, &"style".into(), &JsValue::from_str(style_str));
+            if !options.variations.is_empty() {
+                let settings = format_variation_settings(&options.variations);
+                let _ = Reflect::set(&descriptors, &"variationSettings".into(), &JsValue::from_str(&settings));
+            }
+
+            let Ok(face) = FontFace::new_with_u8_array_and_descriptors(
+                &family,
+                &js_sys::Uint8Array::from(data.as_bytes()),
+                &descriptors,
+            ) else {
+                return done(None);
+            };
+            let css_font =
+                format!("{style_str} {weight_str} {}px '{family}', '{SENTINEL_FAMILY}'", FONT_SIZE_PX as u32);
+            let load = face.load();
+            settle_promise(&load, move |outcome| {
+                if outcome.is_err() || fonts.add(&face).is_err() {
+                    return done(None);
+                }
+                done(Some(CanvasFace {
+                    font,
+                    css_font,
+                    face,
+                    has_gsub,
+                    raw_data: data,
+                    options,
+                    #[expect(clippy::disallowed_types, reason = "single-threaded !Send wasm face cache")]
+                    state: std::cell::RefCell::new(CanvasFaceState {
+                        chars: HashMap::default(),
+                        id_to_char: Vec::new(),
+                        kerning: HashMap::default(),
+                    }),
+                }));
+            });
         });
-        let family = format!("__mln_f{family_id}");
-        let style_str = if options.italic { "italic" } else { "normal" };
-        let weight_str = options.weight.to_string();
-
-        let descriptors = js_sys::Object::new();
-        let desc_weight = if has_fvar { "1 1000" } else { weight_str.as_str() };
-        let _ = Reflect::set(&descriptors, &"weight".into(), &JsValue::from_str(desc_weight));
-        let _ = Reflect::set(&descriptors, &"style".into(), &JsValue::from_str(style_str));
-        if !options.variations.is_empty() {
-            let settings = format_variation_settings(&options.variations);
-            let _ = Reflect::set(&descriptors, &"variationSettings".into(), &JsValue::from_str(&settings));
-        }
-
-        let face = FontFace::new_with_u8_array_and_descriptors(
-            &family,
-            &js_sys::Uint8Array::from(data.as_bytes()),
-            &descriptors,
-        )
-        .ok()?;
-        JsFuture::from(face.load()).await.ok()?;
-        fonts.add(&face).ok()?;
-
-        let css_font = format!("{style_str} {weight_str} {}px '{family}', '{SENTINEL_FAMILY}'", FONT_SIZE_PX as u32);
-        Some(CanvasFace {
-            font,
-            css_font,
-            face,
-            has_gsub,
-            raw_data: data,
-            options,
-            #[expect(clippy::disallowed_types, reason = "single-threaded !Send wasm face cache")]
-            state: std::cell::RefCell::new(CanvasFaceState {
-                chars: HashMap::default(),
-                id_to_char: Vec::new(),
-                kerning: HashMap::default(),
-            }),
-        })
     }
 
     fn prepare_canvas(&self, canvas: &mut SharedCanvas) {

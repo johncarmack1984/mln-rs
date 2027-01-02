@@ -3116,7 +3116,6 @@ dependencies = [
  "parking_lot",
  "pollster",
  "wasm-bindgen",
- "wasm-bindgen-futures",
  "wgpu",
  "windows",
  "winit",

@@ -27,6 +27,7 @@ pub mod tile_workers;
 use std::sync::Arc;
 
 pub use tile_workers::{WebWorkerPlugin, WebWorkerRegistryPlan, WebWorkerRegistryStep};
+use wasm_bindgen::prelude::*;
 
 use crate::Registry;
 use crate::exec::queue::Queue;
@@ -34,16 +35,73 @@ use crate::storage::OnlineFileSource;
 use crate::storage::network_status::NetworkStatus;
 use crate::worker::worker_codec::RemoteWorkers;
 
+#[wasm_bindgen(module = "/src/web/web_glue.js")]
+extern "C" {
+    #[wasm_bindgen(js_name = settlePromise)]
+    fn settle_promise_js(promise: &js_sys::Promise, cb: &JsValue) -> js_sys::Promise;
+
+    #[wasm_bindgen(js_name = decodeBitmap)]
+    pub(crate) fn decode_bitmap_js(bytes: &js_sys::Uint8Array, premultiply: bool) -> js_sys::Promise;
+
+    #[wasm_bindgen(js_name = decodeStraight)]
+    pub(crate) fn decode_straight_js(bytes: &js_sys::Uint8Array) -> js_sys::Promise;
+
+    #[cfg(feature = "pmtiles")]
+    #[wasm_bindgen(js_name = decompressBytes)]
+    pub(crate) fn decompress_bytes_js(bytes: &js_sys::Uint8Array, format: &str) -> js_sys::Promise;
+
+    #[wasm_bindgen(js_name = startFetch)]
+    pub(crate) fn start_fetch_js(
+        url: &str,
+        range: Option<&str>,
+        accept: Option<&str>,
+        extra_headers: &js_sys::Array,
+        preload: Option<&js_sys::Function>,
+        revalidate: bool,
+        has_range: bool,
+    ) -> js_sys::Array;
+
+    #[wasm_bindgen(js_name = abortFetch)]
+    pub(crate) fn abort_fetch_js(controller: &JsValue);
+}
+
+/// Non-generic inner helper so `Closure::once_into_js` is monomorphized once.
+fn settle_promise_boxed(
+    promise: &js_sys::Promise,
+    on_settled: Box<dyn FnOnce(Result<JsValue, JsValue>)>,
+) -> js_sys::Promise {
+    let cb = Closure::once_into_js(move |ok: bool, val: JsValue| {
+        on_settled(if ok { Ok(val) } else { Err(val) });
+    });
+    settle_promise_js(promise, &cb)
+}
+
+/// Runs `on_settled` once `promise` resolves (`Ok`) or rejects (`Err`),
+/// freeing its closure deterministically on either path.
+#[doc(hidden)]
+pub fn settle_promise(promise: &js_sys::Promise, on_settled: impl FnOnce(Result<JsValue, JsValue>) + 'static) {
+    let _ = settle_promise_boxed(promise, Box::new(on_settled));
+}
+
+/// Like [`settle_promise`], returning the chained `Promise` that resolves once
+/// `on_settled` has run.
+pub(crate) fn settle_promise_chained(
+    promise: &js_sys::Promise,
+    on_settled: impl FnOnce(Result<JsValue, JsValue>) + 'static,
+) -> js_sys::Promise {
+    settle_promise_boxed(promise, Box::new(on_settled))
+}
+
 /// Logs a panic's message to the console, and leaves it in the global
 /// `mlnPanic`, for the JavaScript that runs the instance: wasm32-unknown-unknown
 /// aborts on a panic, which traps the instance, and nothing may call into it
 /// after that.
-#[cfg_attr(feature = "web-exports", wasm_bindgen::prelude::wasm_bindgen(js_name = mlnWebSetPanicHook))]
+#[cfg_attr(feature = "web-exports", wasm_bindgen(js_name = mlnWebSetPanicHook))]
 pub fn set_panic_hook() {
     std::panic::set_hook(Box::new(|info| {
-        let message = wasm_bindgen::JsValue::from_str(&info.to_string());
+        let message = JsValue::from_str(&info.to_string());
         web_sys::console::error_1(&message);
-        let _ = js_sys::Reflect::set(&js_sys::global(), &wasm_bindgen::JsValue::from_str("mlnPanic"), &message);
+        let _ = js_sys::Reflect::set(&js_sys::global(), &JsValue::from_str("mlnPanic"), &message);
     }));
 }
 

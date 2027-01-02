@@ -96,14 +96,15 @@ impl Decompressor for PlatformDecompressor {
         }
         #[cfg(target_family = "wasm")]
         {
+            if raw.is_empty() {
+                then(Err("decompression error".to_owned()));
+                return;
+            }
             let format = if raw.len() >= 2 && raw[0] == 0x1f && raw[1] == 0x8b { "gzip" } else { "deflate" };
-            let bytes = (!raw.is_empty()).then(|| js_sys::Uint8Array::from(raw));
-            wasm_bindgen_futures::spawn_local(async move {
-                let result = match bytes {
-                    Some(bytes) => web::decompress_bytes(&bytes, format).await,
-                    None => Err("decompression error".to_owned()),
-                };
-                then(result);
+            let bytes = js_sys::Uint8Array::from(raw);
+            let promise = crate::web::decompress_bytes_js(&bytes, format);
+            crate::web::settle_promise(&promise, move |outcome| {
+                then(web::finish_decompress(outcome));
             });
         }
     }
@@ -111,36 +112,7 @@ impl Decompressor for PlatformDecompressor {
 
 #[cfg(all(feature = "pmtiles", target_family = "wasm"))]
 mod web {
-    use wasm_bindgen::prelude::*;
-    use wasm_bindgen_futures::JsFuture;
-
-    #[wasm_bindgen]
-    extern "C" {
-        type DecompressionStream;
-
-        #[wasm_bindgen(constructor, catch)]
-        fn new(format: &str) -> Result<DecompressionStream, JsValue>;
-
-        type ReadableStream;
-
-        #[wasm_bindgen(method, catch, js_name = pipeThrough)]
-        fn pipe_through(this: &ReadableStream, transform: &DecompressionStream) -> Result<ReadableStream, JsValue>;
-
-        #[wasm_bindgen(js_name = Response)]
-        type StreamResponse;
-
-        #[wasm_bindgen(constructor, catch, js_class = "Response")]
-        fn from_bytes(body: &js_sys::Uint8Array) -> Result<StreamResponse, JsValue>;
-
-        #[wasm_bindgen(constructor, catch, js_class = "Response")]
-        fn from_stream(body: &ReadableStream) -> Result<StreamResponse, JsValue>;
-
-        #[wasm_bindgen(method, getter, js_class = "Response")]
-        fn body(this: &StreamResponse) -> Option<ReadableStream>;
-
-        #[wasm_bindgen(method, catch, js_class = "Response", js_name = arrayBuffer)]
-        fn array_buffer(this: &StreamResponse) -> Result<js_sys::Promise, JsValue>;
-    }
+    use wasm_bindgen::{JsCast, JsValue};
 
     fn js_error(err: &JsValue) -> String {
         if let Some(s) = err.as_string()
@@ -158,15 +130,9 @@ mod web {
         "decompression error".to_owned()
     }
 
-    pub(super) async fn decompress_bytes(bytes: &js_sys::Uint8Array, format: &str) -> Result<Vec<u8>, String> {
-        let input = StreamResponse::from_bytes(bytes).map_err(|e| js_error(&e))?;
-        let stream = input.body().ok_or_else(|| "decompression stream unavailable".to_owned())?;
-        let decompressor = DecompressionStream::new(format).map_err(|e| js_error(&e))?;
-        let decompressed = stream.pipe_through(&decompressor).map_err(|e| js_error(&e))?;
-        let output = StreamResponse::from_stream(&decompressed).map_err(|e| js_error(&e))?;
-        let promise = output.array_buffer().map_err(|e| js_error(&e))?;
-        let buffer = JsFuture::from(promise).await.map_err(|e| js_error(&e))?;
-        Ok(js_sys::Uint8Array::new(&buffer).to_vec())
+    pub(super) fn finish_decompress(outcome: Result<JsValue, JsValue>) -> Result<Vec<u8>, String> {
+        let arr = outcome.and_then(JsCast::dyn_into::<js_sys::Uint8Array>).map_err(|e| js_error(&e))?;
+        Ok(arr.to_vec())
     }
 }
 
